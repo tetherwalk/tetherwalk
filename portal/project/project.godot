@@ -1,0 +1,54 @@
+; Engine configuration file.
+; Godot 4 portal: pick the ROM and the relay, then play. The emulator is MgbaCore (portal/src, GDExtension).
+
+config_version=5
+
+[application]
+
+config/name="Tetherwalk"
+config/icon="res://icon.png"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7")
+config/quit_on_go_back=false
+run/flush_stdout_on_print=true
+
+[audio]
+
+driver/enable_input=true
+
+[debug]
+
+file_logging/enable_file_logging=true
+file_logging/max_log_files=20
+
+[display]
+
+window/size/viewport_width=720
+window/size/viewport_height=480
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+window/handheld/orientation=6
+window/energy_saving/keep_screen_on=false
+
+[editor]
+
+; Two import threads race in the engine's font import (Godot 4.7.2: unlocked function);
+; one thread never crashed in 139 cold imports. Remove once the engine locks it.
+import/use_multiple_threads=false
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/local_hotspot/plugin.cfg")
+
+[threading]
+
+; The editor binary (every source run: the tests, the bench) keeps 2 pool workers, not one
+; per CPU (16 on the build machine), so a headless check costs about 6 tasks instead of 20 under the batch slice's task cap. Exported builds
+; are templates, never "editor", and keep the default.
+worker_pool/max_threads.editor=2
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0.024, 0.071, 0.055, 1)
+textures/canvas_textures/default_texture_filter=0
+textures/vram_compression/import_etc2_astc=true

@@ -1,0 +1,48 @@
+# ROMs and saves: never uploaded
+*.gba
+*.gb
+*.gbc
+*.nds
+*.sav
+*.ss[0-9]
+*.srm
+*.sgm
+
+node_modules/
+.godot/
+*.log
+
+# System junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+.claude/worktrees/
+
+# Test bench: saved states, screenshots, local binaries (never uploaded)
+.local/
+# one folder per other-language ROM (COOP_LOCAL=.local-<id>, the internal notes 3.5)
+.local-*/
+
+# Portal: fetched sources, build tree and built binaries (never uploaded)
+portal/.deps/
+portal/.build/
+portal/project/bin/
+
+portal/dist/
+
+# Android: the Gradle build template Godot installs, the plugin AAR, and keystores
+portal/project/android/
+portal/project/addons/local_hotspot/bin/
+*.keystore
+*.jks
+*.apk
+*.aab
+
+# an empty file some Windows-style redirect (">nul") leaves in the working tree; never part of the project
+/nul
+
+# Written by portal/export.sh for the export only
+portal/project/build.txt
+portal/project/notices/
+portal/project/update.txt

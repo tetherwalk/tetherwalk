@@ -1,0 +1,1015 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Trades and gifts between the two players (docs/protocol.md).
+--
+-- The stub runs a dumb UI script (patches/coop.c, tr_step): Lua writes one step at a time into the mailbox (TR_UI) and reads
+-- the answer when TR_SEQ moves. Each trade is a coroutine session that yields those steps, network waits and "open the script".
+--
+-- Handover in two phases. The one who talked to the avatar (I) asks ("tq"); the partner (P) accepts ("ta"); I confirms ("tp");
+-- P checks and votes ready ("tr"); I commits: notes it, sends "tc" and only then gives its side. P applies its side when "tc"
+-- arrives and acknowledges ("tk"). Nothing moves before the commit; a disconnect or timeout before it cancels on both sides.
+-- If P loses "tc" (a doubt), it asks again ("tz") whenever the partner is there; I answers "tc" (committed) or "tn" (not).
+--
+-- A joint save is a session too. The coordinator asks ("sv", with the save number n); the
+-- partner freezes in our script and says ready ("sr"); the coordinator says go ("sg") and both save natively; "sx" cancels. After
+-- a trade or gift P coordinates it in the same session, so nothing traded is left out of one save. The pause while the partner
+-- is away (W) and the return to the last joint save (L) are sessions of their own, started by coop.lua.
+local mailbox = require("lib.mailbox")
+local pair = require("lib.pair")
+local mon_lib = require("lib.mon")
+local flagsync = require("lib.flagsync") -- sizes of the story blocks (Emerald 300 flag bytes, FireRed 288)
+local duel = require("lib.duel")
+local bubble = require("lib.bubble") -- what a busy partner answers to a press of A (partner bubbles)
+local qlog = require("lib.qlog") -- is this game replaying the Quest Log (shared with coop.lua)
+local T = require("lib.strings").get -- every message we print: data/text/<lang>.lua, English when a key is missing
+local syms = require("data.symbols")
+local A, K = syms.addr, syms.const
+local TR = mailbox.TR
+
+local M = {}
+M.REPLY_TIMEOUT = 600    -- frames waiting for a protocol reply (not for a human choice: those cancel with B)
+M.OPEN_TIMEOUT = 600     -- frames waiting for the partner's game to be free to open our script
+M.RECONCILE_EVERY = 300  -- frames between two "tz" for a trade in doubt
+M.MAIL = mon_lib.LEVEL + 2   -- struct Pokemon.mail (+85, the byte after the level; +61 on a rebuilt game), position in the string: MAIL_NONE = 0xFF
+-- struct Item (gItems) by the data's layout (K.ITEM_*), pret's by default: 44 bytes, the name (14 bytes) first, 377 items
+M.ITEM_NAME = K.ITEM_BYTES or 44  -- sizeof(struct Item)
+M.ITEM_NAME_AT, M.ITEM_NAME_LEN = K.ITEM_NAME_AT or 0, K.ITEM_NAME_LEN or 14
+M.MAX_ITEM = (K.ITEMS_COUNT or 377) - 1 -- the last item (pret: ITEM_OLD_SEA_MAP)
+M.CONTEXT_SHUTDOWN = 2   -- sGlobalScriptContextStatus with no script (pret script.c)
+M.QL_PLAYBACK = qlog.PLAYBACK
+M.TYPES = { tq = true, ta = true, tn = true, tp = true, tr = true, tc = true, tk = true, tz = true,
+  sv = true, sr = true, sg = true, sx = true }
+local SAVE_MSG = { sv = true, sr = true, sg = true, sx = true }
+local LINK = { W = true, L = true, N = true } -- sessions about the link, not with the partner: no "tn", no silence check (N: a text
+-- of the mod in the game's box, lib/gamebox.lua)
+local KIND = { trade = true, mon = true, item = true, duel = true, reunite = true }
+-- what the shared rule `trades` lets the menu offer and a request ask for
+M.ALLOWED = { both = { trade = true, mon = true, item = true }, items = { item = true }, pokemon = { trade = true, mon = true }, off = {} }
+local function formats() return { T("menu.single"), T("menu.double"), T("menu.cancel") } end
+-- the reunite's choice: 1 = Player 1's (the host's) story, 2 = Player 2's. A trio
+-- reunites pair by pair: 1 = the lower seat's story, 2 = the higher's, and v.n holds the two players' numbers (seat + 1)
+local function stories(v)
+  local n = v and v.n
+  if not n then return { T("menu.story1"), T("menu.story2"), T("menu.cancel") } end
+  return { string.format(T("menu.story_n"), n[1]), string.format(T("menu.story_n"), n[2]), T("menu.cancel") }
+end
+local function num(v, k) return v.n and v.n[k] or k end -- the player number of pair position k
+
+-- ---- text in the game's charset --------------------------------------------------------------------------------
+
+local CHARS = {} -- ASCII byte -> game byte; ACCENTS: UTF-8 character -> game byte (data/charset.lua, verified on the ROMs)
+for i = 0, 9 do CHARS[48 + i] = 0xA1 + i end
+for i = 0, 25 do CHARS[65 + i], CHARS[97 + i] = 0xBB + i, 0xD5 + i end
+for c, v in pairs({ [" "] = 0x00, ["!"] = 0xAB, ["?"] = 0xAC, ["."] = 0xAD, ["-"] = 0xAE, ["'"] = 0xB4, [","] = 0xB8,
+  ["/"] = 0xBA, [":"] = 0xF0, ["%"] = 0x5B, ["\n"] = 0xFE }) do CHARS[c:byte()] = v end
+local ACCENTS = require("data.charset")
+
+--- "..." is the game's one-character ellipsis; a character the tables do not hold becomes a space
+---@param s string ASCII/UTF-8 text
+---@return string game-charset bytes
+function M.text(s)
+  return (s:gsub("%.%.%.", "\u{2026}"):gsub(utf8.charpattern, function(c)
+    return string.char(#c == 1 and CHARS[c:byte()] or ACCENTS[c] or 0)
+  end))
+end
+
+-- The other way (a name read from the ROM): up to the 0xFF end; accents as such, the ellipsis as "..."; a placeholder (0xFC/0xFD
+-- and its byte) and anything else the tables do not hold are left out
+local BACK = {}
+for c, v in pairs(ACCENTS) do BACK[v] = c end
+BACK[0xB0] = "..."
+for c, v in pairs(CHARS) do if c >= 32 and c < 127 then BACK[v] = string.char(c) end end
+--- Converts a string in the game charset (terminated by 0xFF) to ASCII.
+---@param s string
+---@return string
+function M.untext(s)
+  local out, i = {}, 1
+  while i <= #s do
+    local b = s:byte(i)
+    if b == 0xFF then break end
+    if b == 0xFC or b == 0xFD then i = i + 1 else out[#out + 1] = BACK[b] end
+    i = i + 1
+  end
+  return table.concat(out)
+end
+
+--- fmt with %s for strings already in the game's charset (names, nicknames)
+---@param fmt string
+---@param ... string game-charset strings, one per %s
+---@return string
+function M.fmt(fmt, ...)
+  local args, out, n = { ... }, {}, 0
+  for piece in (fmt .. "%s"):gmatch("(.-)%%s") do
+    n = n + 1
+    out[#out + 1] = M.text(piece)
+    out[#out + 1] = args[n]
+  end
+  return table.concat(out)
+end
+
+local function cut(s) return s:match("^[^\255]*") end
+--- The nickname bytes of a Pokemon struct, up to the 0xFF terminator.
+---@param mon string
+---@return string
+function M.nick(mon) return cut(mon:sub(9, 18)) end
+
+-- ---- Pokémon rules -------------------------------------------------------------------------------------------------
+
+--- Why this party slot (1-6) cannot be given away, or nil: mail (it would need the mail exchange), or the last one able to
+--- battle (the native link trade's rule: the others must keep one).
+---@param party string party bytes
+---@param count integer
+---@param i integer slot 1-6
+---@return string? reason
+function M.cant_give(party, count, i)
+  local mon = party:sub((i - 1) * pair.MON_BYTES + 1, i * pair.MON_BYTES)
+  -- Emerald's struct keeps "has a species" as a flag bit (+19, bit 1); a rebuilt game's flat struct has none: the species decides
+  if i > count or (mon_lib.FLAT and not mon_lib.has(mon)) or (not mon_lib.FLAT and mon:byte(20) & 2 == 0) then return "empty" end
+  local item = mon_lib.item(mon)
+  if item >= K.ITEM_ORANGE_MAIL and item <= K.ITEM_RETRO_MAIL then return "mail" end
+  for _, j in ipairs(pair.eligible(party, count)) do if j ~= i then return nil end end
+  return "last"
+end
+
+local function mon_hex(h) return type(h) == "string" and #h == pair.MON_BYTES * 2 and not h:find("[^%x]") end
+local function name_hex(h) return type(h) == "string" and #h <= 16 and #h % 2 == 0 and not h:find("[^%x]") end
+local function int(v) return math.type(v) == "integer" and v or nil end
+
+-- ---- the trade object ------------------------------------------------------------------------------------------------
+
+local Trade = {}
+Trade.__index = Trade
+
+-- peer = { ok = together with a partner, online = partner in the room and answering, free = this player is free,
+--   n = this game's joint save number, next_n = the number for a new joint save, set_n(n) = write it into the game,
+--   saved(n) = joint save n is done (tell the server) }
+local yield = coroutine.yield
+
+-- mGBA only lets its objects (memory, socket) be used from the main context, not from a coroutine: there a call is
+-- handed to the main context (Trade:_resume runs it and resumes with its results).
+local function main(f, ...)
+  if coroutine.isyieldable() then return yield({ call = f, args = table.pack(...) }) end
+  return f(...)
+end
+
+--- Creates the trade/gift session manager.
+---@param env table environment (mem, log, ...)
+---@param send fun(msg: table) sends a protocol message to the partner
+---@param peer table callbacks of the client (n, next_n, set_n, saved, talk, duel, ...)
+---@return table
+function M.new(env, send, peer)
+  peer.n = peer.n or function() return 0 end
+  peer.next_n = peer.next_n or function() return peer.n() + 1 end
+  peer.set_n = peer.set_n or function() end
+  peer.saved = peer.saved or function() end
+  peer.talk = peer.talk or function() end
+  peer.duel = peer.duel or function() return nil end
+  peer.trades = peer.trades or function() return "both" end
+  peer.duel_go = peer.duel_go or function() end
+  peer.duel_allow = peer.duel_allow or function() end
+  peer.reunite = peer.reunite or function() return nil end
+  local mem = setmetatable({}, { __index = function(_, k) local f = env.mem[k]; return function(...) return main(f, ...) end end })
+  return setmetatable({ env = env, mem = mem, box = mailbox.new(env.mem), send = function(msg) return main(send, msg) end,
+    peer = peer, frame = 0, s = nil, committed = {}, doubts = {}, want_open = false, scene = nil, last = nil }, Trade)
+end
+
+--- True while a session of any kind is running.
+---@return boolean
+function Trade:busy() return self.s ~= nil end
+
+--- A session with the partner (not the pause or the return to the last save)
+---@return boolean
+function Trade:trading() return self.s ~= nil and not LINK[self.s.role] end
+
+local function ui(kind, o) o = o or {}; o.ui = kind; return yield(o) end
+local function wait(types, o) o = o or {}; o.wait = types; return yield(o) end
+
+function Trade:_party()
+  return self.mem.readRange(A.gPlayerParty, K.PARTY_SIZE * pair.MON_BYTES), self.mem.read8(A.gPlayerPartyCount)
+end
+
+function Trade:_my_name() return cut(self.mem.readRange(self.mem.read32(A.gSaveBlock2Ptr), 7)) end
+
+function Trade:_item_name(item) return cut(self.mem.readRange(A.gItems + item * M.ITEM_NAME + M.ITEM_NAME_AT, M.ITEM_NAME_LEN)) end
+
+function Trade:_write(addr, s) for i = 1, #s do self.mem.write8(addr + i - 1, s:byte(i)) end end
+
+-- Our menu, the native party screen with our rules: the slot (0-5) and its 100 bytes, or nil
+function Trade:_pick()
+  while true do
+    local a = ui(TR.PARTY_MENU)
+    if not a or a >= K.PARTY_SIZE then return nil end
+    local party, count = self:_party()
+    local why = M.cant_give(party, count, a + 1)
+    if not why then return a, party:sub(a * pair.MON_BYTES + 1, (a + 1) * pair.MON_BYTES) end
+    if why == "empty" then return nil end
+    ui(TR.SAY, { text = M.fmt(T(why == "mail" and "pick.mail" or "pick.last")) })
+  end
+end
+
+-- The partner's Pokémon into WILD_A (where the stub takes it from), without their mail
+function Trade:_load(mon)
+  self:_write(mailbox.ADDR + mailbox.OFF.WILD_A, mon:sub(1, M.MAIL - 1) .. "\255" .. mon:sub(M.MAIL + 1))
+end
+
+-- The native in-game trade scene: this party slot for their Pokémon (evolution by trade included)
+function Trade:_scene(slot, theirs, name)
+  self:_load(theirs)
+  self.mem.write8(A.gPlayerParty + slot * pair.MON_BYTES + M.MAIL - 1, 0xFF)
+  self.scene = { name = name, nick = M.nick(theirs) }
+  ui(TR.SCENE, { arg = slot })
+  self.scene = nil
+end
+
+--- The scene buffers the in-game trader's names (BufferTradeSceneStrings) just before switching to CB2_InGameTrade: ours
+--- instead. Call every frame, also outside the overworld.
+function Trade:scene_strings()
+  local sc = self.scene
+  if sc and self.mem.read32(A.gMain + 4) == A.CB2_InGameTrade | 1 then
+    self:_write(A.gStringVar1, sc.name .. "\255")
+    self:_write(A.gStringVar3, sc.nick .. "\255")
+    self.scene = false
+  end
+end
+
+-- the refusal texts: fail.<why>, or cancelled.<kind> (data/text/en.lua)
+local FAIL = { busy = true, off = true, full = true, doubt = true, noroom = true, duel_busy = true, duel_differ = true,
+  reunite_busy = true, reunite_differ = true, reunite_doubt = true }
+local CANCELLED = { duel = true, reunite = true }
+
+function Trade:_fail(why)
+  local s = self.s
+  s.result = why or "cancel"
+  local own = CANCELLED[s.kind] and FAIL[s.kind .. "_" .. tostring(why)] and "fail." .. s.kind .. "_" .. why
+  ui(TR.SAY, { text = M.fmt(T(own or FAIL[why] and "fail." .. why or "cancelled." .. (CANCELLED[s.kind] and s.kind or "trade"))) })
+  ui(TR.END)
+end
+
+-- Talked to the partner's avatar: our menu, then the request
+function Trade:_initiator(s)
+  if not self.peer.ok() then return self:_fail("busy") end
+  -- partner bubbles: a partner who is busy with something of their own answers at once, saying what (lib/bubble.lua)
+  local kind, who
+  if self.peer.busy then kind, who = main(self.peer.busy) end
+  local key = bubble.reply_key(kind)
+  if key then
+    s.result = "busy"
+    ui(TR.SAY, { text = M.fmt(T(key), M.text(who or "")) })
+    -- a solo battle may be watched (lib/watch.lua): the partner's summary arrived and they allow it; or they refuse
+    local w = kind == "battle" and self.peer.watch and main(self.peer.watch) or nil
+    if w == "no" then
+      ui(TR.SAY, { text = M.fmt(T("bubble.watch_no"), M.text(who or "")) })
+    elseif w == "yes" then
+      local a = ui(TR.MENU, { text = M.labels({ T("menu.watch"), T("menu.cancel") }), arg = 2 })
+      if a == 0 then
+        s.result = "watch"
+        main(self.peer.watch_open)
+      end
+    end
+    return ui(TR.END)
+  end
+  local dl = main(self.peer.duel) -- the Final Duel can be offered from here (nil if not)
+  local rv = main(self.peer.reunite) -- and the reunite, in "individual" with stories that differ
+  -- through main(): the rules merge may call require (rules.here_id for the portal's hack keys), which mGBA refuses here
+  local allowed, menu, kinds = M.ALLOWED[main(self.peer.trades)] or M.ALLOWED.both, {}, {}
+  for i, k in ipairs({ "trade", "mon", "item" }) do
+    if allowed[k] then menu[#menu + 1], kinds[#kinds + 1] = T(({ "menu.trade", "menu.give_mon", "menu.give_item" })[i]), k end
+  end
+  if #kinds == 0 and not dl and not rv then
+    s.result = "off"
+    ui(TR.SAY, { text = M.fmt(T("trade.off")) })
+    return ui(TR.END)
+  end
+  if dl then menu[#menu + 1], kinds[#kinds + 1] = T("menu.duel"), "duel" end
+  if rv then menu[#menu + 1], kinds[#kinds + 1] = T("menu.reunite"), "reunite" end
+  menu[#menu + 1] = T("menu.cancel")
+  local a = ui(TR.MENU, { text = M.labels(menu), arg = #menu })
+  local kind = a and kinds[a + 1]
+  if not kind then s.result = "closed"; return ui(TR.END) end
+  if kind == "duel" then return self:_duel_initiator(s, dl) end
+  if kind == "reunite" then return self:_reunite_initiator(s, rv) end
+  local slot, mon, item
+  if kind == "item" then
+    item = ui(TR.BAG)
+    if not item or item == 0 then s.result = "closed"; return ui(TR.END) end
+  else
+    slot, mon = self:_pick()
+    if not slot then s.result = "closed"; return ui(TR.END) end
+  end
+  s.kind, s.t0 = kind, self.frame
+  self.send({ t = "tq", s = s.sid, k = kind, m = mon and pair.hex(mon), i = item, n = pair.hex(self:_my_name()) })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting")) })
+  local r, why = wait({ ta = true, tn = true }, { cancel = true })
+  if r and r.t == "ta" and not (name_hex(r.n) and (kind ~= "trade" or mon_hex(r.m))) then
+    self.send({ t = "tn", s = s.sid, why = "invalid" })
+    r, why = nil, "invalid"
+  end
+  if not r or r.t == "tn" then
+    -- whatever ended it here (B, a loss only this side noticed), the partner must not stay waiting
+    if not r and why ~= "invalid" then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  local name, theirs = cut(pair.unhex(r.n)), r.m and pair.unhex(r.m)
+  if kind == "trade" and ui(TR.ASK, { text = M.fmt(T("trade.ask"), M.nick(mon), M.nick(theirs)) }) ~= 1 then
+    self.send({ t = "tn", s = s.sid, why = "no" })
+    return self:_fail("no")
+  end
+  s.tp = self.frame
+  self.send({ t = "tp", s = s.sid })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), name) })
+  r, why = wait({ tr = true, tn = true }, { timeout = M.REPLY_TIMEOUT })
+  if not r or r.t == "tn" then
+    if not r then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  -- commit: from here this side gives, whatever happens to the network
+  self.committed[s.sid] = main(self.peer.n) -- tagged with the joint save it came after
+  self.send({ t = "tc", s = s.sid })
+  s.tc = self.frame
+  if kind == "trade" then
+    self:_scene(slot, theirs, name)
+  elseif kind == "mon" then
+    ui(TR.TAKE, { arg = TR.IN_PARTY, pos = slot })
+    ui(TR.SAY, { text = M.fmt(T("trade.went"), M.nick(mon), name) })
+  else
+    ui(TR.REMOVE_ITEM, { item = item })
+    ui(TR.SAY, { text = M.fmt(T("trade.received_item"), name, self:_item_name(item)) })
+  end
+  s.result = "done"
+  -- Once its side is in, P saves both games ("sx" if its side has to wait)
+  local r2 = wait({ sv = true, sx = true }, { timeout = 2 * M.REPLY_TIMEOUT })
+  if r2 and r2.t == "sv" then self:_follow_save(s, int(r2.n) or 0) end
+  ui(TR.END)
+end
+
+-- ---- the Final Duel's invitation ----
+-- I offers ("tq" k = "duel", d = its duels played); P accepts or not and, unless the format is forced (the first duel is a
+-- double), picks single or double without seeing I's pick ("ta" d, f); I picks too and, if both picked the same, says go
+-- ("tp" f) and asks coop.lua to start the battle (peer.duel_go); P lets that one battle in (peer.duel_allow). Different
+-- picks are a "no" ("tn" differ). Nothing is committed: the battle changes nothing.
+
+--- Joins menu labels as game-charset strings, each ended with 0xFF.
+---@param list string[]
+---@return string
+function M.labels(list)
+  local out = {}
+  for i, l in ipairs(list) do out[i] = M.text(l) .. "\255" end
+  return table.concat(out)
+end
+
+-- The player's own record over the menu, and their pick: 1 single, 2 double, nil = cancelled
+local function pick_format(dl)
+  ui(TR.SHOW, { text = M.text(string.format(T("duel.record"), dl.wins, dl.played)) })
+  local a = ui(TR.MENU, { text = M.labels(formats()), arg = 3 })
+  return (a == 0 or a == 1) and a + 1 or nil
+end
+
+function Trade:_duel_initiator(s, dl)
+  s.kind, s.t0 = "duel", self.frame
+  self.send({ t = "tq", s = s.sid, k = "duel", d = dl.played, n = pair.hex(self:_my_name()) })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting")) })
+  local r, why = wait({ ta = true, tn = true }, { cancel = true })
+  if r and r.t == "ta" and not (name_hex(r.n) and int(r.d) and int(r.f)) then
+    self.send({ t = "tn", s = s.sid, why = "invalid" })
+    r, why = nil, "invalid"
+  end
+  if not r or r.t == "tn" then
+    if not r and why ~= "invalid" then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  local f = duel.forced(dl.first_double, dl.played, int(r.d))
+  if not f then
+    local mine = pick_format(dl)
+    if not mine then
+      self.send({ t = "tn", s = s.sid, why = "no" })
+      return self:_fail("no")
+    end
+    f = duel.agree(mine, int(r.f))
+    if not f then
+      self.send({ t = "tn", s = s.sid, why = "differ" })
+      return self:_fail("differ")
+    end
+  end
+  self.send({ t = "tp", s = s.sid, f = f })
+  s.result, s.format = "done", f
+  main(self.peer.duel_go, f)
+  ui(TR.END)
+end
+
+-- P's side: the native yes/no and, for a rematch, its own pick
+function Trade:_duel_partner(s, q)
+  s.kind, s.t0 = "duel", self.frame
+  if not yield({ open = true }) then
+    s.result = "busy"
+    return self.send({ t = "tn", s = s.sid, why = "busy" })
+  end
+  local dl = main(self.peer.duel)
+  if not dl then
+    s.result = "busy"
+    self.send({ t = "tn", s = s.sid, why = "busy" })
+    return ui(TR.END)
+  end
+  local forced = duel.forced(dl.first_double, dl.played, q.played)
+  local ask = forced and M.fmt(T("duel.invite_double"), q.name)
+    or M.fmt(T("duel.invite"), q.name)
+  local f = 0
+  local yes = ui(TR.ASK, { text = ask }) == 1
+  if yes and not forced then
+    f = pick_format(dl)
+    yes = f ~= nil
+  end
+  if not yes then
+    self.send({ t = "tn", s = s.sid, why = "no" })
+    s.result = "no"
+    return ui(TR.END)
+  end
+  self.send({ t = "ta", s = s.sid, d = dl.played, f = f, n = pair.hex(self:_my_name()) })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), q.name) })
+  local r, why = wait({ tp = true, tn = true }, { cancel = true })
+  if not r or r.t == "tn" then
+    if not r then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  local go = int(r.f)
+  if go ~= (forced or f) then -- not what was agreed: never a battle nobody chose
+    self.send({ t = "tn", s = s.sid, why = "invalid" })
+    return self:_fail("invalid")
+  end
+  s.result, s.format = "done", go
+  main(self.peer.duel_allow, go)
+  ui(TR.END)
+end
+
+-- ---- the reunite ----
+-- In story mode "individual" with stories that differ. I picks a story and asks ("tq" k = "reunite", c); P sees I's pick and picks
+-- too ("ta" c). Different picks: nothing happens on either side. The same pick: the game whose story was chosen (the source)
+-- sends its story ("ta" or "tp" with f, v: flags and vars in hex, as in "state"), the other game adopts it and says done ("tr").
+-- Nothing is committed on the source's side: only the adopter's game changes.
+
+local function story_hex(f, v)
+  return type(f) == "string" and #f == flagsync.FLAG_BYTES * 2 and not f:find("%X") and type(v) == "string" and #v == flagsync.VAR_BYTES * 2 and not v:find("%X")
+end
+
+-- Both progresses over the menu, and the pick: 1 or 2 (whose story), nil = cancelled
+local function pick_story(v)
+  local head = v.n and string.format(T("reunite.pick_n"), v.n[1], v.p[1], v.n[2], v.p[2])
+    or string.format(T("reunite.pick"), v.p[1], v.p[2])
+  ui(TR.SHOW, { text = M.text(head) })
+  local a = ui(TR.MENU, { text = M.labels(stories(v)), arg = 3 })
+  return (a == 0 or a == 1) and a + 1 or nil
+end
+
+-- Adopt the partner's story (f, v from their message): true when applied
+function Trade:_adopt(s, f, v, other)
+  if not (story_hex(f, v) and main(self.peer.reunite_apply, f, v)) then return false end
+  self.send({ t = "tr", s = s.sid })
+  s.result = "adopted"
+  ui(TR.SAY, { text = M.text(string.format(T("reunite.adopted"), other)) })
+  ui(TR.END)
+  return true
+end
+
+-- Our story goes to the partner: wait until they say it is in
+function Trade:_give_story(s, other)
+  ui(TR.SHOW, { text = M.text(string.format(T("reunite.waiting"), other)) })
+  local r, why = wait({ tr = true, tn = true }, { timeout = M.REPLY_TIMEOUT })
+  if not r or r.t == "tn" then return self:_fail(r and r.why or (why == "timeout" and "doubt" or why)) end
+  s.result = "given"
+  ui(TR.SAY, { text = M.text(string.format(T("reunite.given"), other)) })
+  ui(TR.END)
+end
+
+function Trade:_reunite_initiator(s, v)
+  s.kind, s.t0 = "reunite", self.frame
+  local other = num(v, 3 - v.me)
+  local c = pick_story(v)
+  if not c then s.result = "closed"; return ui(TR.END) end
+  self.send({ t = "tq", s = s.sid, k = "reunite", c = c, n = pair.hex(self:_my_name()) })
+  ui(TR.SHOW, { text = M.text(string.format(T("reunite.chose"), stories(v)[c], other)) })
+  local r, why = wait({ ta = true, tn = true }, { cancel = true })
+  if r and r.t == "ta" and not (int(r.c) == 1 or int(r.c) == 2) then
+    self.send({ t = "tn", s = s.sid, why = "invalid" })
+    r, why = nil, "invalid"
+  end
+  if not r or r.t == "tn" then
+    if not r and why ~= "invalid" then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  if int(r.c) ~= c then return self:_fail("differ") end -- P saw both picks and stopped too
+  if c ~= v.me then -- the partner's story: it came with their answer
+    if self:_adopt(s, r.f, r.v, other) then return end
+    self.send({ t = "tn", s = s.sid, why = "invalid" })
+    return self:_fail("invalid")
+  end
+  local f, vv = main(self.peer.reunite_state)
+  self.send({ t = "tp", s = s.sid, f = f, v = vv })
+  self:_give_story(s, other)
+end
+
+function Trade:_reunite_partner(s, q)
+  s.kind, s.t0 = "reunite", self.frame
+  if not yield({ open = true }) then
+    s.result = "busy"
+    return self.send({ t = "tn", s = s.sid, why = "busy" })
+  end
+  local v = main(self.peer.reunite, true)
+  if not v then
+    s.result = "busy"
+    self.send({ t = "tn", s = s.sid, why = "busy" })
+    return ui(TR.END)
+  end
+  local other = num(v, 3 - v.me)
+  ui(TR.SAY, { text = M.text(string.format(T("reunite.partner_chose"), other, stories(v)[q.c])) })
+  local c = pick_story(v)
+  if not c then
+    self.send({ t = "tn", s = s.sid, why = "no" })
+    return self:_fail("no")
+  end
+  if c ~= q.c then
+    self.send({ t = "ta", s = s.sid, c = c })
+    return self:_fail("differ")
+  end
+  if c == v.me then -- our story: it goes with the answer
+    local f, vv = main(self.peer.reunite_state)
+    self.send({ t = "ta", s = s.sid, c = c, f = f, v = vv })
+    return self:_give_story(s, other)
+  end
+  self.send({ t = "ta", s = s.sid, c = c })
+  ui(TR.SHOW, { text = M.text(string.format(T("reunite.waiting"), other)) })
+  local r, why = wait({ tp = true, tn = true }, { timeout = M.REPLY_TIMEOUT })
+  if not r or r.t == "tn" then
+    if not r then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  if self:_adopt(s, r.f, r.v, other) then return end
+  self.send({ t = "tn", s = s.sid, why = "invalid" })
+  self:_fail("invalid")
+end
+
+-- The partner asked ("tq", already checked): our script in this game, the native yes/no and, for a trade, the party
+function Trade:_partner(s, q)
+  s.kind, s.t0 = q.kind, self.frame
+  if not yield({ open = true }) then
+    s.result = "busy"
+    return self.send({ t = "tn", s = s.sid, why = "busy" })
+  end
+  local name = q.name
+  local room = ui(TR.CHECK, { item = q.item or 0 })
+  local fits = room and (q.kind == "trade" or (q.kind == "mon" and room & (TR.ROOM_PARTY | TR.ROOM_PC) ~= 0)
+    or (q.kind == "item" and room & TR.ROOM_BAG ~= 0 and room & TR.IMPORTANT == 0))
+  if not fits then
+    self.send({ t = "tn", s = s.sid, why = "full" })
+    s.result = "full"
+    ui(TR.SAY, { text = M.fmt(T("trade.no_room_gift"), name) })
+    return ui(TR.END)
+  end
+  local ask = q.kind == "trade" and M.fmt(T("trade.wants_trade"), name, M.nick(q.mon))
+    or q.kind == "mon" and M.fmt(T("trade.wants_give"), name, M.nick(q.mon))
+    or M.fmt(T("trade.wants_give"), name, self:_item_name(q.item))
+  local yes, slot, mine = ui(TR.ASK, { text = ask }) == 1, nil, nil
+  if yes and q.kind == "trade" then
+    slot, mine = self:_pick()
+    yes = slot ~= nil
+  end
+  if not yes then
+    self.send({ t = "tn", s = s.sid, why = "no" })
+    s.result = "no"
+    return ui(TR.END)
+  end
+  self.send({ t = "ta", s = s.sid, m = mine and pair.hex(mine), n = pair.hex(self:_my_name()) })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), name) })
+  local r, why = wait({ tp = true, tn = true }, { cancel = true })
+  if not r or r.t == "tn" then
+    if not r then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  local d = { kind = q.kind, mon = q.mon, item = q.item, name = name, slot = slot, mine = mine, state = "wait",
+    n = main(self.peer.n) }
+  self.doubts[s.sid] = d
+  s.tp = self.frame
+  self.send({ t = "tr", s = s.sid })
+  -- longer than the initiator's wait for "tr": when it gives up, its "tn" normally arrives first and nothing is left in doubt
+  r, why = wait({ tc = true, tn = true }, { timeout = 2 * M.REPLY_TIMEOUT })
+  if r and r.t == "tc" then
+    s.tc = self.frame
+    if not self:_apply(s.sid, d) then return self.send({ t = "sx", s = s.sid, why = "noroom" }) end
+    s.result = "done"
+    self:_lead_save(s)
+    return ui(TR.END)
+  end
+  if r then self.doubts[s.sid] = nil else d.state = "orphan" end
+  self:_fail(r and r.why or "doubt")
+end
+
+-- P's side of a committed trade. redo: later, in another session (the party may have changed since). true when applied.
+function Trade:_apply(sid, d, redo)
+  d.state = "applying"
+  local slot = d.slot
+  if d.kind == "trade" and redo then
+    slot = nil
+    local party, count = self:_party()
+    for i = 0, count - 1 do
+      if party:sub(i * pair.MON_BYTES + 1, i * pair.MON_BYTES + 8) == d.mine:sub(1, 8) then slot = i; break end
+    end
+  end
+  if d.kind == "trade" and slot then
+    self:_scene(slot, d.mon, d.name)
+  elseif d.kind ~= "item" then
+    -- Note: a redone trade whose Pokémon left the party is received as a gift (theirs is also in their game)
+    self:_load(d.mon)
+    local r = ui(TR.STORE)
+    if r == nil or r > 1 then d.state = "hold"; self:_fail("noroom"); return false end
+    ui(TR.SAY, { text = r == 0 and M.fmt(T("trade.got_mon"), M.nick(d.mon)) or M.fmt(T("trade.got_pc"), M.nick(d.mon)) })
+  else
+    if ui(TR.ADD_ITEM, { item = d.item }) ~= 1 then d.state = "hold"; self:_fail("noroom"); return false end
+    ui(TR.SAY, { text = M.fmt(T("trade.got_item"), self:_item_name(d.item)) })
+  end
+  self.doubts[sid] = nil
+  self.send({ t = "tk", s = sid })
+  return true
+end
+
+-- A commit that arrived after P gave up: applied now, in a session of its own
+function Trade:_redo(s, d)
+  s.kind, s.t0 = d.kind, self.frame
+  if not yield({ open = true }) then d.state = "redo"; s.result = "busy"; return end
+  if not self:_apply(s.sid, d, true) then return end
+  s.result = "done"
+  self:_lead_save(s)
+  ui(TR.END)
+end
+
+-- ---- joint save, pause and return to the last joint save ---------------------------------------------
+
+-- Saves this game as joint save n (the native save, from our script) and tells the server. Our script is open.
+function Trade:_save_here(s, n)
+  main(self.peer.set_n, n)
+  s.saved = ui(TR.SAVE) == 1
+  if s.saved then main(self.peer.saved, n) end
+  ui(TR.SAY, { text = s.saved and M.fmt(T("save.saved"), self:_my_name())
+    or M.fmt(T("save.error")) })
+  return s.saved
+end
+
+-- The partner coordinates: ready, then save on their "sg"
+function Trade:_follow_save(s, n)
+  ui(TR.SHOW, { text = M.fmt(T("save.partner")) })
+  self.send({ t = "sr", s = s.sid })
+  local r, why = wait({ sg = true, sx = true }, { timeout = M.REPLY_TIMEOUT })
+  if not r or r.t == "sx" then
+    if not r then self.send({ t = "sx", s = s.sid, why = why }) end
+    s.saved = false
+    return false
+  end
+  return self:_save_here(s, n)
+end
+
+-- This game coordinates: the partner freezes in our script ("sr"), then both save
+function Trade:_lead_save(s)
+  local n = main(self.peer.next_n)
+  ui(TR.SHOW, { text = M.fmt(T("save.saving")) })
+  self.send({ t = "sv", s = s.sid, n = n })
+  local r, why = wait({ sr = true, sx = true }, { timeout = M.OPEN_TIMEOUT + M.REPLY_TIMEOUT })
+  if not r or r.t == "sx" then
+    if not r then self.send({ t = "sx", s = s.sid, why = why }) end
+    s.saved = false
+    return false
+  end
+  self.send({ t = "sg", s = s.sid })
+  return self:_save_here(s, n)
+end
+
+-- The partner saves (their start menu, or after a trade whose session already ended here): our script, then save with them
+function Trade:_saver(s, n)
+  s.kind, s.t0 = "save", self.frame
+  if not yield({ open = true }) then s.result = "busy"; return self.send({ t = "sx", s = s.sid, why = "busy" }) end
+  self:_follow_save(s, n)
+  s.result = s.saved and "saved" or "unsaved"
+  ui(TR.END)
+end
+
+local function back_to_save(s)
+  ui(TR.SAY, { text = M.fmt(T("save.back")) })
+  s.result = "reload"
+  ui(TR.RESET) -- DoSoftReset: the title screen; the player picks CONTINUE
+end
+
+-- The partner is away: this game waits in our script until coop.lua says "go" (or "reload")
+function Trade:_away(s)
+  s.kind, s.t0 = "pause", self.frame
+  if not yield({ open = true }) then s.result = "busy"; return end
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting")) })
+  while true do
+    local r, why = wait({ go = true, reload = true })
+    if r and r.t == "reload" then return back_to_save(s) end
+    if r then break end
+    if why == "gone" then s.result = "gone"; return end
+    s.lost = false -- the partner is away: that is what this session waits for
+  end
+  s.result = "resumed"
+  ui(TR.END)
+end
+
+-- Back to the last joint save
+function Trade:_reload(s)
+  s.kind, s.t0 = "reload", self.frame
+  if not yield({ open = true }) then s.result = "busy"; return end
+  back_to_save(s)
+end
+
+--- coop.lua: "pause" or "reload" (false while another session runs)
+---@param what "pause"|"reload"
+---@return boolean started
+function Trade:link(what)
+  if self.s or self:replaying() then return false end -- during the Quest Log recap nothing of ours holds the field: it would freeze the scene
+  if what == "reload" then self:_start("L", nil, Trade._reload) else self:_start("W", nil, Trade._away) end
+  return true
+end
+
+--- TXT1 (lib/gamebox.lua): a text of the mod in the game's own message box, through our script like any other step. o = { steps =
+--- the texts (the game's bytes, one step each), ask = the last one is a yes/no question }. When the session ends o.over is set and
+--- o.r says how: nil = the script never opened, "shown", "gone" (the script went before the end: a reset), true / false (the answer:
+--- NO and B are false). gSpecialVar_Result, which the yes/no box writes, gets its value from before back: no variable changes.
+---@param o table
+---@return boolean started
+function Trade:show_text(o)
+  if self.s or self:replaying() then return false end
+  self:_start("N", nil, Trade._box, o)
+  o.sess = self.s
+  return true
+end
+
+function Trade:_box(s, o)
+  s.kind, s.t0 = "box", self.frame
+  local res = A.gSpecialVar_Result
+  if not yield({ open = true }) then s.result, o.over = "busy", true; return end
+  local keep = res and self.mem.read16(res)
+  local r = "shown"
+  for i, t in ipairs(o.steps) do
+    if o.ask and i == #o.steps then
+      local a = ui(TR.ASK, { text = t })
+      if a == nil then r = "gone" else r = a == 1 end
+    elseif ui(TR.SAY, { text = t }) == nil then
+      r = "gone"
+    end
+    if r == "gone" then break end
+  end
+  if keep then self.mem.write16(res, keep) end
+  s.result, o.r = tostring(r), r
+  if r ~= "gone" then ui(TR.END) end
+  o.over = true
+end
+
+--- A choice card of this game alone (the third player's fourth starter): o = { head = the prompt, labels = the choices }.
+--- The game's own multichoice over the prompt; o.r = the choice (0-based) or nil (B), o.over once it closed. False while busy.
+---@param o table
+---@return boolean started
+function Trade:pick_card(o)
+  if self.s or self:replaying() then return false end
+  self:_start("N", nil, Trade._card, o)
+  o.sess = self.s
+  return true
+end
+
+function Trade:_card(s, o)
+  s.kind, s.t0 = "card", self.frame
+  if not yield({ open = true }) then s.result, o.over = "busy", true; return end
+  ui(TR.SHOW, { text = M.text(o.head) })
+  local a = ui(TR.MENU, { text = M.labels(o.labels), arg = #o.labels })
+  o.r = a ~= nil and a >= 0 and a < #o.labels and a or nil
+  s.result = o.r and "picked" or "closed"
+  ui(TR.END)
+  o.over = true
+end
+
+--- coop.lua: one word for the running session ("go", "reload"), once per session
+---@param t string
+function Trade:poke(t)
+  local s = self.s
+  if s and not s.poked then s.poked = t; s.inbox[#s.inbox + 1] = { t = t } end
+end
+
+--- This game was loaded from joint save n: what was journaled from save n on never happened here
+---@param n integer joint save number
+function Trade:prune(n)
+  for sid, tag in pairs(self.committed) do if type(tag) ~= "number" or tag >= n then self.committed[sid] = nil end end
+  for sid, d in pairs(self.doubts) do if (d.n or 0) >= n then self.doubts[sid] = nil end end
+end
+
+-- ---- sessions -----------------------------------------------------------------------------------------------------
+
+function Trade:_start(role, sid, fn, arg)
+  local s = { role = role, sid = sid or math.random(1, 0x7FFFFFFF), inbox = {}, lost = false }
+  s.co = coroutine.create(function() fn(self, s, arg) end)
+  self.s = s
+  self:_resume()
+end
+
+function Trade:_resume(...)
+  local s = self.s
+  local y = s.y
+  if y and y.cancel then
+    self.box:set_u8("TR_CAN_B", 0)
+    self.box:set_u8("TR_CANCEL", 0)
+  end
+  s.y = nil
+  local ok, nxt = coroutine.resume(s.co, ...)
+  while ok and type(nxt) == "table" and nxt.call do
+    ok, nxt = coroutine.resume(s.co, nxt.call(table.unpack(nxt.args, 1, nxt.args.n)))
+  end
+  if not ok then
+    self.env.log("trade: " .. tostring(nxt))
+    s.result = "error"
+    if s.role == "I" or s.role == "P" then self.send({ t = "tn", s = s.sid, why = "error" }) end
+    if self.box:u8("TR_ACTIVE") == 1 then self.box:set_u8("TR_UI", TR.END) end
+    nxt = nil
+  end
+  if coroutine.status(s.co) == "dead" then
+    self.s = nil
+    self.last = { role = s.role, kind = s.kind, result = s.result, frames = s.t0 and self.frame - s.t0,
+      handover = s.tp and s.tc and s.tc - s.tp, saved = s.saved }
+    self.env.log(string.format("trade %s %s: %s", s.role, tostring(s.kind), tostring(s.result)))
+    return
+  end
+  s.y = nxt
+  if nxt.open then
+    nxt.until_ = self.frame + M.OPEN_TIMEOUT
+    self.want_open = true
+  elseif nxt.timeout then
+    nxt.until_ = self.frame + nxt.timeout
+  end
+end
+
+--- FireRed's Quest Log ("Previously on your quest...", on CONTINUE) replays the field input it recorded, a talk to the partner
+--- included: that talk is the scene's, not the player's (who cannot talk during it), so it opens nothing. nil on Emerald.
+---@return boolean
+function Trade:replaying()
+  return qlog.replaying(A, self.mem)
+end
+
+-- A talk the Quest Log replayed: our script ends at once
+function Trade:_replayed(s)
+  s.result = "replay"
+  ui(TR.END)
+end
+
+--- One frame. Also outside the overworld (the party, bag and trade screens).
+function Trade:tick()
+  self.frame = self.frame + 1
+  local box = self.box
+  local talk = box:u8("TR_TALK") -- 1 = the first ghost was talked to, 2 = the trio's second ghost
+  if talk ~= 0 then
+    box:set_u8("TR_TALK", 0)
+    self.peer.talk(talk) -- a trio: the exchange is with that ghost's seat
+    local s = self.s
+    if not s and self:replaying() then
+      self:_start("I", nil, Trade._replayed)
+    elseif s and s.y and s.y.open then -- both at once: the partner's request takes the script our player just opened
+      self.want_open = false
+      self:_resume(true)
+    elseif not s then
+      self:_start("I", nil, Trade._initiator)
+    end
+  end
+  local s = self.s
+  if s and s.y then self:_drive(s, s.y) end
+  if not self.s then
+    for sid, d in pairs(self.doubts) do
+      if d.state == "redo" then self:_start("R", sid, Trade._redo, d); break end
+    end
+  end
+  if self.frame % M.RECONCILE_EVERY == 0 and self.peer.online() then self:_ask_doubts() end
+end
+
+-- Our script is not running any more: ended, or the game was reset (a stale talk flag)
+function Trade:_gone()
+  local m = self.mem
+  return self.box:u8("TR_ACTIVE") == 0 or (m.read32(A.gMain + 4) == A.CB2_Overworld | 1
+    and m.read8(A.sGlobalScriptContextStatus) == M.CONTEXT_SHUTDOWN)
+end
+
+function Trade:_drive(s, y)
+  local box = self.box
+  if y.ui then
+    if not y.sent then
+      if self:_gone() then return self:_resume(nil) end
+      if box:u8("TR_UI") ~= 0 then return end
+      local text = (y.text or ""):sub(1, mailbox.TR_TEXT_BYTES - 1) .. "\255"
+      self:_write(mailbox.ADDR + mailbox.OFF.TR_TEXT, text)
+      box:set_u8("TR_ARG", y.arg or 0)
+      box:set_u16("TR_ITEM", y.item or 0)
+      box:set_u8("TR_POS", y.pos or 0)
+      y.seq, y.sent = box:u8("TR_SEQ"), true
+      box:set_u8("TR_UI", y.ui)
+      if y.ui == TR.END then return self:_resume(true) end
+    elseif box:u8("TR_SEQ") ~= y.seq then
+      return self:_resume(box:u16("TR_ANS"), box:u8("TR_ARG"), box:u8("TR_POS"))
+    elseif self:_gone() then
+      return self:_resume(nil)
+    end
+  elseif y.wait then
+    for i, m in ipairs(s.inbox) do
+      if y.wait[m.t] then table.remove(s.inbox, i); return self:_resume(m) end
+    end
+    if s.lost then return self:_resume(nil, "lost") end
+    if y.cancel then
+      if box:u8("TR_CAN_B") == 0 then box:set_u8("TR_CAN_B", 1) end
+      if box:u8("TR_CANCEL") == 1 then return self:_resume(nil, "cancel") end
+    end
+    if y.until_ and self.frame >= y.until_ then return self:_resume(nil, "timeout") end
+    if self:_gone() then return self:_resume(nil, "gone") end
+  elseif y.open and self.want_open and self.frame >= y.until_ then -- not while the command is out: opened() answers
+    self.want_open = false
+    return self:_resume(false)
+  end
+end
+
+--- The answer to CMD_TRADE_OPEN (coop.lua). Opened with nobody waiting for it: closed at once.
+---@param ok boolean
+function Trade:opened(ok)
+  local s = self.s
+  if s and s.y and s.y.open then return self:_resume(ok) end
+  if ok then self.box:set_u8("TR_UI", TR.END) end
+end
+
+--- The partner left, or does not answer: the session in progress cancels at its next wait
+function Trade:lost()
+  if self.s then self.s.lost = true end
+end
+
+function Trade:_ask_doubts()
+  for sid, d in pairs(self.doubts) do
+    if d.state == "orphan" then self.send({ t = "tz", s = sid }) end
+  end
+end
+
+--- Together again (coop:_hello): finish what was left in doubt on either side
+function Trade:hello()
+  for sid in pairs(self.committed) do self.send({ t = "tc", s = sid }) end
+  for _, d in pairs(self.doubts) do
+    if d.state == "hold" then d.state = "redo" end
+  end
+  self:_ask_doubts()
+end
+
+-- A request: answered "busy" unless this player is free and nothing is pending
+function Trade:_on_request(msg, sid)
+  local k = KIND[msg.k] and msg.k
+  local item = int(msg.i)
+  local ok = k and name_hex(msg.n) and ((k == "duel" and int(msg.d)) or (k == "reunite" and (msg.c == 1 or msg.c == 2))
+    or ((k == "trade" or k == "mon") and mon_hex(msg.m)) or (k == "item" and item and item > 0 and item <= M.MAX_ITEM))
+  if not ok then return self.send({ t = "tn", s = sid, why = "invalid" }) end
+  if k == "duel" then
+    if self.s or not self.peer.free() or not self.peer.duel() then return self.send({ t = "tn", s = sid, why = "busy" }) end
+    return self:_start("P", sid, Trade._duel_partner, { played = int(msg.d), name = cut(pair.unhex(msg.n)) })
+  end
+  if k == "reunite" then
+    if self.s or not self.peer.free() or not self.peer.reunite(true) then return self.send({ t = "tn", s = sid, why = "busy" }) end
+    return self:_start("P", sid, Trade._reunite_partner, { c = msg.c })
+  end
+  local doubt = false
+  for _, d in pairs(self.doubts) do if d.state ~= "hold" then doubt = true end end
+  if self.s or doubt or not self.peer.free() then return self.send({ t = "tn", s = sid, why = "busy" }) end
+  if not (M.ALLOWED[self.peer.trades()] or M.ALLOWED.both)[k] then return self.send({ t = "tn", s = sid, why = "off" }) end
+  self:_start("P", sid, Trade._partner, { kind = k, mon = k ~= "item" and pair.unhex(msg.m) or nil,
+    item = k == "item" and item or nil, name = cut(pair.unhex(msg.n)) })
+end
+
+--- Handles a trade message from the partner.
+---@param msg table
+function Trade:on_msg(msg)
+  local t, sid = msg.t, int(msg.s)
+  if not sid then return end
+  local s = self.s
+  if t == "tq" then return self:_on_request(msg, sid) end
+  if t == "tk" then self.committed[sid] = nil; return end -- no session waits for it: it may come during the scene
+  if t == "tz" then -- P asks how a trade it lost track of ended
+    if not self.committed[sid] and s and s.sid == sid then s.inbox[#s.inbox + 1] = { t = "tn", s = sid, why = "gone" } end
+    return self.send({ t = self.committed[sid] and "tc" or "tn", s = sid, why = "gone" })
+  end
+  if s and s.sid == sid and (s.role ~= "R" or SAVE_MSG[t]) then
+    s.inbox[#s.inbox + 1] = msg
+    return
+  end
+  if t == "sv" then -- the partner saves (their start menu, or after a trade whose session already ended here)
+    local doubt = false
+    for _, d in pairs(self.doubts) do if d.state ~= "hold" then doubt = true end end
+    if s or doubt or not self.peer.free() then
+      self.env.log(string.format("save asked by the partner: busy (session %s, doubt %s)", s and s.role or "-", tostring(doubt)))
+      return self.send({ t = "sx", s = sid, why = "busy" })
+    end
+    return self:_start("S", sid, Trade._saver, int(msg.n) or 0)
+  end
+  if SAVE_MSG[t] then return end -- about a save that is over here
+  local d = self.doubts[sid]
+  if t == "tc" then
+    if not d then self.send({ t = "tk", s = sid })
+    elseif d.state == "orphan" or d.state == "hold" then d.state = "redo" end
+  elseif t == "tn" then
+    if d and d.state == "orphan" then self.doubts[sid] = nil end
+  elseif t == "tr" and not self.committed[sid] then
+    self.send({ t = "tn", s = sid, why = "gone" }) -- that session is over here: it never commits
+  end
+end
+
+return M

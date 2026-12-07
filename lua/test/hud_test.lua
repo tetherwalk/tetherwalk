@@ -1,0 +1,248 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The extras of story progress, the partner's party HP, pair statistics, quick signals,
+-- the fast-forward verdict. Two clients on the fake relay; the party and the flags are written into the fake RAM.
+local F = require("test.fake")
+local Coop = require("lib.coop")
+local checkpoint = require("lib.checkpoint")
+local hud = require("lib.hud")
+local save = require("lib.save")
+local syms = require("data.symbols")
+local A, K = syms.addr, syms.const
+local T = {}
+
+local function memfs()
+  local files = {}
+  return { files = files,
+    read = function(p) local v = files[p]; return type(v) == "string" and v or nil end,
+    write = function(p, d) files[p] = d; return true end,
+    remove = function(p) files[p] = nil end,
+    rename = function(a, b) if files[a] == nil then return false end files[b], files[a] = files[a], nil; return true end,
+    exists = function(p) return files[p] ~= nil end }
+end
+
+-- Host a and guest b together; seen counts the message types that went through the room
+local function setup()
+  local relay = F.relay()
+  local seen = {}
+  local handle = relay.handle
+  relay.handle = function(s, msg) seen[msg.t] = (seen[msg.t] or 0) + 1; return handle(s, msg) end
+  local envA, envB = F.rom_env(), F.rom_env()
+  F.game_boot(envA, 0, 9, 10, 10, 1, 0)
+  F.game_boot(envB, 0, 9, 12, 10, 2, 1)
+  envA.mem.write8(A.sGlobalScriptContextStatus, 2)
+  envB.mem.write8(A.sGlobalScriptContextStatus, 2)
+  envA.socket, envB.socket = relay.socket, relay.socket
+  local a, b = Coop.new(envA), Coop.new(envB)
+  local w = { relay = relay, a = a, b = b, envA = envA, envB = envB, seen = seen }
+  function w.frames(n)
+    for _ = 1, n do
+      relay.pump(a.sock or { poll = function() end }, b.sock or { poll = function() end })
+      a:on_frame(); F.stub_frame(envA)
+      b:on_frame(); F.stub_frame(envB)
+    end
+  end
+  assert(a:host("127.0.0.1"))
+  w.frames(1)
+  assert(b:join(a.room, "127.0.0.1"))
+  w.frames(5)
+  assert(a.partner_present and b.partner_present)
+  return w
+end
+
+-- A party in the fake RAM: list of { pid, hp, max }
+local function party(env, list)
+  local m = env.mem
+  m.write8(A.gPlayerPartyCount, #list)
+  for i, p in ipairs(list) do
+    local at = A.gPlayerParty + (i - 1) * 100
+    m.write32(at, p[1]); m.write8(at + 19, 2); m.write16(at + 86, p[2]); m.write16(at + 88, p[3])
+  end
+end
+
+function T.progress_formula()
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  local s = save.new(env.mem)
+  local g, m = hud.progress(s)
+  assert(g == 0 and m == "Choose a starter", tostring(g) .. tostring(m))
+  F.set_flag(env, K.FLAG_SYS_POKEMON_GET)
+  g, m = hud.progress(s)
+  assert(g == 5 and m == "Badge 1: Roxanne in Rustboro")
+  for i = 0, 2 do F.set_flag(env, K.BADGE1_FLAG + i) end
+  g, m = hud.progress(s)
+  assert(g == 35 and m == "Badge 4: Flannery in Lavaridge")
+  for i = 3, 7 do F.set_flag(env, K.BADGE1_FLAG + i) end
+  g, m = hud.progress(s)
+  assert(g == 85 and m == "The Elite Four")
+  F.set_flag(env, hud.GAME_CLEAR)
+  g, m = hud.progress(s)
+  assert(g == 100 and m == "The story is done")
+end
+
+function T.party_list_skips_eggs_and_checks_the_network()
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  party(env, { { 1, 30, 40 }, { 2, 0, 50 }, { 3, 9, 9 } })
+  env.mem.write8(A.gPlayerParty + 200 + 19, 6) -- the third is an egg
+  local l = hud.party(env.mem)
+  assert(#l == 4 and l[1] == 30 and l[2] == 40 and l[3] == 0 and l[4] == 50)
+  assert(hud.valid_party({ 1, 2 }) and not hud.valid_party({ 1 }) and not hud.valid_party({ 1, 1000 })
+    and not hud.valid_party({ 1.5, 2 }) and not hud.valid_party("x") and not hud.valid_party({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 }))
+  local prev = {}
+  assert(hud.faints(env.mem, prev) == 0)
+  env.mem.write16(A.gPlayerParty + 86, 0) -- the first one faints
+  assert(hud.faints(env.mem, prev) == 1 and hud.faints(env.mem, prev) == 0, "counted once")
+end
+
+function T.defaults_send_and_show_nothing()
+  local w = setup()
+  party(w.envA, { { 1, 30, 40 } })
+  F.set_flag(w.envA, K.FLAG_SYS_POKEMON_GET)
+  w.frames(200)
+  assert(not w.seen.xw and not w.seen.px and not w.seen.qs, "no extras message at the defaults")
+  assert(w.a:x_view() == nil and w.b:x_view() == nil, "the status carries nothing")
+end
+
+function T.the_partners_hp_and_progress_travel_only_when_wanted()
+  local w = setup()
+  party(w.envB, { { 11, 30, 40 }, { 12, 50, 50 } })
+  F.set_flag(w.envB, K.FLAG_SYS_POKEMON_GET)
+  for i = 0, 2 do F.set_flag(w.envB, K.BADGE1_FLAG + i) end
+  w.a:set_extras({ hp = true, pr = true })
+  w.frames(60)
+  local v = w.a:x_view()
+  assert(v and v.peer and v.peer.hp[1] == 30 and v.peer.hp[2] == 40 and v.peer.hp[3] == 50, "the partner's HP arrived")
+  assert(v.peer.g == 35 and v.peer.m == "Badge 4: Flannery in Lavaridge", "and their progress")
+  assert(v.me == nil or v.me.g == 0, "own progress is 0 without a starter")
+  assert(w.b:x_view() == nil, "the partner (all off) sees nothing")
+  -- a change goes once, within a few frames
+  local before = w.seen.px
+  w.envB.mem.write16(A.gPlayerParty + 86, 12)
+  w.frames(20)
+  assert(w.a:x_view().peer.hp[1] == 12, "the change arrived")
+  assert(w.seen.px == before + 1, "one message for one change")
+  w.frames(200)
+  assert(w.seen.px == before + 1, "nothing while nothing changes")
+  -- turned off: nothing more goes, and the partner's data is dropped
+  w.a:set_extras({})
+  w.frames(30)
+  local after = w.seen.px
+  w.envB.mem.write16(A.gPlayerParty + 86, 5)
+  w.frames(60)
+  assert(w.seen.px == after, "an unwanted change is not sent")
+  assert(w.a:x_view() == nil or w.a:x_view().peer == nil, "and no longer shown")
+end
+
+function T.the_partner_leaving_clears_what_it_sent()
+  local w = setup()
+  party(w.envB, { { 11, 30, 40 } })
+  w.a:set_extras({ hp = true })
+  w.frames(60)
+  assert(w.a:x_view().peer.hp)
+  w.b:leave()
+  w.frames(60)
+  assert(w.a:x_view() == nil or w.a:x_view().peer == nil, "the HP of a partner who left is not shown")
+end
+
+function T.quick_signals()
+  local w = setup()
+  assert(w.a:send_signal(2))
+  w.frames(3)
+  assert(w.b.x.sig and w.b.x.sig.k == 2 and w.b.x.sig.n == 1 and w.b:x_view().sig.k == 2)
+  assert(not w.a:send_signal(3), "the sender waits between two signals")
+  w.frames(Coop.SIGNAL_GAP + 1)
+  assert(w.a:send_signal(5))
+  w.frames(3)
+  assert(w.b.x.sig.n == 2 and w.b.x.sig.k == 5)
+  assert(not w.a:send_signal(0) and not w.a:send_signal(6) and not w.a:send_signal("x") and #hud.SIGNALS == 5)
+  w.frames(70)
+  w.relay.handle(w.a.sock, { t = "qs", k = 99 }) -- from the network: out of range
+  w.frames(3)
+  assert(w.b.x.sig.n == 2 and w.b.x.sig.k == 5, "a signal outside the set is dropped")
+  assert(w.a.x.sig == nil, "the sender's own client never shows it")
+  w.b:leave()
+  w.frames(3)
+  assert(select(2, w.a:send_signal(1)) == "no partner")
+end
+
+function T.pair_statistics_are_counted_and_kept_per_pair()
+  local w = setup()
+  local fs = memfs()
+  w.a:checkpoints("cp/", { fs = fs })
+  w.a.cp_pair = "1a2b3c4d"
+  for _, e in ipairs({ w.envA, w.envB }) do F.set_flag(e, K.FLAG_SYS_POKEMON_GET); party(e, { { 1, 30, 40 }, { 2, 20, 40 } }) end
+  w.b:set_extras({ st = true })
+  w.a:set_extras({ st = true })
+  w.frames(30) -- baselines
+  local sa, sb = save.new(w.envA.mem), save.new(w.envB.mem)
+  sa:add_stat(Coop.STAT_STEPS, 25)
+  sa:add_stat(11, 2) -- two captures
+  w.envA.mem.write16(A.gPlayerParty + 86, 0) -- a faint
+  sb:add_stat(11, 1)
+  w.envB.mem.write16(A.gPlayerParty + 100 + 86, 0)
+  w.envB.mem.write16(A.gPlayerParty + 86, 0)
+  w.a:_x_won()
+  w.frames(130)
+  local rec = w.a.cp.idx.pairs["1a2b3c4d"].stats
+  assert(rec.steps == 25 and rec.caught == 2 and rec.faints == 1 and rec.won == 1, "own counters")
+  assert(rec.secs >= 2, "time together " .. rec.secs)
+  assert(rec.pcaught == 1 and rec.pfaints == 2, "the partner's counters came over: " .. rec.pcaught .. " " .. rec.pfaints)
+  assert(w.a:x_view().st.steps == 25, "the page reads them from the status")
+  -- on disk after the flush, and read back by a new store
+  w.frames(Coop.X_FLUSH + Coop.X_EVERY)
+  local again = checkpoint.open("cp/", fs).idx.pairs["1a2b3c4d"].stats
+  assert(again.steps == 25 and again.won == 1 and again.pcaught == 1)
+  -- alone nothing is counted
+  w.b:leave()
+  w.frames(30)
+  sa:add_stat(Coop.STAT_STEPS, 10)
+  w.frames(60)
+  assert(w.a.cp.idx.pairs["1a2b3c4d"].stats.steps == 25, "steps alone are not steps together")
+end
+
+function T.statistics_before_the_pair_is_known_join_it()
+  local w = setup()
+  F.set_flag(w.envA, K.FLAG_SYS_POKEMON_GET); party(w.envA, { { 1, 30, 40 } })
+  w.frames(30)
+  save.new(w.envA.mem):add_stat(Coop.STAT_STEPS, 7)
+  w.frames(30)
+  assert(w.a.x.mem and w.a.x.mem.steps == 7, "kept in memory without checkpoints")
+  w.a:checkpoints("cp/", { fs = memfs() })
+  w.a.cp_pair = "00000001"
+  assert(w.a:_x_rec().steps == 7 and w.a.x.mem == nil, "moved into the pair's record")
+end
+
+function T.fast_forward_verdict()
+  local w = setup()
+  F.set_flag(w.envA, K.FLAG_SYS_POKEMON_GET)
+  w.a:set_extras({ ff = 2 })
+  assert(w.a:x_view().ff == false, "starts closed")
+  w.frames(Coop.FF_CALM + 5)
+  assert(w.a:x_view().ff == true, "open after a calm stretch")
+  w.a.pb_request = { sid = 1 } -- a pair battle being asked for
+  w.frames(1)
+  assert(w.a:x_view().ff == false, "closed at once")
+  w.a.pb_request = nil
+  w.frames(Coop.FF_CALM - 5)
+  assert(w.a:x_view().ff == false, "and closed still, until the calm has lasted")
+  w.frames(10)
+  assert(w.a:x_view().ff == true)
+  w.a.invite_in = { s = 1 } -- the partner invites this player
+  w.frames(1)
+  assert(w.a:x_view().ff == false)
+  w.a.invite_in = nil
+  w.a:set_extras({ ff = 1 })
+  assert(w.a:x_view() == nil, "off again: nothing in the status")
+end
+
+function T.randomizer_lock_shows_in_the_settings_view()
+  local w = setup()
+  w.a.screen.where = "game"
+  F.set_flag(w.envA, K.FLAG_SYS_POKEMON_GET)
+  local rev = w.a.rules_rev
+  w.frames(10)
+  assert(w.a:settings_view().rnd_fixed == true and w.a.rules_rev > rev, "the lock flips the view and the status key")
+end
+
+return T

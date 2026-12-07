@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Pad">
+<meta name="theme-color" content="#000000">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="stylesheet" href="/phone.css">
+<title>Pad</title>
+</head>
+<body>
+<main id="game">
+  <div id="picture"><canvas id="screen" width="240" height="160"></canvas></div>
+  <div id="pad">
+    <div class="key" data-key="L">L</div>
+    <div class="key" data-key="R">R</div>
+    <div class="key" data-key="Dpad"><span class="arm up"></span><span class="arm down"></span><span class="arm left"></span><span class="arm right"></span></div>
+    <div class="key" data-key="B">B</div>
+    <div class="key" data-key="A">A</div>
+    <div class="key" data-key="Select">Select</div>
+    <div class="key" data-key="Start">Start</div>
+  </div>
+  <button id="fps" type="button">60 fps</button>
+  <div id="status" hidden></div>
+</main>
+
+<section id="join" hidden>
+  <p id="joinWhy"></p>
+  <input id="code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" inputmode="text">
+  <button id="codeGo" type="button"></button>
+</section>
+
+<section id="start">
+  <button id="startGo" type="button"></button>
+  <p id="startNote"></p>
+</section>
+
+<video id="wake" muted playsinline loop src="/wake.webm"></video>
+<script type="module" src="/phone.js"></script>
+</body>
+</html>

@@ -1,0 +1,76 @@
+Tetherwalk: third-party components
+===================================
+
+This program is a Godot 4 application that embeds mGBA, an open-source Game Boy Advance core. It contains no game: you bring your own ROM
+(it is only read, never modified).
+
+mGBA 0.10.5 (libmgba, statically linked into the extension library: the libmgba_godot .dll on Windows, the .so in the APK)
+  Copyright (c) 2013-2024 Jeffrey Pfau. Licence: Mozilla Public License 2.0 (licenses/mGBA-LICENSE-MPL-2.0.txt).
+  Source code: the exact tarball this build was made from is included as licenses/mgba-0.10.5-source.tar.gz and is
+  published at https://github.com/mgba-emu/mgba/archive/refs/tags/0.10.5.tar.gz (SHA-256
+  91d6fbd32abcbdf030d58d3f562de25ebbc9d56040d513ff8e5c19bee9dacf14).
+  The only change made to it is done at build time by portal/build.sh: one CMake line, the "Windows requires epoxy module!"
+  fatal error, is turned into a status message (the portal builds none of mGBA's OpenGL frontends).
+
+mGBA's build always compiles in two more third-party libraries, both linked into the same library:
+  blip_buf (band-limited sound synthesis), Copyright (C) 2003-2009 Shay Green. Licence: GNU Lesser General Public License 2.1
+  (licenses/blip_buf-LICENSE-LGPL-2.1.txt). The complete source of this program, which allows relinking, is available under the GPL
+  (see LICENSE) and, for mGBA, in the tarball above.
+  inih (INI file parser), Copyright (C) 2009, Ben Hoyt. Licence: BSD 3-Clause (licenses/inih-LICENSE-BSD-3.txt).
+
+Lua 5.4.7 (statically linked into the same library; also runs mGBA's scripting)
+  Copyright (C) 1994-2024 Lua.org, PUC-Rio. Licence: MIT (licenses/Lua-LICENSE-MIT.txt).
+
+libopus 1.6.1 (the voice chat's codec, statically linked into the same library)
+  Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell,
+  Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon. Licence: BSD 3-Clause (licenses/Opus-LICENSE-BSD-3.txt), which also
+  names the royalty-free patent licences Opus is subject to. Unmodified; built from
+  https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz (SHA-256 6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1).
+
+Monocypher 4.0.2 (the voice chat's end-to-end encryption: XChaCha20-Poly1305, X25519 and BLAKE2b; one C file compiled into the same library)
+  Copyright (c) 2017-2023 Loup Vaillant, Michael Savage, Fabio Scotoni. Dual licence, BSD 2-Clause or CC0 1.0 (licenses/Monocypher-LICENCE-BSD-2-or-CC0.txt);
+  used here under the BSD 2-Clause terms. Unmodified; built from https://monocypher.org/download/monocypher-4.0.2.tar.gz
+  (SHA-256 38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c).
+
+WebRTC's echo canceller AEC3 and noise suppressor NS (the voice chat's echo canceller and noise suppressor, statically linked into the same library), from webrtc-audio-processing 2.1
+  Copyright (c) 2011, The WebRTC project authors. Licence: BSD 3-Clause (licenses/WebRTC-LICENSE-BSD-3.txt), with the additional patent
+  grant in licenses/WebRTC-PATENTS.txt. Unmodified: only the echo canceller, the noise suppressor and the files they need are compiled, against small headers
+  of this project's own (portal/src/aec3_shim/) in place of Abseil's. Built from
+  https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing/-/archive/v2.1/webrtc-audio-processing-v2.1.tar.gz
+  (SHA-256 2358883a8551711f3b6169f6799c003dc1a6efd37bdb24a135a015cc9e3d7713). It contains Takuya Ooura's FFTs (two sizes, one for each), Copyright Takuya OOURA,
+  1996-2001, under its own free licence (licenses/Ooura-FFT-LICENSE.txt).
+
+godot-cpp, tag godot-4.5-stable (the GDExtension bindings, statically linked into the same library; unmodified, built from
+  https://github.com/godotengine/godot-cpp/archive/refs/tags/godot-4.5-stable.tar.gz, SHA-256 ac78539c0042554c494ea419549d2de88758d448721aeb0e5d41129aa87e339c)
+  Copyright (c) 2017-present Godot Engine contributors. Licence: MIT (licenses/godot-cpp-LICENSE-MIT.txt).
+
+Compiler runtimes (statically linked into the extension library)
+  The GNU C++ runtime libstdc++ and libgcc on Linux: GPL-3.0 with the GCC Runtime Library Exception. LLVM libc++ and libunwind on Windows and
+  Android: Apache License 2.0 with LLVM Exception (licenses/Apache-2.0.txt). The mingw-w64 runtime on Windows: public domain / Zope Public
+  License 2.1. Their licence texts are those of the toolchains that built this release.
+
+Godot Engine 4.7.2 (the executable)
+  Copyright (c) 2014-present Godot Engine contributors; (c) 2007-present Juan Linietsky, Ariel Manzur. Licence: MIT.
+  Full text and third-party notices: licenses/Godot-LICENSE.txt.
+
+The Lua client (the lua/ folder next to the executable; inside the APK on Android) is this project's own code.
+The Android APK also contains the Android libraries Godot's build template adds (AndroidX, Kotlin standard library 2.1.21, kotlinx-coroutines,
+JetBrains annotations 13.0) and the NDK's C++ runtime (libc++_shared.so, Apache License 2.0 with LLVM Exception). All are under the Apache License 2.0
+(licenses/Apache-2.0.txt), compatible with the GNU GPL v3. None of them ships its own NOTICE file.
+
+ZXing core 3.5.3 and zxing-android-embedded 4.3.0 (Android APK only: the QR scan screen that reads the join code with the phone's camera)
+  Copyright ZXing authors; Copyright (c) 2012-2018 JourneyApps. Licence: Apache License 2.0 (licenses/Apache-2.0.txt), compatible with the GNU GPL v3.
+  Bundled in the APK; the APK contains no Google Play services or ML Kit code.
+
+Pixelify Sans (the OBS view's pixel look uses it when the game has not sent its own font; portal/project/obs/pixelify-sans-latin.woff2.bin)
+  Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans). Licence: SIL Open Font License 1.1
+  (licenses/Pixelify-Sans-OFL.txt). Unmodified apart from the Latin subset and WOFF2 packaging of the @fontsource-variable/pixelify-sans 5.3.0 package.
+
+Atkinson Hyperlegible Next (the portal's UI reading font: portal/project/fonts/AtkinsonHyperlegibleNext-Regular.ttf and -Bold.ttf)
+  Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next), designed by
+  the Braille Institute. Licence: SIL Open Font License 1.1 (licenses/OFL-AtkinsonHyperlegibleNext.txt). Unmodified: the static Regular and Bold
+  files of the project's release.
+
+The portal's look (theme, emblem, animated background, touch keys) is this project's own work, drawn in code; apart from the two fonts
+above it contains no third-party art, font or trademark. The only game imagery the portal ever shows is a picture it captures at run
+time from the player's own ROM, on their device.

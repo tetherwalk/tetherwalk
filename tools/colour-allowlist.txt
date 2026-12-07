@@ -1,0 +1,12 @@
+# path|literal-or-*|reason. A * entry allows every colour literal of the file. Stale entries fail (tools/colour-guard.mjs).
+# Colours of the UI come from theme_tokens.gd (UITheme.palette(), UITheme.picture()); only these are not UI chrome.
+portal/project/battle_pic_main.gd|*|test client that draws a synthetic battle picture (game picture data, not UI)
+portal/project/obs_state.gd|*|OBS feed: decodes the game's own GBA palette (BGR555) to colours; game picture data
+portal/project/obs_assets.gd|*|OBS view assets: white-mask sprite pixels that the view tints; image data
+portal/project/pixel_font.gd|*|the pixel font atlas: white glyph pixels that every label then colours
+portal/project/qr.gd|*|QR code modules: black on white is what a scanner needs in any theme
+portal/project/stream_panel.gd|*|the stream panel draws with the streamer's own OBS look palettes (obs_prefs.gd), over the broadcast, not the app theme
+portal/project/overlay_style.gd|*|the in-game overlay look chosen by the player (palette, font size): drawn over the game picture, outside the app theme
+portal/project/touch_prefs.gd|*|the touch keys' tint choices (white, mint, sky...): the player's data, drawn over the game picture
+portal/project/backdrop.gd|*|the pixel backdrop is picture data: art-pixel colours, white/transparent alpha masks and the tether link tint, drawn behind the UI and outside the app theme
+portal/project/brand_mark.gd|*|the brand mark pixel art generated from the logo SVG (tools/emblem-pixels.mjs): picture data with the brand colours, not UI chrome

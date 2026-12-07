@@ -1,0 +1,38 @@
+name: Report a translation
+description: A wrong, odd or missing text in the French, German, Italian or Spanish portal
+title: "[translation] "
+labels: ["translation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The French, German and Italian texts of the portal are machine translations that no native speaker has read yet.
+        Thank you for telling us what reads wrong. The portal's "Report a translation" button fills in the first two fields.
+  - type: input
+    id: language
+    attributes:
+      label: Language
+      description: Which language of the portal.
+      placeholder: French (fr)
+    validations:
+      required: true
+  - type: input
+    id: screen
+    attributes:
+      label: Screen
+      description: Where you saw the text, for example Settings > About.
+      placeholder: Settings > About
+    validations:
+      required: true
+  - type: textarea
+    id: text
+    attributes:
+      label: The text as it reads now
+      description: Copy it exactly, or describe where it is.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: How it should read
+      description: Your suggestion, if you have one. Why it is wrong (meaning, tone, too long for the button) helps too.

@@ -1,0 +1,181 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Per-frame ticks of the optional systems: the screen sync, the AI knob ("aiplus"), the tuning knobs and the unstall helper.
+local together = require("lib.together")
+local rules = require("lib.rules")
+local screen = require("lib.screen")
+local solo = require("lib.solo")
+local tweaks = require("lib.tweaks")
+local aiplus_play = require("lib.aiplus_play")
+local cfru_unstall = require("lib.cfru_unstall")
+local tune = require("lib.tune")
+local syms = require("data.symbols")
+local A, K = syms.addr, syms.const
+local C = require("lib.coop.common")
+local Coop = C.Coop
+
+--- Screen sync in the overworld: a shared box advances in both games, outside our own trade, save or pair battle scripts.
+--- speech: a new game's intro instead (Birch's speech, shared while the partner is in theirs too).
+---@param speech? boolean true for a new game's intro
+function Coop:_scene_tick(speech)
+  local together = self:_partner_ok() and (speech or self.real_gate == 0 and not self.trade.s and not self.pair:busy()
+    and not self.native_save)
+  local r = not self.is_host and self.host_rules or self.pair.rules -- the dialogue mode in force (the host's in a room)
+  local sc = self.screen
+  sc.mode, sc.host = r and r.dialogue == "both" and "both" or "either", self.is_host
+  sc.conflict = r and r.answer_conflict == "host" and "host" or "agree" -- what two different menu answers do
+  sc.mixed = r ~= nil and r.siblings == "mixed" and screen.mixed_ok() -- each keeps the gender they chose (FireRed, LeafGreen)
+  sc.who = self:_partner_name() -- for the join's wait text (story.wait_partner)
+  -- the "both" rounds wait for every seat here (none in a duo, also after a trio room)
+  if self.trio then sc.need, sc.seat = self:_trio_present(), self.seat else sc.need, sc.seat = nil, nil end
+  if speech then
+    sc.shared = screen.in_speech(sc.peer)
+  else
+    sc.shared = self.scene ~= nil and self.scene.state == "shared" -- the script that runs is a shared scene
+  end
+  local out, note = sc:scene_tick(self.frame, together)
+  if out then self:send(out) end
+  if sc.ended and self:_partner_ok() then self:send({ t = "te" }) end -- our shared scene ended (screen.lua on_te)
+  if note then self:notify(note) end
+  local th = sc:speed_msg()
+  if th and self:_partner_ok() then self:send(th) end
+end
+
+--- Extreme+ in a pair battle: once a frame, right after the pair's own
+--- pump, so the AI battlers' choices are taken in the frame the engine asks. Only the pair's master runs the battle engine, so only it
+--- plays this; whether the battle wants it is decided once from the rules that battle runs on (Pair.active_rules). A failure turns it off
+--- for that battle and never reaches the game.
+function Coop:_aiplus_tick()
+  local p, pr = self.aiplus, self.pair
+  local live = pr.state == "battle" and not pr.aborting and pr.o ~= nil
+  if not p then
+    if not live then return end
+    p = aiplus_play.new({ mem = self.env.mem, log = self.env.log })
+    self.aiplus = p
+  end
+  local on = false
+  if live then
+    if self.aiplus_o ~= pr.o then -- Pair:begin makes a new `o` for every battle
+      self.aiplus_o = pr.o
+      self.aiplus_want = aiplus_play.wanted(pr.active_rules, pr.o, aiplus_play.capable())
+    end
+    on = self.aiplus_want == true
+  end
+  p:frame(on)
+  if not live and not p:active() then self.aiplus, self.aiplus_o, self.aiplus_want = nil, nil, nil end
+end
+
+local SOLO = {} -- the knob tick's per-battle key for a solo battle (a pair battle's is its `o`)
+
+--- Extreme+ in a solo single trainer battle: the same search, profile and fallbacks as the pair's team, on the AI battler
+--- (battler 1) of a plain single battle that this game fights alone (no pair battle running). Runs once a frame, right after the
+--- pair tick. Only a game with the oracle (English Emerald and FireRed) does anything; any other returns at once without reading.
+--- The gate (aiplus_play.wanted_solo: the rules say Extreme+, the battle type flags are TRAINER, plus the IS_MASTER bit the game
+--- sets) is decided once per battle, on the first frame the game says a battle is running. A failure turns the search off for that
+--- battle and never reaches the game. While aiplus_play.SOLO is off (Extreme+ ships in pair battles only) the gate says no, so a
+--- solo single battle is left to the knob tick, which plays it as Extreme.
+function Coop:_aiplus_solo_tick()
+  if self.solo_capable == nil then self.solo_capable = aiplus_play.capable() end
+  if not self.solo_capable then return end
+  local pr, mem = self.pair, self.env.mem
+  local inb = mem.read8(A.gMain + tune.GMAIN_INBATTLE) & tune.INBATTLE_BIT ~= 0
+  local p = self.aiplus_solo
+  if not inb or (pr.state == "battle" and pr.o ~= nil) then -- no battle, or the pair's own (its tick plays that one)
+    if p then
+      p:frame(false)
+      if not p:active() then self.aiplus_solo = nil end
+    end
+    self.aiplus_solo_seen, self.aiplus_solo_want = nil, nil
+    return
+  end
+  if not self.aiplus_solo_seen then
+    self.aiplus_solo_seen = true
+    self.aiplus_solo_want = aiplus_play.wanted_solo(self:_rules(), mem.read32(A.gBattleTypeFlags), K, true)
+  end
+  if not p then
+    if not self.aiplus_solo_want then return end
+    p = aiplus_play.new({ mem = mem, log = self.env.log, what = "single", team = self.solo_factory or aiplus_play.solo_team })
+    self.aiplus_solo = p
+  end
+  p:frame(self.aiplus_solo_want == true)
+end
+
+--- The per-level AI knobs (lib/tune.lua) of Emerald, FireRed and LeafGreen, run once a frame right after the Extreme+ tick. A game
+--- with no lua/data/**/tune.lua builds nothing and this returns at once. Idle outside a battle (one memory read a frame), outside
+--- trainer battles and with all values 0; it also stays idle for battlers Extreme+ already plays and on the slave of a pair.
+--- A fault turns it off for the rest of the battle and never reaches the game. The Extreme step (the search mixed in at rate q)
+--- runs the same hook as Extreme+ through a second aiplus_play, in pair battles on the master only (the hook plays pair battles only).
+function Coop:_tune_knobs_tick()
+  local k = self.knobs
+  if k == nil then
+    local tbl = tune.load(require("lib.romselect").current)
+    if not tbl then self.knobs = false; return end
+    k = tune.runner({ mem = self.env.mem, sym = syms, tbl = tbl, ext_flags = tweaks.EXT_FLAGS,
+      rom_write32 = function(a, v) for i = 0, 3 do self.env.rom_write8(a - tweaks.ROM + i, (v >> (8 * i)) & 0xFF) end end })
+    self.knobs = k
+  end
+  if not k then return end
+  if not k:in_battle() then
+    if k.live then k:frame(nil) end
+    if self.knobs_play then self.knobs_play:frame(false) end
+    return
+  end
+  local pr = self.pair
+  local pair_battle = pr.state == "battle" and pr.o ~= nil
+  local r = pair_battle and pr.active_rules or self:_rules()
+  local ctx
+  if type(r) == "table" and (r.trainer_ai or "original") == "original" then
+    local level = pair_battle and rules.pair_level(r) or r.ai_level
+    local owned = pair_battle and aiplus_play.wanted(r, pr.o, aiplus_play.capable()) or (not pair_battle and self.aiplus_solo_want == true)
+    -- Custom's categories take their own level (tweaks.level_of), read by the runner at the battle's first frame
+    ctx = { level = level, slave = pair_battle and (pr.o.id ~= 0 or not not (pr.o.wild or pr.o.duel)), owned = owned,
+      level_of = function(id) return tweaks.level_of(r, level, id) end }
+  end
+  local ok, err = pcall(k.frame, k, ctx)
+  if not ok then
+    self.env.log("tune: off for this battle: " .. tostring(err))
+    pcall(k.release, k)
+    k.live = true -- stays released until the battle ends (frame() would build it again only after a release)
+  end
+  -- the Extreme step's search (q of the table's row; 1 = the full base search), no Extreme+: a pair battle on the master (the doubles row) or,
+  -- a plain single trainer battle fought alone (the singles row). The runner worked out at the battle's first frame whether this
+  -- trainer's level (Custom: its category's) wants it (k.v.hook); this decides where the hook can run.
+  local want, solo = false, not pair_battle
+  local v = k.v
+  if ctx and not ctx.slave and not ctx.owned and aiplus_play.capable() and tune.wants_search(v) then
+    local key = pair_battle and pr.o or SOLO
+    if self.knobs_o ~= key then
+      self.knobs_o = key
+      self.knobs_ok = pair_battle or aiplus_play.solo_single(self.env.mem.read32(A.gBattleTypeFlags), K)
+    end
+    want = self.knobs_ok == true
+  end
+  if want and not self.knobs_play then
+    self.knobs_play = aiplus_play.new({ mem = self.env.mem, log = self.env.log, what = solo and "single" or "pair", team = function(mem)
+      -- the run seed is gRngValue's when this game's symbols print it, else 0 (what lib/tune.lua's own runner does): the draws are then
+      -- a hash of the trainer, the turn, the battler and the salt alone, the same on any console for the same battle
+      local AD = tune.addresses(syms)
+      local trainer, seed = mem.read16(AD.opponentA), tune.run_seed(mem, AD)
+      local draw = function(n, b, salt) return tune.u01(trainer, n, b, salt, seed) end
+      if solo then return aiplus_play.solo_team(mem, { q = v.q, draw = draw, profile = "base" }) end
+      return require("lib.aiplus_hook").team({ mem = mem, engine = K.BT_TWO_OPPONENTS ~= nil and "emerald" or "frlg",
+        mon_layout = require("lib.mon").layout(K), info_bytes = K.INFO_BYTES, q = v.q, draw = draw })
+    end })
+  end
+  if self.knobs_play then
+    self.knobs_play:frame(want)
+    if not want and not self.knobs_play:active() then self.knobs_play = nil end
+  end
+end
+
+--- Guard against the Toxic Debris soft-lock of Radical Red (lib/cfru_unstall.lua) in any battle, Extreme+ or not. Only built in a
+--- game whose data carry the command's opcode; it reads one pointer a frame while a battle runs.
+function Coop:_unstall_tick()
+  if self.unstall == nil then
+    local ad = cfru_unstall.addresses(A, K)
+    self.unstall = ad and cfru_unstall.new(self.env.mem, ad) or false
+  end
+  local u = self.unstall
+  if not u then return end
+  if self.env.mem.read8(A.gMain + tune.GMAIN_INBATTLE) & tune.INBATTLE_BIT ~= 0 then u:frame() else u:reset() end
+end

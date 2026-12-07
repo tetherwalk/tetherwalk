@@ -1,0 +1,659 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+## Shared by the screens (main.gd...) and the headless check (check_core_connect.gd): where the Lua client is, the relay
+## address, how the portal tells the client to create or join a room, and how it reads the client's status channel.
+extends RefCounted
+
+const Lang := preload("res://lang.gd")
+const NoticeFilter := preload("res://notice_filter.gd")
+
+const DEFAULT_SERVER := "127.0.0.1:7777"
+const GBA_FPS := 16777216.0 / 280896.0 # 59.7275: the GBA's real frame rate
+const ANY_ROOM := "*" # "the only room of this Local game": what the joining side asks for when it has no code
+
+# ---- pacing the emulator to the audio ------------------------------------------------------------
+# The audio card is the clock: the display's refresh (60, 90, 120 Hz, or whatever the tablet manages) and the GBA's 59.73 fps
+# never agree, so a wall-clock emulator either starves the generator (crackle) or overfills it (samples dropped, also
+# crackle). The audio queue is kept near AUDIO_TARGET_S and frames are run only to fill it.
+const AUDIO_TARGET_S := 0.1 # seconds of audio kept queued: the latency, and the room for one slow frame
+const AUDIO_BUFFER_S := 0.25 # the generator's capacity (headroom; it is not extra latency)
+const MAX_CATCHUP := 4 # frames per tick at most, whatever the audio asks for
+const TICK_BUDGET_MS := 50.0 # stop running frames in a tick once it has used this long, so touch and drawing stay alive
+const AUDIO_STALL_MS := 400 # no audio consumed for this long: the audio device is not running; fall back to the wall clock
+const SPEED_CEILING := 1.1 # the wall clock still limits the audio-paced emulator to this much of real time (a sound device
+#                            whose clock runs fast, or a dummy one, must not make the game run fast)
+const CREDIT_S := 0.25 # the most wall-clock time the emulator may be owed (to catch up after a slow stretch)
+
+
+## Emulator frames to run now. queued: audio frames waiting in the generator; rate: its sample rate (Hz).
+static func frames_due(queued: int, rate: int, target_s: float = AUDIO_TARGET_S, cap: int = MAX_CATCHUP) -> int:
+	return clampi(ceili((target_s * rate - queued) / (rate / GBA_FPS)), 0, cap)
+
+
+## The wall-clock fallback (audio not running, or a PC without sound): clock accumulates real time, capped; returns
+## {frames, clock} with the whole frames that are due taken out.
+static func clock_due(clock: float, delta: float, cap: int = MAX_CATCHUP) -> Dictionary:
+	clock = minf(clock + delta, cap / GBA_FPS)
+	var n := int(clock * GBA_FPS)
+	return {"frames": n, "clock": clock - n / GBA_FPS}
+
+
+## One tick of pacing: {frames, clock}. With the audio device running (audio_alive) the audio queue decides, limited by a
+## wall-clock credit of SPEED_CEILING; without it, the wall clock alone.
+static func paced(clock: float, delta: float, queued: int, rate: int, audio_alive: bool, cap: int = MAX_CATCHUP) -> Dictionary:
+	if not audio_alive:
+		return clock_due(clock, delta, cap)
+	clock = minf(clock + delta * SPEED_CEILING, CREDIT_S)
+	var n := mini(frames_due(queued, rate, AUDIO_TARGET_S, cap), int(clock * GBA_FPS))
+	return {"frames": n, "clock": clock - n / GBA_FPS}
+
+
+## The one-tap speed button's cycle: x1 -> x2 -> x3 -> x4 -> x1
+static func next_speed(choice: int) -> int:
+	return choice % 4 + 1 if choice >= 1 and choice <= 4 else 1
+
+
+## The fast-forward factor in force: the player's choice (1-4) only while the client says it is safe
+## (status.x.ff: no shared scene, lock-step, pair battle, trade, save or wait of the partner) and no panel covers the game; else 1.
+static func fast_factor(choice: int, x: Variant, covered: bool) -> int:
+	if choice > 1 and not covered and x is Dictionary and x.get("ff", false) == true:
+		return clampi(choice, 1, 4)
+	return 1
+
+
+## the client, unchanged. In an export: the lua/ folder shipped next to the executable (libmgba opens scripts by plain file
+## path and an export packs res:// into the .pck); on Android, the copy in the package copied out to user://lua. Otherwise
+## lua/coop_main.lua of this repository (two folders above the project). COOP_LUA overrides all of them.
+static func lua_main() -> String:
+	var env := OS.get_environment("COOP_LUA")
+	if env != "":
+		return env
+	if OS.has_feature("android"):
+		return install_lua("res://lua_bundle", "user://lua")
+	var shipped := OS.get_executable_path().get_base_dir().path_join("lua/coop_main.lua")
+	if not OS.has_feature("editor") and FileAccess.file_exists(shipped):
+		return shipped
+	return ProjectSettings.globalize_path("res://").path_join("../../lua/coop_main.lua").simplify_path()
+
+
+## The relay address: what the player typed, else COOP_SERVER, else the local default.
+static func default_server() -> String:
+	var env := OS.get_environment("COOP_SERVER")
+	return env if env != "" else DEFAULT_SERVER
+
+
+## "host:port" (the port is optional, 7777) -> {host, port}, or {error}. The text ends up inside Lua code, so only
+## hostname/IPv4 characters are accepted.
+static func parse_server(text: String) -> Dictionary:
+	var parts := text.strip_edges().split(":")
+	var host := parts[0]
+	var port := 7777
+	if parts.size() > 2 or not RegEx.create_from_string("^[A-Za-z0-9.-]+$").search(host):
+		return {"error": Lang.t("Use host or host:port (for example 192.168.1.20:7777).")}
+	if parts.size() == 2:
+		if not parts[1].is_valid_int() or int(parts[1]) < 1 or int(parts[1]) > 65535:
+			return {"error": Lang.t("The port must be a number from 1 to 65535.")}
+		port = int(parts[1])
+	return {"host": host, "port": port}
+
+
+## The Lua call that connects the client: a new room without a code, the partner's room with one.
+## `seats` = 3 asks the relay for a trio room (`coop.host(h, p, 3)`): a room's size is fixed when it is created.
+static func connect_call(host: String, port: int, room: String, seats := 2) -> String:
+	room = room.strip_edges().to_upper()
+	var key := room_key(room)
+	room = room_code(room)
+	if room == ANY_ROOM: # a join with no code: the Local game's relay lets it into its only room (the secret names it: "~KEY")
+		return "coop.join(%s, %s, %d)" % [to_lua("~" + key if key != "" else ""), to_lua(host), port]
+	if key != "":
+		return "coop.join(%s, %s, %d)" % [to_lua(room + "~" + key), to_lua(host), port]
+	if room == "":
+		if seats == 3:
+			return "coop.host(%s, %d, 3)" % [to_lua(host), port]
+		return "coop.host(%s, %d)" % [to_lua(host), port]
+	return "coop.join(%s, %s, %d)" % [to_lua(room), to_lua(host), port]
+
+
+## The call that moves a running client into another room (Coop:switch): connect_call's join, as a switch
+static func switch_call(host: String, port: int, room: String) -> String:
+	return connect_call(host, port, room).replace("coop.join(", "coop.switch(")
+
+
+# The client is told to reconnect only to a host the portal saw answer (Coop:gate_reconnects, reach_probe.gd).
+const GATE_CALL := "coop.gate(true)"
+
+# mGBA 0.10.5's script socket keeps its number after close and closes it again when the script context goes (core.unload). By
+# then the number may belong to another file or socket of the app: Android's fdsan ends the app for that, and elsewhere a Godot
+# socket breaks. After the close, a bind that cannot succeed (192.0.2.1 is never this device's) makes mGBA set the number to
+# "none". Sent once, right after the script loads.
+const SOCKET_CLOSE_FIX := "local m = socket._mt.__index\n" \
+	+ "m.close = function(self)\n" \
+	+ "  if self._onframecb then callbacks:remove(self._onframecb); self._onframecb = nil end\n" \
+	+ "  self._callbacks = {}\n" \
+	+ "  if self._s then self._s:close(); self._s:open('192.0.2.1', 0) end\n" \
+	+ "end"
+
+
+static func reach_call(ok: bool) -> String:
+	return "coop.reach(%s)" % ("true" if ok else "false")
+
+
+static func valid_room(room: String) -> bool:
+	return RegEx.create_from_string("^([A-Za-z0-9]{0,8}|[*])(~[A-Za-z0-9]{1,32})?$").search(room.strip_edges()) != null
+
+
+## A Local game's join carries the room's secret after the code: "CODE~KEY", "*~KEY" for the host's only room (see docs/protocol.md,
+## "Local game join secret"). The code part is what is typed and shown; the secret never is.
+static func with_key(code: String, key: String) -> String:
+	return code if key == "" else "%s~%s" % [code if code != "" else ANY_ROOM, key]
+
+
+static func room_code(room: String) -> String: # the code part of "CODE~KEY" ("*" stays "*")
+	var i := room.find("~")
+	return room if i < 0 else room.substr(0, i)
+
+
+static func room_key(room: String) -> String:
+	var i := room.find("~")
+	return "" if i < 0 else room.substr(i + 1)
+
+
+## A room code is typed through this filter, so a malformed one never reaches a message: letters and digits only,
+## upper case, at most 8. Join stays disabled until room_ready.
+static func filter_room(text: String) -> String:
+	var out := ""
+	for ch in text.to_upper():
+		if (ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9"):
+			out += ch
+	return out.substr(0, 8)
+
+
+static func room_ready(text: String) -> bool:
+	return text.length() >= 1 and filter_room(text) == text.to_upper().strip_edges()
+
+
+# ---- the client's status channel -------------------------------------------------------------------------
+# lua/coop_main.lua logs "@@coop-status {json}" whenever the state changes. A log line is a notice ONLY with the "@@coop-notice " prefix
+# (route_line, notice_filter.gd); every other line goes to the log file and nowhere else.
+const STATUS_PREFIX := "@@coop-status "
+
+
+## The status dictionary of a log line (room, host, connected, in_room, partner, silent, paused, reconnecting), or {}
+## when the line is an ordinary notice.
+static func parse_status(line: String, st_lines: Lines = null) -> Dictionary:
+	var ln := st_lines if st_lines != null else shared
+	if line.begins_with(RNDLOG_PREFIX):
+		take_rnd_log_chunk(line, ln) # no status of its own; main.gd prints the line like any debug line (the DEBUG_PREFIX branch)
+		return {}
+	if not line.begins_with(STATUS_PREFIX):
+		return {}
+	var j := JSON.new() # not JSON.parse_string: a bad line is a normal outcome, not an engine error
+	if j.parse(line.substr(STATUS_PREFIX.length())) != OK:
+		return {}
+	if not j.data is Dictionary:
+		return {}
+	var st: Dictionary = j.data
+	var sv: Variant = st.get("settings")
+	if sv is Dictionary and sv.get("rnd_log_sig") is String and sv["rnd_log_sig"] == ln.rnd_log_done.get("sig"):
+		sv["rnd_log"] = ln.rnd_log_done["text"] # the spoiler log is back in the view, as if the status line had carried it
+	return st
+
+
+# ---- the spoiler log --------------------------------------------------------------------------------------------
+# The core's log callback cuts a line at 4095 bytes (src/mgba_core.cpp), so the randomizer's spoiler log (~130 KB with every option
+# on) cannot ride the status line. lua/lib/coop.lua status_settings sends it once per configuration as chunk lines, before the
+# status line that names it (settings.rnd_log_sig): "@@coop-debug rndlog {sig, i, n, t}". They carry the debug prefix so main.gd
+# prints them and shows nothing; parse_status keeps the pieces here and puts the text back into the next status that names the same
+# signature, so the settings screen still reads view.rnd_log. A game switch loads a new Lua state, which sends its log again.
+const RNDLOG_PREFIX := "@@coop-debug rndlog "
+const RNDLOG_MAX_CHUNKS := 400 # 400 x 3.5 KB: far above any log (~38 chunks)
+
+
+# What a console line leaves behind between two lines, kept per seat (two cores' "@@coop-part" slices and spoiler-log chunks would
+# interleave in one process-wide state). main.gd owns one and passes it to route_line; with none given a call uses `shared` (the checks).
+class Lines:
+	var rnd_log_parts := {} # i -> text of the signature being received
+	var rnd_log_sig := ""
+	var rnd_log_done := {} # {sig, text} of the last complete log
+	var part_seq := -1
+	var part_n := 0
+	var part_slices := {} # i -> slice
+
+
+static var shared := Lines.new()
+
+
+static func take_rnd_log_chunk(line: String, st_lines: Lines = null) -> bool:
+	var ln := st_lines if st_lines != null else shared
+	var j := JSON.new()
+	if j.parse(line.substr(RNDLOG_PREFIX.length())) != OK or not j.data is Dictionary:
+		return false
+	var d: Dictionary = j.data
+	if not (d.get("sig") is String and d.get("t") is String and d.get("i") is float and d.get("n") is float):
+		return false
+	var i := int(d["i"])
+	var n := int(d["n"])
+	if n < 1 or n > RNDLOG_MAX_CHUNKS or i < 1 or i > n:
+		return false
+	if d["sig"] != ln.rnd_log_sig:
+		ln.rnd_log_sig = d["sig"]
+		ln.rnd_log_parts = {}
+	ln.rnd_log_parts[i] = d["t"]
+	if ln.rnd_log_parts.size() == n:
+		var text := ""
+		for k in range(1, n + 1):
+			text += str(ln.rnd_log_parts.get(k, ""))
+		ln.rnd_log_done = {"sig": ln.rnd_log_sig, "text": text}
+		ln.rnd_log_parts = {}
+	return true
+
+
+static func rnd_log_reset(st_lines: Lines = null) -> void: # the checks start from nothing
+	var ln := st_lines if st_lines != null else shared
+	ln.rnd_log_parts = {}
+	ln.rnd_log_sig = ""
+	ln.rnd_log_done = {}
+
+
+# The client's events (a refusal, a loss, a failed load): "@@coop-event {json}" with a "code" and a small payload. The portal
+# turns each into a dialog or a reworded notice (notices.gd); the client's own English sentences stop being the user interface.
+# The contract (code: payload) is EVENT_CODES; the Lua lines that emit them are in lua/.
+const EVENT_PREFIX := "@@coop-event "
+const EVENT_CODES := {
+	"no_room": ["room"], "room_full": ["room"], "server_full": [], "server_refused": ["reason"], "lost_server": [],
+	"peer_busy": ["slot"], "load_failed": ["why", "id"], "lost_no_save": ["fail"], "saves_differ": ["mine", "theirs"],
+	"load_asked": ["who", "label"], "not_possible": ["op", "why"], "refused": ["why", "name"],
+}
+
+
+## The event of a log line ({code, ...payload}), or {} for any other line, a bad JSON or a code the portal does not know. Only
+## the payload keys of EVENT_CODES[code] survive, strings cut to 80 characters: the client is not trusted to shape a dialog.
+static func parse_event(line: String) -> Dictionary:
+	if not line.begins_with(EVENT_PREFIX):
+		return {}
+	var j := JSON.new()
+	if j.parse(line.substr(EVENT_PREFIX.length())) != OK or not j.data is Dictionary:
+		return {}
+	var code := str(j.data.get("code", ""))
+	if not EVENT_CODES.has(code):
+		return {}
+	var out := {"code": code}
+	for k: String in EVENT_CODES[code]:
+		var v: Variant = j.data.get(k)
+		if v is String:
+			out[k] = (v as String).substr(0, 80)
+		elif v is int or v is float or v is bool:
+			out[k] = v
+	return out
+
+
+const PERF_PREFIX := "@@coop-perf "
+# A client log line meant for the log only (debug detail: result codes, counters, reasons): the portal prints it and shows nothing
+# 
+const DEBUG_PREFIX := "@@coop-debug "
+
+
+## The client's answer to coop.perf ({rtt: frames of the last round trip to the relay, -1 when none yet}), or {}.
+static func parse_perf(line: String) -> Dictionary:
+	if not line.begins_with(PERF_PREFIX):
+		return {}
+	var j := JSON.new()
+	if j.parse(line.substr(PERF_PREFIX.length())) != OK:
+		return {}
+	return j.data if j.data is Dictionary else {}
+
+
+# ---- a long line in pieces ---------------------------------------------------------------
+# The core cuts a console line at 4095 bytes (src/mgba_core.cpp), and a cut status line is no JSON. lua/lib/logline.lua therefore sends a
+# line longer than 3500 bytes as "@@coop-part <seq> <i>/<n> <slice>"; take_part keeps the slices and returns the whole line once the
+# last one is in, "" before. A new <seq> drops what an older line left behind; a line of more than PART_MAX_N pieces is refused.
+const PART_PREFIX := "@@coop-part "
+const PART_MAX_N := 64 # 64 x 3000 bytes: far above any status line
+
+
+static func take_part(line: String, st_lines: Lines = null) -> String:
+	var ln := st_lines if st_lines != null else shared
+	var rest := line.substr(PART_PREFIX.length())
+	var sp1 := rest.find(" ")
+	var sp2 := rest.find(" ", sp1 + 1)
+	if sp1 < 1 or sp2 < 0:
+		return ""
+	var seq := rest.substr(0, sp1)
+	var frac := rest.substr(sp1 + 1, sp2 - sp1 - 1)
+	if not seq.is_valid_int() or frac.count("/") != 1:
+		return ""
+	var i_s := frac.get_slice("/", 0)
+	var n_s := frac.get_slice("/", 1)
+	if not (i_s.is_valid_int() and n_s.is_valid_int()):
+		return ""
+	var i := int(i_s)
+	var n := int(n_s)
+	if n < 1 or n > PART_MAX_N or i < 1 or i > n:
+		return ""
+	if int(seq) != ln.part_seq or n != ln.part_n:
+		ln.part_seq = int(seq)
+		ln.part_n = n
+		ln.part_slices = {}
+	ln.part_slices[i] = rest.substr(sp2 + 1)
+	if ln.part_slices.size() < n:
+		return ""
+	var whole := ""
+	for k in range(1, n + 1):
+		whole += str(ln.part_slices.get(k, ""))
+	ln.part_slices = {}
+	ln.part_n = 0
+	return whole
+
+
+static func part_reset(st_lines: Lines = null) -> void:
+	var ln := st_lines if st_lines != null else shared
+	ln.part_seq = -1
+	ln.part_n = 0
+	ln.part_slices = {}
+
+
+## THE router of the client's console lines (main.gd's loop calls nothing else). Returns {kind, ...}:
+##   status {status}   event {event}   perf {rtt}   chunk (a piece of a longer line, nothing to do)   debug {text}
+##   notice {text}     the only kind that may reach the bubble, and even then through NoticeFilter.clean at the bubble
+##   error {text}      a Lua / mGBA failure: the player gets NoticeFilter.friendly_error, the text goes to the log
+##   log {text}        anything else, "@@" lines the portal does not know included: the log file only
+static func route_line(raw: String, st_lines: Lines = null) -> Dictionary:
+	var line := NoticeFilter.normalise_line(raw)
+	if line.begins_with(PART_PREFIX):
+		line = take_part(NoticeFilter.normalise_line(raw, true), st_lines)
+		if line == "":
+			return {"kind": "chunk"}
+		line = NoticeFilter.normalise_line(line)
+	if line.begins_with(RNDLOG_PREFIX):
+		take_rnd_log_chunk(line, st_lines)
+		return {"kind": "chunk"}
+	if line.begins_with(STATUS_PREFIX):
+		var st := parse_status(line, st_lines)
+		return {"kind": "status", "status": st} if not st.is_empty() else {"kind": "log", "text": line}
+	if line.begins_with(EVENT_PREFIX):
+		var ev := parse_event(line)
+		return {"kind": "event", "event": ev} if not ev.is_empty() else {"kind": "log", "text": line}
+	if line.begins_with(PERF_PREFIX):
+		var pf := parse_perf(line)
+		return {"kind": "perf", "rtt": int(pf.get("rtt", -1))} if not pf.is_empty() else {"kind": "log", "text": line}
+	if line.begins_with(DEBUG_PREFIX):
+		return {"kind": "debug", "text": line.substr(DEBUG_PREFIX.length())}
+	if line.begins_with(NoticeFilter.NOTICE_PREFIX):
+		return {"kind": "notice", "text": line.substr(NoticeFilter.NOTICE_PREFIX.length())}
+	if NoticeFilter.looks_like_error(line):
+		return {"kind": "error", "text": line}
+	return {"kind": "log", "text": line}
+
+
+## Which seats need their own picture, from a status. {"me": reason or "", "seats": {seat int: reason}}.
+## Empty reason = covered by player 1's picture. No UI reads it yet.
+static func own_view(st: Dictionary) -> Dictionary:
+	var out := {"me": "", "seats": {}}
+	var ov: Variant = st.get("ov")
+	if not ov is Dictionary:
+		return out
+	if ov.get("me") is String:
+		out["me"] = ov["me"]
+	var seats: Variant = ov.get("seats")
+	if seats is Dictionary:
+		for k in seats:
+			if seats[k] is String and str(k).is_valid_int():
+				out["seats"][int(str(k))] = seats[k]
+	return out
+
+
+## The Lua call that says a panel of this seat's is open or closed (it needs its own view while open).
+static func panel_lua(on: bool) -> String:
+	return "coop.panel(%s)" % ("true" if on else "false")
+
+
+## The Lua call that says this seat's game is on screen (an inset or a split view shows it) or not: a game nobody sees draws no ghosts.
+static func shown_lua(on: bool) -> String:
+	return "coop.shown(%s)" % ("true" if on else "false")
+
+
+## The Lua call that says whether the session is in One view: the leash's "Screen box" shape applies only there.
+static func one_view_lua(on: bool) -> String:
+	return "coop.one_view(%s)" % ("true" if on else "false")
+
+
+## What to show for the partner. had_partner: someone was in this room before (so "gone" is not "not here yet").
+static func partner_state(st: Dictionary, had_partner: bool) -> String:
+	if not st.get("in_room", false):
+		return Lang.t("offline")
+	if st.get("partner", false):
+		if st.get("silent", false):
+			return Lang.t("not responding")
+		return Lang.t("paused") if st.get("paused", false) else Lang.t("connected")
+	if had_partner:
+		return Lang.t("disconnected (game paused)") if st.get("paused", false) else Lang.t("disconnected")
+	return Lang.t("waiting")
+
+
+# ---- sending the settings to the client ----------------------------------------------------------------------------
+
+## Lua that sets the pair rules (lua/lib/rules.lua keys). Only catalog values reach it (see to_lua).
+static func rules_call(rules: Dictionary) -> String:
+	return "coop.client.pair.rules = %s" % to_lua(rules)
+
+
+## The adapter for the engine side of Convenience, Cheats and free mode. Contract the
+## portal offers: it assigns the plain table coop.client.options = { convenience = {...}, cheats = {...}, free_mode = bool }
+## (the keys of settings.gd's catalog; cheats = {} unless cheat mode was activated). The 6b engine reads that table when it
+## is wired; until then nothing reads it and the catalog marks those settings "live = false" (shown disabled).
+static func options_call(options: Dictionary) -> String:
+	return "coop.client.options = %s" % to_lua(options)
+
+
+## The honor checklist of the applied named challenge (profiles.gd) for the OBS feed (Coop:set_honor). Each line keeps only plain
+## text (letters, digits, spaces and.,; : '  + / - %): nothing in it can end the Lua string.
+static func honor_call(lines: Array) -> String:
+	var rx := RegEx.create_from_string("[^A-Za-z0-9 .,;:'()+/%-]")
+	var out: PackedStringArray = []
+	for l in lines:
+		out.append('"%s"' % rx.sub(str(l), "", true))
+	return "coop.client:set_honor({ %s })" % ", ".join(out)
+
+
+## A GDScript Dictionary / Array / bool / int / float / String as Lua source. Keys that are not plain identifiers are dropped. A string
+## becomes a Lua string literal that carries it whole (lua_string): spaces, punctuation, quotes, backslashes, line breaks and accents
+## arrive intact and nothing in it can end the literal. Any other type becomes nil: asserts do not run in an export, so this is the guard.
+static func to_lua(v: Variant) -> String:
+	if v is Dictionary:
+		var parts: PackedStringArray = []
+		var ident := RegEx.create_from_string("^[a-z_][a-z0-9_]*$")
+		for k: String in v:
+			if ident.search(k) != null:
+				parts.append("%s = %s" % [k, to_lua(v[k])])
+		return "{ %s }" % ", ".join(parts)
+	if v is Array:
+		var items: PackedStringArray = []
+		for item in v:
+			items.append(to_lua(item))
+		return "{ %s }" % ", ".join(items)
+	if v is String or v is StringName:
+		return lua_string(str(v))
+	if v is bool:
+		return "true" if v else "false"
+	if v is int:
+		return str(v)
+	if v is float:
+		return str(v) if is_finite(v) else "nil"
+	return "nil"
+
+
+## One Lua string literal for any text. Printable ASCII stays as typed, except the quote and the backslash (escaped); every other byte
+## (control characters, line breaks, and each byte of the UTF-8 form of an accent, a symbol, an emoji) leaves as a three-digit decimal
+## escape \ddd, so the line is pure printable ASCII, Lua rebuilds the exact bytes, and no text can close the literal or start code.
+static func lua_string(text: String) -> String:
+	var out := PackedStringArray()
+	for b in text.to_utf8_buffer():
+		if b == 0x22:
+			out.append('\\"')
+		elif b == 0x5C:
+			out.append("\\\\")
+		elif b >= 0x20 and b < 0x7F:
+			out.append(char(b))
+		else:
+			out.append("\\%03d" % b)
+	return '"%s"' % "".join(out)
+
+
+## Lua that turns the joint checkpoints on: dir = this ROM's folder, absolute; solo = "Play alone" (a
+## rolling autosave of its own). The path goes in a Lua long string: "" when it cannot (it holds the closing bracket or a line break).
+## Saved = 1 / 0, whether this slot's game holds a save on this device (rom_library.gd save_info),
+## -1 = not said. A game with none tells the partner with its NEW GAME pick; a game with one is not dragged into it (lib/screen.lua on_tm).
+## `pair` = the game's pair id (8 hex, made by the portal when the game was created; "" = none yet): the host's Lua starts from it.
+static func checkpoints_call(dir: String, solo: bool, saved := -1, pair := "") -> String:
+	var root := dir.replace("\\", "/")
+	if not root.ends_with("/"):
+		root += "/"
+	if root.contains("]==]") or root.contains("\n") or root.contains("\r"):
+		return ""
+	var said := "" if saved < 0 else (", saved = %s" % ("true" if saved > 0 else "false"))
+	if pair.length() == 8 and pair.is_valid_hex_number():
+		said += ", pair = \"%s\"" % pair.to_lower()
+	return "coop.checkpoints([==[%s]==], { solo = %s%s })" % [root, "true" if solo else "false", said]
+
+
+## The build and the ROM this portal plays: the
+## export's number (res://build.txt when the export wrote one; 0 outside an export) and the ROM file's sha1. The client puts both in
+## its "hi", so two partners on another version or another ROM are told.
+static func build_number() -> int:
+	var f := FileAccess.open("res://build.txt", FileAccess.READ)
+	if f == null:
+		return 0
+	return maxi(f.get_as_text().strip_edges().to_int(), 0)
+
+
+static func build_call(number: int, rom_sha1: String) -> String:
+	var parts := []
+	if number > 0:
+		parts.append("build = %d" % number)
+	if rom_sha1.length() == 40 and rom_sha1.is_valid_hex_number(false):
+		parts.append('rom = "%s"' % rom_sha1.to_lower())
+	return "coop.build_info({ %s })" % ", ".join(parts)
+
+
+# ---- writing files that must survive a crash --------------------------------------------
+
+## Writes the whole file next to its place and renames it over the old one: a crash or a kill mid-write leaves the old file whole,
+## never an empty or half-written one (a plain FileAccess WRITE truncates first). OK, or the error.
+static func write_atomic(path: String, data: PackedByteArray) -> Error:
+	var tmp := path + preload("res://seats.gd").tmp_suffix() # seat 1: ".tmp" as always; seats 2-3 their own, so two windows writing one shared file never share the temporary
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return FileAccess.get_open_error()
+	f.store_buffer(data)
+	f.flush() # out of the buffer; Godot's flush does not fsync, so the native call below does
+	var err := f.get_error()
+	f.close()
+	if err == OK and not sync_file(ProjectSettings.globalize_path(tmp)):
+		err = ERR_FILE_CANT_WRITE
+	if err != OK:
+		DirAccess.remove_absolute(tmp)
+		return err
+	return DirAccess.rename_absolute(tmp, path)
+
+
+# fsync of a finished file through the extension (MgbaCore.sync_file). True where the extension is not there (the checks, an old
+# build): the write still goes ahead, only without the sync. False when the sync itself failed, so the caller does not rename.
+static var _syncer: Object = null
+
+
+static func sync_file(real_path: String) -> bool:
+	if _syncer == null and ClassDB.class_exists("MgbaCore") and ClassDB.class_has_method("MgbaCore", "sync_file"):
+		_syncer = ClassDB.instantiate("MgbaCore")
+	return _syncer == null or _syncer.call("sync_file", real_path) == true
+
+
+## ConfigFile.save, atomically: user://portal.cfg holds the ROM choice, the pairing, the settings and the partners.
+static func save_cfg(cfg: ConfigFile, path: String) -> Error:
+	return write_atomic(path, cfg.encode_to_text().to_utf8_buffer())
+
+
+# ---- Android and the Local game --------------------------------------------------------------------------
+
+## Copies the client folder from (res://lua_bundle in the APK, added by addons/local_hotspot at export) to a real folder and
+## returns the path of its coop_main.lua. Every start: the copy always matches the installed version (about 0.5 MB).
+static func install_lua(from: String, to: String) -> String:
+	_copy_dir(from, to)
+	return ProjectSettings.globalize_path(to.path_join("coop_main.lua"))
+
+
+static func _copy_dir(from: String, to: String) -> void:
+	DirAccess.make_dir_recursive_absolute(to)
+	for f in DirAccess.get_files_at(from):
+		var out := FileAccess.open(to.path_join(f), FileAccess.WRITE)
+		if out:
+			out.store_buffer(FileAccess.get_file_as_bytes(from.path_join(f)))
+	for d in DirAccess.get_directories_at(from):
+		_copy_dir(from.path_join(d), to.path_join(d))
+
+
+# The Local game's relay port. 7777 for a player; a check sets COOP_LOCAL_PORT to a free port of its own so that checks running at once
+# do not fight over it. Everything that shows or dials the port (the QR/link, the notices, the join address) reads this one value.
+static var LOCAL_PORT := _env_port("COOP_LOCAL_PORT", 7777)
+
+
+# LAN discovery's UDP port (lan_beacon.gd answers on it, lan_find.gd asks on it): the one above the relay's, so a check that moves
+# COOP_LOCAL_PORT moves this one with it.
+static var FIND_PORT := _env_port("COOP_FIND_PORT", LOCAL_PORT + 1)
+
+
+static func _env_port(name: String, fallback: int) -> int:
+	var e := OS.get_environment(name)
+	return int(e) if e.is_valid_int() and int(e) > 0 and int(e) < 65536 else fallback
+
+
+## This device's private IPv4 addresses, the hotspot's first: what the other player types as the server. The interface of
+## a LocalOnlyHotspot is called ap0, swlan0, softap0 or wlan1 depending on the phone; mobile data (rmnet, ccmni) is left out.
+## A phone that keeps its home Wi-Fi while its hotspot is open (STA + AP concurrency) has both: the hotspot's, then the home one's.
+static func lan_addresses() -> PackedStringArray:
+	return lan_addresses_of(IP.get_local_interfaces())
+
+
+## lan_addresses from a list of interfaces as IP.get_local_interfaces gives them ({name, addresses}): the checks pass made-up ones
+static func lan_addresses_of(ifaces: Array) -> PackedStringArray:
+	var first: PackedStringArray = []
+	var rest: PackedStringArray = []
+	for iface in ifaces:
+		var name: String = iface.get("name", "")
+		if name.begins_with("rmnet") or name.begins_with("ccmni"):
+			continue
+		var hotspot := name.begins_with("ap") or name.begins_with("swlan") or name.begins_with("softap") or name == "wlan1"
+		for a: String in iface.get("addresses", []):
+			if is_private_ipv4(a) and not a in first and not a in rest:
+				(first if hotspot else rest).append(a)
+	return first + rest
+
+
+## A private IPv4 address (10/8, 172.16/12, 192.168/16): the only kind a Local game's host can have
+static func is_private_ipv4(a: String) -> bool:
+	return RegEx.create_from_string("^(10[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.])[0-9.]+$").search(a) != null
+
+
+## What the Local game screen tells the player on this device (os_name: OS.get_name; "this device" because the screen
+## may be a phone or a tablet). From the design. The lines for other devices are `local_help_more`.
+static func local_help(os_name: String) -> String:
+	match os_name:
+		"Android":
+			return Lang.t("You create the game: tap Create a local game. This device opens its own Wi-Fi (it uses no mobile data). Tap Start the game. The other Android player opens Local game > Scan to join and scans the QR code: nothing to type, and if they scan first their screen waits until you are in the game. (Without it: their camera joins the Wi-Fi and they type the room code shown on your game screen.)")
+		"iOS":
+			return Lang.t("With an Android: let the Android create the game, scan its QR code with the Camera app to join its Wi-Fi, then type the server and the room code it shows. With another iPhone or a Mac: Multipeer (allow Local Network access).")
+		_:
+			return Lang.t("Laptop: join the Android's Wi-Fi with the network name and password shown under its QR code, then type the server and the room code it shows.") + " " + Lang.t("Desktop PC: it needs Wi-Fi (or a USB Wi-Fi adapter) to do the same, or a cable to the same router as the other player; then one of you hosts here and the other joins.")
+
+
+static func local_help_more(os_name: String) -> String:
+	match os_name:
+		"Android":
+			return Lang.t("Laptop: join the Android's Wi-Fi with the network name and password shown under its QR code, then type the server and the room code it shows.") + " " + Lang.t("Desktop PC: it needs Wi-Fi (or a USB Wi-Fi adapter) to do the same, or a cable to the same router as the other player; then one of you hosts here and the other joins.")
+		"iOS":
+			return Lang.t("With Windows: only online or on the same router.")
+	return ""
+
+
+## The fold's title, here with the other help texts (the public export bans device names outside this file and the tables).
+static func local_help_fold_title() -> String:
+	return Lang.t("With a laptop or a PC?")

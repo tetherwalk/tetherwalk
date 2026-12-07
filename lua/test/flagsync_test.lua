@@ -1,0 +1,164 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+local policy = require("lib.flagpolicy")
+local flagsync = require("lib.flagsync")
+local T = {}
+
+local BADGE1 = policy.named.FLAG_BADGE01_GET
+local function blank() return { f = {}, v = {} } end
+local function raw(st)
+  local f, v = {}, {}
+  for i = 1, 300 do f[i] = string.char(st.f[i] or 0) end
+  for i = 0, 255 do local x = st.v[i] or 0; v[#v + 1] = string.char(x & 0xFF, x >> 8) end
+  return table.concat(f), table.concat(v)
+end
+local function setflag(st, id, on)
+  local b = id // 8 + 1
+  st.f[b] = ((st.f[b] or 0) & ~(1 << id % 8)) | ((on and 1 or 0) << id % 8)
+end
+local function first(pred, max) for i = 0, max do if pred(i) then return i end end end
+
+function T.policy_classes()
+  assert(policy.flag(BADGE1) == 1)
+  assert(policy.flag(5) == 0, "temporary flags are not shared")
+  assert(policy.flag(0x500) == 1, "trainer flag")
+  assert(first(function(i) return policy.flag(i) == 2 end, 2399), "there must be policy 2 flags")
+  assert(policy.flag(-1) == 0 and policy.flag(2400) == 0)
+  assert(policy.var(73) and not policy.var(0))
+end
+
+function T.scan_reports_only_shared_changes()
+  local sync, st = flagsync.new(), blank()
+  local f, v = raw(st)
+  local a, b = sync:scan(f, v)
+  assert(#a == 0 and #b == 0, "the first read only sets the baseline")
+  setflag(st, BADGE1, true)
+  setflag(st, 5, true)      -- not shared
+  st.v[73] = 4              -- shared
+  st.v[0] = 9               -- not shared
+  f, v = raw(st)
+  a, b = sync:scan(f, v)
+  assert(#a == 1 and a[1][1] == BADGE1 and a[1][2] == 1)
+  assert(#b == 1 and b[1][1] == 73 and b[1][2] == 4)
+  a, b = sync:scan(f, v)
+  assert(#a == 0 and #b == 0, "with no changes there is nothing to send")
+  setflag(st, BADGE1, false)
+  f, v = raw(st)
+  a = sync:scan(f, v)
+  assert(#a == 1 and a[1][2] == 0, "clears are propagated too")
+end
+
+function T.apply_does_not_echo()
+  local sync, st = flagsync.new(), blank()
+  sync:scan(raw(st))
+  local written = {}
+  local io_ = {
+    write_flag = function(id, v) written[#written + 1] = { id, v }; setflag(st, id, v == 1) end,
+    write_var = function(idx, v) st.v[idx] = v end,
+  }
+  local n = sync:apply({ { BADGE1, 1 }, { 5, 1 }, { "x", 1 }, { 3000, 1 }, { BADGE1 + 1, 2 }, "garbage" }, { { 73, 7 }, { 0, 1 }, { 73, -1 } }, io_)
+  assert(n == 2 and #written == 1 and written[1][1] == BADGE1 and st.v[73] == 7 and not st.v[0])
+  local a, b = sync:scan(raw(st))
+  assert(#a == 0 and #b == 0, "what was received is not sent back")
+  assert(sync:apply(nil, "x", io_) == 0)
+end
+
+-- Flag 512: a held partner write is dropped once this game writes what it carries, even when the value comes back to
+-- the one it had when held; anything this game did not touch is kept
+function T.held_writes_drop_what_this_game_wrote()
+  local mem = { f = { [BADGE1] = 1, [BADGE1 + 1] = 0 }, v = { [73] = 2 } }
+  local io = { read_flag = function(id) return mem.f[id] end, read_var = function(idx) return mem.v[idx] end }
+  local msg = { f = { { BADGE1, 0 }, { BADGE1 + 1, 1 } }, v = { { 73, 5 } } }
+  local h = { mark = flagsync.mark(msg.f, msg.v, io) }
+  mem.f[BADGE1] = 0; mem.v[73] = 3 -- this game's own clear and var write
+  flagsync.watch({ h }, io)
+  mem.f[BADGE1] = 1; mem.v[73] = 2 -- and back
+  flagsync.watch({ h }, io)
+  local f, v = flagsync.fresh(msg.f, msg.v, h.mark)
+  assert(#f == 1 and f[1][1] == BADGE1 + 1 and f[1][2] == 1, "the flag written and written back is dropped, the other kept")
+  assert(#v == 0, "the var written and written back is dropped")
+  local h2 = { mark = flagsync.mark(msg.f, msg.v, io) }
+  mem.f[BADGE1] = nil -- no save block in memory: not a move
+  flagsync.watch({ h2 }, io)
+  mem.f[BADGE1] = 1
+  f, v = flagsync.fresh(msg.f, msg.v, h2.mark)
+  assert(#f == 2 and #v == 1, "nothing written since this mark: all kept")
+end
+
+function T.hex_roundtrip()
+  local s = "\0\1\254\255abc"
+  assert(flagsync.unhex(flagsync.hex(s)) == s)
+  assert(flagsync.unhex("zz") == nil and flagsync.unhex("abc") == nil and flagsync.unhex(5) == nil)
+end
+
+function T.reconcile_union_and_host_wins()
+  local two = first(function(i) return policy.flag(i) == 2 end, 2399)
+  local mine, theirs = blank(), blank()
+  setflag(mine, BADGE1, true)             -- only me
+  setflag(theirs, BADGE1 + 1, true)       -- only them
+  setflag(mine, two, true)                -- policy 2: the host wins (a tie: neither is further on)
+  local x = first(function(i) return i ~= 73 and policy.var(i) end, 255)
+  theirs.v[73] = 5; mine.v[73] = 1        -- shared vars: one further on each side, a tie too
+  theirs.v[x] = 1; mine.v[x] = 5
+  local mf, mv = raw(mine)
+  local tf, tv = raw(theirs)
+  -- I am the guest: I copy their 2 and their var, and take the union of the 1s
+  local fch, vch = flagsync.reconcile({ flags = mf, vars = mv }, { flags = tf, vars = tv }, false)
+  local got = {}
+  for _, c in ipairs(fch) do got[c[1]] = c[2] end
+  assert(got[BADGE1 + 1] == 1 and got[BADGE1] == nil and got[two] == 0)
+  assert(#vch == 2 and vch[1][1] == math.min(73, x))
+  -- I am the host: only the union of the 1s
+  fch, vch = flagsync.reconcile({ flags = mf, vars = mv }, { flags = tf, vars = tv }, true)
+  got = {}
+  for _, c in ipairs(fch) do got[c[1]] = c[2] end
+  assert(got[BADGE1 + 1] == 1 and got[two] == nil and #vch == 0)
+  -- invalid state
+  assert(flagsync.reconcile({ flags = mf, vars = mv }, { flags = "x", vars = tv }, true) == nil)
+end
+
+-- Solo play and rejoin: the game further on in the story decides the host-wins part, so a guest
+-- who went on alone is not sent back. Ground and hidden items do not count as story.
+function T.reconcile_the_game_further_on_wins()
+  local two = first(function(i) return policy.flag(i) == 2 end, 2399)
+  local host, guest = blank(), blank()
+  setflag(guest, 0x500, true)             -- a trainer beaten alone: the guest is further on
+  setflag(guest, two, true)
+  guest.v[73] = 4
+  setflag(host, 0x3E8, true); setflag(host, 0x1F4, true) -- two items picked up: per player, not story
+  local hf, hv = raw(host)
+  local gf, gv = raw(guest)
+  local H, G = { flags = hf, vars = hv }, { flags = gf, vars = gv }
+  assert(flagsync.theirs_ahead(H, G, true) and not flagsync.theirs_ahead(G, H, false), "both agree: the guest")
+  local fch, vch = flagsync.reconcile(H, G, true)
+  local got = {}
+  for _, c in ipairs(fch) do got[c[1]] = c[2] end
+  assert(got[0x500] == 1 and got[two] == 1 and #vch == 1 and vch[1][2] == 4, "the host takes the guest's story")
+  fch, vch = flagsync.reconcile(G, H, false)
+  got = {}
+  for _, c in ipairs(fch) do got[c[1]] = c[2] end
+  assert(got[0x3E8] == nil and got[0x1F4] == nil and got[two] == nil and #vch == 0, "the guest keeps its own; items are per player")
+end
+
+-- The flags of the unique legendaries are only shared under the "thrower" rule
+function T.legend_flags_follow_rule()
+  local REGIROCK = 0x1BB -- FLAG_DEFEATED_REGIROCK
+  assert(policy.legend[REGIROCK] and policy.legend[0x3A7], "Regirock and its item are in the list")
+  assert(not policy.legend_shared and policy.flag(REGIROCK) == 0, "each: not shared")
+  local sync, st = flagsync.new(), blank()
+  sync:scan(raw(st))
+  setflag(st, REGIROCK, true)
+  local a = sync:scan(raw(st))
+  assert(#a == 0, "each: nothing is sent")
+  policy.legend_shared = true
+  local ok, err = pcall(function()
+    assert(policy.flag(REGIROCK) == 1)
+    setflag(st, REGIROCK, false); sync:scan(raw(st)); setflag(st, REGIROCK, true)
+    local b = sync:scan(raw(st))
+    assert(#b == 1 and b[1][1] == REGIROCK, "thrower: it is sent")
+  end)
+  policy.legend_shared = false
+  assert(ok, err)
+end
+
+return T

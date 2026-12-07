@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lua-tests:
+    name: Lua unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lua 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.4
+          sudo update-alternatives --install /usr/local/bin/lua lua-interpreter /usr/bin/lua5.4 100
+          lua -v
+      - name: Run the unit tests
+        run: lua lua/test/run.lua
+
+  relay-tests:
+    name: Relay tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Run the relay tests
+        run: node --test server/*.test.mjs
+
+  static-checks:
+    name: Syntax checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Install Lua 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lua5.4
+          luac5.4 -v
+      - name: Check JavaScript syntax
+        run: |
+          status=0
+          while IFS= read -r -d '' f; do
+            node --check "$f" || status=1
+          done < <(find . -name '*.mjs' -not -path './node_modules/*' -not -path './.git/*' -print0)
+          exit "$status"
+      - name: Check Lua syntax
+        run: |
+          status=0
+          while IFS= read -r -d '' f; do
+            luac5.4 -p "$f" || status=1
+          done < <(find . -name '*.lua' -not -path './.git/*' -print0)
+          exit "$status"
+      - name: Check line endings
+        run: |
+          if grep -rIl --exclude-dir=.git --exclude-dir=node_modules $'\r' . ; then
+            echo "CRLF line endings found in the files listed above" >&2
+            exit 1
+          fi
+      - name: Check that no ROM or save file is tracked
+        run: |
+          if git ls-files | grep -Ei '\.(gba|gb|gbc|nds|sav|ss[0-9]|srm|sgm)$'; then
+            echo "ROM or save files must never be committed" >&2
+            exit 1
+          fi
+
+  dco:
+    name: Developer Certificate of Origin
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that every commit is signed off
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=0
+          for c in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
+            if ! git show -s --format=%B "$c" | grep -Eq '^Signed-off-by: .+ <.+>$'; then
+              echo "Missing Signed-off-by: $(git show -s --format='%h %s' "$c")" >&2
+              status=1
+            fi
+          done
+          if [ "$status" -ne 0 ]; then
+            echo "Sign off each commit with 'git commit -s' (see CONTRIBUTING.md)." >&2
+          fi
+          exit "$status"

@@ -1,0 +1,20 @@
+title: "[idea] "
+labels: ["idea"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas and questions are welcome here. For something that is broken, open a Bug report in Issues instead.
+        Never attach a ROM, a patch or a save file.
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea or question
+      description: What would you like to do that you cannot do today, and why?
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game it is about (optional)
+      description: For example Emerald (English) or Radical Red 4.1.

@@ -1,0 +1,71 @@
+# Allowed hard-coded GBA addresses (0x08xxxxxx ROM, 0x02xxxxxx / 0x03xxxxxx RAM) in lua/lib/, lua/coop_main.lua and harness/.
+# Checked by tools/address-guard.mjs (run by check.sh). Format: path|literal|reason. One line per file and literal.
+# Every entry is true on every ROM (hardware, the ROM header, memory the mod owns); the game-specific addresses are not listed: they are
+# asked by pret name through lib/names.lua (the ROM's data/names.lua).
+# A NEW game address does not belong here: add it to the per-ROM data through port-syms (the internal notes, rules for changes).
+harness/lib/addr.mjs|0x08292781|doc comment showing a log line, not code
+harness/lib/duo.mjs|0x08012025|the save sector signature (a value at 0xFF8 of each sector, not an address; the same in every Gen 3 game)
+harness/lib/game.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/lib/game.mjs|0x02024ac8|doc comment showing a log line, not code
+harness/lib/game.mjs|0x02025a74|doc comment showing a log line, not code
+harness/lib/game.mjs|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/lib/save-image.mjs|0x08012025|the save sector signature (a value at 0xFF8 of each sector, not an address; the same in every Gen 3 game)
+harness/scenarios/install.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/install.mjs|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/rr41-rival-ai.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/rr41-rival-ai.mjs|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/ai-level-flags.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/ai-level-flags.mjs|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/damage-oracle-rr41.mjs|0x02000000|EWRAM base (GBA hardware, identical on every ROM): snapshot and offset of EWRAM
+harness/scenarios/damage-oracle-rr41.mjs|0x03000000|IWRAM base (GBA hardware, identical on every ROM): snapshot and offset of IWRAM
+harness/scenarios/damage-oracle-rr41.mjs|0x08000000|ROM base (GBA hardware, identical on every ROM): a ROM address to its cart0 offset
+harness/scenarios/wild-pair-catch-one-rule.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/wild-pair-catch-one-rule.mjs|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/screen-sync-shared-scene.mjs|0x0203f000|mod-owned scratch area of the stub (patches/coop.c layout)
+harness/scenarios/screen-sync-shared-scene.mjs|0x0203f100|mod-owned scratch area of the stub (patches/coop.c layout)
+harness/scenarios/screen-sync-shared-scene.mjs|0x0203f140|mod-owned scratch area of the stub (patches/coop.c layout)
+harness/scenarios/screen-sync-shared-scene.mjs|0x0203f180|mod-owned scratch area of the stub (patches/coop.c layout)
+harness/scenarios/randomizer-basics.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+harness/scenarios/route-guide.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+harness/scenarios/balance-leader-ai.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/balance-leader-ai.mjs|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/balance-leader-ai.mjs|0x08000000|ROM base (GBA hardware, identical on every ROM): a ROM address to its cart0 offset
+lua/coop_main.lua|0x0203ffff|mod-owned mailbox / stub area (patches/coop.c layout; the stub is placed at the same RAM address on every ROM)
+lua/lib/challenge.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/challenge.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/coop/frame.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/coop/lockstep.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/coop/starters.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/follow.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/gamerules.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/gamerules.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/guide.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/invite.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/loader.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/npcs.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/obs.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/obs.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/obs.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/pair.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/romselect.lua|0x080000bc|GBA ROM header: software version byte (hardware-defined offset, same on every ROM; selects the record)
+lua/lib/rom.lua|0x08000000|ROM base (GBA hardware, identical on every ROM): the start of the cartridge range; its end and the mod-owned top block come from the image size (expected.romSize)
+lua/lib/save.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/save.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/screen.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/screen.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/rr41-basics.mjs|0x0203f780|rr41 mailbox address the scenario proves (patches/coop.c layout, Q3 bounds)
+harness/scenarios/rr41-trainer-party.mjs|0x08c2c000|bench-only logging shim placed in the free area of the in-memory rr41 ROM copy
+harness/scenarios/rr41-trainer-party.mjs|0x0203ff80|bench-only log buffer in unused EWRAM
+harness/scenarios/rr41-trainer-party.mjs|0x0203ff10|bench-only scratch script area in unused EWRAM
+harness/scenarios/rr41-trainer-party.mjs|0x08000000|ROM base / cart0 offset arithmetic (GBA hardware, identical on every ROM)
+harness/scenarios/rr41-trainer-party.mjs|0x0202402c|rr41 gEnemyParty the scenario checks the hook argument against (bench probe, not mod code)
+harness/scenarios/rr41-trainer-party.mjs|0x0802e438|rr41 controller function the scenario waits for (bench probe, not mod code)
+harness/lib/addr.mjs|0x0203b174|rr41 CFRU flag array in EWRAM (flags 0x900..0x18FF; bench reads it to check the new-game mode, randomizer and cheat flags, Q4)
+harness/lib/addr.mjs|0x0203b374|rr41 CFRU ext vars array in EWRAM (vars 0x5000..0x51FF; the story sweep and the invariants read it, Q7c)
+harness/scenarios/wild-pair-battle.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/wild-pair-battle.mjs|0x03000000|EWRAM upper bound (GBA hardware, identical on every ROM)
+harness/scenarios/wild-pair-battle.mjs|0x020204b4|pret gWindows, the same address in every pokefirered / pokeleafgreen .sym (all revisions); the guard checks window 21 is 8x2 tiles and fails loudly if not (F1b)
+harness/scenarios/toxic-debris-pair-battle.mjs|0x02023d74|rr41 gBattlescriptCurrInstr (the scenario is skipped on every other ROM; same value as tools/games/rr41.mjs / game_syms.h, N24)
+harness/scenarios/toxic-debris-pair-battle.mjs|0x02023dde|rr41 gSideStatuses (scenario runs on rr41 only, N24)
+harness/scenarios/toxic-debris-pair-battle.mjs|0x02023de4|rr41 gSideTimers (scenario runs on rr41 only, N24)
+harness/scenarios/toxic-debris-pair-battle.mjs|0x08000000|GBA cart0 base (hardware, identical on every ROM)

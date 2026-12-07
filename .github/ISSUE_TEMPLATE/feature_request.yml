@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest a change or a new feature for Tetherwalk
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the suggestion. For an open-ended idea or a question, Discussions is the better place.
+        Never attach a ROM, a patch or a save file.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What can you not do today, or what is awkward? Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: How you imagine it working. Alternatives you considered are welcome.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Portal (the app)
+        - Co-op in the game
+        - Relay server
+        - Translations
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game it is about (optional)
+      description: For example Emerald (English) or Radical Red 4.1.

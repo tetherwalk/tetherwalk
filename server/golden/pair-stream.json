@@ -1,0 +1,14 @@
+{
+ "node": {
+  "A": "{\"t\":\"joined\",\"room\":\"ROOM\",\"host\":true,\"peer\":false,\"saved\":0}\n{\"t\":\"peer_joined\"}\n{\"t\":\"pong\"}\n{\"t\":\"flags\",\"f\":[[1,1]],\"v\":[]}\n{\"t\":\"hi\",\"n\":1,\"q\":0}\n{\"t\":\"sd\",\"n\":2,\"q\":1}\n{\"t\":\"watch\",\"seat\":0}\n{\"t\":\"error\",\"code\":\"already_in_room\",\"msg\":\"you are already in a room\"}\n{\"t\":\"peer_left\"}\n{\"t\":\"peer_joined\"}\n",
+  "B": "{\"t\":\"joined\",\"room\":\"ROOM\",\"host\":false,\"peer\":true,\"saved\":0}\n{\"t\":\"pos\",\"x\":3,\"y\":4,\"d\":1}\n{\"t\":\"gf\",\"k\":1,\"i\":5,\"n\":2,\"b\":3,\"id\":1}\n{\"t\":\"gf\",\"k\":1,\"i\":5,\"n\":2,\"b\":3,\"id\":1}\n{\"t\":\"hi\",\"n\":2,\"q\":0,\"f\":true}\n{\"t\":\"swap\",\"active\":[1,0]}\n",
+  "C": "{\"t\":\"error\",\"code\":\"room_full\",\"msg\":\"the room already has two players\"}\n",
+  "B2": "{\"t\":\"joined\",\"room\":\"ROOM\",\"host\":false,\"peer\":true,\"saved\":0}\n{\"t\":\"peer_left\",\"quit\":true}\n{\"t\":\"promoted\"}\n{\"t\":\"pong\"}\n"
+ },
+ "godot": {
+  "A": "{\"host\":true,\"peer\":false,\"room\":\"ROOM\",\"saved\":0,\"t\":\"joined\"}\n{\"t\":\"peer_joined\"}\n{\"t\":\"pong\"}\n{\"t\":\"flags\",\"f\":[[1,1]],\"v\":[]}\n{\"t\":\"hi\",\"n\":1,\"q\":0}\n{\"t\":\"sd\",\"n\":2,\"q\":1}\n{\"t\":\"watch\",\"seat\":0}\n{\"code\":\"already_in_room\",\"msg\":\"you are already in a room\",\"t\":\"error\"}\n{\"t\":\"peer_left\"}\n{\"t\":\"peer_joined\"}\n",
+  "B": "{\"host\":false,\"peer\":true,\"room\":\"ROOM\",\"saved\":0,\"t\":\"joined\"}\n{\"t\":\"pos\",\"x\":3,\"y\":4,\"d\":1}\n{\"t\":\"gf\",\"k\":1,\"i\":5,\"n\":2,\"b\":3,\"id\":1}\n{\"t\":\"gf\",\"k\":1,\"i\":5,\"n\":2,\"b\":3,\"id\":1}\n{\"t\":\"hi\",\"n\":2,\"q\":0,\"f\":true}\n{\"t\":\"swap\",\"active\":[1,0]}\n",
+  "C": "{\"code\":\"room_full\",\"msg\":\"the room already has two players\",\"t\":\"error\"}\n",
+  "B2": "{\"host\":false,\"peer\":true,\"room\":\"ROOM\",\"saved\":0,\"t\":\"joined\"}\n{\"quit\":true,\"t\":\"peer_left\"}\n{\"t\":\"promoted\"}\n{\"t\":\"pong\"}\n"
+ }
+}

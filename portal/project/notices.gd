@@ -1,0 +1,393 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+## Every message of the portal that asks the player something or says that something failed, as a choice dialog
+## One place holds the words: spec(id, payload) gives title, body and the buttons;
+## open shows it as a UI.choice named after its dialog id, each button wired to the handler the screen passes under its key.
+## The plugin's and the client's reasons arrive as codes (hotspot_code, join_code, from_event) and are worded here, in the
+## player's language; the raw text goes only to the crash log and to the dialog's "Copy the details".
+extends RefCounted
+
+const UI := preload("res://ui.gd")
+const Lang := preload("res://lang.gd")
+const Portal := preload("res://portal.gd")
+const Catalog := preload("res://achievements_catalog.gd")
+
+# The codes LocalHotspot.java sends (portal/android/local_hotspot); anything else counts as "other".
+const REASONS := ["no_activity", "permission", "incompatible", "timeout", "declined", "no_host", "lost", "cancelled", "other"]
+# The dialogs by id, for the checks
+const IDS := ["N1", "N2", "N3", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20",
+	"D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D45", "D46", "D47", "D48", "D49", "D50", "D51"]
+
+
+static func _a(key: String, text: String, kind := "", cancel := false) -> Dictionary:
+	return {"key": key, "text": text, "kind": kind, "cancel": cancel}
+
+
+# ---- the plugin's reasons -----------------------------------------------------------------------------------------------
+
+## "code" or "code|raw text" (the plugin's signal argument) -> the code, "other" when it is not one the contract knows
+static func reason_code(signal_text: String) -> String:
+	var code := signal_text.get_slice("|", 0).strip_edges()
+	return code if REASONS.has(code) else "other"
+
+
+## The raw text after the "|" (what Android said), for the crash log and "Copy the details"
+static func reason_raw(signal_text: String) -> String:
+	return signal_text.get_slice("|", 1) if signal_text.contains("|") else ""
+
+
+## The sentence under a hotspot dialog for a reason code
+static func hotspot_body(code: String) -> String:
+	match code:
+		"permission":
+			return Lang.t("Allow the location (nearby devices) permission: Android needs it to open a local Wi-Fi.")
+		"incompatible":
+			return Lang.t("Turn off the phone's hotspot or tethering first.")
+		"no_activity":
+			return Lang.t("The app was not in front. Open it and try again.")
+	return Lang.t("Android did not say why. Turning Wi-Fi off and on usually helps.")
+
+
+## The sentence under a join dialog for a reason code
+static func join_body(code: String) -> String:
+	match code:
+		"declined":
+			return Lang.t("Accept Android's prompt to join it.")
+		"timeout", "no_host", "lost":
+			return Lang.t("Stay close to the other phone and check that it still shows the code.")
+		"no_activity":
+			return Lang.t("The app was not in front. Open it and try again.")
+	return Lang.t("Android did not say why. Turning Wi-Fi off and on usually helps.")
+
+
+# ---- the client's events ------------------------------------------------------------------------------------------------
+
+## What a parsed event (Portal.parse_event) becomes: {id, p} for a dialog (p is its payload), {note} for a one-line notice, {} for none.
+static func from_event(ev: Dictionary) -> Dictionary:
+	match str(ev.get("code", "")):
+		"no_room":
+			return {"id": "D14", "p": {"room": str(ev.get("room", ""))}}
+		"room_full":
+			return {"id": "D15", "p": {"room": str(ev.get("room", ""))}}
+		"server_full":
+			return {"id": "D16", "p": {}}
+		"server_refused":
+			return {"note": Lang.t("The server did not accept the connection. Try again in a moment.")}
+		"lost_server":
+			return {"id": "D17", "p": {}}
+		"peer_busy":
+			return {"id": "D18", "p": {"slot": int(ev.get("slot", 0))}}
+		"load_failed":
+			return {"id": "D19", "p": {"why": str(ev.get("why", "")), "save": str(ev.get("id", ""))}}
+		"lost_no_save":
+			return {"id": "D20", "p": {"fail": ev.get("fail", false) == true}}
+		"saves_differ":
+			return {"id": "D21", "p": {"mine": int(ev.get("mine", 0)), "theirs": int(ev.get("theirs", 0))}}
+		"load_asked":
+			return {"id": "D22", "p": {"who": str(ev.get("who", "")), "label": str(ev.get("label", ""))}}
+		"not_possible":
+			return {"note": not_possible(str(ev.get("op", "")), str(ev.get("why", "")))}
+		"achievement": # An unlock (achievements_store.gd), told in the one-line notice that goes with the others
+			return {"note": achievement_text(str(ev.get("id", "")), ev.get("assisted", false) == true)}
+		"refused":
+			var said := refused_text(str(ev.get("why", "")), str(ev.get("name", Lang.t("that setting"))))
+			return {"note": said} if said != "" else {}
+	return {}
+
+
+## "Achievement unlocked: <title>", with "(Assisted)" after it where the cheat mode was on
+static func achievement_text(id: String, assisted: bool) -> String:
+	var said := Lang.t("Achievement unlocked: %s") % Catalog.title(id)
+	return said + " (" + Lang.t("Assisted") + ")" if assisted else said
+
+
+## The sentence for a refused setting change, from the client's code ("" for a code this build does not know)
+static func refused_text(code: String, name: String) -> String:
+	match code:
+		"host_only":
+			return Lang.t("Only the host can change %s.") % name
+		"rnd_fixed":
+			return Lang.t("The randomizer options are closed once the game has started.")
+		"reunite_first":
+			return Lang.t("Meet your partner in the game first.")
+	return ""
+
+
+static func not_possible(op: String, why: String) -> String:
+	if why == "no_save" or why == "":
+		return Lang.t("There is nothing to load yet.") if op == "load" else Lang.t("There is nothing to save yet.")
+	return Lang.t("That is not possible right now.")
+
+
+# ---- the dialogs --------------------------------------------------------------------------------------------------------
+
+## { title, body, actions: [{key, text, kind, cancel}] } of a dialog. Payload keys, per dialog, are named where they are read.
+static func spec(id: String, p := {}) -> Dictionary:
+	var t := ""
+	var b := ""
+	var acts: Array = []
+	match id:
+		"N1":
+			t = Lang.t("That hack is not supported yet")
+			b = str(p.get("text", Lang.t("The app plays only the hacks it lists. Choose another patch.")))
+			acts = [_a("other", Lang.t("Choose another patch..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"N2":
+			t = Lang.t("This app cannot run the game")
+			b = Lang.t("The emulator part of this build did not load. Install the app again.")
+			acts = [_a("ok", Lang.t("OK"), "primary", true)]
+		"N3":
+			t = Lang.t("The server address is not valid")
+			b = str(p.get("text", ""))
+			acts = [_a("settings", Lang.t("Open Settings"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D1":
+			t = Lang.t("Add your ROM first")
+			b = Lang.t("You need your own dump of the cartridge. The app keeps a private copy and never changes it.")
+			acts = [_a("add", Lang.t("Add a ROM..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D2":
+			t = Lang.t("The game could not start")
+			b = Lang.t("The emulator could not open this ROM. It may be damaged: add it again from your dump.")
+			acts = [_a("again", Lang.t("Add the ROM again..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D3":
+			t = Lang.t("Another app is using the game's port")
+			b = Lang.t("Port %d is taken, perhaps by another copy of Tetherwalk. Close it and try again.") % int(p.get("port", 0))
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D4":
+			t = Lang.t("That file is not a ROM this app plays")
+			b = Lang.t("It needs Pokémon Emerald, FireRed or LeafGreen, from your own cartridge.")
+			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("list", Lang.t("See the supported dumps")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D5":
+			t = Lang.t("That file could not be read")
+			b = Lang.t("It may still be downloading, or be on a card that was removed.")
+			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D6":
+			t = Lang.t("There is no room to keep it")
+			b = Lang.t("The device may be out of space. Free some space and try again.")
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D7":
+			t = Lang.t("That file is not a ROM hack patch")
+			b = Lang.t("The app takes IPS, UPS and BPS patches.")
+			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D8":
+			t = Lang.t("Add the original ROM first")
+			b = Lang.t("A patch changes a ROM you already added. Add the original, then the patch.")
+			acts = [_a("add", Lang.t("Add a ROM..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D9":
+			t = Lang.t("This patch is for another ROM")
+			b = Lang.t("It needs %s, which is not in the app.") % str(p.get("needs", Lang.t("the exact original ROM this patch was made for")))
+			acts = [_a("add", Lang.t("Add that ROM..."), "primary"), _a("other", Lang.t("Choose another patch...")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D10":
+			t = Lang.t("This hack's original ROM is gone")
+			b = Lang.t("Add %s again to play it.") % str(p.get("base", Lang.t("the original ROM")))
+			acts = [_a("add", Lang.t("Add a ROM..."), "primary"), _a("delete", Lang.t("Delete the hack")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D11":
+			t = Lang.t("This hack's patch file is gone")
+			b = Lang.t("Add the patch again to play it.")
+			acts = [_a("add", Lang.t("Add the patch..."), "primary"), _a("delete", Lang.t("Delete the hack")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D12":
+			t = Lang.t("Delete %s from this app?") % str(p.get("name", ""))
+			b = Lang.t("The app's copy and its cover are removed; your save stays. To play it again, add the ROM file again.")
+			if p.get("hack", false):
+				b = Lang.t("The app's copy of the patch and its cover are removed; your save stays. To play it again, add the patch again.")
+			acts = [_a("delete", Lang.t("Delete"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D13":
+			t = Lang.t("Could not reach the other device")
+			b = Lang.t("%s did not answer. Check that it is hosting and that both are on the same network.") % str(p.get("where", ""))
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("change", Lang.t("Change the address")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D14":
+			t = Lang.t("There is no room %s") % str(p.get("room", ""))
+			b = Lang.t("The code may be mistyped, or the room was closed.")
+			acts = [_a("retype", Lang.t("Type the code again"), "primary"), _a("create", Lang.t("Create a room")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D15":
+			t = Lang.t("Room %s already has two players") % str(p.get("room", ""))
+			b = Lang.t("Ask your partner for the right code, or create your own room.")
+			acts = [_a("create", Lang.t("Create a room"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D16":
+			t = Lang.t("The server is full right now")
+			b = Lang.t("Try again in a few minutes, or play a Local game without internet.")
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("local", Lang.t("Local game")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D17":
+			t = Lang.t("Lost the connection to the server")
+			b = Lang.t("Your progress is saved. The app keeps trying; you can also go back to the menu.")
+			acts = [_a("wait", Lang.t("Keep trying"), "primary", true), _a("quit", Lang.t("Quit to menu"))]
+		"D18":
+			t = Lang.t("Nothing was saved")
+			b = Lang.t("Your partner's game was busy (a battle or a menu).")
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("cancel", Lang.t("Not now"), "", true)]
+		"D19":
+			t = Lang.t("That save was not loaded")
+			var why := Lang.t("The save could not be read")
+			if str(p.get("why", "")) == "peer_failed":
+				why = Lang.t("Your partner's game could not load it")
+			elif str(p.get("why", "")) == "no_answer":
+				why = Lang.t("Your partner's game did not answer")
+			b = Lang.t("%s. Both games stay as they were.") % why
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("saves", Lang.t("Choose another save")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D20":
+			t = Lang.t("There is no shared save to go back to")
+			b = Lang.t("You can go on from here, or load another save.")
+			acts = [_a("go", Lang.t("Go on"), "primary", true), _a("saves", Lang.t("Saves"))]
+		"D21":
+			t = Lang.t("Your shared saves do not match")
+			b = Lang.t("Yours is number %d, your partner's %d. The host's save is the one both games use.") % [int(p.get("mine", 0)), int(p.get("theirs", 0))]
+			acts = [_a("saves", Lang.t("Saves"), "primary"), _a("ok", Lang.t("OK"), "", true)]
+		"D22":
+			t = Lang.t("%s wants to load %s") % [str(p.get("who", "")), str(p.get("label", ""))]
+			b = Lang.t("Both games go back to that save.")
+			acts = [_a("load", Lang.t("Load it"), "primary"), _a("cancel", Lang.t("Not now"), "", true)]
+		"D23":
+			t = Lang.t("This phone could not open its Wi-Fi")
+			b = hotspot_body(str(p.get("code", "other")))
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("settings", Lang.t("Open Android settings")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D24":
+			t = Lang.t("This phone's Wi-Fi closed")
+			b = Lang.t("Android closed the game's Wi-Fi. Open it again and your partner scans the new code.")
+			acts = [_a("again", Lang.t("Open it again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D25":
+			t = Lang.t("This device is not on a network")
+			b = Lang.t("Connect it to the Wi-Fi or the router your partner uses.")
+			acts = [_a("settings", Lang.t("Open Wi-Fi settings"), "primary"), _a("retry", Lang.t("Try again")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D26": # the camera scanner did not open; typing the code is always offered
+			t = Lang.t("The camera scanner did not open")
+			b = Lang.t("Check that the app may use the camera, then try again, or type the code instead.")
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("type", Lang.t("Type the code")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D27":
+			t = Lang.t("That is not the game's code")
+			b = Lang.t("Scan the code on the other phone's Local game screen.")
+			acts = [_a("scan", Lang.t("Scan again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D28":
+			t = Lang.t("Could not join the other phone's Wi-Fi")
+			b = join_body(str(p.get("code", "other")))
+			if p.get("rejoin", false) == true:
+				b += " " + Lang.t("The host may have started a new game: scan its new code.")
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("scan", Lang.t("Scan again")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D29":
+			t = Lang.t("The other phone did not answer")
+			b = Lang.t("Check that both are on the same Wi-Fi and that it still shows the game.") + " " \
+				+ Lang.t("Some home routers keep the devices on them apart (a guest network, or client isolation): then join the host phone's own Wi-Fi by scanning its code.")
+			acts = [_a("retry", Lang.t("Look again"), "primary"), _a("scan", Lang.t("Scan its code again")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D30":
+			t = Lang.t("A local game is running on this phone")
+			b = Lang.t("Scanning joins another phone's game, so the game you created here ends and your partner is disconnected.")
+			acts = [_a("end", Lang.t("End the local game and scan"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D31":
+			t = Lang.t("End the local game?")
+			b = Lang.t("Your partner is disconnected and this phone's Wi-Fi closes.")
+			acts = [_a("end", Lang.t("End the game"), "danger"), _a("cancel", Lang.t("Keep hosting"), "", true)]
+		"D32":
+			t = Lang.t("Lost the host's Wi-Fi")
+			b = join_body(str(p.get("code", "lost")))
+			acts = [_a("retry", Lang.t("Try again"), "primary", true), _a("quit", Lang.t("Quit and scan again"))]
+		"D33":
+			t = Lang.t("This phone's Wi-Fi did not come back")
+			b = hotspot_body(str(p.get("code", "other"))) + " " + Lang.t("Your progress is saved.")
+			acts = [_a("retry", Lang.t("Try again"), "primary", true), _a("quit", Lang.t("Quit and create the game again"))]
+		"D34":
+			if p.get("menu", false) == true:
+				t = Lang.t("Quit to the menu?")
+			else:
+				t = Lang.t("Leave the room?")
+			b = Lang.t("Your partner's game waits for you; you can come back with the same code.")
+			acts = [_a("leave", Lang.t("Leave"), "danger"), _a("cancel", Lang.t("Stay"), "", true)]
+		"D35":
+			t = Lang.t("Cheat mode")
+			b = str(p.get("warning", ""))
+			acts = [_a("on", Lang.t("Turn on cheats"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D36":
+			t = Lang.t("Reset %s?") % str(p.get("page", ""))
+			b = Lang.t("Every option on this page goes back to its default.")
+			acts = [_a("reset", Lang.t("Reset"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D37":
+			t = Lang.t("Apply %s?") % str(p.get("name", ""))
+			b = Lang.t("%d options change.") % int(p.get("count", 0))
+			if int(p.get("shared", 0)) > 0: # A guest is told here too, not only in the list behind "See the changes"
+				b += Lang.t(" (%d of them are shared: as a guest you send the host a request for each)") % int(p.shared)
+			acts = [_a("apply", Lang.t("Apply"), "primary"), _a("see", Lang.t("See the changes")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D38":
+			t = Lang.t("This configuration needs a newer Tetherwalk")
+			b = Lang.t("Update the app, then import it again.")
+			acts = [_a("ok", Lang.t("OK"), "primary", true)]
+		"D39":
+			t = Lang.t("This hack could not be rebuilt")
+			b = Lang.t("The original ROM and the patch no longer give the game that was added. Add the patch again, or delete the hack.")
+			acts = [_a("add", Lang.t("Add the patch..."), "primary"), _a("delete", Lang.t("Delete the hack")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D40":
+			t = Lang.t("Carry your saved game over to %s?") % str(p.get("to", ""))
+			b = Lang.t("%s has a saved game on this device. This is a new version of the same hack, so the saved game can come along. The joint checkpoints stay with the old version. A backup of the old save is kept.") % str(p.get("from", ""))
+			acts = [_a("carry", Lang.t("Carry it over"), "primary"), _a("fresh", Lang.t("Start fresh"), "", true)]
+		"D41":
+			t = Lang.t("Start your own game")
+			b = Lang.t("Your own game is empty. Start from nothing, or from a copy of the pair's game. The pair's game stays as it is: nothing you do alone changes it.")
+			acts = [_a("fresh", Lang.t("Start from scratch"), "primary"), _a("copy", Lang.t("Copy the pair's game")), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D42": # Delete the game of one slot (the library card's "Delete game"); p.kind "alone" / "together" (no kind: slot 2 is alone); p.name the game
+			if str(p.get("kind", "alone" if int(p.get("slot", 1)) == 2 else "together")) == "alone":
+				t = Lang.t("Delete your own game?")
+				b = Lang.t("The game you play alone in %s and its autosave are removed from this device. The game together, the ROM and the settings stay. This cannot be undone.") % str(p.get("name", ""))
+			else:
+				t = Lang.t("Delete your Together save file?")
+				b = Lang.t("The game together in %s and its shared saves are removed from this device only. Your own game, the ROM and the settings stay. Your partner keeps their copy: their game starts over only if they pick NEW GAME too. This cannot be undone.") % str(p.get("name", ""))
+			acts = [_a("delete", Lang.t("Delete game"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D43": # "Delete game" while a game or a room is open on this device
+			t = Lang.t("Close the game first")
+			b = Lang.t("A saved game cannot be deleted while a game or a room is open on this device.")
+			acts = [_a("ok", Lang.t("OK"), "primary", true)]
+		"D45": # A limited option or value was picked; p.title names the option and the game, p.body is the Settings.WHY text (translated)
+			t = str(p.get("title", Lang.t("Not available in this game")))
+			b = str(p.get("body", Lang.t("This game does not offer this option, so the game plays its own way.")))
+			acts = [_a("ok", Lang.t("OK"), "primary", true)]
+		"D46": # Delete one game slot; p.game true = it holds a game (the saved game and its checkpoints go), false = only the settings place
+			var which := str(p.get("name", ""))
+			if bool(p.get("game", true)):
+				t = Lang.t("Delete this save file?")
+				b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device, and so are its rules. The other save files and the ROM stay. This cannot be undone.") % [int(p.get("slot", 1)), which]
+				acts = [_a("delete", Lang.t("Delete game"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+			else:
+				t = Lang.t("Delete this save file?")
+				b = Lang.t("The rules of save file %d in %s are removed. Nothing was saved in it. This cannot be undone.") % [int(p.get("slot", 1)), which]
+				acts = [_a("delete", Lang.t("Delete this save file"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D47": # "New game with the same settings": the game goes, the settings stay
+			t = Lang.t("Start this save file over?")
+			b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device. Its rules stay, and a random seed is drawn again. This cannot be undone.") % [int(p.get("slot", 1)), str(p.get("name", ""))]
+			acts = [_a("reset", Lang.t("New game with the same settings"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D48": # The place that takes the copy is picked from buttons built by the slot screen; this text is the title it shows
+			t = Lang.t("Copy the rules to which save file?")
+			b = Lang.t("Only empty save files can take them. The save and the cheat log do not travel.")
+			acts = [_a("cancel", Lang.t("Cancel"), "", true)]
+		"D49": # A copy onto a place that already has settings of its own
+			t = Lang.t("Replace the settings of game %d?") % int(p.get("slot", 1))
+			b = Lang.t("That save file has rules of its own: the copy replaces them. No save is lost.")
+			acts = [_a("replace", Lang.t("Replace the settings"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D50": # The partner's game is another started run; p.details = the two digests (support only)
+			t = Lang.t("This is not your partner's game")
+			b = Lang.t("Your partner's game started with other settings than yours, so it is another run. You can't play these two games together: pick the game you share on both phones, or start a new one.")
+			acts = [_a("games", Lang.t("Choose another game"), "primary"), _a("ok", Lang.t("OK"), "", true)]
+		"D51": # The host's room is on this Wi-Fi while the guest plays alone; p.who = the host's name ("" = unknown)
+			var who := str(p.get("who", ""))
+			t = Lang.t("%s is connected") % (who if who != "" else Lang.t("Player 1"))
+			b = Lang.t("Join now and keep playing: your game goes on where it is, nothing is saved or restarted.")
+			acts = [_a("join", Lang.t("Join"), "primary"), _a("later", Lang.t("Later"), "", true)]
+	return {"title": t, "body": b, "actions": acts}
+
+
+## Shows dialog `id` as a UI.choice named `id`. handlers: button key -> Callable (a key without one just closes the dialog);
+## payload.details is the raw reason behind "Copy the details", payload.hide lists button keys to leave out (an action that cannot
+## work here, such as Android's settings without the plugin).
+static func open(id: String, owner: Variant, p := {}, handlers := {}) -> Control:
+	var sp := spec(id, p)
+	if sp.title == "":
+		return null
+	var acts: Array = []
+	var hide: Array = p.get("hide", [])
+	for a: Dictionary in sp.actions:
+		if hide.has(a.key):
+			continue
+		var act := {"text": a.text, "kind": a.kind, "cancel": a.cancel, "name": a.key}
+		if handlers.has(a.key) and handlers[a.key] is Callable:
+			act["on"] = handlers[a.key]
+		acts.append(act)
+	var opts := {"name": id}
+	if owner != null:
+		opts["owner"] = owner
+	if str(p.get("details", "")) != "":
+		opts["details"] = str(p.details)
+	return UI.choice(sp.title, sp.body, acts, opts)
+

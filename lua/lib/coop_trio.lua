@@ -1,0 +1,1033 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The trio paths of lib/coop.lua, the Lua peers core. A trio room (relay v3, `create
+-- {n:3}`, docs/protocol.md "Trio rooms") has seats 0 (the host), 1 and 2; every message that reaches this game says who sent it
+-- (`from`), and what this game sends goes to both others unless it names one (`to`). This file keeps one record per other seat
+-- (lib/peers.lua) and derives from them the single partner the duo code reads (remote, peer_hi, seen, peer_n, partner_present,
+-- peer_bad): the duo paths run unchanged in a pair room, where none of this is called (every entry point checks self.trio).
+--
+-- What each message class does here (lib/peers.lua M.CLASSES):
+--   broadcast  goes to both; a receiver keeps it per seat where it is state (pos, ac) and as today otherwise.
+--   addressed  goes to the counterpart of the exchange (Coop:_trio_out): the seat its session id names, else the ally (the seat of
+--              the pairwise exchange under way), else the nearest present seat. gf with no `to` goes to both (today's deliveries).
+--   barrier    all present seats: the joint save (one coordinator, the others follow: the two present save while one is away),
+--              the checkpoints (the host coordinates the guests), the join merge (one pass over every state), the life rule (per peer).
+local peers = require("lib.peers")
+local flagsync = require("lib.flagsync")
+local together = require("lib.together")
+local checkpoint = require("lib.checkpoint")
+local build = require("lib.build")
+local tune = require("lib.tune")
+local invite = require("lib.invite")
+local partner = require("lib.partner")
+local A = require("data.symbols").addr
+local policy = require("lib.flagpolicy")
+local reunite = require("lib.reunite")
+local guide = require("lib.guide")
+local K = require("data.symbols").const
+
+local SID_CAP = 64 -- session ids remembered (sid -> seat); a full table starts again (a session lives a few seconds)
+local BAD_RANK = { build = 1, cfg = 2, rom = 3 }
+
+return function(Coop, D)
+  local int, say, random_pair = D.int, D.say, D.random_pair
+  local CP_TYPES, CP_THROUGH = D.CP_TYPES, D.CP_THROUGH
+
+  local function remember(t, k, v, self, count)
+    if k == nil then return end
+    if t[k] == nil then
+      self[count] = (self[count] or 0) + 1
+      if self[count] > SID_CAP then
+        for key in pairs(t) do t[key] = nil end
+        self[count] = 1
+      end
+    end
+    t[k] = v
+  end
+
+  --- The seats present that this game plays with (a refused one, another ROM or run, is left out of every agreement).
+  ---@return integer[] seats
+  function Coop:_trio_present() return peers.present(self.peers, self.seat, true) end
+
+  -- ---- the room ------------------------------------------------------------------------------------------------------------
+
+  --- "joined": a trio room keeps its peers over a rejoin of the same room and seat (what each one last was, its life and the joint
+  --- save numbers when together, survive a dropped connection); anything else starts them again.
+  ---@param msg table the relay's "joined" message
+  function Coop:_trio_joined(msg)
+    self.trio = msg.n == 3
+    if not self.trio then self.peers, self.seat = nil, nil; return end
+    local seat = int(msg.seat)
+    if not peers.valid_seat(seat) then seat = self.is_host and peers.HOST_SEAT or 1 end
+    if not self.peers or self.peers_room ~= msg.room or self.seat ~= seat then self.peers = peers.table() end
+    self.seat, self.peers_room = seat, msg.room
+    for s = 0, peers.SEATS - 1 do self.peers[s].present = false end
+  end
+
+  --- The relay's `trio` news (after every join and leave): who is in the room.
+  ---@param msg table
+  function Coop:_trio_news(msg)
+    if not self.peers or type(msg.seats) ~= "table" then return end
+    for s = 0, peers.SEATS - 1 do
+      if s ~= self.seat then
+        local p, on = self.peers[s], msg.seats[s + 1] == true
+        if on and not p.present then
+          p.present, p.last = true, self.frame
+        elseif not on and p.present then
+          self:_trio_left(s, msg.why == "quit" and int(msg.who) == s)
+        end
+      end
+    end
+    self:_trio_aggregate()
+  end
+
+  --- This game's hello to one seat only (a newcomer): what the others already have does not go to them again.
+  ---@param s integer the seat
+  function Coop:_trio_hello(s)
+    self.hello_to = s
+    self:_hello()
+    self.hello_to = nil
+  end
+
+  --- A seat joined the room: it counts as present and gets this game's hello.
+  ---@param msg table the relay's "peer_joined" message
+  function Coop:_trio_peer_joined(msg)
+    local s = int(msg.seat)
+    if not peers.valid_seat(s) or s == self.seat or not self.peers then return end
+    local p = self.peers[s]
+    p.present, p.last = true, self.frame
+    self.last_peer = self.frame
+    self:_trio_aggregate()
+    self:notify(say("note.partner_joined"))
+    self.last_sent = nil
+    self:_trio_hello(s)
+    self:_rc_joined(s) -- the choice that waited for it goes again
+  end
+
+  --- A seat left the room (`quit`: on purpose, nothing of it is kept). What was under way with it ends; the two still here go on.
+  ---@param s integer
+  ---@param quit? boolean
+  function Coop:_trio_left(s, quit)
+    local p = self.peers and self.peers[s]
+    if not p then return end
+    local was = p.present
+    self:_bpk_left(s) -- a drop cancels the trainer pick
+    p.present, p.remote, p.hi, p.state, p.pc = false, nil, nil, nil, nil
+    p.bad, p.bbad, p.dg, p.b, p.bn = nil, nil, nil, nil, nil
+    p.bb = nil -- docs/protocol.md: a seat's bb is cleared by its peer_left
+    self:_rc_left(s, quit) -- a reserve's drop holds the battle (`bw` away), its quit hands its Pokémon to the beaten fighter
+    if quit then p.seen, p.with, p.n, p.cp_life, p.rd, p.sc = nil, nil, 0, nil, nil, nil end
+    if s == peers.HOST_SEAT and quit then -- the host left for good: this guest's own settings apply again
+      self.host_rules, self.reqs, self.mine, self.lock_batch = nil, {}, {}, nil
+    end
+    self.rules_rev = self.rules_rev + 1
+    -- the joint save it had not answered yet: cancelled for all (it is asked again with the two still here)
+    local g = self.sv_lead
+    if g and g.need[s] and not g.got[s] then self:_trio_save_cancel(g.s, "left") end
+    -- a save it coordinated that this game follows, or a trade with it
+    local ts = self.trade.s
+    if ts and (self.sv_from[ts.sid] == s or self.sid_seat[ts.sid] == s) then self.trade:lost() end
+    if self.is_host then self:_trio_cp_gone(s) end
+    local ally = self.ally == s
+    if ally then self.ally = nil end
+    self:_trio_aggregate()
+    if ally or not self.partner_present then -- the duo's pairwise state (a trio makes it per seat)
+      self.peer_sc = nil
+      self.screen.want, self.screen.peer = nil, nil
+      self.screen:forget()
+      self.invite_out, self.invite_in = nil, nil
+      self.follow, self.lead, self.follow_in = nil, nil, nil
+    end
+    if was then self:notify(say("note.partner_gone")) end
+    if ally or not self.partner_present then self:_pair_lost("the partner has disconnected") end
+  end
+
+  --- The connection to the relay dropped: nobody is in the room for this game; what each peer was (its life, the joint numbers
+  --- when together) is kept for the rejoin.
+  function Coop:_trio_lost()
+    if not self.peers then return end
+    self:_bpk_left(nil)
+    for s = 0, peers.SEATS - 1 do
+      local p = self.peers[s]
+      p.present, p.remote, p.hi, p.state, p.pc = false, nil, nil, nil, nil
+      p.bad, p.bbad, p.dg, p.b, p.bn = nil, nil, nil, nil, nil
+      p.bb, p.rd = nil, nil
+    end
+    self.sv_lead, self.ally = nil, nil
+    self.bb_key = nil
+  end
+
+  -- ---- the single partner the duo code reads -------------------------------------------------------------------------------
+
+  --- The achievements' clean/assisted bit of the others: assisted when either is, unknown while either present one is unknown.
+  ---@return boolean? assisted
+  function Coop:_trio_pc()
+    local out = nil
+    for _, s in ipairs(self:_trio_present()) do
+      local c = self.peers[s].pc
+      if c == nil then return nil end
+      out = math.max(out or 0, c)
+    end
+    return out
+  end
+
+  function Coop:_trio_aggregate()
+    local ps, me = self.peers, self.seat
+    if not ps then return end
+    local pres = peers.present(ps, me)
+    self.partner_present = #pres > 0
+    -- the build and ROM: the worst of the present seats (checkpoints need every game of the trio on one build)
+    local worst, ws, rank = nil, nil, 0
+    for _, s in ipairs(pres) do
+      local b = ps[s].bad
+      if b and BAD_RANK[b] > rank then worst, ws, rank = b, s, BAD_RANK[b] end
+    end
+    local main = peers.nearest(ps, me, self.trio_pos)
+    local tell = ws or main
+    self.peer_b, self.peer_bn, self.peer_bbad = tell and ps[tell].b, tell and ps[tell].bn, tell and ps[tell].bbad
+    self.peer_dg = tell and ps[tell].dg or nil -- the status line's and the log's (a guest's digest is its host's: Coop:_digest_write)
+    if worst ~= self.peer_bad then self:_set_peer_bad(worst, tell and ps[tell].r) end
+    self.remote = (main and not self.peer_silent) and ps[main].remote or nil
+    self.peer_hi = main and ps[main].hi or nil
+    local n = 0
+    for _, s in ipairs(self:_trio_present()) do n = math.max(n, ps[s].n or 0) end
+    self.peer_n = n
+    local seen = nil -- paired: any seat seen since this game's pair began, present or away
+    for s = 0, peers.SEATS - 1 do
+      if s ~= me and ps[s].seen then seen = ps[s].seen; break end
+    end
+    self.seen = seen
+    self.x.pc = self:_trio_pc()
+  end
+
+  --- The seat a pairwise exchange goes to when nothing names one: the ally while it is here, else the nearest present seat.
+  ---@return integer? seat
+  function Coop:_trio_counterpart()
+    if self.ally and self.peers[self.ally].present then return self.ally end
+    return peers.nearest(self.peers, self.seat, self.trio_pos)
+  end
+
+  --- A pair battle, a request for one or a trade under way pins the ally: the other seat's messages never take it over.
+  ---@return boolean
+  function Coop:_trio_pinned()
+    return self.pair:busy() or self.pb_request ~= nil or self.trade.s ~= nil
+  end
+
+  --- Makes seat `s` the ally unless the current one is pinned and still here.
+  ---@param s integer
+  function Coop:_trio_set_ally(s)
+    if self.ally == nil or not self:_trio_pinned() or not self.peers[self.ally].present then self.ally = s end
+  end
+
+  --- The player talked to a ghost (the stub's TR_TALK says which): the exchange that follows is with that seat.
+  ---@param slot integer the ghost's slot, 1 or 2
+  function Coop:_trio_talked(slot)
+    if not (self.trio and self.peers and self.seat) or self:_trio_pinned() then return end
+    local s = peers.ghost_seat(self.seat, slot)
+    if s and self.peers[s].present then self.ally = s end
+  end
+
+  -- ---- what goes out -------------------------------------------------------------------------------------------------------
+
+  --- Coop:send's trio step: where `msg` goes (`to`), by class. Returns msg, or a copy with `to`.
+  ---@param msg table
+  ---@return table
+  function Coop:_trio_out(msg)
+    local t = msg.t
+    if peers.RELAY[t] or msg.to ~= nil or msg.echo ~= nil then return msg end
+    local host = self.seat == peers.HOST_SEAT
+    local to
+    if peers.TO_HOST[t] and not host then
+      to = peers.HOST_SEAT
+    elseif (t == "sr" or t == "sx") and msg.s ~= nil and self.sv_from[msg.s] ~= nil then
+      to = self.sv_from[msg.s] -- a follower answers the coordinator of that save
+    elseif t == "kz" then
+      to = self.cp_kw_from
+    elseif t == "ra" then
+      if host then to = self.rq_from[msg.id] else to = peers.HOST_SEAT end
+    elseif t == "rq" then
+      to = nil -- the host's own request (a locked rule) asks both guests; the first answer decides until the host's own rule answers
+    elseif peers.CLASSES[t] == "addressed" and not peers.route_both(msg) then
+      to = (msg.s ~= nil and self.sid_seat[msg.s]) or self.hello_to or self:_trio_counterpart()
+      if to ~= nil then
+        remember(self.sid_seat, msg.s, to, self, "sid_n")
+        self:_trio_set_ally(to)
+      end
+    elseif self.hello_to then
+      to = self.hello_to
+    end
+    if t == "sv" then -- this game coordinates a joint save: every present seat must be ready ("sr") before the go
+      self.sv_lead = peers.gather(msg.s, self:_trio_present())
+    elseif (t == "sg" or t == "sx") and self.sv_lead and self.sv_lead.s == msg.s then
+      self.sv_lead = nil
+    end
+    if to == nil then return msg end
+    local m = {}
+    for k, v in pairs(msg) do m[k] = v end
+    m.to = to
+    return m
+  end
+
+  -- The coordinator cancels its joint save sid: the followers let go ("sx") and this game's own wait ends
+  function Coop:_trio_save_cancel(sid, why)
+    local m = { t = "sx", s = sid, why = why }
+    self:send(m)
+    local ns, ts = self.native_save, self.trade.s
+    if ns and ns.sid == sid then ns.answer = m
+    elseif ts and ts.sid == sid then self.trade:on_msg(m) end
+  end
+
+  -- ---- what comes in -------------------------------------------------------------------------------------------------------
+
+  --- The first step for a message of another game: its seat, its build and ROM, a load under way. Returns drop (true: nothing more
+  --- is done with it) and the seat.
+  ---@param t string the message type
+  ---@param msg table
+  ---@return boolean drop
+  ---@return integer? seat
+  function Coop:_trio_from(t, msg)
+    local f = int(msg.from)
+    if not (self.peers and peers.valid_seat(f)) or f == self.seat then return true end
+    local p = self.peers[f]
+    p.last = self.frame
+    if D.IDENT[t] then self:_trio_ident(msg, f) end
+    if peers.refused(p) then return true end
+    -- a load under way: what a seat's game sent before its new game's first "hi" is from the game being replaced
+    local x = self.cp_expect
+    if x and not x.peer and not (x.got and x.got[f]) and not CP_THROUGH[t] and not CP_TYPES[t] then return true end
+    return false, f
+  end
+
+  function Coop:_trio_cfg(b)
+    local a = self.my_dg
+    return a ~= nil and b ~= nil and not a.late and not b.late and a.value ~= b.value
+  end
+
+  --- Weighs seat `f`'s build, ROM and run (the identity in its hello) against this game's, as Coop:_peer_ident does for a pair.
+  ---@param msg table
+  ---@param f integer the seat
+  ---@return boolean ok false only for another ROM
+  function Coop:_trio_ident(msg, f)
+    local p = self.peers[f]
+    local mine_r, their_r = build.info.rom, type(msg.r) == "string" and msg.r or nil
+    local bad
+    if (mine_r and their_r and mine_r ~= their_r)
+      or (type(msg.rc) == "string" and msg.rc ~= "-" and self:_rom_crc() ~= "-" and msg.rc ~= self.rom_crc) then
+      bad = "rom"
+    end
+    if msg.t == "hi" then
+      local v = int(msg.dg)
+      p.dg = v and v >= 0 and v <= 0xFFFFFFFF and { value = v, late = msg.dl == true } or nil
+    end
+    p.b, p.r = msg.b, their_r or msg.rc
+    p.bbad = msg.b ~= (self.build_key or build.key()) and "build" or nil
+    if not bad and self:_trio_cfg(p.dg) then bad = "cfg" end
+    bad = bad or p.bbad
+    local bn = math.tointeger(msg.bn)
+    if bn ~= p.bn then p.bn = bn; self.cp_rev = self.cp_rev + 1 end
+    local was = p.bad
+    p.bad = bad
+    if (bad == "rom" or bad == "cfg") and was ~= bad then p.remote, p.hi, p.seen, p.with, p.state = nil, nil, nil, nil, nil end
+    self:_trio_aggregate()
+    -- the first "hi" after another run's refusal ended: this game says hello to that seat again (what it sent then was dropped)
+    if was == "cfg" and bad ~= "rom" and bad ~= "cfg" and msg.t == "hi" then self:_trio_hello(f) end
+  end
+
+  --- This game's run changed (Coop:_peer_recheck): every seat's digest is weighed again.
+  function Coop:_trio_recheck()
+    for _, s in ipairs(peers.present(self.peers, self.seat)) do
+      local p = self.peers[s]
+      if p.bad ~= "rom" and p.dg then
+        local b = self:_trio_cfg(p.dg) and "cfg" or p.bbad
+        if b == "cfg" and p.bad ~= "cfg" then p.remote, p.hi, p.seen, p.with, p.state = nil, nil, nil, nil, nil end
+        p.bad = b
+      end
+    end
+    self:_trio_aggregate()
+  end
+
+  --- The trio's own handling of a message from seat `f`. Returns true when nothing else is done with it.
+  ---@param t string the message type
+  ---@param msg table
+  ---@param f integer the sender's seat
+  ---@return boolean? handled
+  function Coop:_trio_handle(t, msg, f)
+    local p = self.peers[f]
+    if t == "pos" then
+      local g, m, x, y, d = int(msg.g), int(msg.m), int(msg.x), int(msg.y), int(msg.d)
+      if g and m and x and y and d then
+        p.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) or 0,
+          fol = int(msg.f) }
+        p.steps = partner.take_step(p.steps, msg.ma, g, m) -- That seat's steps, replayed by its ghost (GQ1/GQ2)
+        local a = type(msg.a) == "table" and msg.a
+        if a and int(a[1]) and int(a[2]) and int(a[3]) and int(a[4]) then
+          p.remote.anchor = { group = a[1], map = a[2], x = a[3], y = a[4] }
+        end
+      end
+      self:_trio_aggregate()
+      return true
+    elseif t == "state" then -- the join merge weighs every seat's state in one pass (Coop:_trio_apply_states)
+      p.state = msg
+      self.pending_state = msg
+      self.last_sent = nil
+      return true
+    elseif t == "hi" then
+      self:_trio_on_hi(msg, f)
+      return true
+    elseif t == "rd" then -- That seat's story digest in "individual" (Reunite pair by pair)
+      local h, pr = int(msg.h), int(msg.p)
+      if h and pr then p.rd = { h = h, p = pr } end
+      return true
+    elseif t == "bb" then -- That seat entered or left a battle (with: the partner seat of its double)
+      p.bb = msg.on == true and { with = int(msg.with) } or nil
+      return true
+    elseif t == "sd" then
+      p.n = int(msg.n) or p.n
+      self:_trio_aggregate()
+      return true
+    elseif t == "sv" then -- a joint save that seat coordinates: this game's answers go to it
+      remember(self.sv_from, msg.s, f, self, "svf_n")
+      return false
+    elseif t == "sr" or t == "sx" then
+      local g = self.sv_lead
+      if not (g and msg.s == g.s) then return false end
+      if t == "sx" then -- one follower cannot: the other lets go too, then this game's own wait ends
+        self:send({ t = "sx", s = msg.s, why = msg.why })
+        return false
+      end
+      if not g.need[f] then return true end
+      return not peers.gather_add(g, f) -- the go waits for every present seat's "sr"
+    elseif t == "ac" then
+      local c = int(msg.c)
+      if c == 0 or c == 1 then p.pc = c end
+      return false
+    elseif t == "kl" then
+      self:_trio_cp_hello(msg, f)
+      return true
+    elseif t == "ky" then
+      self:_trio_cp_ky(msg, f)
+      return true
+    elseif t == "kd" then
+      self:_trio_cp_kd(msg, f)
+      return true
+    elseif t == "kw" then
+      self.cp_kw_from = f
+      self:_cp_on_msg(t, msg)
+      self.cp_kw_from = nil
+      return true
+    elseif t == "rq" then
+      if self.is_host and int(msg.id) then self.rq_from[msg.id] = f end
+      return false
+    elseif t == "rm" then -- the reserve's Pokémon for this fighter (lib/coop_pick.lua); not this game's exchange partner
+      self:_lend_on_rm(msg, f)
+      return true
+    elseif Coop.RC_TYPES[t] then -- the reserve's commands (lib/coop_reserve.lua); the reserve is no exchange partner
+      return self:_rc_msg(t, msg, f)
+    end
+    if peers.CLASSES[t] == "addressed" and not peers.route_both(msg) then
+      remember(self.sid_seat, msg.s, f, self, "sid_n")
+      self:_trio_set_ally(f)
+    end
+    return false
+  end
+
+  -- ---- the life rule per peer (docs/protocol.md "Return to the last joint save") -------------------------------------------
+
+  --- What this game's "hi" says it has seen of each seat (ss[seat + 1]; "" for none and for itself).
+  ---@return string[]
+  function Coop:_trio_ss()
+    local out = {}
+    for s = 0, peers.SEATS - 1 do
+      out[s + 1] = s ~= self.seat and self.peers and self.peers[s].seen or ""
+    end
+    return out
+  end
+
+  --- Takes what seat `f`'s "hi" carries (its life, the joint numbers and what it has seen).
+  ---@param h table the "hi" message
+  ---@param f integer the sender's seat
+  function Coop:_trio_on_hi(h, f)
+    local l = type(h.l) == "string" and h.l
+    if not l then return end
+    local p = self.peers[f]
+    p.cp_life = l
+    if f == peers.HOST_SEAT then self.cp_peer_life = l end -- a guest's checkpoint hello names the host's game (Coop:_cp_hello)
+    local x = self.cp_expect -- a checkpoint load in every game: their new games are not a return to a joint save
+    if x and x.armed and h.f == true then
+      x.got = x.got or {}
+      x.got[f] = true
+      local all = true
+      for _, s in ipairs(self:_trio_present()) do if not x.got[s] then all = false end end
+      if all then x.peer = true end
+    end
+    local n = int(h.n) or 0
+    if not x and peers.must_go_back(p, l, n, { clean = self.clean, ingame = self.ingame, n = self:_n() }) then
+      if not self.must_reload then self:notify(say("note.cp_peer_back")) end
+      self.must_reload = true
+    end
+    p.seen, p.hi, p.n = l, h, n
+    if h.f == true then -- what that seat sent after the save it loaded never happened (the others' deliveries stay)
+      local keep = {}
+      for _, g in ipairs(self.gift_q) do
+        if not (g.msg and int(g.msg.from) == f and int(g.msg.b) and g.msg.b >= n) then keep[#keep + 1] = g end
+      end
+      self.gift_q = keep
+    end
+    self:_trio_aggregate()
+  end
+
+  -- Together with seat s and at the same point: in, neither going back (Coop:_synced's rule, with what s has seen of this seat)
+  function Coop:_trio_peer_synced(s)
+    local p = self.peers[s]
+    local h = p.hi
+    if not (p.present and h and h.g == true) or h.x == true or peers.refused(p) then return false end
+    local sm = type(h.ss) == "table" and h.ss[self.seat + 1] or nil
+    if sm == "" then sm = nil end
+    return not (sm ~= nil and sm ~= self.life and h.c ~= true and (int(h.n) or 0) > 0)
+  end
+
+  --- Together with every present seat (an away seat never pauses the two still here).
+  ---@return boolean
+  function Coop:_trio_synced()
+    if not (self.in_room and self.ingame and self.life) or self.must_reload then return false end
+    local pres = self:_trio_present()
+    if #pres == 0 then return false end
+    for _, s in ipairs(pres) do
+      if not self:_trio_peer_synced(s) then return false end
+    end
+    return true
+  end
+
+  --- Every frame (Coop:_link_frame): the single partner, and the joint numbers with each seat this game is together with.
+  function Coop:_trio_frame()
+    local pos = self.ingame and self.save:position() -- where this player is (the nearest seat)
+    if pos then self.trio_pos = pos end
+    self:_trio_aggregate()
+    self:_trio_bb()
+    if not (self.in_room and self.ingame and self.life) or self.must_reload then return end
+    self:_bpk_tick()
+    for _, s in ipairs(self:_trio_present()) do
+      if self:_trio_peer_synced(s) then
+        local p = self.peers[s]
+        local w = p.with or {}
+        w.mine, w.theirs = self:_n(), p.n
+        p.with = w
+      end
+    end
+  end
+
+  --- A new life (a game loaded or started): it was never together with anyone yet.
+  function Coop:_trio_new_life()
+    if not self.peers then return end
+    for s = 0, peers.SEATS - 1 do self.peers[s].with = nil end
+  end
+
+  --- A checkpoint load: every game of the trio is a new one.
+  function Coop:_trio_forget_peers()
+    if not self.peers then return end
+    for s = 0, peers.SEATS - 1 do
+      local p = self.peers[s]
+      p.seen, p.hi, p.with, p.state = nil, nil, nil, nil
+    end
+  end
+
+  -- ---- the join merge ------------------------------------------------------------------------------------------------------
+
+  local function or_bytes(a, b)
+    return (a:gsub("()(.)", function(i, c) return string.char(c:byte() | b:byte(i)) end))
+  end
+
+  --- Every state that came in, weighed in one pass (lib/flagsync.lua reconcile_many): class-1 flags the union, the story furthest on.
+  function Coop:_trio_apply_states()
+    local f, v = self.save:flags_raw(), self.save:vars_raw()
+    if not f or not v then return end
+    self.pending_state = nil
+    local theirs = {}
+    for s = 0, peers.SEATS - 1 do
+      local p = self.peers[s]
+      if s ~= self.seat and p.state then
+        local msg = p.state
+        p.state = nil
+        local tf, tv = flagsync.unhex(msg.flags), flagsync.unhex(msg.vars)
+        if tf and tv then theirs[#theirs + 1] = { seat = s, flags = tf, vars = tv } end
+      end
+    end
+    if #theirs == 0 then return end
+    local fch, vch = flagsync.reconcile_many({ seat = self.seat, flags = f, vars = v }, theirs)
+    if not fch then self:notify(say("note.state_bad")); return end
+    local n = self.sync:apply(fch, vch, self:_io())
+    self:_take_objects(fch)
+    if n > 0 then
+      self:dbg(string.format("story synced with %d seat(s) (%d changes)", #theirs, n))
+      self:notify(say("note.story_synced"))
+      local u = theirs[1].flags
+      for i = 2, #theirs do u = or_bytes(u, theirs[i].flags) end
+      self:_story_items(f, u) -- the HMs and key items the union assumes, once whatever the number of seats that had them
+    end
+  end
+
+  -- ---- the world -----------------------------------------------------------------------------------------------------------
+
+  --- This game's "in a battle" (docs/protocol.md `bb`): to both others when the game enters or leaves any battle, and
+  --- again (`force`) on every hello, which a newcomer gets alone (Coop:_trio_hello). `with`: the seat of this game's pair battle. The
+  --- battle bit of gMain stays set through the battle's bag and party screens. A duo never sends it: a pair room's traffic stays.
+  ---@param force? boolean
+  function Coop:_trio_bb(force)
+    if not (self.trio and self.in_room and self.sock) then return end
+    local on = self.ingame and (self.env.mem.read8(A.gMain + tune.GMAIN_INBATTLE) & tune.INBATTLE_BIT) ~= 0
+    local with = on and self.pair:busy() and self.ally or nil
+    local key = on and ("on:" .. tostring(with)) or "off"
+    if key == self.bb_key and not force then return end
+    self.bb_key = key
+    self:send({ t = "bb", on = on, with = with })
+  end
+
+  --- The status feed (coop-status, only in a trio room, a duo room's status stays as it was). The room card
+  --- (portal/project/trio_room.gd): who is where and who is in a battle. No map names exist in Lua: `place` and `name` stay empty
+  --- (the card says "Player N" and no place when the game did not say).
+  ---@return table?
+  function Coop:trio_view()
+    if not (self.trio and self.in_room and self.peers and self.seat) then return nil end
+    local seats = {}
+    for s = 0, peers.SEATS - 1 do
+      local p = self.peers[s]
+      local state, bb, with = "empty", false, nil
+      if s == self.seat then
+        state = "here"
+        bb = self.bb_key ~= nil and self.bb_key ~= "off"
+        with = bb and self.pair:busy() and self.ally or nil
+      elseif p and not peers.refused(p) and p.present then
+        state = (self.peer_silent or not p.remote) and "away" or "here"
+        bb, with = p.bb ~= nil, p.bb and p.bb.with or nil
+      end
+      seats[s + 1] = { state = state, place = "", name = "", bb = bb, with = with }
+    end
+    -- hold: the dropped reserve a battle waits for (`bw` "away"), -1 none; choosing: the reserve choosing now
+    local w = self.rc_bw
+    return { you = self.seat, seats = seats, split = self.free == true,
+      hold = w and w.why == "away" and int(w.who) or -1, choosing = w and w.why == "choosing" and int(w.who) or nil }
+  end
+
+  --- The battle picture's seam (portal/project/battle_link.gd): this game in a battle of a trio room is a fighter. A reserve
+  --- whose Pokémon are out watches the first fighter's battle (`watch`, that seat; no picture of its own). nil outside a
+  --- battle and in a duo room.
+  ---@return table?
+  function Coop:battle_view()
+    if not (self.trio and self.in_room and self.ingame) then return nil end
+    local l = self.lend
+    if l and l.state == "out" and (self.bb_key == nil or self.bb_key == "off") then
+      local p = self.peers and self.peers[l.f[1]]
+      if p and p.bb then return { on = true, fight = false, seat = self.seat, watch = l.f[1] } end
+      return nil
+    end
+    if self.bb_key == nil or self.bb_key == "off" then return nil end
+    local m, bytes = self.env.mem, 0x58
+    bytes = K.BM_BYTES or bytes
+    local function side(b)
+      local at = A.gBattleMons + b * bytes
+      local sp = m.read16(at)
+      return { name = sp > 0 and guide.species_name(m, sp) or "", hp = m.read16(at + (K.BM_HP or 0x28)),
+        max = m.read16(at + (K.BM_HP or 0x28) + 4) }
+    end
+    return { on = true, fight = true, seat = self.seat, fighter = side(0), foe = side(1) }
+  end
+
+  -- Can seat s play the story with this game now: here, its position known, near (together_tiles) and free (not in a
+  -- battle of its own; a battle with this game does not count)
+  function Coop:_trio_can(s, pos, tiles)
+    local p = self.peers[s]
+    if not (p.present and p.remote) or self.peer_silent then return false end
+    if together.gate_closed(pos, p.remote, true, tiles) == 1 then return false end
+    return not (p.bb and p.bb.with ~= self.seat)
+  end
+
+  -- The others this game plays with (a refused seat, another ROM or run, is left out of every agreement), split in two: the party
+  -- (can play the story with this game now, lowest seat first) and the missing ones
+  function Coop:_trio_near(pos, tiles)
+    local party, miss = {}, {}
+    for s = 0, peers.SEATS - 1 do
+      if s ~= self.seat and not peers.refused(self.peers[s]) then
+        if self:_trio_can(s, pos, tiles) then party[#party + 1] = s else miss[#miss + 1] = s end
+      end
+    end
+    return party, miss
+  end
+
+  --- NPC sync for three (lib/npcs.lua): on when another seat this game plays with is on this map (and no pair battle runs); the
+  --- lowest seat on a map drives its objects as the duo's host does, each other one replays what the seats below it hold (lower).
+  ---@param pos table the player's position
+  ---@return boolean on
+  ---@return boolean driver true when no lower seat is on this map
+  ---@return table<integer, boolean> lower the lower seats on this map
+  function Coop:_trio_npc(pos)
+    local on, lower = false, {}
+    if self.peer_silent or self.pair:busy() then return false, true, {} end
+    for _, s in ipairs(self:_trio_present()) do
+      local r = self.peers[s].remote
+      if r and r.group == pos.group and r.map == pos.map then
+        on = true
+        if s < self.seat then lower[s] = true end
+      end
+    end
+    return on, next(lower) == nil, lower
+  end
+
+  -- ---- Reunite pair by pair --------------------------------------------------------------------------
+  -- Split play ("individual") in a trio: each seat's story digest is kept apart (peers[s].rd). "Together" waits until every seat
+  -- this game plays with has the same story; a reunite runs with one seat at a time (the seat of the exchange), so a trio settles
+  -- in two reunites at most.
+
+  --- Whether any present seat's story digest differs from this game's (split play only).
+  ---@return boolean
+  function Coop:_trio_stories_differ()
+    if not policy.individual then return false end
+    local f, v = self.save:flags_raw(), self.save:vars_raw()
+    if not (f and v) then return false end
+    local mine = reunite.digest(f, v)
+    for _, s in ipairs(self:_trio_present()) do
+      local rd = self.peers[s].rd
+      if rd and rd.h ~= mine then return true end
+    end
+    return false
+  end
+
+  --- The reunite menu's view with the seat of the exchange (the ghost talked to): pair positions by seat, the lower one 1, so both
+  --- games of the pair agree on "tq c"; n = the two players' numbers (seat + 1) the text shows.
+  ---@param any? boolean show it even when the stories already match
+  ---@return table?
+  function Coop:_trio_reunite_view(any)
+    if not policy.individual then return nil end
+    local s = self:_trio_counterpart()
+    local rd = s and not peers.refused(self.peers[s]) and self.peers[s].rd
+    if not rd then return nil end
+    local f, v = self.save:flags_raw(), self.save:vars_raw()
+    if not (f and v) or (not any and reunite.digest(f, v) == rd.h) then return nil end
+    local me = self.seat < s and 1 or 2
+    local n = me == 1 and { self.seat + 1, s + 1 } or { s + 1, self.seat + 1 }
+    return { me = me, p = { [me] = reunite.progress(f), [3 - me] = rd.p }, n = n, seat = s }
+  end
+
+  --- The seat of the last gate's party nearest this player (a trainer's pair battle goes to it), nil when the party is empty.
+  ---@return integer?
+  function Coop:_trio_party_nearest()
+    local best, bd
+    local me = self.trio_pos
+    for _, s in ipairs(self.gate_party or {}) do
+      local r = self.peers[s].remote
+      local d = (me and r) and math.max(math.abs(me.x - r.x), math.abs(me.y - r.y)) or math.huge
+      if best == nil or d < bd then best, bd = s, d end
+    end
+    return best
+  end
+
+  --- The story gate is open only with both others here, near and free; an absent seat counts as far, and so does one
+  --- in a battle of its own (the trio story does not advance unless all three can fight). Split play (the "individual" story
+  --- mode in a trio): the gate looks at those together, open as soon as one other is in the party (their trainers are
+  --- a pair battle with 3 each); one player alone is the individual mode. Keeps the party and the missing seats for the doors,
+  --- story follow, the invitation and the trainer's partner.
+  ---@param pos table the player's position
+  ---@param tiles integer how near counts
+  ---@param split? boolean split play
+  ---@return integer gate 0 open, 1 closed
+  function Coop:_trio_gate(pos, tiles, split)
+    if not self.in_room then
+      self.gate_party, self.gate_miss = {}, {}
+      return 0
+    end
+    local party, miss = self:_trio_near(pos, tiles)
+    self.gate_party, self.gate_miss = party, miss
+    if #party == 0 then return 1 end
+    if split then return 0 end
+    return #miss == 0 and 0 or 1
+  end
+
+  --- "Player 3", or "Players 2 and 3" (seats, lowest first); nil for none.
+  ---@param seats integer[]?
+  ---@return string?
+  function Coop:_trio_names(seats)
+    if seats and #seats >= 2 then return say("note.players_two", seats[1] + 1, seats[2] + 1) end
+    if seats and seats[1] then return say("note.player", seats[1] + 1) end
+    return nil
+  end
+
+  local function on_screen(pos, r)
+    if not (r and r.group == pos.group and r.map == pos.map) then return false end
+    local dx, dy = r.x - pos.x, r.y - pos.y
+    return math.abs(dx) <= invite.VIEW_X and dy >= -invite.VIEW_UP and dy <= invite.VIEW_DOWN
+  end
+
+  --- The partner of a wild double battle. The nearest other seat that is here, heard from, in a map position on this
+  --- player's GBA screen and free (not in a battle of its own, `bb`); the distance is Chebyshev and a tie goes to the lower
+  --- seat. nil: none, so the encounter is the original 1v1 (never a triple: a double battle has two players).
+  ---@return integer? seat
+  function Coop:_trio_wild_partner()
+    local pos = self.trio_pos
+    if not (self.trio and pos and not self.peer_silent) then return nil end
+    local best, bd
+    for s = 0, peers.SEATS - 1 do
+      local p = self.peers[s]
+      local r = p and p.remote
+      if s ~= self.seat and not peers.refused(p) and p.present and not p.bb and r and on_screen(pos, r) then
+        local d = math.max(math.abs(r.x - pos.x), math.abs(r.y - pos.y))
+        if best == nil or d < bd then best, bd = s, d end -- ascending seats: a tie keeps the lower one
+      end
+    end
+    return best
+  end
+
+  --- Story doors: every other seat this game plays with is here and on this player's GBA screen. self.unseen keeps the
+  --- others (the door's notice and invitation name them).
+  ---@param pos table the player's position
+  ---@return boolean all true when every other seat is here and on the screen
+  function Coop:_trio_seen(pos)
+    local out, any = {}, false
+    for s = 0, peers.SEATS - 1 do
+      local p = self.peers[s]
+      if s ~= self.seat and not peers.refused(p) then
+        any = true
+        if not (p.present and not self.peer_silent and on_screen(pos, p.remote)) then out[#out + 1] = s end
+      end
+    end
+    self.unseen = out
+    return any and #out == 0
+  end
+
+  --- A story warp `d` leads to the map another seat is on (another map than this one): walking toward them is never held.
+  ---@param pos table
+  ---@param d table the warp
+  ---@return boolean
+  function Coop:_trio_toward(pos, d)
+    for _, s in ipairs(self:_trio_present()) do
+      local r = self.peers[s].remote
+      if r and (r.group ~= pos.group or r.map ~= pos.map) and d.g == r.group and d.m == r.map then return true end
+    end
+    return false
+  end
+
+  --- Who a held story moment waits for (`why`: "ask", "screen", or nil when not together): their names.
+  ---@param why string?
+  ---@return string?
+  function Coop:_trio_wait_name(why)
+    local list = why == "ask" and self:_trio_present() or why == "screen" and self.unseen or self.gate_miss
+    return self:_trio_names(list) or self:_partner_name()
+  end
+
+  --- The seats a story invitation goes to: asked (all the others here), or those not on the screen ("screen") or not near.
+  --- o.need keeps them, o.oks their Go; returns the one seat it is addressed to, or nil for both.
+  ---@param o table the invitation
+  ---@param ask? boolean
+  ---@return integer? seat
+  function Coop:_trio_invite_to(o, ask)
+    local want = {}
+    if ask then
+      want = self:_trio_present()
+    else
+      local list = self.real_gate == 0 and self.unseen or self.gate_miss
+      for _, s in ipairs(list or {}) do
+        if self.peers[s].present then want[#want + 1] = s end
+      end
+    end
+    o.need, o.oks, o.who = {}, {}, self:_trio_names(want)
+    for _, s in ipairs(want) do o.need[s] = true end
+    return #want == 1 and want[1] or nil
+  end
+
+  --- Seat `f` said Go to this player's invitation `o`: true once every seat it went to (and still here) did.
+  ---@param o table
+  ---@param f integer
+  ---@return boolean
+  function Coop:_trio_invite_ok(o, f)
+    if not (f and o.need[f]) then return false end
+    o.oks[f] = true
+    for s in pairs(o.need) do
+      if self.peers[s].present and not o.oks[s] then return false end
+    end
+    return true
+  end
+
+  --- Story follow: the leader crossed with the party (gate_party); its wait on the far side lasts until every one of them that is
+  --- still here arrived.
+  ---@return table<integer, boolean>
+  function Coop:_trio_lead_seats()
+    local out = {}
+    for _, s in ipairs(self.gate_party or {}) do out[s] = true end
+    return out
+  end
+
+  --- Whether every seat of the leader's wait `w` that is still here has arrived on the map it crossed to.
+  ---@param w table
+  ---@return boolean
+  function Coop:_trio_wait_done(w)
+    for s in pairs(w.seats) do
+      local p = self.peers[s]
+      if not p.present or peers.refused(p) then
+        w.seats[s] = nil
+      else
+        local r = p.remote
+        if not (r and r.group == w.g and r.map == w.m) then return false end
+      end
+    end
+    return true
+  end
+
+  --- Seat `f`'s game could not follow this player's crossing: the crossing goes on with whoever else follows.
+  ---@param msg table
+  ---@param f integer
+  function Coop:_trio_follow_no(msg, f)
+    local l, w = self.lead, self.wait
+    if l and l.seats then l.seats[f] = nil end
+    if w and w.seats then w.seats[f] = nil end
+    if l and l.seats and next(l.seats) == nil then self.follow, self.lead = nil, nil end
+    if w and w.seats and next(w.seats) == nil then self.wait = nil end
+    self:dbg("seat " .. tostring(f) .. "'s game could not follow: " .. tostring(msg.why))
+    self:notify(say("note.cant_follow", say("note.player", f + 1)))
+  end
+
+  --- Lock-step: seat `f` answered "zr" to this game's request `o`. True once every needed seat answered.
+  ---@param o table
+  ---@param f integer
+  ---@return boolean
+  function Coop:_trio_ls_ready(o, f)
+    return peers.gather_add(o.g8, f)
+  end
+
+  --- A seat this game's request `o` waits on is gone (left the room, or refused now): the request ends (the trio story does not
+  --- advance without it). Returns that seat, or nil.
+  ---@param o table
+  ---@return integer? seat
+  function Coop:_trio_ls_gone(o)
+    for s in pairs(o.g8.need) do
+      local p = self.peers[s]
+      if not p.present or peers.refused(p) then return s end
+    end
+    return nil
+  end
+
+  --- Whom this game's request `o` still waits for: their names.
+  ---@param o table
+  ---@return string?
+  function Coop:_trio_ls_waiting(o)
+    local left = {}
+    for s = 0, peers.SEATS - 1 do
+      if o.g8 and o.g8.need[s] and not o.g8.got[s] then left[#left + 1] = s end
+    end
+    return self:_trio_names(left) or self:_partner_name()
+  end
+
+  -- ---- checkpoints keyed by the trio (the host coordinates; with the host away there are none) -----------------------------
+
+  --- The ids every present guest shares with the host under cp_pair, and the highest number any of them used.
+  ---@return string[] ids
+  function Coop:_trio_cp_both()
+    local cp, p = self.cp, self.cp_pair
+    local both, seq = nil, 0
+    for _, s in ipairs(self:_trio_present()) do
+      local k = self.cp_guests[s]
+      local theirs = (k and not self.peer_bad and type(k.p) == "table") and k.p or {}
+      local sh = cp:shared(p, theirs)
+      if both == nil then
+        both = sh
+      else
+        for i in pairs(both) do if not sh[i] then both[i] = nil end end
+      end
+      for _, i in ipairs(type(theirs[p]) == "table" and theirs[p] or {}) do
+        if checkpoint.valid_id(i) then seq = math.max(seq, tonumber(i:match("%d+$"))) end
+      end
+    end
+    self.cp_both = both or {}
+    self.cp_peer_seq = math.max(self.cp_peer_seq or 0, seq)
+    local ids = {}
+    for i in pairs(self.cp_both) do ids[#ids + 1] = i end
+    table.sort(ids)
+    return ids
+  end
+
+  -- A checkpoint every one of seats filed: the host's copy of their lists has it too (the next cp_both keeps it)
+  function Coop:_trio_cp_note(id, seats)
+    local p = self.cp_pair
+    for s in pairs(seats) do
+      local k = self.cp_guests[s]
+      if k then
+        if type(k.p) ~= "table" then k.p = {} end
+        if type(k.p[p]) ~= "table" then k.p[p] = {} end
+        table.insert(k.p[p], 1, id)
+      end
+    end
+  end
+
+  -- Host: a guest's checkpoint hello. The first guest in (the host alone until now) is the duo's hello: the pair, and a load of
+  -- the newest checkpoint both have when either game changed. A guest joining two who are already together never loads the
+  -- others' games (they played on without it): it catches up through the life rule and the join merge.
+  function Coop:_trio_cp_hello(msg, f)
+    if not (self.is_host and self.cp) then return end
+    self.cp_guests[f] = msg
+    local others = 0
+    for _, s in ipairs(self:_trio_present()) do if s ~= f then others = others + 1 end end
+    if others == 0 then
+      self.cp_peer_life = self.peers[f].cp_life
+      return self:_cp_on_hello(msg)
+    end
+    local theirs = (not self.peer_bad and type(msg.p) == "table") and msg.p or {}
+    if not self.cp_pair then self.cp_pair = (self.cp:common(theirs)) or random_pair() end
+    local ids = self:_trio_cp_both()
+    self:send(self:_with_ident({ t = "kp", p = self.cp_pair, ids = ids }))
+    self.cp_rev = self.cp_rev + 1
+    if #ids == 0 and not self.peer_bad then self:_cp_due("start") end
+    local w = type(msg.w) == "string" and msg.w or nil
+    if w and self.cp_both[w] then self:_cp_ask(w) end -- a guest's pick before entering: asked as in a duo
+  end
+
+  -- Host: every present guest answered the take (or left)
+  function Coop:_trio_cp_took(o)
+    local all = not o.no
+    if o.yes and not all then self:send({ t = "kg", s = o.s, ok = false }) end -- the guests that took one drop it
+    self:_cp_on_msg("ky", { t = "ky", s = o.s, ok = all })
+    if all and self.cp_both[o.id] then self:_trio_cp_note(o.id, o.yes or {}) end
+  end
+
+  function Coop:_trio_cp_ky(msg, f)
+    local o = self.cp_out
+    if not (self.is_host and self.cp and o and o.g and int(msg.s) == o.s) then return end
+    if msg.ok == true then o.yes = o.yes or {}; o.yes[f] = true else o.no = true end
+    if peers.gather_add(o.g, f) then self:_trio_cp_took(o) end
+  end
+
+  -- Host: every present guest answered the load. One guest in its loaded game is enough for this one to load too; a guest that
+  -- could not stays in its game, and its life rule takes it back to its joint save.
+  function Coop:_trio_cp_loaded(lo)
+    if lo.yes then
+      self:_cp_on_msg("kd", { t = "kd", id = lo.id, ok = true })
+    else
+      self:_cp_on_msg("kd", { t = "kd", id = lo.id, ok = false, why = lo.bad or lo.why })
+    end
+  end
+
+  function Coop:_trio_cp_kd(msg, f)
+    local lo = self.cp_load_out
+    if not (self.is_host and self.cp and lo and lo.g and msg.id == lo.id) then return end
+    if msg.ok == true then lo.yes = true
+    elseif msg.why == "refused" or msg.why == "broken" then lo.bad = lo.bad or msg.why
+    else lo.why = msg.why end
+    if peers.gather_add(lo.g, f) then self:_trio_cp_loaded(lo) end
+  end
+
+  -- Host: guest s left; a take or a load waiting for it goes on without it, and the shared ids are those of who is still here
+  function Coop:_trio_cp_gone(s)
+    if not self.cp then return end
+    local o = self.cp_out
+    if o and o.g and o.g.need[s] and not o.g.got[s] then
+      o.no = true
+      if peers.gather_add(o.g, s) then self:_trio_cp_took(o) end
+    end
+    local lo = self.cp_load_out
+    if lo and lo.g and lo.g.need[s] and not lo.g.got[s] then
+      lo.why = lo.why or "the partner left"
+      if peers.gather_add(lo.g, s) then self:_trio_cp_loaded(lo) end
+    end
+    if self.cp_pair and #self:_trio_present() > 0 then
+      local ids = self:_trio_cp_both()
+      self:send(self:_with_ident({ t = "kp", p = self.cp_pair, ids = ids }))
+      self.cp_rev = self.cp_rev + 1
+    end
+  end
+end

@@ -1,0 +1,284 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Story flag/var sync: change detection (diff against a snapshot) and the merge on join.
+-- Pure logic: works with the raw SaveBlock1 strings (300 bytes of flags, 512 of vars; the policy's count x 2) and returns
+-- lists of changes; the caller is the one that reads/writes memory.
+local policy = require("lib.flagpolicy")
+
+local M = {}
+M.FLAG_BYTES = policy.FLAGS_COUNT // 8 -- Emerald 300, FireRed 288
+M.VAR_BYTES = policy.VARS_COUNT * 2 -- 512 (256 vars); 516 on a hack with a larger var table
+
+local function bit(raw, id) return (raw:byte(id // 8 + 1) >> (id % 8)) & 1 end
+local function var(raw, idx) return raw:byte(idx * 2 + 1) | (raw:byte(idx * 2 + 2) << 8) end
+
+--- Hex-encodes a byte string.
+---@param raw string
+---@return string
+function M.hex(raw)
+  return (raw:gsub(".", function(c) return string.format("%02x", c:byte()) end))
+end
+
+--- Decodes M.hex output; nil when h is not valid hex.
+---@param h any
+---@return string?
+function M.unhex(h)
+  if type(h) ~= "string" or #h % 2 ~= 0 or h:find("%X") then return nil end
+  return (h:gsub("%x%x", function(x) return string.char(tonumber(x, 16)) end))
+end
+
+local Sync = {}
+Sync.__index = Sync
+
+--- Creates a change detector with no snapshot.
+---@return table
+function M.new()
+  return setmetatable({ fb = nil, vv = nil }, Sync)
+end
+
+--- Compares memory with the last snapshot. Returns (flags, vars): lists of {id, value} / {idx, value}
+--- with the shared things that changed. The first call only sets the snapshot.
+---@param raw_flags string
+---@param raw_vars string
+---@return table[] flags
+---@return table[] vars
+function Sync:scan(raw_flags, raw_vars)
+  if not self.fb then
+    self.fb, self.vv = {}, {}
+    for b = 1, M.FLAG_BYTES do self.fb[b] = raw_flags:byte(b) end
+    for i = 0, policy.VARS_COUNT - 1 do self.vv[i] = var(raw_vars, i) end
+    return {}, {}
+  end
+  local fch, vch = {}, {}
+  for b = 1, M.FLAG_BYTES do
+    local cur, old = raw_flags:byte(b), self.fb[b]
+    if cur ~= old then
+      for k = 0, 7 do
+        local id = (b - 1) * 8 + k
+        local c, o = (cur >> k) & 1, (old >> k) & 1
+        if c ~= o and policy.flag(id) ~= 0 then fch[#fch + 1] = { id, c } end
+      end
+      self.fb[b] = cur
+    end
+  end
+  for i = 0, policy.VARS_COUNT - 1 do
+    local cur = var(raw_vars, i)
+    if cur ~= self.vv[i] then
+      if policy.var(i) then vch[#vch + 1] = { i, cur } end
+      self.vv[i] = cur
+    end
+  end
+  return fch, vch
+end
+
+local function is_int(v) return math.type(v) == "integer" end
+
+--- Applies changes received from the partner through io.write_flag(id, v) / io.write_var(idx, v) and records them in
+--- the snapshot so they are not sent back as our own changes. Ignores anything not shared or not valid.
+---@param fch table[]
+---@param vch table[]
+---@param io table read/write accessors
+---@return integer applied
+function Sync:apply(fch, vch, io)
+  local n = 0
+  for _, c in ipairs(type(fch) == "table" and fch or {}) do
+    local id, v = type(c) == "table" and c[1], type(c) == "table" and c[2]
+    if is_int(id) and (v == 0 or v == 1) and policy.flag(id) ~= 0 then
+      io.write_flag(id, v)
+      if self.fb then
+        local b, k = id // 8 + 1, id % 8
+        self.fb[b] = (self.fb[b] & ~(1 << k)) | (v << k)
+      end
+      n = n + 1
+    end
+  end
+  for _, c in ipairs(type(vch) == "table" and vch or {}) do
+    local idx, v = type(c) == "table" and c[1], type(c) == "table" and c[2]
+    if is_int(idx) and is_int(v) and v >= 0 and v <= 0xFFFF and policy.var(idx) then
+      io.write_var(idx, v)
+      if self.vv then self.vv[idx] = v end
+      n = n + 1
+    end
+  end
+  return n
+end
+
+--- A partner's write held for this game's copy of a shared scene (lib/coop.lua "flags") goes stale once this game writes the same
+--- flag or var before the scene ends: both copies run the same script, so this game's later write is the newer one
+--- (for example a scene NPC flag cleared at a scene's start and set at its end must not be reset by the partner's held clear).
+--- mark() records this game's value of every flag and var a message carries when it is held. watch() runs on every frame while
+--- writes are held and notes each carried flag or var whose value moved since: one this game wrote. fresh() keeps only the entries
+--- this game has not written since they were held.
+--- Any move seen on a frame counts, including a write followed by a write back; comparing only the value at the release would miss it.
+--- io.read_flag(id) / io.read_var(idx) read this game's memory.
+---@param fch table[]
+---@param vch table[]
+---@param io table
+---@return table mark
+function M.mark(fch, vch, io)
+  local m = { f = {}, v = {}, sf = {}, sv = {}, wf = {}, wv = {} }
+  for _, c in ipairs(type(fch) == "table" and fch or {}) do
+    if type(c) == "table" and is_int(c[1]) then m.f[c[1]] = io.read_flag(c[1]); m.sf[c[1]] = m.f[c[1]] end
+  end
+  for _, c in ipairs(type(vch) == "table" and vch or {}) do
+    if type(c) == "table" and is_int(c[1]) then m.v[c[1]] = io.read_var(c[1]); m.sv[c[1]] = m.v[c[1]] end
+  end
+  return m
+end
+
+--- held: a list of { mark = mark() }. A read that gives nothing (no save block in memory) is not a move.
+---@param held table[]
+---@param io table
+function M.watch(held, io)
+  for _, h in ipairs(held) do
+    local m = h.mark
+    for id, last in pairs(m.sf) do
+      local now = io.read_flag(id)
+      if now ~= nil and now ~= last then m.sf[id], m.wf[id] = now, true end
+    end
+    for idx, last in pairs(m.sv) do
+      local now = io.read_var(idx)
+      if now ~= nil and now ~= last then m.sv[idx], m.wv[idx] = now, true end
+    end
+  end
+end
+
+--- Call watch() first: the entries of fch / vch this game has not written since the mark.
+---@param fch table[]
+---@param vch table[]
+---@param m table mark
+---@return table[] flags
+---@return table[] vars
+function M.fresh(fch, vch, m)
+  local f, v = {}, {}
+  for _, c in ipairs(type(fch) == "table" and fch or {}) do
+    if type(c) == "table" and is_int(c[1]) and not m.wf[c[1]] then f[#f + 1] = c end
+  end
+  for _, c in ipairs(type(vch) == "table" and vch or {}) do
+    if type(c) == "table" and is_int(c[1]) and not m.wv[c[1]] then v[#v + 1] = c end
+  end
+  return f, v
+end
+
+--- Full state for the exchange on join.
+---@param raw_flags string
+---@param raw_vars string
+---@return table
+function M.snapshot_message(raw_flags, raw_vars)
+  return { t = "state", flags = M.hex(raw_flags), vars = M.hex(raw_vars) }
+end
+
+-- Which game's story is further on: the one holding more of the shared one-time flags (policy 1) the other lacks (ground
+-- and hidden items are not shared at all). A tie goes to the shared vars that are further on (one point per var, either way),
+-- and a full tie to the host. Both games reach the same answer from the same two states.
+
+--- Note: a count, not a story graph; if both went on alone with different parts of the story, the one behind loses its
+--- toggles and vars for those parts (its flags stay, union). A per-var "furthest" table would be the upgrade.
+---@param mine table
+---@param theirs table
+---@param i_am_host boolean
+---@return integer
+function M.theirs_ahead(mine, theirs, i_am_host)
+  local d = 0
+  for id = 0, policy.FLAGS_COUNT - 1 do
+    if policy.flag(id) == 1 then d = d + bit(theirs.flags, id) - bit(mine.flags, id) end
+  end
+  if d == 0 then
+    for i = 0, policy.VARS_COUNT - 1 do
+      if policy.var(i) then
+        local tv, mv = var(theirs.vars, i), var(mine.vars, i)
+        d = d + (tv > mv and 1 or tv < mv and -1 or 0)
+      end
+    end
+  end
+  if d == 0 then return not i_am_host end
+  return d > 0
+end
+
+--- Merge on join. mine and theirs are { flags = <300 bytes>, vars = <512 bytes> } (raw strings).
+--- Flags with policy 1: union. Flags with policy 2 and shared vars: the game further on in the story wins (theirs_ahead), so
+--- a guest who went on alone in "individual" mode is not sent back to the host's point while keeping the flags of what it did.
+--- Returns (flags, vars) with what has to be written locally, or nil and a reason if theirs is not valid.
+---@param mine table { flags, vars } raw strings
+---@param theirs table
+---@param i_am_host boolean
+---@return string? flags
+---@return string? vars
+function M.reconcile(mine, theirs, i_am_host)
+  if type(theirs.flags) ~= "string" or #theirs.flags ~= M.FLAG_BYTES
+      or type(theirs.vars) ~= "string" or #theirs.vars ~= M.VAR_BYTES then
+    return nil, "invalid state"
+  end
+  local take = M.theirs_ahead(mine, theirs, i_am_host)
+  local fch, vch = {}, {}
+  for id = 0, policy.FLAGS_COUNT - 1 do
+    local p = policy.flag(id)
+    if p ~= 0 then
+      local mb, tb = bit(mine.flags, id), bit(theirs.flags, id)
+      if mb ~= tb then
+        if p == 1 then
+          if tb == 1 then fch[#fch + 1] = { id, 1 } end
+        elseif take then
+          fch[#fch + 1] = { id, tb }
+        end
+      end
+    end
+  end
+  if take then
+    for i = 0, policy.VARS_COUNT - 1 do
+      if policy.var(i) then
+        local tv = var(theirs.vars, i)
+        if tv ~= var(mine.vars, i) then vch[#vch + 1] = { i, tv } end
+      end
+    end
+  end
+  return fch, vch
+end
+
+--- The join merge of a trio, in one pass over the states that arrived (lib/coop.lua Coop:_trio_apply_states). mine and each
+--- of theirs[i] = { seat, flags, vars } (raw strings). Class-1 flags: the union over all of them. Class-2 flags and shared vars: the story
+--- furthest on (theirs_ahead, folded over the seats lowest first, a tie to the lower seat) wins, so every game that weighs the same
+--- states takes the same story. Returns (flags, vars) to write here, or nil and a reason when one of theirs is not valid.
+---@param mine table
+---@param theirs table[] { seat, flags, vars } per partner
+---@return string? flags
+---@return string? vars
+function M.reconcile_many(mine, theirs)
+  local all = { mine }
+  for _, t in ipairs(theirs) do
+    if type(t.flags) ~= "string" or #t.flags ~= M.FLAG_BYTES or type(t.vars) ~= "string" or #t.vars ~= M.VAR_BYTES then
+      return nil, "invalid state"
+    end
+    all[#all + 1] = t
+  end
+  table.sort(all, function(a, b) return a.seat < b.seat end)
+  local best = all[1]
+  for i = 2, #all do
+    if M.theirs_ahead(best, all[i], best.seat < all[i].seat) then best = all[i] end
+  end
+  local fch, vch = {}, {}
+  for id = 0, policy.FLAGS_COUNT - 1 do
+    local p = policy.flag(id)
+    if p ~= 0 then
+      local mb = bit(mine.flags, id)
+      local want = mb
+      if p == 1 then
+        for _, t in ipairs(all) do if bit(t.flags, id) == 1 then want = 1 end end
+      elseif best ~= mine then
+        want = bit(best.flags, id)
+      end
+      if want ~= mb then fch[#fch + 1] = { id, want } end
+    end
+  end
+  if best ~= mine then
+    for i = 0, policy.VARS_COUNT - 1 do
+      if policy.var(i) then
+        local tv = var(best.vars, i)
+        if tv ~= var(mine.vars, i) then vch[#vch + 1] = { i, tv } end
+      end
+    end
+  end
+  return fch, vch
+end
+
+return M

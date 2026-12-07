@@ -1,0 +1,5 @@
+# Justified trivial matches for tools/pret-copy-check.mjs: `<normalised line> | <reason>` or `re:<regex> | <reason>`.
+# Lines are compared after comments are removed and whitespace collapsed to single spaces. Every entry needs a reason.
+re:^for \(i = 0; i < PARTY_SIZE( / 2)?; i\+\+\)$ | loop header over the party; the only way to write it
+re:^#define [A-Z][A-Z0-9_]+ (0x[0-9A-Fa-f]+|[0-9]+)$ | constant #define of a numeric value of the game's ABI (a fact, not expression)
+re:^return BALL_THROW_UNABLE_[A-Z_]+;$ | returns one of the engine's enum constants; the names are the interface we patch

@@ -1,0 +1,795 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+/* The OBS view's look. Everything is drawn here with CSS; the only images are the
+   party icons the portal serves from memory (/icon/<n>.png, read from the player's own ROM) and the streamer's own pictures
+   (/art/<name>.png). obs.js sets the variables: the palette (--fill, --text, --line ...), the team colours (--a1 you, --a2 the
+   partner), the scale, a Pokémon's colour (--mon) and, with a theme pack, the pack's variables (--th-*).
+   Layers:
+   1. the style (body.style-*): broadcast (default), card, orb (the sans styles, body.sans), pixel and modern (the looks);
+   2. the party grid (.cards.g6x1 / .g1x6 / .g3x2 / .g2x3) and the slot style (.cards.slot-*);
+   3. the nickname as hero text (.cards.hero-*, .vertical);
+   4. a theme pack (body.theme-*): texture, frames, fonts, colours, a colourway (tone=b);
+   5. the scene view: capture-zone frames, name plate, logo, lives, wall of the fallen, call-to-action band. */
+:root {
+  --scale: 1; --fill: #f7f7f2; --text: #30343c; --shade: #c0c4cc; --edge: #20242c; --line: #5870a8; --hi: #dfe6f4; --mfill: #1c2230; --mtext: #f4f6ff;
+  --a1: #3d8bfd; --a2: #ff5d5d;
+  /* one type scale: title, name, meta, caption */
+  --t-title: 0.8125rem; --t-name: 1rem; --t-meta: 0.8125rem; --t-cap: 0.6875rem;
+  --hp-ok: #3fcf6a; --hp-mid: #f2c12e; --hp-low: #ee4b4b;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Roboto, Arial, sans-serif;
+  --display: Bahnschrift, "DIN Alternate", "Arial Narrow", "Roboto Condensed", "Segoe UI", sans-serif;
+  --script: "Segoe Script", "Brush Script MT", "Lucida Handwriting", cursive;
+  --marker: "Segoe Print", "Comic Sans MS", "Chalkboard SE", cursive;
+  /* the pixel look's own font is drawn from the game's glyph atlas; until that arrives (or when the game sent none) the text is set in this one */
+  --pixel: "Pixelify Sans", "Courier New", Consolas, monospace;
+}
+/* Pixelify Sans, SIL Open Font License 1.1 (obs/pixelify-sans-OFL.txt), served by obs_server.gd from /obs-pixel.woff2 */
+@font-face { font-family: "Pixelify Sans"; src: url(/obs-pixel.woff2) format("woff2"); font-weight: 400 700; font-style: normal; font-display: swap; }
+* { box-sizing: border-box; }
+/* an OBS Browser source is a fixed canvas, never a page: nothing may scroll, so no scrollbar is ever drawn over the stream (what does not fit is cut) */
+html, body { overflow: hidden; }
+html { font-size: calc(16px * var(--scale)); }
+body { margin: 0; padding: 0.5rem; font-family: "Courier New", Consolas, monospace; font-weight: 700; line-height: 1.25; color: var(--text); }
+body.bg-clear { background: transparent; }
+body.bg-solid { background: #101418; }
+#obs-root { display: flex; flex-direction: column; gap: 0.5rem; }
+.view { display: flex; flex-direction: column; gap: 0.5rem; }
+.layout-row .view.party, .layout-row .view.progress { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+.layout-row .view.party > .panel, .layout-row .view.progress > .panel { flex: 1 1 14rem; }
+
+.panel { padding: 0.5rem 0.75rem; background: var(--fill); color: var(--text); }
+.side-title { font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.35rem; }
+.side-title .area { opacity: 0.75; text-transform: none; }
+.empty { opacity: 0.7; padding: 0.25rem 0; }
+/* route guide card: the map's header, then items and each wild method with only the rows revealed in the portal */
+.guide-head { display: flex; align-items: baseline; gap: 0.6rem; font-size: 1.1rem; margin-bottom: 0.3rem; }
+.guide-spent { font-size: 0.8rem; text-transform: uppercase; padding: 0.05rem 0.4rem; background: #b3261e; color: #fff; }
+.guide-sec { margin-top: 0.35rem; }
+.guide-k { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.8; margin-bottom: 0.2rem; }
+.guide-row { display: flex; align-items: center; gap: 0.45rem; min-height: 1.4rem; }
+.guide-row .gname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-row .gnote, .guide-row .glv { opacity: 0.75; font-size: 0.85rem; }
+.guide-row .gpct { min-width: 2.6rem; text-align: right; }
+.guide-row.got .gname { text-decoration: line-through; opacity: 0.6; }
+.guide-row.got .mark { color: #3fae5a; }
+.guide-row .tile { width: 1.9rem; height: 1.9rem; }
+.guide-row .tile .icon { width: 1.7rem; height: 1.7rem; }
+
+/* pixel style: 2px outline, coloured line inside, light inner edge, chamfered corners, hard 2px text shadow */
+.style-pixel .panel {
+  border: 2px solid var(--edge);
+  box-shadow: inset 0 0 0 2px var(--line), inset 0 0 0 4px var(--hi);
+  clip-path: polygon(4px 0, calc(100% - 4px) 0, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 0 calc(100% - 4px), 0 4px);
+  image-rendering: pixelated;
+}
+.style-pixel .name, .style-pixel .side-title { text-shadow: 1px 1px 0 var(--shade); }
+/* modern style: flat translucent rounded boxes */
+.style-modern .panel { background: color-mix(in srgb, var(--mfill) 82%, transparent); color: var(--mtext); border: 2px solid var(--line); border-radius: 8px; }
+
+.cards { display: flex; flex-direction: column; gap: 0.35rem; }
+.mon { display: flex; align-items: center; gap: 0.5rem; position: relative; }
+.mon.fainted { opacity: 0.55; filter: grayscale(0.8); }
+.shiny-mark { color: #f0b020; margin-left: 0.2rem; }
+.tile { flex: none; position: relative; width: 2.4rem; height: 2.4rem; display: flex; align-items: center; justify-content: center; font-size: 1rem; color: #fff;
+  background: var(--tile, #888); border: 2px solid var(--edge); text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.6); }
+.tile.has-icon { background: var(--hi); }
+.tile .icon { width: 2rem; height: 2rem; image-rendering: pixelated; display: block; }
+.style-modern .tile { border-radius: 8px; border-color: var(--line); }
+.style-modern .tile.has-icon { background: rgba(255, 255, 255, 0.12); }
+.info { flex: 1; min-width: 0; }
+.top { display: flex; align-items: baseline; gap: 0.5rem; }
+.top .lv { margin-left: auto; }
+.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lv, .species, .hptext, .where, .area { font-size: 0.8rem; opacity: 0.85; }
+.hp { height: 0.5rem; margin: 0.15rem 0; background: var(--shade); border: 1px solid var(--edge); }
+.style-modern .hp { border-radius: 4px; overflow: hidden; background: rgba(255, 255, 255, 0.2); }
+.hp .fill { height: 100%; background: #40c060; }
+.hp.mid .fill { background: #e0b020; }
+.hp.low .fill { background: #d84040; }
+.chips { display: flex; gap: 0.25rem; }
+.chip { font-size: 0.65rem; padding: 0 0.3rem; color: #fff; background: #787880; border: 1px solid var(--edge); }
+/* the colours of the games' own condition icons */
+.chip.psn { background: #a040a0; }
+.chip.tox { background: #702080; }
+.chip.brn { background: #e8602c; }
+.chip.par { background: #e8c020; color: #2a2200; }
+.chip.slp { background: #8a8a9a; }
+.chip.frz { background: #4cb0e0; }
+.chip.fnt { background: #c03838; }
+
+.link { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 0.4rem; padding: 0.3rem 0; border-top: 1px dashed var(--line); }
+.link:first-of-type { border-top: 0; }
+.link .where { grid-column: 1 / -1; }
+.link .half { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.link .htext { display: flex; align-items: baseline; gap: 0.4rem; min-width: 0; flex-wrap: wrap; }
+.link .half.none .dash { opacity: 0.5; }
+.link .half.fallen .name { text-decoration: line-through; }
+.link.broken .half { opacity: 0.6; }
+.link .half.fallen .tile { filter: grayscale(1); }
+.tie { opacity: 0.7; }
+
+.grave { display: flex; align-items: center; gap: 0.5rem; padding: 0.2rem 0; }
+.grave .tile { filter: grayscale(0.9); }
+.grave .area { margin-left: auto; }
+
+.badges { display: flex; gap: 0.3rem; margin-bottom: 0.35rem; align-items: center; }
+.badge { width: 1.1rem; height: 1.1rem; background: var(--shade); border: 2px solid var(--edge); transform: rotate(45deg) scale(0.8); opacity: 0.5; }
+.badge.on { background: var(--gem); opacity: 1; box-shadow: 0 0 0 1px var(--hi); }
+.style-modern .badge { border-radius: 50%; transform: none; }
+.stats { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; font-size: 0.85rem; }
+/* the room code sits on its own plate: it hangs under the panels, so on a clear background it must carry its own fill (it was the page's dark ink on the stream) */
+.room { font-size: 0.8rem; align-self: flex-start; padding: 0.1rem 0.5rem; background: var(--fill); color: var(--text); }
+.sans .room { background: rgba(11, 13, 19, 0.88); color: #f3f5f9; }
+
+/* ================= the sans styles (body.sans): broadcast, card, orb ================= */
+.sans { font-family: var(--sans); font-weight: 600; line-height: 1.2; letter-spacing: 0.005em; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+.sans .side.me, .sans .grave.me, .sans .who.me, .sans .lives.me, .sans .half.me { --team: var(--a1); }
+.sans .side.partner, .sans .grave.partner, .sans .who.partner, .sans .lives.partner, .sans .half.partner { --team: var(--a2); }
+.sans .side-title { font-size: var(--t-title); font-weight: 800; letter-spacing: 0.1em; margin-bottom: 0.4rem; display: flex; align-items: baseline; gap: 0.4rem; }
+.sans .side-title .area { font-weight: 600; letter-spacing: 0.02em; text-transform: none; opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sans .name { font-size: var(--t-name); font-weight: 700; }
+.sans .lv, .sans .species, .sans .hptext, .sans .where, .sans .area { font-size: var(--t-meta); }
+.sans .lv { opacity: 0.8; font-weight: 700; }
+.sans .species { opacity: 0.65; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sans .hptext { opacity: 0.8; text-align: right; font-size: var(--t-cap); }
+.sans .tile { border: 0; border-radius: 50%; font-size: 1.15rem; font-weight: 800; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--tile, #888) 70%, #fff), var(--tile, #888) 60%, color-mix(in srgb, var(--tile, #888) 70%, #000));
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.18); }
+.sans .tile.has-icon { background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04) 70%); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.sans .tile .icon { width: 2.5rem; height: 2.5rem; margin-top: -0.2rem; }
+.sans .tile.blank { background: none; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.16); }
+.sans .hp { height: 0.375rem; margin: 0.2rem 0 0.1rem; border: 0; border-radius: 999px; overflow: hidden; background: rgba(255, 255, 255, 0.16); }
+.sans .hp .fill { background: var(--hp-ok); border-radius: 999px; }
+.sans .hp.mid .fill { background: var(--hp-mid); }
+.sans .hp.low .fill { background: var(--hp-low); }
+.sans .chips { margin-top: 0.15rem; }
+.sans .chip { font-size: 0.625rem; font-weight: 800; letter-spacing: 0.06em; padding: 0.05rem 0.35rem; border: 0; border-radius: 3px; line-height: 1.3; box-shadow: 0 1px 0 rgba(0, 0, 0, 0.35); }
+.sans .shiny-mark { color: #ffd23f; font-size: 0.8em; text-shadow: 0 0 4px rgba(255, 200, 40, 0.8); }
+.sans .mon.fainted { opacity: 0.5; filter: grayscale(1); }
+.sans .empty { font-weight: 600; opacity: 0.6; }
+/* an egg, or a Pokémon the feed cannot name yet: "?" with a sparkle */
+.mon.unknown .tile::after { content: "\2726"; position: absolute; top: -0.35rem; right: -0.35rem; font-size: 0.8rem; color: #ffe36e; text-shadow: 0 0 4px #ffb400; }
+
+/* the party grid: a bar of six, a column of six, three by two, two by three */
+.cards.g6x1, .cards.g1x6, .cards.g3x2, .cards.g2x3 { display: grid; gap: 0.35rem; }
+.cards.g6x1 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.cards.g1x6 { grid-template-columns: minmax(0, 1fr); }
+.cards.g3x2 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.cards.g2x3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.g6x1 .mon, .g3x2 .mon, .g2x3 .mon { flex-direction: column; align-items: stretch; text-align: center; gap: 0.25rem; }
+.g6x1 .mon > .tile, .g3x2 .mon > .tile, .g2x3 .mon > .tile { align-self: center; }
+.g6x1 .top, .g3x2 .top, .g2x3 .top { justify-content: center; flex-wrap: wrap; gap: 0 0.3rem; }
+.g6x1 .top .lv, .g3x2 .top .lv, .g2x3 .top .lv { margin-left: 0; }
+.g6x1 .chips, .g3x2 .chips, .g2x3 .chips { justify-content: center; }
+.g6x1 .hptext, .g3x2 .hptext, .g2x3 .hptext { text-align: center; }
+.g6x1 .species, .g3x2 .species, .g2x3 .species { display: none; }
+.slot.open { display: flex; align-items: center; justify-content: center; min-height: 2.75rem; position: relative; }
+/* the pixel and modern looks list the six places in a column: thin placeholders, not six cards' worth of height */
+.style-pixel .slot.open, .style-modern .slot.open { min-height: 1.5rem; border: 2px solid var(--line); opacity: 0.55; }
+.style-pixel .slot.open .tile, .style-modern .slot.open .tile { display: none; }
+
+/* ---- broadcast: dark slab, team colour bar, strong contrast on any game ---- */
+.style-broadcast .panel { background: rgba(11, 13, 19, 0.88); color: #f3f5f9; border-radius: 6px; padding: 0.5rem 0.6rem 0.55rem;
+  border: 1px solid rgba(255, 255, 255, 0.09); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); }
+.style-broadcast .side { border-top: 3px solid var(--team); }
+.style-broadcast .side-title { color: var(--team); }
+.style-broadcast .side-title .area { color: #f3f5f9; }
+.style-broadcast .mon { background: rgba(255, 255, 255, 0.045); border-radius: 4px; padding: 0.3rem 0.45rem; box-shadow: inset 2px 0 0 var(--team); }
+.style-broadcast .g6x1 .mon, .style-broadcast .g3x2 .mon, .style-broadcast .g2x3 .mon { box-shadow: inset 0 2px 0 var(--team); padding: 0.35rem 0.3rem 0.3rem; }
+.style-broadcast .tile { width: 2.75rem; height: 2.75rem; }
+.style-broadcast .slot.open { border-radius: 4px; background: rgba(255, 255, 255, 0.025); min-height: 3.35rem; }
+.style-broadcast .slot.open .tile { width: 1.75rem; height: 1.75rem; }
+
+/* ---- card: one light card per Pokémon, a team-coloured strip ---- */
+.style-card .panel { background: none; padding: 0; color: #1a1e26; }
+.style-card .side-title { display: inline-flex; color: #fff; background: var(--team); border-radius: 999px; padding: 0.2rem 0.65rem; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
+.style-card .side-title .area { color: #fff; opacity: 0.9; }
+.style-card .mon { background: #fbfcfe; border-radius: 10px; padding: 0.4rem 0.6rem 0.45rem 0.45rem; border-top: 3px solid var(--team);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.1); }
+.style-card .tile { width: 3rem; height: 3rem; }
+.style-card .tile.has-icon { background: radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--team) 22%, #fff), color-mix(in srgb, var(--team) 10%, #fff) 70%);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
+.style-card .tile .icon { width: 2.75rem; height: 2.75rem; }
+.style-card .hp { height: 0.5rem; background: #dde1e8; }
+.style-card .chip { box-shadow: none; }
+.style-card .slot.open { border-radius: 10px; border: 2px dashed rgba(255, 255, 255, 0.35); background: rgba(10, 12, 18, 0.25); min-height: 3.9rem; }
+.style-card .slot.open .tile { display: none; }
+/* an empty place is a compact placeholder at the top of its cell, not a card-sized block: with one Pokémon the five empty ones filled the view (real OBS test, round 3).
+   Every row of the grid is as tall as the tallest card (1fr rows), so the panel keeps its height from one Pokémon to six */
+.style-card .cards:not([class*="slot-"]):is(.g6x1, .g1x6, .g3x2, .g2x3) { grid-auto-rows: 1fr; }
+.style-card .cards:not([class*="slot-"]) .slot.open { align-self: start; min-height: 0; height: 1.75rem; background: rgba(10, 12, 18, 0.18); border-color: rgba(255, 255, 255, 0.25); }
+.style-card .links .panel, .style-card .graveyard .panel, .style-card .progress .panel, .style-card .guide .panel { background: #fbfcfe; border-radius: 10px; padding: 0.55rem 0.7rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.1); }
+.style-card .progress .side { border-top: 3px solid var(--team); }
+.style-card .progress .side-title, .style-card .graveyard .side-title { box-shadow: none; }
+.style-card .graveyard .side-title { background: #2a2f3a; }
+
+/* ---- orb: round slots, the icon large inside, almost no text: a bar under the facecam ---- */
+.style-orb .panel { background: none; padding: 0; color: #fff; }
+.style-orb .party .side-title, .style-orb .progress .side-title { color: #fff; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+.style-orb .side-title::before { content: ""; width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--team); align-self: center; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.5); }
+.style-orb .tile { width: 4.25rem; height: 4.25rem; font-size: 1.6rem; box-shadow: 0 0 0 3px var(--team), 0 0 0 5px rgba(0, 0, 0, 0.55), 0 3px 10px rgba(0, 0, 0, 0.5); }
+.style-orb .tile.has-icon { background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--team) 45%, #1a1d26), #0d0f15 72%); }
+.style-orb .tile .icon { width: 4rem; height: 4rem; margin-top: -0.35rem; }
+.style-orb .tile.blank { width: 3.25rem; height: 3.25rem; box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.28), 0 0 0 4px rgba(0, 0, 0, 0.35); background: rgba(10, 12, 18, 0.3); }
+.style-orb .slot.open { min-height: 4.25rem; }
+.style-orb .info { width: 100%; }
+.style-orb .top { margin-top: 0.2rem; }
+.style-orb .name { font-size: var(--t-meta); text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+.style-orb .lv { font-size: var(--t-cap); opacity: 1; background: rgba(10, 12, 18, 0.85); border-radius: 999px; padding: 0 0.35rem; }
+/* the level pill sits in the line of the name (it wraps under it when the cell is narrow): a fixed height over the orb would land on the bar with a taller orb or text */
+.style-orb .g6x1 .lv, .style-orb .g3x2 .lv, .style-orb .g2x3 .lv { position: static; box-shadow: 0 0 0 1px var(--team); }
+.style-orb .hp { width: 80%; margin: 0.15rem auto 0; height: 0.3rem; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6); background: rgba(0, 0, 0, 0.55); }
+.style-orb .hptext { display: none; }
+.style-orb .g6x1 .chips, .style-orb .g3x2 .chips, .style-orb .g2x3 .chips { position: absolute; top: -0.15rem; right: 0; margin: 0; }
+.style-orb .g1x6 .tile { width: 3.25rem; height: 3.25rem; font-size: 1.25rem; }
+.style-orb .g1x6 .tile .icon { width: 3rem; height: 3rem; }
+.style-orb .g1x6 .hp { width: 100%; margin-left: 0; }
+.style-orb .g1x6 .hptext { display: block; text-align: left; text-shadow: 0 1px 2px #000; }
+.style-orb .links .panel, .style-orb .graveyard .panel, .style-orb .progress .panel, .style-orb .guide .panel { background: rgba(11, 13, 19, 0.8); border-radius: 12px; padding: 0.5rem 0.65rem; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); }
+.style-orb .links .tile, .style-orb .graveyard .tile { width: 2.5rem; height: 2.5rem; font-size: 1rem; box-shadow: 0 0 0 2px var(--team, rgba(255, 255, 255, 0.4)); }
+.style-orb .links .tile .icon, .style-orb .graveyard .tile .icon { width: 2.5rem; height: 2.5rem; margin-top: -0.2rem; }
+
+/* ---- Soul Link pairs in the sans styles: two aligned columns that meet at the link ---- */
+.sans .link-head { display: grid; grid-template-columns: 1fr 2rem 1fr; gap: 0.4rem; font-size: var(--t-cap); font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 0.15rem; }
+.sans .link-head .who { color: var(--team); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sans .link-head .who.me { text-align: right; }
+.sans .link { grid-template-columns: 1fr 2rem 1fr; gap: 0.1rem 0.4rem; padding: 0.3rem 0.35rem; border-top: 0; border-radius: 5px; }
+.sans .link:nth-of-type(odd) { background: rgba(127, 127, 127, 0.08); }
+.sans .link .where { font-size: var(--t-cap); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.6; text-align: center; }
+.sans .link .half.me { flex-direction: row-reverse; text-align: right; }
+.sans .link .half.me .htext { justify-content: flex-end; }
+.sans .link .half.none { justify-content: center; }
+.sans .link .tile { width: 2.25rem; height: 2.25rem; font-size: 0.95rem; }
+.sans .link .tile .icon { width: 2.25rem; height: 2.25rem; }
+.sans .link .name { font-size: var(--t-meta); }
+.sans .link .lv { font-size: var(--t-cap); }
+/* the link mark: two rings; a broken pair splits them and turns red */
+.sans .tie { position: relative; justify-self: center; width: 1.6rem; height: 0.8rem; opacity: 1; }
+.sans .tie::before, .sans .tie::after { content: ""; position: absolute; top: 0; width: 0.95rem; height: 0.8rem; border: 2px solid currentColor; border-radius: 999px; opacity: 0.85; }
+.sans .tie::before { left: 0; }
+.sans .tie::after { right: 0; }
+.sans .link.broken { background: rgba(238, 75, 75, 0.12); box-shadow: inset 0 0 0 1px rgba(238, 75, 75, 0.28); }
+.sans .link.broken .tie { color: var(--hp-low); }
+.sans .link.broken .tie::before { transform: translateX(-0.2rem) rotate(-25deg); }
+.sans .link.broken .tie::after { transform: translateX(0.2rem) rotate(25deg); }
+.sans .link.broken .half { opacity: 0.7; }
+.sans .link .half.fallen .name { text-decoration: line-through 2px var(--hp-low); opacity: 0.85; }
+.sans .link .half.fallen .tile { filter: grayscale(1) brightness(0.8); }
+.sans .link .chip.fnt { font-size: 0.5625rem; }
+
+/* ---- graveyard and progress in the sans styles ---- */
+.sans .graveyard .side-title .v { font-size: 1rem; color: var(--hp-low); }
+.sans .grave { padding: 0.25rem 0.4rem; border-radius: 4px; box-shadow: inset 2px 0 0 var(--team); margin-top: 0.2rem; background: rgba(127, 127, 127, 0.07); }
+.sans .grave .tile { width: 2rem; height: 2rem; font-size: 0.85rem; filter: grayscale(1) brightness(0.85); }
+.sans .grave .tile .icon { width: 2rem; height: 2rem; }
+.sans .grave .name { font-size: var(--t-meta); }
+.sans .grave .lv, .sans .grave .area { font-size: var(--t-cap); }
+.sans .badges { gap: 0.3rem; margin: 0.1rem 0 0.45rem; }
+.sans .badge { width: 0.95rem; height: 0.95rem; border: 0; border-radius: 50%; transform: none; opacity: 1; background: rgba(127, 127, 127, 0.28); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25); }
+.sans .badge.on { background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--gem) 55%, #fff), var(--gem) 65%); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 0 6px color-mix(in srgb, var(--gem) 60%, transparent); }
+.sans .stats { display: grid; grid-template-columns: repeat(3, auto) minmax(0, 1fr); gap: 0.1rem 1rem; font-size: var(--t-meta); }
+.sans .stat { display: flex; flex-direction: column; min-width: 0; }
+.sans .stat .k { font-size: 0.625rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.6; }
+.sans .stat .v { font-size: 1rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sans .stat.where .v { font-size: var(--t-meta); font-weight: 600; padding-top: 0.15rem; }
+.sans .room { font-weight: 600; }
+
+/* ================= badge looks (badges=emblems | chips; gems is the default above) ================= */
+.badges-k { font-family: var(--display); font-weight: 800; font-size: 0.95rem; letter-spacing: 0.08em; text-transform: uppercase; margin-right: 0.3rem; }
+.badges.b-emblems .badge, .badges.b-chips .badge { width: 1.5rem; height: 1.5rem; transform: none; border: 0; border-radius: 0; opacity: 1; box-shadow: none; }
+/* eight shapes of our own (not the games' badges): drawn by clip-path, full colour when won, a dark silhouette when not */
+.badges.b-emblems .badge { background: rgba(20, 22, 30, 0.75); filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.35)); }
+.badges.b-emblems .badge.on { background: linear-gradient(160deg, color-mix(in srgb, var(--gem) 45%, #fff), var(--gem) 55%, color-mix(in srgb, var(--gem) 70%, #000));
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6)) drop-shadow(0 0 3px color-mix(in srgb, var(--gem) 70%, transparent)); }
+.b-emblems .badge.e0 { clip-path: polygon(50% 0, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%); }
+.b-emblems .badge.e1 { clip-path: polygon(50% 0, 85% 45%, 85% 70%, 50% 100%, 15% 70%, 15% 45%); }
+.b-emblems .badge.e2 { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.b-emblems .badge.e3 { clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0 50%); }
+.b-emblems .badge.e4 { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.b-emblems .badge.e5 { clip-path: polygon(10% 0, 90% 0, 90% 55%, 50% 100%, 10% 55%); }
+.b-emblems .badge.e6 { clip-path: circle(48% at 50% 50%); }
+.b-emblems .badge.e7 { clip-path: polygon(50% 0, 63% 37%, 100% 50%, 63% 63%, 50% 100%, 37% 63%, 0 50%, 37% 37%); }
+/* poker-chip rims with the badge number */
+.badges.b-chips .badge { border-radius: 50%; display: flex; align-items: center; justify-content: center; font: 800 0.6rem/1 var(--sans); color: #fff;
+  background: radial-gradient(circle, #2a2c35 0 48%, transparent 49%), repeating-conic-gradient(#3a3d48 0 15deg, #1d1f27 15deg 30deg); opacity: 0.55; }
+.badges.b-chips .badge.on { opacity: 1; background: radial-gradient(circle, var(--gem) 0 48%, transparent 49%), repeating-conic-gradient(#fff 0 15deg, var(--gem) 15deg 30deg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); text-shadow: 0 1px 1px rgba(0, 0, 0, 0.6); }
+
+/* ================= the nickname as hero text (hero=outline | shadow | gradient, vertical=1) ================= */
+.cards[class*="hero-"] .name { font-family: var(--display); font-weight: 800; font-size: 1.2rem; letter-spacing: 0.02em; text-transform: uppercase; line-height: 1.05; }
+.cards.hero-outline .name { color: var(--th-hero, #fff); -webkit-text-stroke: 0.3rem var(--th-hero-edge, #111); paint-order: stroke fill; text-shadow: 0 0.12rem 0 var(--th-hero-edge, #111); }
+.cards.hero-shadow .name { color: var(--th-hero, #fff); text-shadow: 0.12rem 0.12rem 0 var(--th-hero-edge, #111), 0.2rem 0.24rem 0.3rem rgba(0, 0, 0, 0.55); font-style: italic; }
+.cards.hero-gradient .name { background: linear-gradient(180deg, var(--th-grad-a, #fff6b0), var(--th-grad-b, #f5a623) 60%, var(--th-grad-c, #e0561b)); -webkit-background-clip: text; background-clip: text;
+  color: transparent; filter: drop-shadow(0 0.08rem 0 #111) drop-shadow(0 0 0.08rem #111); font-style: italic; }
+.cards.vertical .mon .name { writing-mode: vertical-rl; text-orientation: upright; letter-spacing: -0.12em; white-space: nowrap; overflow: visible; max-height: 11rem; }
+.cards.vertical .mon .top { flex-direction: column; align-items: center; }
+
+/* ================= slot styles (slot=capsule | card | sticker | tag | playing | portrait | bowl | art) ================= */
+.cards[class*="slot-"] .slot.open { overflow: hidden; }
+/* capsule: a tall capsule tinted by the Pokémon's colour, a cap of the team colour, a button below; the art overlaps the bottom */
+.slot-capsule .mon, .slot-capsule .slot.open { min-height: 13rem; border-radius: 2.4rem 2.4rem 1.2rem 1.2rem; padding: 2.1rem 0.25rem 2.2rem; justify-content: space-between;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--mon, #4a7ad8) 85%, #fff) 0%, var(--mon, #4a7ad8) 55%, color-mix(in srgb, var(--mon, #4a7ad8) 65%, #000) 100%);
+  box-shadow: inset 0 0 0 3px rgba(255, 255, 255, 0.25), 0 0 0 3px var(--th-frame, #1a1c24), 0 4px 10px rgba(0, 0, 0, 0.45); overflow: hidden; flex-direction: column-reverse; }
+.slot-capsule .mon::before, .slot-capsule .slot.open::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1.6rem;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--team, #d83a3a) 75%, #fff), var(--team, #d83a3a)); border-bottom: 3px solid var(--th-frame, #1a1c24); }
+.slot-capsule .mon::after, .slot-capsule .slot.open::after { content: ""; position: absolute; left: 50%; bottom: 0.45rem; width: 1.4rem; height: 1.4rem; margin-left: -0.7rem; border-radius: 50%;
+  background: radial-gradient(circle, #fff 0 40%, #d9dce3 41% 60%, var(--th-frame, #1a1c24) 61%); }
+.slot-capsule .slot.open { background: linear-gradient(180deg, #5c7fd6, #2f4f9e); }
+.slot-capsule .tile { width: 4.5rem; height: 4.5rem; background: none; box-shadow: none; margin-bottom: -0.6rem; z-index: 1; }
+.slot-capsule .tile .icon { width: 4.5rem; height: 4.5rem; filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.45)); }
+.slot-capsule .tile.mono { width: 3.2rem; height: 3.2rem; border-radius: 50%; box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.6); background: var(--tile); }
+.slot-capsule .info { color: #fff; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6); }
+.slot-capsule .hp, .slot-capsule .hptext, .slot-capsule .species { display: none; }
+/* card: a light card, the art in a window tinted by the Pokémon's colour, the name below */
+.slot-card .mon, .slot-card .slot.open { flex-direction: column; align-items: stretch; text-align: center; padding: 0.35rem 0.35rem 0.45rem; border-radius: 0.6rem; background: #fdfdfd; color: #16181f;
+  box-shadow: 0 0 0 2px var(--th-frame, rgba(0, 0, 0, 0.25)), 0 3px 8px rgba(0, 0, 0, 0.4); }
+.slot-card .tile { width: 100%; height: 4.5rem; border-radius: 0.4rem; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15); overflow: hidden;
+  background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--mon, #888) 35%, #fff), color-mix(in srgb, var(--mon, #888) 75%, #fff) 80%); }
+.slot-card .tile .icon { width: 4.5rem; height: 4.5rem; }
+.slot-card .top { justify-content: center; }
+.slot-card .slot.open .tile { background: repeating-linear-gradient(45deg, #e9ebf0 0 0.4rem, #f6f7f9 0.4rem 0.8rem); }
+/* sticker: the art with a white die-cut outline, the name on a strip of tape */
+.slot-sticker .mon { flex-direction: column; align-items: center; background: none; box-shadow: none; padding: 0; }
+.slot-sticker .tile { width: 5rem; height: 5rem; background: none; box-shadow: none; }
+.slot-sticker .tile .icon { width: 5rem; height: 5rem; filter: drop-shadow(0.15rem 0 0 #fff) drop-shadow(-0.15rem 0 0 #fff) drop-shadow(0 0.15rem 0 #fff) drop-shadow(0 -0.15rem 0 #fff) drop-shadow(0 0.2rem 0.25rem rgba(0, 0, 0, 0.5)); }
+.slot-sticker .tile.mono { width: 3.5rem; height: 3.5rem; border-radius: 50%; background: var(--tile); box-shadow: 0 0 0 0.2rem #fff, 0 0.2rem 0.4rem rgba(0, 0, 0, 0.5); }
+.slot-sticker .info { margin-top: -0.6rem; z-index: 1; }
+.slot-sticker .top { background: var(--th-tape, rgba(245, 240, 225, 0.92)); color: #16181f; padding: 0.1rem 0.5rem; transform: rotate(-3deg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); justify-content: center; }
+.slot-sticker .mon:nth-child(even) .top { transform: rotate(2deg); }
+.slot-sticker .hp { margin-top: 0.3rem; }
+.slot-sticker .hptext, .slot-sticker .species { display: none; }
+.slot-sticker .slot.open .tile { width: 3.5rem; height: 3.5rem; border-radius: 50%; border: 0.2rem dashed rgba(255, 255, 255, 0.6); background: none; box-shadow: none; }
+/* name tag: a "HELLO my name is" sticker, the nickname written by hand */
+.slot-tag .mon { flex-direction: column; align-items: stretch; padding: 0 0 0.45rem; border-radius: 0.55rem; background: #fff; color: #111; overflow: hidden;
+  box-shadow: 0 0 0 0.2rem var(--th-tag, #d8242c), 0 3px 8px rgba(0, 0, 0, 0.4); text-align: center; }
+.slot-tag .tag-head { background: var(--th-tag, #d8242c); color: #fff; padding: 0.15rem 0 0.25rem; line-height: 1; }
+.slot-tag .tag-head .hello { display: block; font: 900 1rem/1 var(--display); letter-spacing: 0.08em; text-transform: uppercase; }
+.slot-tag .tag-head .myname { display: block; font: 700 0.55rem/1 var(--sans); letter-spacing: 0.05em; }
+.slot-tag .tile { align-self: center; margin-top: 0.25rem; }
+.slot-tag .name { font-family: var(--marker); font-weight: 700; font-size: 1.15rem; color: #1b1f8a; }
+.slot-tag .slot.open { border-radius: 0.55rem; background: rgba(255, 255, 255, 0.4); box-shadow: 0 0 0 0.2rem rgba(216, 36, 44, 0.5); min-height: 6rem; }
+/* playing card: a white card with the level in two corners; an empty slot is a card face down */
+.slot-playing .mon, .slot-playing .slot.open { flex-direction: column; align-items: center; aspect-ratio: 5 / 7; padding: 1.1rem 0.35rem 0.5rem; border-radius: 0.5rem; background: #fff; color: #111;
+  box-shadow: inset 0 0 0 0.25rem #fff, inset 0 0 0 0.32rem var(--th-suit, #c8102e), 0 3px 8px rgba(0, 0, 0, 0.45); }
+.slot-playing .mon:nth-child(odd) { transform: rotate(-3deg); }
+.slot-playing .mon:nth-child(even) { transform: rotate(2.5deg); }
+.slot-playing .pip { position: absolute; font: 800 0.8rem/1 var(--sans); color: var(--th-suit, #c8102e); }
+.slot-playing .pip::after { content: "\2666"; display: block; font-size: 0.7rem; text-align: center; }
+.slot-playing .pip.tl { top: 0.45rem; left: 0.45rem; }
+.slot-playing .pip.br { bottom: 0.45rem; right: 0.45rem; transform: rotate(180deg); }
+.slot-playing .tile { width: 4rem; height: 4rem; background: none; box-shadow: none; }
+.slot-playing .tile .icon { width: 4rem; height: 4rem; }
+.slot-playing .tile.mono { background: var(--tile); }
+.slot-playing .top .lv { display: none; }
+.slot-playing .slot.open { background: repeating-linear-gradient(45deg, var(--th-suit, #c8102e) 0 0.3rem, #fff 0.3rem 0.45rem), var(--th-suit, #c8102e);
+  box-shadow: inset 0 0 0 0.3rem #fff, 0 3px 8px rgba(0, 0, 0, 0.45); }
+.slot-playing .slot.open .tile { display: none; }
+/* pixel portrait: a white card with a square window, the icon big and pixel-sharp, the name in black caps */
+.slot-portrait .mon, .slot-portrait .slot.open { flex-direction: column; align-items: stretch; text-align: center; padding: 0.3rem 0.3rem 0.35rem; background: #fff; color: #111; border-radius: 0.35rem;
+  box-shadow: 0 0 0 0.15rem var(--th-frame, #111), 0 3px 8px rgba(0, 0, 0, 0.4); }
+.slot-portrait .tile { width: 100%; height: auto; aspect-ratio: 1; border-radius: 0.2rem; image-rendering: pixelated;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--mon, #888) 30%, #fff), color-mix(in srgb, var(--mon, #888) 60%, #fff)); box-shadow: inset 0 0 0 0.15rem #222; }
+.slot-portrait .tile .icon { width: 100%; height: 100%; }
+.slot-portrait .name { font-family: var(--display); font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }
+/* bowl: a half shell holding the art; an empty bowl shows "?" */
+.slot-bowl .mon, .slot-bowl .slot.open { flex-direction: column; align-items: center; background: none; box-shadow: none; padding-top: 1.2rem; }
+.slot-bowl .tile { width: 5.5rem; height: 3.6rem; border-radius: 0 0 2.8rem 2.8rem; align-items: flex-start; overflow: visible;
+  background: radial-gradient(ellipse 50% 30% at 50% 0, #2c1a10 0 98%, transparent 100%), linear-gradient(180deg, var(--th-bowl, #8a5a33), color-mix(in srgb, var(--th-bowl, #8a5a33) 60%, #000));
+  box-shadow: inset 0 0.35rem 0 rgba(255, 255, 255, 0.25), 0 0.25rem 0.5rem rgba(0, 0, 0, 0.5); }
+.slot-bowl .tile .icon { width: 4.5rem; height: 4.5rem; margin-top: -2.2rem; }
+.slot-bowl .slot.open .tile::after { content: "?"; font: 900 1.8rem/1 var(--display); color: rgba(255, 255, 255, 0.75); margin: 0.7rem auto 0; }
+.slot-bowl .info { color: #fff; text-shadow: 0 1px 2px #000, 0 0 3px #000; }
+/* big overlapping art: no frame, the art large and over its neighbours, the name on tape over its feet */
+.slot-art .mon { flex-direction: column; align-items: center; background: none; box-shadow: none; padding: 0; margin: 0 -0.8rem; }
+.slot-art .tile { width: 7rem; height: 7rem; background: none; box-shadow: none; }
+.slot-art .tile .icon { width: 7rem; height: 7rem; filter: drop-shadow(0 0.25rem 0.3rem rgba(0, 0, 0, 0.55)); }
+.slot-art .tile.mono { width: 4.5rem; height: 4.5rem; border-radius: 50%; background: var(--tile); }
+.slot-art .info { margin-top: -1.4rem; z-index: 2; }
+.slot-art .top { background: var(--th-tape, #f5d000); color: #111; padding: 0.05rem 0.5rem; transform: rotate(-2deg); justify-content: center; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4); }
+.slot-art .hptext, .slot-art .species { display: none; }
+.slot-art .slot.open { min-height: 6rem; }
+.slot-art .slot.open .tile { width: 3.5rem; height: 3.5rem; border-radius: 50%; border: 0.2rem dashed rgba(255, 255, 255, 0.5); background: none; box-shadow: none; }
+.slot-capsule .chips, .slot-card .chips, .slot-portrait .chips, .slot-tag .chips, .slot-playing .chips { justify-content: center; }
+/* the slot styles carry their own frames: the style's row box steps back */
+.style-broadcast .cards[class*="slot-"] .mon, .style-card .cards[class*="slot-"] .mon { border-top: 0; }
+.style-broadcast .cards.slot-sticker .mon, .style-broadcast .cards.slot-bowl .mon, .style-broadcast .cards.slot-art .mon { background: none; box-shadow: none; }
+
+/* ================= lives: a big number in a shape and a grid of hearts (feed: lives, lives_max; hidden without them) ================= */
+.lives { display: flex; align-items: center; gap: 0.75rem; }
+.lives-num { position: relative; flex: none; width: 5.2rem; height: 5.2rem; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--th-lives-ink, #111); z-index: 0; }
+.lives-num::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--th-lives, #ffd23f); filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.5)); }
+.lives-num .n { font: 900 2.4rem/0.9 var(--display); font-variant-numeric: tabular-nums; }
+.lives-num .k { font: 800 0.7rem/1 var(--display); letter-spacing: 0.12em; text-transform: uppercase; }
+.shape-burst .lives-num::before { clip-path: polygon(50% 0, 59% 16%, 75% 7%, 76% 25%, 93% 25%, 85% 41%, 100% 50%, 85% 59%, 93% 75%, 76% 75%, 75% 93%, 59% 84%, 50% 100%, 41% 84%, 25% 93%, 24% 75%, 7% 75%, 15% 59%, 0 50%, 15% 41%, 7% 25%, 24% 25%, 25% 7%, 41% 16%); }
+.shape-star .lives-num::before { clip-path: polygon(50% 0, 63% 33%, 98% 36%, 71% 59%, 80% 95%, 50% 76%, 20% 95%, 29% 59%, 2% 36%, 37% 33%); }
+.shape-star .lives-num .n { margin-top: 0.6rem; font-size: 1.9rem; }
+.shape-star .lives-num .k { font-size: 0.55rem; }
+.shape-diamond .lives-num::before { clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+.shape-tile .lives-num::before { border-radius: 0.5rem; box-shadow: inset 0 0 0 0.25rem rgba(0, 0, 0, 0.15); }
+.shape-heart .lives-num::before { clip-path: polygon(50% 100%, 6% 55%, 0 32%, 6% 12%, 22% 2%, 38% 4%, 50% 16%, 62% 4%, 78% 2%, 94% 12%, 100% 32%, 94% 55%); }
+.shape-heart .lives-num .n { margin-top: -0.4rem; }
+.hearts { display: grid; grid-template-columns: repeat(10, 1rem); gap: 0.3rem 0.25rem; }
+/* a heart of our own: a rotated square and two discs */
+.heart { position: relative; width: 0.7rem; height: 0.7rem; margin: 0.25rem 0.15rem 0; transform: rotate(45deg); background: var(--th-heart, #e8343c); }
+.heart::before, .heart::after { content: ""; position: absolute; width: 0.7rem; height: 0.7rem; border-radius: 50%; background: inherit; }
+.heart::before { left: -0.35rem; top: 0; }
+.heart::after { top: -0.35rem; left: 0; }
+.heart.lost { background: var(--th-heart-lost, #3a3c44); }
+.lives.partner .heart:not(.lost) { background: var(--th-heart2, #ffc31f); }
+.lives-who { font: 800 var(--t-cap)/1 var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: var(--team, currentColor); margin-bottom: 0.3rem; }
+
+/* ================= the wall of the fallen (grave=wall) ================= */
+.panel.wall .side-title { font-family: var(--script); font-size: 1.35rem; text-transform: none; letter-spacing: 0.01em; font-weight: 700; }
+.wall-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.6rem, 1fr)); gap: 0.6rem 0.4rem; }
+.grave.stone { flex-direction: column; gap: 0.15rem; padding: 1rem 0.3rem 0.4rem; text-align: center; border-radius: 2.3rem 2.3rem 0.3rem 0.3rem; position: relative; margin: 0;
+  background: linear-gradient(180deg, #8d929e, #5b606b); color: #f2f3f5; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.2), inset 0 -3px 0 var(--team, #888), 0 3px 6px rgba(0, 0, 0, 0.45); }
+.grave.stone .tile { filter: grayscale(1) brightness(0.95); background: rgba(0, 0, 0, 0.18); box-shadow: none; }
+.grave.stone .halo { position: absolute; top: 0.25rem; left: 50%; width: 2.2rem; height: 0.55rem; margin-left: -1.1rem; border-radius: 50%; border: 0.18rem solid #ffd95a; box-shadow: 0 0 6px #ffd95a; }
+.grave.stone .name { font-size: var(--t-meta); max-width: 100%; }
+.grave.stone .area { margin: 0; font-size: 0.6rem; opacity: 0.8; }
+
+/* ================= the scene view: one 1920x1080 source with every element ================= */
+.view.scene { position: relative; width: 120rem; height: 67.5rem; display: grid; gap: 0.75rem; padding: 0.9rem; overflow: hidden;
+  grid-template-columns: 80rem minmax(0, 1fr); grid-template-rows: 3.6rem 53.33rem minmax(0, 1fr); grid-template-areas: "top side" "game side" "team side";
+  background: transparent; color: var(--th-ink, #fff); font-family: var(--sans); }
+.view.scene.mirror { grid-template-columns: minmax(0, 1fr) 80rem; grid-template-areas: "side top" "side game" "side team"; }
+.view.scene.layout-ds { grid-template-columns: 64rem minmax(0, 1fr); grid-template-rows: 3.6rem 48rem minmax(0, 1fr); }
+.view.scene.layout-ds.mirror { grid-template-columns: minmax(0, 1fr) 64rem; }
+.bg-solid .view.scene { background: #101418; }
+.scene .top-bar { grid-area: top; display: flex; align-items: center; gap: 1rem; padding: 0 0.6rem; background: var(--th-panel, rgba(11, 13, 19, 0.85)); border-radius: var(--th-radius, 0.4rem);
+  box-shadow: 0 0 0 var(--th-frame-w, 2px) var(--th-frame, rgba(255, 255, 255, 0.2)); }
+.scene .top-bar .badges { margin: 0 0 0 auto; }
+.scene .side-col { grid-area: side; display: flex; flex-direction: column; gap: 0.9rem; min-height: 0; }
+.scene .team-row { grid-area: team; min-height: 0; display: flex; gap: 0.75rem; align-items: stretch; }
+.scene .team-row > * { flex: 1; min-width: 0; }
+/* a capture zone: transparent inside (OBS puts the game, the second screen or the webcam behind it), a frame and four corner marks */
+.zone { position: relative; flex: none; border-radius: var(--th-radius, 0.4rem); box-shadow: 0 0 0 var(--th-frame-w, 3px) var(--th-frame, #fff), 0 0 0 calc(var(--th-frame-w, 3px) + 2px) rgba(0, 0, 0, 0.5); }
+.zone.game { grid-area: game; }
+.zone.cam { aspect-ratio: 16 / 9; width: 100%; }
+.zone.screen2 { aspect-ratio: 4 / 3; width: 82%; align-self: center; }
+.zone .corner { position: absolute; width: 1.1rem; height: 1.1rem; border: 0.25rem solid var(--th-corner, #fff); }
+.zone .corner.c1 { top: -0.55rem; left: -0.55rem; border-right: 0; border-bottom: 0; }
+.zone .corner.c2 { top: -0.55rem; right: -0.55rem; border-left: 0; border-bottom: 0; }
+.zone .corner.c3 { bottom: -0.55rem; left: -0.55rem; border-right: 0; border-top: 0; }
+.zone .corner.c4 { bottom: -0.55rem; right: -0.55rem; border-left: 0; border-top: 0; }
+.zone .zone-k { position: absolute; left: 0.7rem; top: 0.5rem; font: 700 0.7rem/1 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.4; }
+/* the name plate under the webcam: one name, or two for a collab */
+.plate { align-self: flex-end; margin: -2.4rem 0.8rem 0 0; z-index: 2; display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 1.4rem 0.4rem;
+  background: var(--th-plate, #d8242c); color: var(--th-plate-ink, #fff); font: 900 1.9rem/1 var(--display); letter-spacing: 0.04em; text-transform: uppercase;
+  transform: skewX(-12deg); box-shadow: 0 0 0 0.2rem var(--th-plate-edge, #111), 0.35rem 0.35rem 0 rgba(0, 0, 0, 0.45); }
+.plate > * { transform: skewX(12deg); }
+.plate .amp { font-size: 1.2rem; opacity: 0.8; }
+/* the logo / title slot: the streamer's image, else the title as script */
+.logo { display: flex; align-items: center; gap: 0.5rem; min-width: 0; }
+.logo .logo-img { height: 3rem; width: auto; display: block; }
+.logo .title-text { font: 700 2rem/1 var(--script); color: var(--th-title, #fff); white-space: nowrap; text-shadow: 0 0.12rem 0 #000, 0 0 0.4rem rgba(0, 0, 0, 0.6); }
+.logo .sub { font: 800 0.8rem/1 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.75; }
+.scene .side-col > .panel, .scene.vertical > .panel, .scene .lives-box, .scene .team-row > .panel { background: var(--th-panel, rgba(11, 13, 19, 0.85)); border-radius: var(--th-radius, 0.4rem); padding: 0.6rem 0.8rem;
+  box-shadow: 0 0 0 var(--th-frame-w, 2px) var(--th-frame, rgba(255, 255, 255, 0.2)); color: var(--th-ink, #fff); border-top: 0; }
+.scene .lives-box { display: flex; gap: 1.4rem; flex-wrap: wrap; justify-content: center; }
+.scene .deco { position: absolute; max-width: 18rem; max-height: 18rem; pointer-events: none; z-index: 4; }
+.scene .deco.art1 { right: 1rem; bottom: 1rem; }
+.scene .deco.art2 { left: 1rem; bottom: 1rem; }
+/* the call-to-action band ("Subscribe", "!follow" ...) */
+.cta { display: flex; align-items: center; justify-content: center; gap: 1.2rem; padding: 0.4rem 1rem; overflow: hidden; white-space: nowrap;
+  background: repeating-linear-gradient(-45deg, var(--th-cta, #d8242c) 0 1.2rem, color-mix(in srgb, var(--th-cta, #d8242c) 82%, #000) 1.2rem 2.4rem);
+  color: #fff; font: 900 1.6rem/1 var(--display); letter-spacing: 0.12em; text-transform: uppercase; font-style: italic;
+  box-shadow: 0 0 0 0.2rem #111, 0 0.3rem 0.6rem rgba(0, 0, 0, 0.5); }
+.cta .star { font-style: normal; color: var(--th-cta-star, #ffd23f); }
+.scene .cta { margin-top: auto; }
+
+.view.scene:not(.vertical) .team-row > .panel { padding: 0.15rem 0.5rem; overflow: hidden; }
+.view.scene:not(.vertical) .team-row .side-title { font-size: 0.75rem; line-height: 1.25; margin-bottom: 0.05rem; padding: 0; }
+.view.scene:not(.vertical) .team-row .side-title .area { font-size: inherit; line-height: inherit; }
+.view.scene:not(.vertical) .team-row .cards { gap: 0.25rem; }
+.view.scene:not(.vertical) .team-row .mon { padding: 0 0.2rem; gap: 0.05rem; }
+/* the sprite is the 32 px party icon at exactly twice its size (4rem = 64 px in the 1920x1080 source), drawn pixelated; the name is the size the other views use */
+.view.scene:not(.vertical) .team-row .top { flex-wrap: nowrap; justify-content: center; align-items: baseline; gap: 0 0.3rem; margin-top: 0; }
+.view.scene:not(.vertical) .team-row .top .name { min-width: 0; flex: 0 1 auto; }
+.view.scene:not(.vertical) .team-row .top .lv { flex: none; }
+.view.scene:not(.vertical) .team-row .tile { width: 4rem; height: 4rem; font-size: 1.6rem; }
+.view.scene:not(.vertical) .team-row .tile .icon { width: 4rem; height: 4rem; margin: 0; image-rendering: pixelated; }
+.view.scene:not(.vertical) .team-row .top > * { line-height: 1; }
+.view.scene:not(.vertical) .team-row .name { font-size: var(--t-name); }
+.view.scene:not(.vertical) .team-row .top .lv { font-size: var(--t-meta); position: static; transform: none; box-shadow: none; padding: 0; background: none; }
+.view.scene:not(.vertical) .team-row :is(.species, .hptext) { display: none; }
+.view.scene:not(.vertical) .team-row .hp { height: 0.3rem; margin: 0.1rem 0 0; flex: none; }
+body.look-pixel .view.scene:not(.vertical) .team-row .hp { height: calc(5 * var(--gu)); margin: 0; }
+.view.scene:not(.vertical) .team-row .chips { position: absolute; top: 0; right: 0; margin: 0; } /* over the sprite's corner: a status line would not fit the row */
+.view.scene:not(.vertical) .team-row .slot.open { min-height: 0; }
+.view.scene:not(.vertical) .team-row .slot.open .tile { width: 1.5rem; height: 1.5rem; }
+.view.scene:not(.vertical) .team-row .empty { padding: 0; }
+
+/* ---- the vertical scene (format=vertical): one 1080x1920 source = 67.5rem x 120rem at scale 1 ----
+   Top to bottom: the game's zone (1080x720, edge to edge), the title row, the media row (the webcam with the plate and the lives beside it;
+   in the DS layout the webcam and the second screen side by side with the plate and the lives under them), the fallen, the team as two
+   panels of 3x2, the call-to-action band. A flex column: a row with nothing in it (no fallen, no call to action) takes no room; the team
+   panels keep their own height and what is left sits between them and the band, transparent (a free place for chat or art). Mirror swaps the media row's sides. Every style, theme and skin reaches it through the same classes. */
+body.view-scene, body.format-vertical { padding: 0; } /* the scene is the whole canvas: 120rem x 67.5rem, so no body padding (it would push it past the source) */
+.view.scene.vertical { display: flex; width: 67.5rem; height: 120rem; flex-direction: column; gap: 0.75rem; padding: 0 0.9rem 0.9rem; }
+.scene.vertical > * { flex: none; }
+.scene.vertical > .zone.game { height: 45rem; margin: 0 -0.9rem; border-radius: 0; }
+/* the frame cannot be drawn outside the canvas: the corner marks of the game's zone sit just inside it */
+.scene.vertical .zone.game .corner.c1 { top: 0.5rem; left: 0.5rem; }
+.scene.vertical .zone.game .corner.c2 { top: 0.5rem; right: 0.5rem; }
+.scene.vertical .zone.game .corner.c3 { bottom: 0.5rem; left: 0.5rem; }
+.scene.vertical .zone.game .corner.c4 { bottom: 0.5rem; right: 0.5rem; }
+.scene.vertical > .top-bar { height: 3.6rem; }
+.scene.vertical .media-row { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 0.75rem; align-items: start; }
+.scene.vertical.mirror .media-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr); }
+.scene.vertical.mirror .media-row > .side-col { order: -1; }
+.scene.vertical .media-row > .side-col { grid-area: auto; }
+.scene.vertical .plate { align-self: center; margin: 0.3rem 0.4rem 0 0; }
+.scene.vertical .lives-box { gap: 0.8rem; }
+.scene.vertical > .team-row { align-items: flex-start; }
+.scene.vertical > .cta { margin-top: auto; }
+.scene.vertical .zone.game .zone-k { left: 2rem; top: 1.3rem; }
+.scene.vertical.layout-ds .media-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+.scene.vertical.layout-ds .media-row > .zone.screen2 { width: 80%; justify-self: center; }
+.scene.vertical.layout-ds .media-row > .side-col { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: center; order: 0; }
+.scene.vertical.layout-ds.mirror .media-row > .zone.screen2 { order: -1; }
+.scene.vertical.layout-ds .plate { margin: 0 1rem 0 0; }
+
+/* ---- the webcam's place (cam=): `side` is the zone above (side column, or the media row of the vertical scene); a corner puts the
+   zone inside the game's zone (25rem wide, 2rem from the edges, 16:9), so the "Prepare OBS" button knows its rectangle from the game's; `off` draws none ---- */
+.scene .zone.game > .zone.cam { position: absolute; width: 25rem; }
+.scene.cam-top-left .zone.game > .zone.cam { left: 2rem; top: 2rem; }
+.scene.cam-top-right .zone.game > .zone.cam { right: 2rem; top: 2rem; }
+.scene.cam-bottom-left .zone.game > .zone.cam { left: 2rem; bottom: 2rem; }
+.scene.cam-bottom-right .zone.game > .zone.cam { right: 2rem; bottom: 2rem; }
+.scene .zone.game .zone.cam .corner.c1 { top: -0.55rem; left: -0.55rem; }
+.scene .zone.game .zone.cam .corner.c2 { top: -0.55rem; right: -0.55rem; }
+.scene .zone.game .zone.cam .corner.c3 { bottom: -0.55rem; left: -0.55rem; }
+.scene .zone.game .zone.cam .corner.c4 { bottom: -0.55rem; right: -0.55rem; }
+.scene .zone.game .zone.cam .zone-k { left: 0.7rem; top: 0.5rem; }
+.scene.cam-corner .zone.game > .zone-k { display: none; }
+.scene.cam-corner .plate, .scene.cam-off .plate { margin: 0 0.8rem 0 0; } /* no webcam above the plate to overlap */
+.scene.vertical:not(.layout-ds).cam-corner .media-row, .scene.vertical:not(.layout-ds).cam-off .media-row { grid-template-columns: minmax(0, 1fr); }
+
+/* ================= theme packs (theme=carbon | blueprint | parchment | minimal | casino; tone=b: the second colourway) =================
+   A pack is one data entry in obs.js THEMES (its variables) plus the decorations below, keyed by the body class. */
+[class*="theme-"] .side-title, [class*="theme-"] .badges-k { color: var(--th-title, var(--team)); }
+[class*="theme-"].sans .panel { color: var(--th-ink, #fff); border-radius: var(--th-radius, 0.4rem); box-shadow: 0 0 0 var(--th-frame-w, 2px) var(--th-frame, rgba(255, 255, 255, 0.2)), 0 3px 10px rgba(0, 0, 0, 0.45); }
+[class*="theme-"] .view.scene { background: var(--th-texture, none), var(--th-base, #15171d); background-size: var(--th-texture-size, auto); }
+[class*="theme-"].sans .panel { background: var(--th-texture, none), var(--th-panel, rgba(11, 13, 19, 0.85)); background-size: var(--th-texture-size, auto); }
+/* the panels inside a themed scene sit on the texture already: a flat tint is enough */
+[class*="theme-"] .view.scene .panel { background: var(--th-panel, rgba(11, 13, 19, 0.85)); }
+/* carbon: woven carbon fibre, a bevelled frame, a script title */
+.theme-carbon .zone { box-shadow: 0 0 0 0.3rem var(--th-frame), 0 0 0 0.45rem #000, inset 0 0 0 2px rgba(255, 255, 255, 0.25); }
+/* blueprint: graph paper, white rounded frames, names on strips of paper tape */
+.theme-blueprint .plate { transform: rotate(-2deg); box-shadow: 0 0.2rem 0.4rem rgba(0, 0, 0, 0.35);
+  clip-path: polygon(0 6%, 4% 0, 9% 7%, 15% 1%, 85% 0, 91% 6%, 96% 0, 100% 8%, 100% 92%, 96% 100%, 90% 94%, 84% 100%, 14% 100%, 8% 94%, 3% 100%, 0 93%); }
+.theme-blueprint .plate > * { transform: none; }
+.theme-blueprint .logo .title-text { font-family: var(--display); font-style: italic; font-weight: 900; text-transform: uppercase; }
+/* parchment: paper with a halftone, brown double frames, a ribbon for the name */
+.theme-parchment .zone { box-shadow: 0 0 0 0.2rem var(--th-frame), 0 0 0 0.45rem var(--th-base), 0 0 0 0.6rem var(--th-frame); }
+.theme-parchment .plate { transform: none; clip-path: polygon(0 0, 100% 0, 94% 50%, 100% 100%, 0 100%, 6% 50%); padding: 0.4rem 2.4rem; box-shadow: none; }
+.theme-parchment .plate > * { transform: none; }
+.theme-parchment .side-title, .theme-parchment .logo .title-text { font-family: Georgia, "Palatino Linotype", "Book Antiqua", serif; font-style: italic; text-shadow: none; }
+/* minimal: dark slate, one accent, white corner marks on the capture zones, a name bar with an ellipsis */
+.theme-minimal .zone { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18); }
+.theme-minimal .zone .corner { width: 1.4rem; height: 1.4rem; border-width: 0.3rem; }
+.theme-minimal .plate { transform: none; border-radius: 0; box-shadow: inset 0.35rem 0 0 var(--th-frame); font-family: var(--sans); font-weight: 800; letter-spacing: 0.18em; }
+.theme-minimal .plate > * { transform: none; }
+.theme-minimal .plate::after { content: "\2026"; color: var(--th-frame); }
+/* casino: green felt, gold frames, red suits: made for the playing-card slots and the chip badges */
+.theme-casino .zone { box-shadow: 0 0 0 0.25rem var(--th-frame), 0 0 0 0.4rem #3a2a05, 0 0 0 0.55rem var(--th-frame); }
+.theme-casino .plate { transform: none; clip-path: polygon(8% 0, 92% 0, 100% 50%, 92% 100%, 8% 100%, 0 50%); padding: 0.35rem 2.2rem; box-shadow: none; }
+.theme-casino .plate > * { transform: none; }
+
+/* ---- the pixel look (body.look-pixel). Every style keeps its own layout and gets the same treatment on
+   top: the game's own font drawn from the glyph atlas the portal built from the player's ROM (.px-text / .px-g), stepped borders in whole
+   game pixels (--gu, set by obs.js), no blur, no gradient, no rounded corner, square pictures, and the trainer card's own badges and the Gym
+   Leaders' pictures. The editor's colours arrive as --px-fg (text), --px-shade (its shadow), --px-bg (panels) and --px-edge (borders). ---- */
+body.look-pixel { --bw: calc(var(--gu) * 2); --hu: calc(var(--gu) * 2); font-family: var(--pixel); color: var(--px-fg); }
+.px-text { display: inline-flex; flex-wrap: nowrap; align-items: center; white-space: nowrap; max-width: 100%; overflow: hidden; min-height: calc(16 * var(--gu)); }
+.px-g { position: relative; display: inline-block; flex: none; width: var(--gw); height: calc(16 * var(--gu)); font-size: 0; line-height: 0; color: transparent; text-shadow: none; }
+.px-g::before, .px-g::after { content: ""; position: absolute; left: 0; top: 0; width: calc(16 * var(--gu)); height: calc(16 * var(--gu));
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: var(--gx) var(--gy); mask-position: var(--gx) var(--gy); }
+.px-g::before { background: var(--px-shade); -webkit-mask-image: var(--px-shadow-img); mask-image: var(--px-shadow-img); }
+.px-g::after { background: var(--px-fg); -webkit-mask-image: var(--px-ink); mask-image: var(--px-ink); }
+.px-g.px-fb { width: auto; min-width: calc(8 * var(--gu)); font-size: calc(12 * var(--gu)); line-height: calc(16 * var(--gu)); color: var(--px-fg); font-family: var(--pixel); }
+.px-g.px-fb::before, .px-g.px-fb::after { display: none; }
+
+/* the surfaces: a flat fill and a stepped border (the four sides inset by one step, so the corners are notched) */
+body.look-pixel .panel, body.look-pixel .mon, body.look-pixel .zone, body.look-pixel .plate, body.look-pixel .cta, body.look-pixel .stat,
+body.look-pixel .guide-card, body.look-pixel .stone, body.look-pixel .lives-num, body.look-pixel .link {
+  background: var(--px-bg); color: var(--px-fg); border: 0; border-radius: 0 !important; backdrop-filter: none; filter: none; text-shadow: none;
+  box-shadow: calc(-1 * var(--bw)) 0 0 0 var(--px-edge), var(--bw) 0 0 0 var(--px-edge), 0 calc(-1 * var(--bw)) 0 0 var(--px-edge), 0 var(--bw) 0 0 var(--px-edge) !important;
+  margin: var(--bw); }
+body.look-pixel.pxb-double .panel, body.look-pixel.pxb-double .mon, body.look-pixel.pxb-double .zone, body.look-pixel.pxb-double .plate,
+body.look-pixel.pxb-double .cta, body.look-pixel.pxb-double .guide-card, body.look-pixel.pxb-double .stone {
+  box-shadow: calc(-1 * var(--bw)) 0 0 0 var(--px-edge), var(--bw) 0 0 0 var(--px-edge), 0 calc(-1 * var(--bw)) 0 0 var(--px-edge), 0 var(--bw) 0 0 var(--px-edge),
+    inset calc(var(--gu) * 2) 0 0 calc(var(--gu) * -1) var(--px-bg), inset 0 0 0 calc(var(--gu) * 2) var(--px-bg) !important; outline: var(--gu) solid var(--px-edge); outline-offset: calc(var(--bw) * -1 + var(--gu) * 2); }
+body.look-pixel.pxb-plain .panel, body.look-pixel.pxb-plain .mon, body.look-pixel.pxb-plain .zone, body.look-pixel.pxb-plain .plate,
+body.look-pixel.pxb-plain .cta, body.look-pixel.pxb-plain .guide-card, body.look-pixel.pxb-plain .stone { box-shadow: 0 0 0 var(--bw) var(--px-edge) !important; }
+body.look-pixel.pxb-none .panel, body.look-pixel.pxb-none .mon, body.look-pixel.pxb-none .zone, body.look-pixel.pxb-none .plate,
+body.look-pixel.pxb-none .cta, body.look-pixel.pxb-none .guide-card, body.look-pixel.pxb-none .stone { box-shadow: none !important; margin: 0; }
+/* one panel inside another (a card of a party, a link row) does not stack a second margin */
+body.look-pixel .panel .mon, body.look-pixel .panel .link, body.look-pixel .panel .stat { margin: 0; box-shadow: none !important; background: transparent; }
+body.look-pixel .style-card .mon, body.look-pixel .cards .mon { padding: calc(var(--gu) * 3); }
+body.look-pixel .side-title, body.look-pixel .guide-k, body.look-pixel .lives-who { text-transform: none; letter-spacing: 0; opacity: 1; margin-bottom: calc(var(--gu) * 2); }
+body.look-pixel .side.me { --team: var(--a1); }
+body.look-pixel .side.partner { --team: var(--a2); }
+body.look-pixel .side-title { border-bottom: calc(var(--gu) * 2) solid var(--team, var(--px-edge)); padding-bottom: var(--gu); }
+/* a title is a row of glyph spans (and the area line beside it): no gap between glyphs (the sans styles set one), one common middle line */
+body.look-pixel .px-text, body.look-pixel .side-title { gap: 0; letter-spacing: 0; align-items: center; }
+body.look-pixel .side-title .area { margin-left: 0; text-overflow: clip; }
+
+/* pictures: square, crisp, no glow */
+body.look-pixel .tile { border-radius: 0 !important; border: 0; box-shadow: none !important; background: var(--hi); filter: none; width: calc(32 * var(--gu)); height: calc(32 * var(--gu)); }
+body.look-pixel .tile .icon { width: calc(32 * var(--gu)); height: calc(32 * var(--gu)); margin: 0; image-rendering: pixelated; }
+body.look-pixel .tile.mono { background: var(--tile, var(--hi)); }
+body.look-pixel .tile.blank, body.look-pixel .slot.open .tile { background: none; box-shadow: inset 0 0 0 var(--gu) var(--px-edge) !important; opacity: 0.5; }
+body.look-pixel .fainted .tile, body.look-pixel .grave .tile, body.look-pixel .half.fallen .tile { filter: grayscale(1) brightness(0.8); }
+body.look-pixel .style-orb .tile, body.look-pixel .style-card .tile { clip-path: polygon(0 var(--gu), var(--gu) var(--gu), var(--gu) 0, calc(100% - var(--gu)) 0, calc(100% - var(--gu)) var(--gu), 100% var(--gu), 100% calc(100% - var(--gu)), calc(100% - var(--gu)) calc(100% - var(--gu)), calc(100% - var(--gu)) 100%, var(--gu) 100%, var(--gu) calc(100% - var(--gu)), 0 calc(100% - var(--gu))); }
+
+/* the HP bar as the game draws it: a dark frame, a flat bar in steps of the game's thresholds */
+body.look-pixel .hp { height: calc(5 * var(--gu)); margin: var(--gu) 0; border: var(--gu) solid var(--px-edge); border-radius: 0; background: #484848; box-shadow: none; overflow: hidden; width: 100%; }
+body.look-pixel .hp .fill { border-radius: 0; background: #40c060; box-shadow: inset 0 calc(var(--gu) * 2) 0 0 rgba(255, 255, 255, 0.25); }
+body.look-pixel .hp.mid .fill { background: #e0b020; }
+body.look-pixel .hp.low .fill { background: #d84040; }
+body.look-pixel .chip, body.look-pixel .guide-spent { border-radius: 0; border: 0; padding: var(--gu) calc(var(--gu) * 2); box-shadow: none; --px-fg: #ffffff; --px-shade: rgba(0, 0, 0, 0.6); }
+body.look-pixel .chip .px-g, body.look-pixel .guide-spent .px-g { height: calc(16 * var(--gu)); }
+body.look-pixel .chip.par { --px-fg: #2a2200; --px-shade: rgba(255, 255, 255, 0.4); }
+body.look-pixel .info .top { display: flex; gap: calc(var(--gu) * 3); align-items: center; }
+body.look-pixel .species, body.look-pixel .hptext, body.look-pixel .lv, body.look-pixel .area { opacity: 1; }
+
+/* the trainer card's badges and the Gym Leaders, from the player's ROM; a badge not won is a flat mid-grey silhouette (it reads on a light and on a dark panel; like a Gym Leader not yet beaten) */
+body.look-pixel .px-badges { gap: var(--gu); }
+body.look-pixel .badge.px-badge { width: calc(16 * var(--gu)); height: calc(16 * var(--gu)); border: 0; border-radius: 0; transform: none; box-shadow: none; opacity: 0.5;
+  background: url(/badges.png) no-repeat; background-size: calc(128 * var(--gu)) calc(16 * var(--gu)); image-rendering: pixelated; filter: brightness(0) invert(0.5); }
+body.look-pixel .badge.px-badge.on { opacity: 1; filter: none; }
+body.look-pixel .badge.px-badge.pb0 { background-position: calc(-0 * var(--gu)) 0; }
+body.look-pixel .badge.px-badge.pb1 { background-position: calc(-16 * var(--gu)) 0; }
+body.look-pixel .badge.px-badge.pb2 { background-position: calc(-32 * var(--gu)) 0; }
+body.look-pixel .badge.px-badge.pb3 { background-position: calc(-48 * var(--gu)) 0; }
+body.look-pixel .badge.px-badge.pb4 { background-position: calc(-64 * var(--gu)) 0; }
+body.look-pixel .badge.px-badge.pb5 { background-position: calc(-80 * var(--gu)) 0; }
+body.look-pixel .badge.px-badge.pb6 { background-position: calc(-96 * var(--gu)) 0; }
+body.look-pixel .badge.px-badge.pb7 { background-position: calc(-112 * var(--gu)) 0; }
+body.look-pixel .leaders { display: flex; flex-wrap: wrap; gap: calc(var(--gu) * 2) calc(var(--gu) * 5); margin: calc(var(--gu) * 2) 0; }
+body.look-pixel .leader { display: flex; flex-direction: column; align-items: center; min-width: calc(32 * var(--gu)); }
+body.look-pixel .leader-img { width: calc(32 * var(--gu)); height: calc(32 * var(--gu)); image-rendering: pixelated; filter: brightness(0); opacity: 0.35; }
+body.look-pixel .leader.on .leader-img { filter: none; opacity: 1; }
+/* a cell is as wide as its picture or its name, whichever is wider, so a name never runs into the next one; the row wraps when it is full */
+body.look-pixel .leader-name { max-width: none; overflow: visible; justify-content: center; }
+body.look-pixel .stats { gap: calc(var(--gu) * 2) calc(var(--gu) * 6); }
+body.look-pixel .stat .k { opacity: 1; }
+
+/* lives: the number in a square plate and hearts drawn pixel by pixel (7 x 6 game pixels, doubled) */
+body.look-pixel .lives-num::before { clip-path: none; filter: none; border-radius: 0; box-shadow: none; background: var(--th-lives, #ffd23f); }
+body.look-pixel .lives-num { color: var(--th-lives-ink, #111); --px-fg: var(--th-lives-ink, #111); --px-shade: transparent; width: calc(40 * var(--gu)); height: calc(40 * var(--gu)); margin: var(--bw); }
+body.look-pixel .lives-num .n, body.look-pixel .lives-num .k { font: inherit; }
+body.look-pixel .hearts { grid-template-columns: repeat(10, calc(8 * var(--hu))); gap: var(--hu); }
+body.look-pixel .heart { position: relative; width: calc(7 * var(--hu)); height: calc(6 * var(--hu)); margin: 0; transform: none; background: none; color: var(--th-heart, #e8343c); border-radius: 0; }
+body.look-pixel .lives.partner .heart:not(.lost) { background: none; color: var(--th-heart2, #ffc31f); }
+body.look-pixel .heart.lost { background: none; color: var(--th-heart-lost, #3a3c44); }
+body.look-pixel .heart::after { display: none; }
+body.look-pixel .heart::before { content: ""; position: absolute; left: 0; top: 0; width: var(--hu); height: var(--hu); border-radius: 0; background: transparent; transform: none;
+  box-shadow:
+    calc(1 * var(--hu)) 0 0 0 currentColor,
+        calc(2 * var(--hu)) calc(0 * var(--hu)) 0 0 currentColor,
+        calc(4 * var(--hu)) calc(0 * var(--hu)) 0 0 currentColor,
+        calc(5 * var(--hu)) calc(0 * var(--hu)) 0 0 currentColor,
+        calc(0 * var(--hu)) calc(1 * var(--hu)) 0 0 currentColor,
+        calc(1 * var(--hu)) calc(1 * var(--hu)) 0 0 currentColor,
+        calc(2 * var(--hu)) calc(1 * var(--hu)) 0 0 currentColor,
+        calc(3 * var(--hu)) calc(1 * var(--hu)) 0 0 currentColor,
+        calc(4 * var(--hu)) calc(1 * var(--hu)) 0 0 currentColor,
+        calc(5 * var(--hu)) calc(1 * var(--hu)) 0 0 currentColor,
+        calc(6 * var(--hu)) calc(1 * var(--hu)) 0 0 currentColor,
+        calc(0 * var(--hu)) calc(2 * var(--hu)) 0 0 currentColor,
+        calc(1 * var(--hu)) calc(2 * var(--hu)) 0 0 currentColor,
+        calc(2 * var(--hu)) calc(2 * var(--hu)) 0 0 currentColor,
+        calc(3 * var(--hu)) calc(2 * var(--hu)) 0 0 currentColor,
+        calc(4 * var(--hu)) calc(2 * var(--hu)) 0 0 currentColor,
+        calc(5 * var(--hu)) calc(2 * var(--hu)) 0 0 currentColor,
+        calc(6 * var(--hu)) calc(2 * var(--hu)) 0 0 currentColor,
+        calc(1 * var(--hu)) calc(3 * var(--hu)) 0 0 currentColor,
+        calc(2 * var(--hu)) calc(3 * var(--hu)) 0 0 currentColor,
+        calc(3 * var(--hu)) calc(3 * var(--hu)) 0 0 currentColor,
+        calc(4 * var(--hu)) calc(3 * var(--hu)) 0 0 currentColor,
+        calc(5 * var(--hu)) calc(3 * var(--hu)) 0 0 currentColor,
+        calc(2 * var(--hu)) calc(4 * var(--hu)) 0 0 currentColor,
+        calc(3 * var(--hu)) calc(4 * var(--hu)) 0 0 currentColor,
+        calc(4 * var(--hu)) calc(4 * var(--hu)) 0 0 currentColor,
+        calc(3 * var(--hu)) calc(5 * var(--hu)) 0 0 currentColor
+    ;
+}
+
+/* the scene, the guide card and the wall keep their layouts; their frames and plates come from the surface rules above */
+body.look-pixel .zone { background: transparent; box-shadow: calc(-1 * var(--bw)) 0 0 0 var(--px-edge), var(--bw) 0 0 0 var(--px-edge), 0 calc(-1 * var(--bw)) 0 0 var(--px-edge), 0 var(--bw) 0 0 var(--px-edge) !important; }
+body.look-pixel .zone .corner { display: none; }
+/* the scene's team row is a strip: the title row is one line now, and the HP numbers (a fourth line) would hang below the panel */
+body.look-pixel .scene .team-row .hptext { display: none; }
+body.look-pixel .zone .zone-k { opacity: 0.6; }
+body.look-pixel .plate, body.look-pixel .cta { padding: calc(var(--gu) * 3) calc(var(--gu) * 5); }
+body.look-pixel .guide-row { min-height: calc(16 * var(--gu)); gap: calc(var(--gu) * 3); }
+body.look-pixel .guide-row.got .gname { text-decoration: none; opacity: 0.55; }
+body.look-pixel .guide-row .gname { text-overflow: clip; }
+body.look-pixel .guide-row .tile { width: calc(24 * var(--gu)); height: calc(24 * var(--gu)); }
+body.look-pixel .guide-row .tile .icon { width: calc(24 * var(--gu)); height: calc(24 * var(--gu)); }
+body.look-pixel .stone .halo { display: none; }
+
+/* ---- the pixel look wins over every style, theme and slot style ----
+   The rules above are one class short of the style rules (".style-orb .progress .panel", ".style-card .graveyard .side-title", the theme packs ...), so
+   a style's dark fill or white pill survived under the pixel look's dark text. Doubling the class puts the look above all of them. */
+/* the game's font, or Pixelify Sans in its place: every piece of text, whatever the style or theme set (the scene's sans, the plate's display font, a pack's script) */
+body.look-pixel.look-pixel, body.look-pixel.look-pixel *, body.look-pixel.look-pixel *::before, body.look-pixel.look-pixel *::after { font-family: var(--pixel) !important; }
+/* nothing round, nothing translucent: the style's pills, dots and rings turn square */
+body.look-pixel.look-pixel *, body.look-pixel.look-pixel *::before, body.look-pixel.look-pixel *::after { border-radius: 0 !important; }
+/* one fill and one ink for every panel, the scene's header bar and the rows that carry their own (a style's dark glass or light card) */
+body.look-pixel.look-pixel .panel, body.look-pixel.look-pixel .top-bar, body.look-pixel.look-pixel .plate, body.look-pixel.look-pixel .cta, body.look-pixel.look-pixel .lives-box {
+  background: var(--px-bg) !important; color: var(--px-fg) !important; text-shadow: none; }
+body.look-pixel.look-pixel .top-bar { border-radius: 0; box-shadow: calc(-1 * var(--bw)) 0 0 0 var(--px-edge), var(--bw) 0 0 0 var(--px-edge), 0 calc(-1 * var(--bw)) 0 0 var(--px-edge), 0 var(--bw) 0 0 var(--px-edge) !important; margin: var(--bw); }
+body.look-pixel.look-pixel .lives-box { box-shadow: none !important; }
+/* the fallback font is wider than the game's 8-pixel glyphs: the caption fits the lives plate */
+body.look-pixel.look-pixel .lives-num .k, body.look-pixel.look-pixel .lives-num .k .px-fb { font-size: calc(8 * var(--gu)); }
+body.look-pixel.look-pixel .lives-num .n, body.look-pixel.look-pixel .lives-num .n .px-fb { font-size: calc(16 * var(--gu)); }
+body.look-pixel.look-pixel .room { background: var(--px-bg) !important; box-shadow: inset 0 0 0 var(--gu) var(--px-edge); padding: calc(var(--gu) * 2) calc(var(--gu) * 3); }
+body.look-pixel.look-pixel .panel .panel, body.look-pixel.look-pixel .lives-box .panel { margin: 0; box-shadow: none !important; background: transparent !important; }
+/* every piece of text on those fills reads in the editor's ink (a style's team colour or white would not on a light fill) */
+body.look-pixel.look-pixel :is(.side-title, .side-title .area, .side-title .v, .lives-who, .link-head .who, .badges-k, .guide-k, .guide-head, .guide-row, .stat .k, .stat .v, .room, .name, .lv, .area,
+  .hptext, .species, .empty, .where, .title-text, .logo .sub, .htext, .badge-k, .leader-name) { color: var(--px-fg) !important; text-shadow: none !important; opacity: 1; }
+/* a title is the ink on the fill with the team's colour as its underline: no pill, no dot of a style, no shadow */
+body.look-pixel.look-pixel .lv, body.look-pixel.look-pixel .cta .star { background: none !important; box-shadow: none; color: var(--px-fg) !important; }
+body.look-pixel.look-pixel .side-title { display: flex; background: none !important; padding: 0 0 var(--gu); box-shadow: none; }
+/* plain text (the game sent no font yet): the area's leading space is dropped in a flex row, so it gets the space back */
+body.look-pixel.look-pixel .side-title > .area:not(.px-text) { margin-left: calc(8 * var(--gu)); }
+/* the card and orb parties have no padding of their own (the pill / the dots carried the title); the plain title needs air from the frame */
+body.look-pixel.look-pixel.style-card .view.party .panel, body.look-pixel.look-pixel.style-orb .view.party .panel { padding: calc(var(--gu) * 3); }
+body.look-pixel.look-pixel .side-title::before { display: none; }
+body.look-pixel.look-pixel.style-orb .side-title::before { display: block; width: calc(8 * var(--gu)); height: calc(8 * var(--gu)); margin-right: calc(var(--gu) * 3); box-shadow: none; }
+/* the orb's team dot never touches the name (it did when the pixel look removed the title's gap) */
+.style-orb .side-title::before { flex: none; margin-right: 0.1rem; }
+/* an open slot of the card style (and of every other) is a solid square frame of the look's edge colour, not a dashed rounded outline */
+body.look-pixel.look-pixel .slot.open { border: 0; background: transparent; box-shadow: inset 0 0 0 calc(var(--gu) * 2) var(--px-edge) !important; opacity: 0.6; }
+body.look-pixel.look-pixel .slot.open .tile { display: none; }
+body.look-pixel.look-pixel.style-card .mon { border: 0; box-shadow: inset 0 calc(var(--gu) * 2) 0 0 var(--team, var(--px-edge)) !important; }
+
+/* ================= skins =================
+   A skin is chosen with ?skin=<name> (obs.js SKINS bundles the options of the layers above and sets --sk-* from the skin's colour table).
+   "neon" and "paper" are drawn here, with our own CSS only: no image, no font file, no third-party art. A streamer's own skin is a
+   stylesheet served from /skin/<name>/skin.css that the page links after this file, so it can restyle anything above. */
+
+/* neon: dark glass, glowing outlines in the team colours */
+body.skin-neon { --a1: var(--sk-team1); --a2: var(--sk-team2); --hp-ok: var(--sk-hp-ok); --hp-mid: var(--sk-hp-mid); --hp-low: var(--sk-hp-low); color: var(--sk-text); }
+body.skin-neon .panel { background: color-mix(in srgb, var(--sk-panel) 80%, transparent); color: var(--sk-text); border: 1.5px solid var(--team, var(--sk-team1)); border-radius: 10px;
+  box-shadow: 0 0 0.7rem color-mix(in srgb, var(--team, var(--sk-team1)) 65%, transparent), inset 0 0 0.7rem color-mix(in srgb, var(--team, var(--sk-team1)) 22%, transparent); }
+body.skin-neon .side { border-top: 0; }
+body.skin-neon .side-title { color: var(--team, var(--sk-team1)); text-shadow: 0 0 0.55rem currentColor; }
+body.skin-neon .side-title .area { color: var(--sk-text); text-shadow: none; }
+body.skin-neon .mon { background: rgba(255, 255, 255, 0.03); border-radius: 8px; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--team, var(--sk-team1)) 45%, transparent); }
+body.skin-neon .tile { box-shadow: 0 0 0 2px color-mix(in srgb, var(--team, var(--sk-team1)) 70%, transparent), 0 0 0.6rem color-mix(in srgb, var(--team, var(--sk-team1)) 60%, transparent); }
+body.skin-neon .hp { background: rgba(255, 255, 255, 0.1); border: 0; border-radius: 999px; overflow: hidden; }
+body.skin-neon .hp .fill { background: var(--sk-hp-ok); box-shadow: 0 0 0.5rem var(--sk-hp-ok); }
+body.skin-neon .hp.mid .fill { background: var(--sk-hp-mid); box-shadow: 0 0 0.5rem var(--sk-hp-mid); }
+body.skin-neon .hp.low .fill { background: var(--sk-hp-low); box-shadow: 0 0 0.5rem var(--sk-hp-low); }
+body.skin-neon .badge.on { box-shadow: 0 0 0.5rem var(--gem, var(--sk-team1)); }
+body.skin-neon .link { border-top-color: color-mix(in srgb, var(--sk-team1) 45%, transparent); }
+
+/* paper: cream cards with a stitched edge and a hard paper shadow */
+body.skin-paper { --a1: var(--sk-team1); --a2: var(--sk-team2); --hp-ok: var(--sk-hp-ok); --hp-mid: var(--sk-hp-mid); --hp-low: var(--sk-hp-low); color: var(--sk-text); }
+body.skin-paper .mon, body.skin-paper .links .panel, body.skin-paper .graveyard .panel, body.skin-paper .progress .panel, body.skin-paper .guide .panel {
+  background: var(--sk-panel); color: var(--sk-text); border: 2px dashed color-mix(in srgb, var(--sk-text) 55%, transparent); border-top-color: var(--team, var(--sk-team1));
+  border-radius: 0.45rem; box-shadow: 0.2rem 0.2rem 0 color-mix(in srgb, var(--sk-text) 35%, transparent); }
+body.skin-paper .party .panel { background: none; border: 0; box-shadow: none; padding: 0; }
+body.skin-paper .cards .mon:nth-child(odd) { transform: rotate(-0.35deg); }
+body.skin-paper .cards .mon:nth-child(even) { transform: rotate(0.35deg); }
+body.skin-paper .side-title { color: #fff; background: var(--team, var(--sk-team1)); border-radius: 0.2rem; padding: 0.2rem 0.65rem; box-shadow: 0.12rem 0.12rem 0 color-mix(in srgb, var(--sk-text) 35%, transparent); }
+body.skin-paper .tile.has-icon { background: color-mix(in srgb, var(--team, var(--sk-team1)) 12%, var(--sk-panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sk-text) 25%, transparent); }
+body.skin-paper .hp { background: color-mix(in srgb, var(--sk-text) 15%, var(--sk-panel)); border: 0; border-radius: 0.2rem; overflow: hidden; }
+body.skin-paper .hp .fill { background: var(--sk-hp-ok); }
+body.skin-paper .hp.mid .fill { background: var(--sk-hp-mid); }
+body.skin-paper .hp.low .fill { background: var(--sk-hp-low); }
+
+/* a streamer's own frame picture: /skin/<name>/frame.png laid over the whole scene, the scene's own size (120rem x 67.5rem; the vertical scene
+   67.5rem x 120rem), clicks pass through. With frame=instead (body.frame-instead, set by obs.js once the picture loaded) our own frame is hidden: the capture
+   zones' borders, corner marks and labels, and the scene's solid background. The data panels stay. */
+.skin-frame { position: absolute; left: 0; top: 0; width: 120rem; height: 67.5rem; max-width: none; z-index: 50; pointer-events: none; user-select: none; }
+body.format-vertical .skin-frame { width: 67.5rem; height: 120rem; }
+body.frame-instead .zone { box-shadow: none !important; }
+body.frame-instead .zone .corner, body.frame-instead .zone .zone-k { display: none !important; }
+body.frame-instead.bg-solid .view.scene { background: transparent; }

@@ -1,0 +1,100 @@
+return {
+  stages = {
+    {
+      stage = 1,
+      cb2 = {
+        [0x0816CEAD] = true,
+        [0x0816CC01] = true,
+      },
+    },
+    {
+      stage = 2,
+      cb2 = {
+        [0x0816CC55] = true,
+        [0x080AA7A5] = true,
+      },
+    },
+    {
+      stage = 3,
+      cb2 = {
+        [0x080AAB2D] = true,
+      },
+      task = 0x080AAD65,
+    },
+    {
+      stage = 2,
+      cb2 = {
+        [0x080AAB2D] = true,
+      },
+    },
+    {
+      stage = 4,
+      cb2 = {
+        [0x080AAEB9] = true,
+        [0x0802F6DD] = true,
+      },
+    },
+    {
+      stage = 5,
+      cb2 = {
+        [0x0802F6B1] = true,
+      },
+      speech = true,
+    },
+    {
+      stage = 4,
+      cb2 = {
+        [0x0802F6B1] = true,
+      },
+    },
+    {
+      stage = 5,
+      cb2 = {
+        [0x080E2E05] = true,
+        [0x080E4F59] = true,
+        [0x08031679] = true,
+      },
+      after = 5,
+    },
+  },
+  nostart = {
+    [0x080AA7A5] = true,
+    [0x0816CC55] = true,
+  },
+  menu = {
+    cb2 = 0x0802F6B1,
+    input = 0x0803024D,
+    pressed = 0x0803027D,
+  },
+  speech = {
+    cb2 = 0x0802F6B1,
+    first = 0x080307B1,
+    last = 0x0803261D,
+  },
+  gender = {
+    ask = 0x08030DC9,
+    choose = 0x08030E39,
+    tell = {
+      [0x08030E09] = true,
+      [0x08030E39] = true,
+    },
+    menu = {
+      [0x08030E39] = true,
+      [0x08030ED5] = true,
+      [0x08030F7D] = true,
+    },
+    reshow = 0x08030E09,
+  },
+  press = {
+    {
+      task = 0x08031041,
+    },
+  },
+  names = {
+    {
+      yesno = 0x08031189,
+      yes = 0x08031221,
+      text = "intro.wait_name",
+    },
+  },
+}

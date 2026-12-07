@@ -1,0 +1,457 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The core of the per-frame loop: Coop:_run_stub runs the patch stub's mailbox each frame (what the game asks of the mod and what
+-- the mod asks of the game) and decides what the frame does next. Coop:_run_stub is the only entry point (called from coop.lua);
+-- the Coop:_stub_<step> methods are its steps, kept separate so each reads on its own. The Coop class is created in
+-- coop/common.lua; this module adds the methods.
+local syms = require("data.symbols")
+local together = require("lib.together")
+local partner = require("lib.partner")
+local mailbox = require("lib.mailbox")
+local loader = require("lib.loader")
+local gifts = require("lib.gifts")
+local rules = require("lib.rules")
+local duel = require("lib.duel")
+local A, K = syms.addr, syms.const
+local C = require("lib.coop.common")
+local QUIET_CMD, say, M, Coop = C.QUIET_CMD, C.say, C.M, C.Coop
+
+-- ---- per-frame loop ------------------------------------------------------------------------------------------
+
+--- Is `ptr` the script of one of the current map's coord events (a trigger tile)?
+--- Layout read from ROM: gMapHeader.events holds coordEventCount at +2 and the coordEvents pointer at +12; a CoordEvent is
+--- 16 bytes with its script pointer at +12.
+---@param ptr integer script pointer
+---@return boolean
+function Coop:_coord_script(ptr)
+  local m = self.env.mem
+  local ev = m.read32(A.gMapHeader + 4)
+  if ev < 0x08000000 or ev >= 0x0A000000 then return false end
+  local base = m.read32(ev + 12)
+  for i = 0, m.read8(ev + 2) - 1 do
+    if m.read32(base + i * 16 + 12) == ptr then return true end
+  end
+  return false
+end
+
+--- Completes the command the stub just finished: reads its result and updates the mod's bookkeeping (ghost object ids, queues,
+--- the held blob and icon sprites, the trade and scene state).
+---@return boolean busy true while the stub is still busy and the frame must end
+function Coop:_stub_collect_result()
+  local box = self.box
+  if self.pending then
+    if not box:idle() then return true end
+    local p = self.pending
+    self.pending = nil
+    if p.extra or not QUIET_CMD[p.cmd] then self.cmd_done_at = self.frame end
+    if p.extra then
+      local text = self.extras:done(p, box:u8("CMD_RESULT"), self.frame)
+      if text then self:notify(text) end
+    elseif p.cmd == mailbox.CMD.SPAWN then
+      if box:u8("CMD_RESULT") ~= 0 then self.spawn_failures = self.spawn_failures + 1
+      elseif p.lid == mailbox.GHOST2_LOCAL_ID then self.obj_id2 = box:u8("CMD_OBJ")
+      elseif p.lid == mailbox.FOLLOWER_LOCAL_ID then self.obj_id3 = box:u8("CMD_OBJ")
+      elseif p.lid == mailbox.FOLLOWER2_LOCAL_ID then self.obj_id4 = box:u8("CMD_OBJ")
+      else self.obj_id = box:u8("CMD_OBJ") end
+    elseif p.cmd == mailbox.CMD.REMOVE then
+      if p.obj == self.obj_id then self.obj_id = nil end
+      if p.obj == self.obj_id2 then self.obj_id2 = nil end
+      if p.obj == self.obj_id3 then self.obj_id3 = nil end
+      if p.obj == self.obj_id4 then self.obj_id4 = nil end
+    elseif p.cmd == mailbox.CMD.GIFT then
+      local g, res = table.remove(self.gift_q, 1), box:u8("CMD_RESULT")
+      self:_applied(g)
+      if g.msg.story then -- an item the story this game continues assumes (lib/reunite.lua)
+        self.env.log(string.format("story item: %d -> %d", g.msg.i, res))
+        if res ~= 2 then self:notify(gifts.story_text(g.msg.i, res, self:_names())) end
+      else
+        self.env.log(string.format("partner delivery: type %d, %d -> %d", g.msg.k, g.msg.i, res))
+        local text = gifts.describe(g.msg, res, self:_names())
+        if text then self:notify(text) end
+      end
+    elseif p.cmd == mailbox.CMD.BLOB then -- the blob sprite (see Coop:_blob_cmd)
+      self.blob = p.arg == 1 and box:u8("CMD_RESULT") == 0 and { sp = box:u8("CMD_OBJ"), obj = p.obj } or nil
+      if p.arg == 1 and not self.blob then self.blob_at = self.frame end -- no free sprite: asked again later
+    elseif p.cmd == mailbox.CMD.DOOR then -- an open that found a door is followed by its close
+      table.remove(self.fx_q, 1)
+      local res = box:u8("CMD_RESULT")
+      if p.door == 1 and res ~= 1 then
+        self.door_n = (self.door_n or 0) + 1
+        local d = p.arg >> 4
+        local x, y = p.x, p.y
+        if res == 2 then x, y = x + (d == 3 and -1 or d == 4 and 1 or 0), y + (d == 1 and 1 or d == 2 and -1 or 0) end
+        self.fx_q[#self.fx_q + 1] = { c = { cmd = mailbox.CMD.DOOR, arg = 2, x = x, y = y, door = 2 }, at = self.frame + 40, due = self.frame + 40 }
+      end
+    elseif p.fx then -- a one-shot effect from fx_q
+      table.remove(self.fx_q, 1)
+    elseif p.cmd == mailbox.CMD.ICON then -- an icon sprite (see Coop:_icon_cmd)
+      self.icons = self.icons or {}
+      local ok = p.arg ~= 0 and box:u8("CMD_RESULT") == 0
+      self.icons[p.slot] = ok and { sp = box:u8("CMD_OBJ"), obj = p.obj, arg = p.arg } or nil
+      if p.arg ~= 0 and not ok then self.icon_at = self.icon_at or {}; self.icon_at[p.slot] = self.frame end -- no free sprite: later
+    elseif p.cmd == mailbox.CMD.DUST then
+      table.remove(self.fx_q, 1)
+    elseif p.cmd == mailbox.CMD.REMOVE_OBJ then
+      table.remove(self.gift_q, 1)
+      self.env.log(string.format("object %d removed: the partner already took it", p.obj))
+    elseif p.cmd == mailbox.CMD.TRADE_OPEN then
+      self.trade:opened(box:u8("CMD_RESULT") == 0)
+    elseif p.cmd == mailbox.CMD.SCENE and p.back then
+      if box:u8("CMD_RESULT") ~= 0 then self.back = p.back end -- busy for an instant: tried again while still on the tile
+    elseif p.cmd == mailbox.CMD.SCENE and p.follow then
+      if box:u8("CMD_RESULT") ~= 0 then self.follow_in, self.follow = p.follow, nil end -- busy for an instant: again
+    elseif p.cmd == mailbox.CMD.SCENE and p.ls then
+      self:_ls_started(p)
+    elseif p.cmd == mailbox.CMD.SCENE and p.move then -- the walk to the asker's tile
+      self.scene_seq = box:u32("SCENE_SEQ") -- ours: nothing to tell
+      if self.ls_in == p.move then
+        if box:u8("CMD_RESULT") ~= 0 then p.move.state = nil else p.move.moved = true end -- busy: decided again
+      end
+    elseif p.lend then -- the reserve's evolution or heal (lib/coop_pick.lua)
+      self:_lend_cmd_done(p, box:u8("CMD_RESULT"))
+    elseif p.ko then -- the heal of a game with no Pokémon that can fight (lib/coop_ko.lua)
+      self:_ko_cmd_done()
+    elseif p.cmd == mailbox.CMD.SCENE and p.rb then -- the message after going back
+      self.scene_seq = box:u32("SCENE_SEQ")
+      if box:u8("CMD_RESULT") ~= 0 then self.rb_msg = p end
+    end
+  end
+  return false
+end
+
+--- Sends the message held while a go-back ran.
+---@return boolean sent true when it was sent and the frame ends
+function Coop:_stub_resend_rb()
+  local box = self.box
+  if self.rb_msg then
+    local c = self.rb_msg
+    self.rb_msg = nil
+    self.env.mem.write8(A.sLockFieldControls, 0) -- the state was taken with them held (CMD_SCENE locks them again)
+    box:send(c)
+    self.pending = c
+    return true
+  end
+  return false
+end
+
+--- Updates the story gate byte the stub reads and runs the scene and list watchers.
+---@param pos table the player's position this frame
+function Coop:_stub_gate(pos)
+  local box = self.box
+  local tiles = self:_rules().together_tiles
+  self.free = self:_free_effective()
+  local gate = self.trio and self:_trio_gate(pos, tiles, self.free) -- a trio's split play: only those together
+    or together.gate_closed(pos, self.remote, self.in_room, tiles)
+  self.real_gate = gate
+  if self.free then gate = 0 end -- free mode: the story does not wait for the partner
+  if gate ~= self.last_gate then
+    box:set_u8("GATE_CLOSED", gate)
+    self.last_gate = gate
+  end
+  self:_scene_watch(pos)
+  self:_list_tick(pos)
+end
+
+--- Reacts to a story script or trigger the stub stopped (the stub's blocked counter changed).
+---@param pos table the player's position this frame
+function Coop:_stub_blocked(pos)
+  local box = self.box
+  local count = box:u32("BLOCKED_COUNT")
+  if count ~= self.blocked_seen then
+    self.blocked_seen = count
+    local kind = box:u8("BLOCKED_KIND")
+    if kind == 4 then
+      -- a story script this game may not start alone (lock-step): the player stands still, the partner is asked
+      self.env.mem.write8(A.gPlayerAvatar + 2, 0)
+      self:_ls_blocked(pos, box:u32("BLOCKED_ARG"))
+    elseif kind == 2 then
+      -- a story trigger under the player's feet was stopped: the player stands still (runningState NOT_MOVING, or the field
+      -- takes the stopped step again on every frame and the trigger fires again) and steps back the way they came
+      self.env.mem.write8(A.gPlayerAvatar + 2, 0)
+      if self:_coord_script(box:u32("BLOCKED_ARG")) then self.back = { dir = pos.dir, x = pos.x, y = pos.y } end
+      if not (self.follow or self.wait) then self:_invite_send(pos, box:u32("BLOCKED_ARG")) end
+    end
+    -- a crossing both make (this game following, or waiting on the far side): the partner is on the way, nothing to tell
+    local coming = kind == 2 and (self.follow or self.wait)
+    if kind ~= 4 and not coming and self.frame - self.last_notice >= M.NOTICE_EVERY then
+      self.last_notice = self.frame
+      self:notify(say(kind == 1 and "note.trainer_together" or "note.together_on"))
+    end
+  end
+end
+
+--- Sends the step back off a stopped trigger tile.
+---@param pos table the player's position this frame
+---@return boolean sent true when it was sent and the frame ends
+function Coop:_stub_step_back(pos)
+  local box = self.box
+  local b = self.back
+  if b and (b.x ~= pos.x or b.y ~= pos.y or not loader.BACK[b.dir]) then
+    self.back = nil
+  elseif b then
+    self.back = nil
+    local c = { cmd = mailbox.CMD.SCENE, go = loader.BACK[b.dir], back = b }
+    box:send(c)
+    self.pending = c
+    return true
+  end
+  return false
+end
+
+--- Warns once when the stub's heartbeat stops advancing (the patch is not running).
+function Coop:_stub_heartbeat()
+  local box = self.box
+  local hb = box:u32("HEARTBEAT")
+  if hb ~= self.last_hb then
+    self.last_hb, self.last_hb_frame, self.hb_warned = hb, self.frame, false
+  elseif self.frame - self.last_hb_frame > M.HEARTBEAT_TIMEOUT and not self.hb_warned then
+    self.hb_warned = true
+    self:notify(say("note.patch_stalled"))
+  end
+end
+
+--- Looks up the partner ghosts' and followers' objects in the game.
+---@return table found fields obj/obj2 (the ghosts), obj3/obj4 (the followers) and extra..extra4 (stray duplicates to remove)
+function Coop:_stub_lookup_ghosts()
+  -- The partner's object is looked up in the game itself, never trusted to a remembered slot: the game keeps the object when
+  -- it only resets callback1 (a battle, a menu screen, a loaded save) and the memory of the slot goes with the stub, and its
+  -- own duplicate check lets a second one in when the map ids differ. One object is kept, any other is removed.
+  local obj, extra, id1 = self:_ghost_obj(mailbox.PARTNER_LOCAL_ID, self.obj_id)
+  self.obj_id = id1 -- nil: none (the game deleted it on a map change)
+  -- the trio's second ghost: the same lookup under its own local id; a duo never holds one (a stray is removed)
+  local obj2, extra2, id2 = self:_ghost_obj(mailbox.GHOST2_LOCAL_ID, self.obj_id2)
+  self.obj_id2 = id2
+  -- the partner's following Pokemon: its own local id, one tile behind the partner's ghost. A trio draws the follower of each
+  -- other seat: the first ghost's under 0xF3 and the second ghost's under 0xF0 (a duo never holds a 0xF0: a stray is removed)
+  local obj3, extra3, id3 = self:_ghost_obj(mailbox.FOLLOWER_LOCAL_ID, self.obj_id3)
+  self.obj_id3 = id3
+  local obj4, extra4, id4 = self:_ghost_obj(mailbox.FOLLOWER2_LOCAL_ID, self.obj_id4)
+  self.obj_id4 = id4
+  return { obj = obj, extra = extra, obj2 = obj2, extra2 = extra2, obj3 = obj3, extra3 = extra3, obj4 = obj4, extra4 = extra4 }
+end
+
+--- Computes each ghost's target (stored in `gh`) and replays the partner's steps; sets self.replaying and self.replaying2.
+---@param pos table the player's position this frame
+---@param gh table the lookup from Coop:_stub_lookup_ghosts; gains r1, r2, v1, v2
+function Coop:_stub_replay_ghosts(pos, gh)
+  local obj, obj2 = gh.obj, gh.obj2
+  -- each ghost's target on this map's grid (a partner on a connected map too) and the steps it replays (the trio's second ghost too)
+  local r1, r2, v1, v2, src1, src2 = self:_ghost_targets(pos)
+  if self.ghosts_shown == false then r1, r2, src1, src2 = partner.target(r1, false), partner.target(r2, false), nil, nil end -- nothing to replay either
+  if partner.map_shifting(self.save:object(self.save:player_object_id()), pos) then
+    self.replaying, self.replaying2 = true, true -- the objects are still on the old map's grid; the ghosts wait a frame
+  else
+    self.replaying = self:_replay(pos, 1, obj, r1, src1, v1, r2)
+    self.replaying2 = self:_replay(pos, 2, obj2, r2, src2, v2, r1)
+  end
+  gh.r1, gh.r2, gh.v1, gh.v2 = r1, r2, v1, v2
+end
+
+--- Sets the stub's wild-pair-enabled byte and, outside a pair battle, its rules byte.
+function Coop:_stub_battle_bytes()
+  local box = self.box
+  -- wild pair encounter: only together and with no other pair battle in progress or requested
+  -- A trio: the choice is the nearest free seat on this GBA screen, not the story gate
+  local wb_on = ((self.trio and self:_trio_wild_partner() ~= nil or not self.trio and self:_partner_ok() and self.real_gate == 0)
+    and not self.pair:busy() and not self.pb_request and self:_rules().wild_pairs > 0) and 1 or 0
+  if box:u8("WB_ENABLED") ~= wb_on then box:set_u8("WB_ENABLED", wb_on) end
+  if not self.pair:busy() then -- outside a pair battle the rules byte only carries the cheat (a pair battle writes all of it)
+    local flee = rules.encode({ cheat_flee = self.extras:effective().cheat_flee })
+    if box:u8("RULES") ~= flee then box:set_u8("RULES", flee) end
+  end
+end
+
+--- Handles the pending pair-battle requests (trainer and wild), the duel invitation and the fallbacks to the original battle.
+---@return boolean ended true when the frame ends
+function Coop:_stub_pair_requests()
+  local box = self.box
+  -- pending trainer battle
+  local pb_on = self:_partner_ok() and 1 or 0
+  if box:u8("PB_ENABLED") ~= pb_on then box:set_u8("PB_ENABLED", pb_on) end
+  if box:u8("PB_REQ") == 1 and not self.pb_request then self:_on_trainer_battle() end
+  if box:u8("WB_REQ") == 1 and not self.pb_request then self:_on_wild_battle() end
+  local r = self.pb_request
+  local go = self.duel_go
+  if go and (r or self.frame > go.till) then
+    self.duel_go = nil -- another battle came first, or the partner never got free: the invitation is over
+  elseif go and self:_free_for_pair() then
+    self.duel_go = nil
+    self:_ask_pair({ a = 0, b = 0, lone = false, keep_b = false, role = 0, tries = 0, duel = go.f })
+  end
+  r = self.pb_request
+  if r and self.pb_retry_at and self.frame >= self.pb_retry_at then
+    self.pb_retry_at = nil
+    self:_ask_pair(r)
+  end
+  if self.pb_continue and not self.pending then
+    self.pb_continue = false
+    self:_battle_skip()
+  end
+  if self.pb_release and not self.pending then
+    -- request cancelled (the partner left or does not answer): the trainer's script ends without a battle
+    self.pb_release = false
+    local c = { cmd = mailbox.CMD.PAIR_RELEASE }
+    box:send(c)
+    self.pending = c
+    return true
+  end
+  if self.pb_fallback == "wild" and not self.pending then
+    -- the original wild battle, 1v1, with the encounter's Pokémon (WILD_A)
+    self.pb_fallback = false
+    local c = { cmd = mailbox.CMD.WILD_BATTLE }
+    box:send(c)
+    self.pending = c
+    return true
+  end
+  if self.pb_fallback and not self.pending then
+    -- the game's original trainer battle, then its end-of-battle callback
+    self.pb_fallback = false
+    self.env.mem.write32(A.gMain + 8, A.CB2_EndTrainerBattle | 1)
+    local c = { cmd = mailbox.CMD.TRAINER_BATTLE }
+    box:send(c)
+    self.pending = c
+    return true
+  end
+  if self.pb_request then return true end
+  return false
+end
+
+--- Starts the next lend, heal, follow, lock-step or trade command.
+---@param pos table the player's position this frame
+---@return boolean sent true when one was sent and the frame ends
+function Coop:_stub_start_command(pos)
+  local box = self.box
+  local lc = self:_lend_cmd() or self:_ko_cmd() -- the reserve's evolution after a trio win; the heal in place
+  if lc then
+    box:send(lc)
+    self.pending = lc
+    return true
+  end
+  local sf = self:_follow_start(pos)
+  if sf then
+    box:send(sf)
+    self.pending = sf
+    return true
+  end
+  local ss = self:_ls_start(pos)
+  if ss then
+    box:send(ss)
+    self.pending = ss
+    return true
+  end
+  -- a trade waits for its script to open in this game
+  if self.trade.want_open and self:_free_for_pair(true) then
+    self.trade.want_open = false
+    local c = { cmd = mailbox.CMD.TRADE_OPEN }
+    box:send(c)
+    self.pending = c
+    return true
+  end
+  return false
+end
+
+--- Sends the next queued effect, delivery or extras command.
+---@return boolean sent true when one was sent and the frame ends
+function Coop:_stub_queued_command()
+  local box = self.box
+  local fx = self.fx_q[1]
+  while fx and self.frame - fx.at > 60 do table.remove(self.fx_q, 1); fx = self.fx_q[1] end -- too late to be seen
+  if fx and (fx.due or 0) <= self.frame and self:_free_for_remove() then -- a short effect of the game's own, no script, no object (CMD_DUST)
+    box:send(fx.c)
+    self.pending = fx.c
+    return true
+  end
+  local g = self.gift_q[1]
+  if g and g.c and (not self.seen or self.synced) and not self.cp_expect
+    and (self:_free_for_pair() or g.c.cmd == mailbox.CMD.REMOVE_OBJ and self:_free_for_remove()) then
+    box:send(g.c)
+    self.pending = g.c
+    return true
+  end
+  local ec = self.extras:plan(self:_free_for_pair(), self.frame) -- convenience and cheat commands
+  if ec then
+    box:send(ec)
+    self.pending = ec
+    return true
+  end
+  return false
+end
+
+--- Sends the next story or blob command.
+---@param pos table the player's position this frame
+---@param obj table|nil the partner ghost's object, as found by Coop:_stub_lookup_ghosts
+---@return boolean sent true when one was sent and the frame ends
+function Coop:_stub_story_command(pos, obj)
+  local box = self.box
+  local sc = self:_story(pos)
+  if sc then
+    box:send(sc)
+    self.pending = sc
+    return true
+  end
+  local bc = self:_blob_cmd(obj)
+  if bc then
+    box:send(bc)
+    self.pending = bc
+    return true
+  end
+  return false
+end
+
+--- Plans and sends the next ghost, follower or icon command; the last step of the frame.
+---@param pos table the player's position this frame
+---@param gh table the lookup and targets from Coop:_stub_lookup_ghosts and Coop:_stub_replay_ghosts
+function Coop:_stub_ghost_plan(pos, gh)
+  local box = self.box
+  local r1, r2, v1, v2 = gh.r1, gh.r2, gh.v1, gh.v2
+  local obj, extra, obj2, extra2 = gh.obj, gh.extra, gh.obj2, gh.extra2
+  local obj3, extra3, obj4, extra4 = gh.obj3, gh.extra3, gh.obj4, gh.extra4
+  local viewer = self.is_host and "host" or "guest"
+  -- a game that is not on screen draws no ghosts (the plan below then removes any it holds); self.ghosts_shown is nil = shown
+  local hide = self.ghosts_shown == false
+  local shown1 = not hide and self:_shown_remote(pos, r1, 1) or nil
+  local cmd = (extra or not self.replaying) and partner.plan(pos, shown1, obj, v1 or viewer, extra) or nil -- a replayed step goes on
+  if cmd and cmd.cmd == mailbox.CMD.SPAWN then self:_ghost_style(cmd.gfx, shown1 and shown1.var, v1 or viewer) end
+  if not cmd then
+    local shown2 = not hide and self:_shown_remote(pos, r2, 2) or nil
+    cmd = (extra2 or not self.replaying2) and partner.plan(pos, shown2, obj2, v2 or viewer, extra2) or nil
+    if cmd and cmd.cmd == mailbox.CMD.SPAWN then cmd.lid = mailbox.GHOST2_LOCAL_ID end
+  end
+  -- the followers come after both ghosts, so a crowded object table (16 slots; Radical Red fills 13) spends its last slots on people
+  local function follower(r, o, ex, view, lid)
+    local shown = not hide and self:_follower_target(r) or nil
+    local fx = shown and shown.fol
+    if fx and fx > 0xFF then fx = nil end -- the stub's spawn reads the lower byte only: a larger id is not drawn
+    local c = partner.plan(pos, fx and shown or nil, o, view or viewer, ex, fx) -- never a replay: it walks to its tile like the plan's ghost
+    if c and c.cmd == mailbox.CMD.SPAWN then c.lid = lid end
+    return c
+  end
+  cmd = cmd or follower(r1, obj3, extra3, v1, mailbox.FOLLOWER_LOCAL_ID)
+  cmd = cmd or follower(self.trio and r2 or nil, obj4, extra4, v2, mailbox.FOLLOWER2_LOCAL_ID)
+  cmd = cmd or self:_icon_cmd(obj, obj2) -- the icon waits for a frame the ghosts need nothing
+  if cmd then
+    box:send(cmd)
+    self.pending = cmd
+  end
+end
+
+--- Runs the stub's mailbox for one frame, one step after another; a step that returns true ends the frame, and nothing runs
+--- while a pair battle owns the mailbox.
+---@param pos table the player's position this frame
+function Coop:_run_stub(pos)
+  if self:_stub_collect_result() then return end
+  if self:_stub_resend_rb() then return end
+  self:_stub_gate(pos)
+  self:_stub_blocked(pos)
+  if self:_stub_step_back(pos) then return end
+  self:_stub_heartbeat()
+  local gh = self:_stub_lookup_ghosts()
+  self:_stub_replay_ghosts(pos, gh)
+  self:_stub_battle_bytes()
+  if self.pair:busy() then return end -- the mailbox belongs to the pair battle
+  if self:_stub_pair_requests() then return end
+  if self:_stub_start_command(pos) then return end
+  if self:_stub_queued_command() then return end
+  if self:_stub_story_command(pos, gh.obj) then return end
+  self:_stub_ghost_plan(pos, gh)
+end

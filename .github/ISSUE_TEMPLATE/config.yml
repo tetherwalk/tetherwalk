@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ideas and questions
+    url: https://github.com/tetherwalk/tetherwalk/discussions
+    about: Use Discussions. For something that is broken, use the Bug report form instead.
+  - name: Report a security vulnerability
+    url: https://github.com/tetherwalk/tetherwalk/security/advisories/new
+    about: Report it privately; do not open a public issue.

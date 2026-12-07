@@ -1,0 +1,93 @@
+name: Bug report
+description: Something in Tetherwalk or in a game played through it does not work
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting it. Never attach a ROM, a patch, a save file or the in-app report file: the report holds your
+        saved games. Instead, in the app open Settings > About > Public report, copy the text and paste it in the last box below: it holds the version, the log and
+        your settings, and no saves. Write what happened in your own words. For an idea or a question, use Discussions instead of this form.
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened, step by step
+      description: The steps that lead to the problem, in order, and what you expected to happen instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options:
+        - Android phone
+        - Android tablet
+        - Windows PC
+        - Linux PC
+        - Other (say which in the steps)
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System version
+      description: For example Android 14, or Windows 11.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How you were playing
+      options:
+        - Together with a partner, each on their own device
+        - Alone
+        - Two players in one window on one PC
+        - Phone used as a controller (experimental)
+        - Three players (experimental)
+    validations:
+      required: true
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game
+      description: Experimental games can have bugs that block progress; please report them.
+      options:
+        - Pokémon Emerald
+        - Pokémon FireRed
+        - Pokémon LeafGreen
+        - Radical Red 4.1
+        - Other (say which in the steps)
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: Game language
+      options:
+        - English
+        - Spanish
+        - French
+        - German
+        - Italian
+        - Other (say which in the steps)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Tetherwalk version
+      description: Under Settings > About, or at the bottom of the main screen.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Where in the game you were, what your partner saw, how often it happens.
+  - type: textarea
+    id: public_report
+    attributes:
+      label: Public report (optional)
+      description: Pasted from Settings > About > Public report. It holds no saves, no ROM and no names or addresses; read it before you post.
+      render: markdown

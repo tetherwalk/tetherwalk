@@ -1,0 +1,391 @@
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Who fights a trainer battle in a trio room. The challenged player's game opens
+-- the card (`bq`), every seat presses X (`bj`) or Circle (`bl`), the third press makes the challenged game send the order (`bg`),
+-- the first two fight and the third is the reserve; the stand-in result (`br`), a cancel on any drop (`bx`).
+local F = require("test.fake")
+local Coop = require("lib.coop")
+local pair = require("lib.pair")
+local syms = require("data.symbols")
+local A, K = syms.addr, syms.const
+local N = require("lib.names")
+local T = {}
+
+local NONE = { poll = function() end }
+local VICTOR, VICTORIA = 299, 292 -- Route 111's pair, Victoria first (lua/data/pairs.lua)
+
+-- A (host, seat 0), B (seat 1) and C (seat 2) on one map, two tiles apart, free
+local function trio()
+  local relay = F.trio_relay()
+  local w = { relay = relay, env = {}, c = {} }
+  local spots = { { 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 1, 1 }, { 0, 9, 14, 10, 1, 0 } }
+  for i = 1, 3 do
+    local env = F.rom_env()
+    F.game_boot(env, table.unpack(spots[i]))
+    env.socket, env.tr_auto = relay.socket, true
+    env.mem.write8(A.sGlobalScriptContextStatus, 2)
+    F.set_var(env, Coop.SAVE_VAR, 0)
+    w.env[i] = env
+    if os.getenv('DBG') then env.log = function(m) print(i, m) end end
+    w.c[i] = Coop.new(env)
+  end
+  function w.frames(k)
+    for _ = 1, k do
+      for i = 1, 3 do relay.pump(w.c[i].sock or NONE) end
+      for i = 1, 3 do w.c[i]:on_frame(); F.stub_frame(w.env[i]) end
+    end
+  end
+  assert(w.c[1]:host("127.0.0.1", nil, 3))
+  w.frames(1)
+  for i = 2, 3 do
+    local c = w.c[i]
+    assert(c:connect("127.0.0.1"))
+    c.joining = { addr = "127.0.0.1", room = w.c[1].room }
+    c:install()
+    c:send({ t = "join", room = w.c[1].room, seat = i - 1 })
+    w.frames(3)
+  end
+  w.frames(40)
+  assert(w.c[2].seat == 1 and w.c[3].seat == 2 and w.c[1].trio, "a trio room, seats 0, 1, 2")
+  return w
+end
+
+-- Seat `s` (0-based) talks to Victor: the stub's trainer hook, as the games' scripts do it
+local function challenge(w, s)
+  local m = w.env[s + 1].mem
+  m.write16(A.gTrainerBattleOpponent_A, VICTOR); m.write16(A.gTrainerBattleOpponent_B, 0)
+  m.write32(A.gBattleTypeFlags, K.BT_TRAINER); m.write16(A.sTrainerBattleMode, K.TB_SINGLE)
+  w.c[s + 1].box:set_u8("PB_REQ", 1)
+end
+
+local function press(w, s) w.c[s + 1]:pick_join(); w.frames(3) end
+local function circle(w, s) w.c[s + 1]:pick_leave(); w.frames(3) end
+local function queue_of(c) return table.concat(c.bp and c.bp.q or {}, ",") end
+
+-- The card is open in the three games (challenger `s`) and the other two hold their controls
+local function open_card(w, s)
+  w.frames(5)
+  challenge(w, s)
+  w.frames(8)
+  if os.getenv('DBG') then local c=w.c[1]; print('ready',c.trio,c.bp,c.bp_mine,c.gate_party and #c.gate_party,c:_partner_ok(),c:_trio_pinned(),c.pb_request,c.pb_continue,c.pb_fallback,c.pb_release,w.c[1].box:u8('PB_REQ')) end
+  for i = 1, 3 do assert(w.c[i].bp and w.c[i].bp.ch == s, "the card is open in game " .. i) end
+  return w
+end
+
+local PERMS = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } }
+
+-- All six press orders: the first two fight, the third is the reserve; nothing starts before the third press
+function T.the_six_press_orders_pick_the_fighters()
+  for _, order in ipairs(PERMS) do
+    local w = open_card(trio(), 0)
+    local tag = table.concat(order, "")
+    press(w, order[1]); press(w, order[2])
+    for i = 1, 3 do
+      assert(not w.c[i].pair:busy() and not w.c[i].bp.go, tag .. ": nothing starts before the third press")
+      assert(queue_of(w.c[i]) == order[1] .. "," .. order[2], tag .. ": the same queue everywhere")
+    end
+    press(w, order[3])
+    w.frames(30)
+    for i = 1, 3 do
+      local c = w.c[i]
+      local s = i - 1
+      local fighter = s == order[1] or s == order[2]
+      assert(c.pair:busy() == fighter, tag .. ": seat " .. s .. (fighter and " fights" or " is the reserve"))
+      if fighter then
+        assert(c.pair.o.pick and c.pair.o.id == (s == order[1] and 0 or 1), tag .. ": the first in the queue is link id 0")
+        assert(c.pair.o.role == (s == 0 and 1 or 0), tag .. ": the challenged player talked to the trainer")
+        assert(c.pair.per == 2, tag .. ": two Pokemon each, no menu")
+      end
+    end
+    -- the reserve waits and holds its controls (until its Pokemon come in)
+    local rs = order[3]
+    if rs ~= 0 then assert(w.c[rs + 1].holding, tag .. ": the reserve holds its controls") end
+  end
+end
+
+-- Circle gives the place up; the next press goes to the back
+function T.circle_leaves_the_place()
+  local w = open_card(trio(), 0)
+  press(w, 1); press(w, 2)
+  assert(queue_of(w.c[1]) == "1,2")
+  circle(w, 1)
+  for i = 1, 3 do assert(queue_of(w.c[i]) == "2", "B left: the queue is C alone") end
+  press(w, 1)
+  for i = 1, 3 do assert(queue_of(w.c[i]) == "2,1", "B pressed again: at the back") end
+  assert(not w.c[1].pair:busy(), "two in the queue: nothing starts")
+  press(w, 0); w.frames(30)
+  assert(w.c[1].bp.go and w.c[1].bp.q[1] == 2 and w.c[1].bp.q[3] == 0, "C first, B second, A the reserve")
+  -- once the order is fixed Circle does nothing
+  assert(w.c[2]:pick_leave() == false)
+end
+
+-- The challenged seat is not busy: a seat in a menu cannot join until it is free again (no time limit)
+function T.a_busy_partner_waits_and_joins_when_free()
+  local w = trio()
+  w.frames(5)
+  w.env[3].mem.write8(A.sLockFieldControls, 1) -- C is in a menu when the card opens
+  challenge(w, 0)
+  w.frames(10)
+  assert(w.c[1].bp and w.c[2].bp and w.c[3].bp, "the card opens everywhere")
+  assert(not w.c[3].bp.hold_me and w.c[3]:pick_join() == false, "C is busy: it cannot press")
+  assert(w.c[1]:pick_view().hold[1] == 0 and #w.c[1]:pick_view().hold == 2, "A and B hold, C does not")
+  press(w, 0); press(w, 1); w.frames(200)
+  assert(not w.c[1].bp.go and not w.c[1].pair:busy(), "no time limit: the card waits for C")
+  w.env[3].mem.write8(A.sLockFieldControls, 0)
+  w.frames(10)
+  assert(w.c[1]:pick_view().hold[3] == 2, "C is free: in the hold list")
+  press(w, 2); w.frames(30)
+  assert(w.c[1].bp.go and w.c[1].pair:busy() and w.c[2].pair:busy(), "the three are in: A and B fight")
+end
+
+-- A drop cancels at every step and leaves the trainer undefeated
+local function dropped(w, why)
+  for i = 1, 3 do
+    assert(not w.c[i].bp, why .. ": the card is gone in game " .. i)
+    assert(not w.c[i].pair:busy(), why .. ": no pair battle in game " .. i)
+  end
+  assert(w.c[1].save:flag(K.TRAINER_FLAGS_START + VICTOR) == 0, why .. ": the trainer stays")
+end
+
+function T.a_drop_at_each_step_cancels()
+  -- right after the card opens
+  local w = open_card(trio(), 0)
+  w.c[3]:_trio_left(2, true); w.c[1]:_trio_left(2, true); w.c[2]:_trio_left(2, true)
+  w.frames(10)
+  assert(w.c[1].pb_release or not w.c[1].bp, "the challenged script is released")
+  for i = 1, 2 do assert(not w.c[i].bp, "no card in game " .. i) end
+  -- after one press, after two
+  for n = 1, 2 do
+    w = open_card(trio(), 0)
+    for k = 1, n do press(w, k) end
+    w.c[1]:_trio_left(1, true); w.c[3]:_trio_left(1, true)
+    w.frames(10)
+    assert(not w.c[1].bp and not w.c[3].bp, "a drop after " .. n .. " presses")
+  end
+  -- after the order, in the battle: the reserve's drop does not stop it, a fighter's does
+  w = open_card(trio(), 0)
+  press(w, 0); press(w, 1); press(w, 2); w.frames(30)
+  assert(w.c[1].pair:busy() and w.c[2].pair:busy())
+  w.c[1]:_trio_left(2, true); w.c[2]:_trio_left(2, true)
+  w.frames(20)
+  for i = 1, 2 do assert(w.c[i].pair:busy() and not w.c[i].pair.aborting and w.c[i].bp, "the reserve's drop: game " .. i .. " battles on") end
+  w.c[1]:_trio_left(1, true)
+  w.frames(20)
+  -- the pair battle is aborted (the stub is asked, PB_ABORT; the fake stub does not answer it)
+  assert(w.c[1].pair.aborting and w.c[1].box:u8("PB_ABORT") == 1 and not w.c[1].bp, "the battle is cancelled in game 1")
+end
+
+-- A challenged player who sat out: the fighters' result stands in for the battle
+function T.the_stand_in_result_for_the_player_who_sat_out()
+  for _, won in ipairs({ true, false }) do
+    local w = open_card(trio(), 0)
+    press(w, 1); press(w, 2); press(w, 0); w.frames(30) -- A is the reserve
+    local a = w.c[1]
+    assert(a.bp.held_script and not a.pair:busy() and w.c[2].pair:busy(), "A waits, B and C fight")
+    w.c[2]:_bpk_finished({ outcome = won and pair.OUTCOME.WON or pair.OUTCOME.LOST, wild = false })
+    w.frames(5)
+    assert(not a.bp and not w.c[2].bp, "the pick is over for A (the stand-in) and for the first fighter")
+    if won then
+      assert(a.save:flag(K.TRAINER_FLAGS_START + VICTOR) == 1 and a.save:flag(K.TRAINER_FLAGS_START + VICTORIA) == 1,
+        "won: the trainers' flags")
+    else
+      assert(a.save:flag(K.TRAINER_FLAGS_START + VICTOR) == 0, "lost: the trainer stays")
+    end
+  end
+end
+
+-- A challenged reserve whose game dropped while the others fought: it missed the `br` echo; the result waits in the relay's
+-- delivery queue (`gf` kind `br`) and a win writes the trainers' flags when it comes back
+function T.the_result_reaches_a_challenged_reserve_that_dropped()
+  for _, won in ipairs({ true, false }) do
+    local w = open_card(trio(), 0)
+    press(w, 1); press(w, 2); press(w, 0); w.frames(30) -- A is the reserve
+    local a = w.c[1]
+    assert(a.bp.held_script, "A stands in")
+    a:_bpk_left(nil) -- its game lost the server: the script is released, the pick is gone
+    assert(not a.bp and a.pb_release, "A dropped out of the pick")
+    a.pb_release = nil
+    -- the echo is lost to a game that is away
+    local got = {}
+    for _, e in ipairs(w.relay.log) do if e.msg.t == "gf" and e.msg.k == "br" then got[#got + 1] = e.msg end end
+    assert(#got == 0, "nothing queued before the battle ends")
+    w.c[2]:_bpk_finished({ outcome = won and pair.OUTCOME.WON or pair.OUTCOME.LOST, wild = false })
+    w.frames(5)
+    for _, e in ipairs(w.relay.log) do if e.msg.t == "gf" and e.msg.k == "br" then got[#got + 1] = e.msg end end
+    assert(#got == 1 and got[1].to == 0 and got[1].s == 1 and (got[1].won == true) == won, "one queued result for the reserve")
+    if won then
+      assert(a.save:flag(K.TRAINER_FLAGS_START + VICTOR) == 1 and a.save:flag(K.TRAINER_FLAGS_START + VICTORIA) == 1,
+        "won: the trainers' flags written when it came back")
+    else
+      assert(a.save:flag(K.TRAINER_FLAGS_START + VICTOR) == 0, "lost: the trainer stays")
+    end
+    assert(not a.bp and not a.pb_continue, "no script left to continue")
+  end
+end
+
+-- A reserve still in the pick gets both the echo and the queued result: the stand-in runs once
+function T.the_queued_result_does_not_repeat_the_stand_in()
+  local w = open_card(trio(), 0)
+  press(w, 1); press(w, 2); press(w, 0); w.frames(30)
+  local a = w.c[1]
+  w.c[2]:_bpk_finished({ outcome = pair.OUTCOME.WON, wild = false })
+  w.frames(5)
+  assert(not a.bp and a.save:flag(K.TRAINER_FLAGS_START + VICTOR) == 1, "the echo ran the stand-in")
+  a.pb_continue = nil
+  a:_bpk_late({ won = true, ta = VICTOR, tb = VICTORIA })
+  assert(not a.pb_continue, "the late copy does not continue a script again")
+end
+
+-- ---- the reserve's party ----------------------------------------------------------------------------------------------
+
+-- A 100-byte Pokemon (encrypted as the game keeps it: personality, trainer id, species, experience, level, HP)
+local ORD = { "GAEM", "GAME", "GEAM", "GEMA", "GMAE", "GMEA", "AGEM", "AGME", "AEGM", "AEMG", "AMGE", "AMEG",
+  "EGAM", "EGMA", "EAGM", "EAMG", "EMGA", "EMAG", "MGAE", "MGEA", "MAGE", "MAEG", "MEGA", "MEAG" }
+local function mon(pid, otid, species, exp, level, hp)
+  local key = pid ~ otid
+  local sec = {}
+  for i = 0, 11 do sec[i] = 0 end
+  local g = ORD[pid % 24 + 1]:find("G") - 1
+  sec[g * 3], sec[g * 3 + 1] = species, exp
+  local words = {}
+  for i = 0, 11 do words[#words + 1] = string.pack("<I4", sec[i] ~ key) end
+  local head = string.pack("<I4I4", pid, otid) .. string.rep("\255", 11) .. "\2" .. string.rep("\0", 12)
+  local tail = string.rep("\0", 4) .. string.char(level or 5) .. "\0" .. string.pack("<I2", hp or 10) .. string.rep("\0", 12)
+  return head .. table.concat(words) .. tail
+end
+local function hex(b) return (b:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local function set_party(w, s, list)
+  local m = w.env[s + 1].mem
+  for i, b in ipairs(list) do for k = 1, 100 do m.write8(A.gPlayerParty + (i - 1) * 100 + k - 1, b:byte(k)) end end
+  m.write8(A.gPlayerPartyCount, #list)
+end
+local function slot(w, s, i) return w.env[s + 1].mem.readRange(A.gPlayerParty + (i - 1) * 100, 100) end
+local function rbs(w)
+  local n = 0
+  for _, e in ipairs(w.relay.log) do if e.msg.t == "gf" and e.msg.k == "rb" then n = n + 1 end end
+  return n
+end
+
+-- A and B fight, C is the reserve with three Pokemon: its first two go out, one to each fighter, slot 2 of each battle party
+local C1, C2, C3 = mon(21, 9, 252, 300, 10), mon(22, 9, 255, 300, 10), mon(23, 9, 258, 300, 10)
+local function lend_trio(c_party)
+  local w = trio()
+  set_party(w, 0, { mon(1, 1, 277, 100), mon(2, 1, 280, 100) })
+  set_party(w, 1, { mon(11, 5, 283, 100), mon(12, 5, 286, 100) })
+  set_party(w, 2, c_party or { C1, C2, C3 })
+  w.c[3].save:set_money(1000)
+  open_card(w, 0)
+  press(w, 0); press(w, 1); press(w, 2); w.frames(30)
+  return w
+end
+
+function T.the_reserve_lends_its_first_two()
+  local w = lend_trio()
+  local a, b, c = w.c[1], w.c[2], w.c[3]
+  assert(c.lend and c.lend.state == "out" and not c.pair:busy(), "C lent, it does not fight")
+  assert(c.holding and c:_lend_holds(), "the reserve's controls are held while its Pokemon are out")
+  -- a challenged reserve: its own trainer script holds the controls (ours would clear its lock when it lets go)
+  local bp0 = c.bp
+  c.bp = { held_script = true }
+  assert(not c:_lend_holds(), "a challenged reserve's script keeps its own lock")
+  c.bp = bp0
+  assert(slot(w, 2, 1) == C1 and slot(w, 2, 2) == C2 and slot(w, 2, 3) == C3, "the reserve's party is not touched")
+  assert(a.pair.lent == C1 and b.pair.lent == C2, "the first to the first fighter, the second to the second")
+  for s = 0, 1 do
+    assert(w.env[s + 1].mem.read8(A.gPlayerPartyCount) == 3 and slot(w, s, 3) == (s == 0 and C1 or C2),
+      "fighter " .. s .. ": the two chosen and the reserve's in slot 2")
+    assert(w.c[s + 1].pair:trio3(), "fighter " .. s .. " knows the battle is the trio's")
+    assert(w.c[s + 1].box:u8("XFLAGS") & 1 == 1, "fighter " .. s .. ": no traded bonus in a trio battle")
+  end
+  -- the status line: the reserve watches the first fighter's battle
+  c.peers[0].bb = c.peers[0].bb or { with = 1 }
+  local v = c:battle_view()
+  assert(v and v.on and v.fight == false and v.watch == 0 and v.seat == 2, "the reserve's watch is the first fighter")
+  local C1b, C2b = mon(21, 9, 252, 900, 11), mon(22, 9, 255, 500, 10)
+  a.pair.lend_back = { mons = { hex(C1b), hex(C2b) }, share = 303, lost = false, ml = 50, won = true }
+  w.frames(5)
+  assert(rbs(w) == 1, "the master sends it once")
+  assert(slot(w, 2, 1) == C1b and slot(w, 2, 2) == C2b and slot(w, 2, 3) == C3, "the copies come home, in their own slots")
+  assert(c.save:money() == 1303, "the reserve's third of the prize")
+  w.frames(5)
+  assert(rbs(w) == 1)
+  assert(not (c.lend and c.lend.state == "out") and not c:_lend_holds(), "the hold lets go")
+  assert(c:battle_view() == nil, "no watch once its Pokemon are back")
+end
+
+-- A loss: the reserve's game whites out with the native routine and pays as the fighters do (a quarter of its money by default)
+function T.a_loss_whites_the_reserve_out()
+  local w = lend_trio()
+  local a, c = w.c[1], w.c[3]
+  local m = w.env[3].mem
+  c.save:set_money(1200) -- what it had at the battle's start counts (1000)
+  a.pair.lend_back = { mons = { hex(C1), hex(C2) }, share = 0, lost = true, ml = 50, won = false }
+  w.frames(5)
+  assert(c.lend and c.lend.state == "white", "lost: the whiteout is due")
+  assert(c.bp, "the order is still open (the first fighter's result is not in)")
+  a:send({ t = "br", s = 0, won = false, echo = true })
+  w.frames(5)
+  assert(not c.bp and c.lend.state == "whiting", "free: the routine runs")
+  assert(m.read32(A.gMain + 4) == N("CB2_WhiteOut"), "the game's own whiteout")
+  w.frames(c.WHITEOUT_FRAMES + 2)
+  assert(c.lend and c.save:money() == 1200, "it pays once the routine is done")
+  m.write32(A.gMain + 4, A.CB2_Overworld | 1) -- the routine warped to the last heal spot and the field runs again
+  w.frames(3)
+  assert(not c.lend and c.save:money() == pair.loss_money(1000, 50), "the trio's loss from the money at the start")
+  assert(m.read16(0x04000054) == 0, "the fade is cleared")
+end
+
+-- a hold taken before the battle is forgotten once the game leaves the
+-- overworld, never released later under the engine's own lock (FireRed's whiteout locks the field and waits for a press)
+function T.a_hold_from_before_the_battle_is_never_released_under_the_engines_lock()
+  local w = open_card(trio(), 0)
+  local b, m = w.c[2], w.env[2].mem
+  press(w, 1)
+  assert(b.holding and m.read8(A.sLockFieldControls) == 1, "B pressed: its controls are held while it waits")
+  m.write32(A.gMain + 4, N("CB2_WhiteOut")) -- the battle is over and lost: the game's own whiteout
+  w.frames(1)
+  assert(not b.holding, "out of the overworld: the hold is forgotten")
+  b.bp = nil -- the order is over
+  m.write32(A.gMain + 4, A.CB2_Overworld | 1)
+  m.write8(A.sLockFieldControls, 1) -- the field callback locks while its message waits for a press
+  w.frames(3)
+  assert(m.read8(A.sLockFieldControls) == 1, "the engine's lock is not cleared by a stale release")
+end
+
+-- A reserve with one Pokemon that can fight lends it to the first fighter only; with none it is no reserve
+function T.a_reserve_with_one_or_none()
+  local w = lend_trio({ C1, mon(22, 9, 255, 300, 10, 0) })
+  assert(w.c[1].pair.lent == C1 and w.c[2].pair.lent == false, "one: the first fighter's slot only")
+  assert(w.c[3].lend and w.c[1].pair:trio3() and w.c[2].pair:trio3(), "still the trio's battle (thirds)")
+  assert(w.env[2].mem.read8(A.gPlayerPartyCount) == 2, "the second fighter's party: its two")
+  w = lend_trio({ mon(22, 9, 255, 300, 10, 0) })
+  assert(w.c[1].pair.lent == false and w.c[2].pair.lent == false and not w.c[3].lend, "none: no reserve")
+  assert(not w.c[1].pair:trio3() and not w.c[3]:_lend_holds(), "a pair battle as in a plain trio pick")
+  w.frames(5)
+  assert(w.c[1].pair:busy(), "the battle goes on")
+end
+
+-- The reserve drops: the battle goes on; what comes back waits in the relay and is taken late, even after the hold let go
+function T.a_late_rb_is_still_taken()
+  local w = lend_trio()
+  local a, c = w.c[1], w.c[3]
+  c:_lend_free("test")
+  assert(not c.lend and not c:_lend_holds())
+  local C1b = mon(21, 9, 252, 900, 10)
+  a.pair.lend_back = { mons = { hex(C1b) }, share = 10, lost = false, ml = 50, won = true }
+  w.frames(5)
+  assert(slot(w, 2, 1) == C1b and c.save:money() == 1010, "the late copy and share")
+  -- the relay sends it again (a hello asks for what is after QIN): taken once
+  local again = nil
+  for _, e in ipairs(w.relay.log) do if e.msg.t == "gf" and e.msg.k == "rb" then again = e.msg end end
+  c:_lend_on_rb(again)
+  assert(c.save:money() == 1010, "once per key")
+end
+
+-- A duo room never opens the card
+function T.a_duo_never_opens_the_card()
+  local c = Coop.new(F.rom_env())
+  assert(c:_bpk_ready() == false and c:pick_view() == nil and c:pick_join() == false)
+end
+
+return T

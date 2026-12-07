@@ -1,0 +1,916 @@
+# Client-server protocol
+
+## Overview
+
+Three actors take part:
+
+- **Mod (client).** The Lua script that runs inside the emulator (`lua/lib/coop.lua`, mGBA 0.10.5). It reads and writes the game through a
+  shared memory area (the "mailbox") and speaks this protocol.
+- **Portal.** The Godot application that starts the emulator, shows the interface and, for a Local game, hosts a relay of its own.
+- **Relay (room server).** Connects the players of a room and forwards their messages. Two implementations exist: the Node relay
+  `server/server.mjs` (`net` only; the online server) and the portal's relay for the Local game, `portal/project/relay.gd` (GDScript).
+  The GDScript relay forwards player messages as the original line instead of re-encoding them; everything else is identical.
+
+Both relays and the Lua client are tested against this document (`server/server.test.mjs`, `server/contract.test.mjs`, `lua/test/`).
+The same tests run against the portal relay with `COOP_RELAY=godot node --test server/*.test.mjs`. Both relays also pass
+`server/trio.test.mjs` (three-seat rooms) and a golden byte stream of a two-seat session (`server/golden/pair-stream.json`) that pins
+the behaviour of plain pair rooms.
+
+The read-only OBS feed that plugins poll (`GET /api/state`) is a separate, stable contract: `docs/feed-api.md`.
+
+### Versioning
+
+The relay contract is versioned. **v1** is the pair room (two seats), the joint save and delivery queue, and everything outside the trio
+sections. **v3** adds trio rooms and the viewer channel; it is opt-in (only `create {n:3}` makes a trio room), and pair traffic is
+byte for byte what v1 sends. A relay that does not know trio rooms answers a trio `create` as a pair room (`joined` without `n`), which a
+client can use to detect it.
+
+Game-level messages (everything the relay only forwards) are versioned by compatibility rather than number: every field outside the
+required ones is optional, a receiver ignores fields and message types it does not know, and a receiver ignores whatever is not valid
+(wrong types, ids out of range, flags its policy does not share). A new field never changes the meaning of an old one.
+
+## Transport and framing
+
+- Plain TCP, port 7777 by default (`node server/index.mjs [port]`, or `PORT` and `HOST`).
+- **One message = one line of JSON ended by `\n`**, encoded in UTF-8. Every message is an object with the key `"t"` (type).
+- At most 65,536 bytes per line. A longer line is answered with `error line_too_long` and the connection is closed.
+- A line that is not JSON, is not an object or has no `"t"` is answered with `error bad_message`; the connection stays open.
+- With no activity for 120 s the server closes the connection: the client sends `ping` every 30 s.
+- The server keeps no state beyond the open rooms (in memory); there are no accounts or passwords. The room code is the only
+  "key": 4 random characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (no 0/O or 1/I).
+- A room also keeps, per seat, the last joint save and the partner deliveries not yet inside a joint save (see
+  "Joint save, pause and return").
+
+## Rooms
+
+- At most **2 players** per room (3 in a trio room, see "Trio rooms"). The first is the **host**.
+- If the host leaves and another player remains, the server tells them (`promoted`) and they become the host.
+- At most 1000 open rooms by default (`server_busy`); the `MAX_ROOMS` environment variable sets it (see "Relay memory bounds").
+- **Leaving on purpose** (`leave`) ends the pair: the other receives `peer_left` with `quit`, the room forgets its joint saves and
+  deliveries, and it is deleted when nobody is left. **A dropped connection keeps the seat**: the other receives `peer_left` without
+  `quit`, and the player comes back to the same seat with `join` and `seat`. A room left empty by dropped connections is kept 24 hours
+  (`ROOM_TTL_MS`), then deleted.
+
+## Public-server limits
+
+The Node relay (`server/server.mjs`) refuses abuse with these `error` codes. Every limit has a default and can be set (0 turns it off) when
+the server starts; a loopback address is exempt from the per-address limits (`exemptLoopback`, on by default), so local play and the tests
+never meet them. The Godot relay of the Local game applies none of them.
+
+| `code` | When it is sent | What happens next |
+|---|---|---|
+| `too_many_connections` | A new connection from an address that already holds 30. | The connection is closed at once. |
+| `too_many_rooms` | `create` from an address that already holds 5 open rooms (a room counts for the address that created it). | The connection stays open; it can join a room. |
+| `too_many_attempts` | `join` from an address that tried more than 8 wrong room codes in 60 s (the 9th wrong code is answered with it too), and every `join` from that address for the next 60 s, even with the right code. | The connection stays open; the refusal ends after 60 s. |
+| `rate_limited` | A connection sent messages faster than 400 a second sustained (a burst of twice that is allowed; blank lines do not count). | The connection is closed (the line that broke the limit is not handled). |
+| `too_many_bad_messages` | 20 malformed lines in a row (not JSON, not an object or no `"t"`; each of them is first answered with `bad_message`). A valid message resets the count. | The connection is closed. |
+| `room_idle` | A room whose seats are all connected, but where no game message has gone for 30 minutes (`ping` does not count). Sent to every seat and viewer of the room. | The room is deleted and those connections are closed. |
+| `queue_full` | A `gf` delivery that would take a receiver's unconfirmed queue past 2,000 items or 1 MiB (see "Relay memory bounds"). Sent to the sender. | The sender's connection is closed; the receiver's queue is untouched. |
+| `line_too_long` | A line over 65,536 bytes (see "Transport and framing"). | The connection is closed. |
+
+### Relay memory bounds
+
+The relay holds data for a peer that may never read or confirm; each of these is capped so that one hostile client cannot grow the
+process. The caps sit orders of magnitude above honest use, which is 0.2-1 KB/s of game lines per room and a `gf` of a few dozen bytes
+cleared by every joint save (`sd`); an honest pair never meets them.
+
+| Bound | Default | Variable | On overflow |
+|---|---|---|---|
+| Unconfirmed `gf` deliveries held for one seat (`r.q`, until its `sd`) | 2,000 items and 1 MiB | `MAX_QUEUE_ITEMS`, `MAX_QUEUE_KB` | `error queue_full` to the sender, which is closed; logged as `delivery queue full` (no address, no code) |
+| Bytes written to one socket and not yet taken by its peer | 4 MiB | `MAX_BACKLOG_KB` | The slow socket is closed (its seat is kept like any dropped connection and the deliveries wait); logged as `connection closed: ... waiting for a peer that does not read` |
+| Open rooms | 1000 | `MAX_ROOMS` | `server_busy` |
+| Voice seats (UDP forwarder) | 400 | `MAX_SLOTS` | The request waits in the voice queue |
+
+A value of 0 turns the queue and backlog caps off (not for a public server). The viewer channel already drops old frames for a slow reader.
+
+**Counters line.** Once a minute (`STATS_S`, 0 = off) the relay logs one `stats` line: `rooms`, `seats`, `views`, `voice_slots`,
+`voice_queued`, `in_kb` and `out_kb` (bytes of the last minute), `drops_queue`, `drops_backlog`, `drops_rate` and `refusals_other`
+(totals since the start) and `rss_mb`. It carries no address and no room code; the log line for a guessed-room-code refusal carries none either.
+
+A refused connection is given 2 s to receive the error before it is destroyed. A room that dropped connections left empty keeps its own
+24-hour limit (see "Rooms").
+
+## Client to server
+
+| `t` | Fields | Effect |
+|---|---|---|
+| `create` | optional `n` (2 or 3) | Creates a room and enters as host. `n: 3` makes a trio room; no `n` or `2` is the usual pair room. Any other `n`: `error bad_message`. Response: `joined`. |
+| `view` | `room`, `seat` (0 to 2), optional `pub` (`true`) | Opens the **viewer channel** on this connection: it takes no seat. Response: `viewing`. See "Trio rooms". |
+| `join` | `room`; optional `seat` (0 or 1, 0 to 2 in a trio room: coming back to it after a drop), optional `name` | Enters the room (upper or lower case, spaces are ignored), in the seat asked for if it is free, otherwise the free one. Response: `joined`; the other player receives `peer_joined`. A first-time `join` may carry `name` (the joiner's device name): the Local game's relay keeps it for the room and the host's screen records it as the partner. |
+| `leave` | | Leaves the room on purpose without closing the connection; the other receives `peer_left` with `quit`. |
+| `ping` | | Response: `pong`. |
+| `voice` | optional `off: true` | Joins or leaves the voice chat (see "Voice"). |
+| anything else | free | Forwarded **as is** to the other player in the room (a trio room: to both others, with `from`; see "Trio rooms"). With no room: `error not_in_room`. The server also reads three of them (`gf`, `hi`, `sd`; see "Joint save, pause and return"). |
+
+The portal's relay in **single-room mode** (the Local game) also accepts `join` with an empty `room`: it enters the only room somebody is in
+(`no_such_room` when there is none or more than one). The joining phone uses this as its "is the host in its game yet" question
+(`no_such_room` = not yet; `joined` with `peer: true` = yes), then drops the connection and starts its game. The online relay has no such
+mode. This relay also forwards voice (UDP beside its TCP port) between players on different devices, never between two windows of one
+computer; see "Voice in a Local game".
+
+**Join secret.** Each room of the single-room relay has a secret `key` of 14 characters (70 bits), made when the room is created or
+reserved. The Lua client only sends `room`, so the secret rides inside that string: `CODE~KEY`, or `~KEY` when the joiner has no code (the
+`*` of "any room" becomes `~KEY`). A `join` from another device with no key, a wrong or a short one is refused with `error bad_key`, and an
+empty room with no key is refused the same way. A valid key adds the sender's IP to the room's trusted set, so a later reconnect (`room` +
+`seat`, no key) from that address works. The host's own device (loopback) needs no key. Held seats are never given away to a refused join.
+The online relay has no join secret.
+
+### The join QR
+
+The host screen shows one QR that carries everything a partner needs (`qr.gd` `join_text` / `join_parse`). With a Wi-Fi to join (the phone's
+hotspot) it is a standard Wi-Fi QR with extra fields, so cameras and portals that only know Wi-Fi QR codes still read the Wi-Fi part:
+
+    WIFI:T:WPA;S:<ssid>;P:<password>;V:1;A:<host>:<port>;R:<room code>;G:<game>;N:<host name>;;
+
+Without a Wi-Fi (a PC host) it is `COOP:V:1;A:<host>:<port>;R:<room code>;G:<game>;N:<host name>;;`. `V` is the format version (1), `A` the relay
+address, `R` the room code, `G` the game identity (hack id or ROM sha1), `N` the host's name. `;`, `:`, `,` and `\` inside a value are escaped
+with a backslash. A `K:<key>` field (letters and digits) follows `R:` and carries the room's join secret; `join_parse` returns it as `key`. The
+pairing saved on disk never keeps it. An `L:<game name>` field carries the host's name for the game (see "The game's name"). The text stays within 213 bytes: the game name, then the host's name, then the game, are dropped when it would not fit. `join_parse`
+returns version 0 for a plain `WIFI:` QR (no server, no room) and an error for anything else. The room is reserved on the relay (held, empty
+seats, 24 h) before the code is shown; it is released when the host leaves without anyone having joined.
+
+### The pair id
+
+A game's identity is its pair id: 8 lower-case hex digits. The host's portal makes it when the game is created (or opened for the first time
+without one), keeps it in the slot record and hands it to the Lua client (`coop.checkpoints(root, { pair = "..." })`), which starts from it
+instead of inventing one at the first joint checkpoint (`lua/lib/coop/checkpoint.lua`). A pair the checkpoints already hold always wins.
+It travels with the room's join secret, wherever that goes: the join QR carries it as `I:<pair>;` (after `K:`; `P` is the Wi-Fi
+password), a `here` answer for a `room` carries `pair` like the one for a `pair` find, and the guest keeps it in its slot record. A guest
+that joins by any route (hotspot QR, same Wi-Fi, room code) looks for its own slot with that pair before it makes one, so the same game
+is always the same save file. Every field is optional: an older build ignores `I:` and `pair`, and a host that sends none is matched by
+partner name instead.
+
+### The game's name
+
+A co-op game has a name that belongs to the host. The host's portal asks for it (and for the partner's name) before the first start of a new
+game; a guest joining a pair it has no slot for is asked only for the partner's name and sees the game's name read-only. The host's name for
+the game travels as `gname`: the join QR carries it as `L:<name>;` (after `I:`, dropped first when the text would not fit) and a `here`
+answer carries it for both a `pair` and a `room` find. Every time the guest connects it stores the received `gname` in its slot, so a host
+rename reaches it at the next connection; the guest's own Rename is disabled. A host that sends none (an older build) changes nothing. The
+partner's name is each device's own and is renamed locally.
+
+Names follow one set of rules (`slot_store.gd` `clean_name` / `name_problem`), applied to stored and received names: at most 24 characters;
+letters of any language, digits, spaces and `. , ' - _ ! ? & ( ) :`; no emoji, symbols or control characters; ends trimmed and inner
+whitespace collapsed; never empty. A received name that fails is cleaned, and when nothing is left the stored name is kept.
+
+### Local game discovery (UDP)
+
+The Local game's relay is not always at the joining phone's Wi-Fi gateway: on the host phone's own hotspot it is, on a home router it is
+one more device on the network. So the host also listens for UDP datagrams on **`FIND_PORT`** (the relay's port + 1, 7778 by default;
+`COOP_FIND_PORT`), on every IPv4 interface, and the joining phone asks the whole network for it:
+
+| Datagram | Fields | Who sends it |
+|---|---|---|
+| `{"t":"find"}` | optional `room` (a room code typed by hand), optional `pair` (the game's pair id), with `pair` an optional `alone`: 1 (the guest is playing that game on its own and listens for its host; the host whose room holds the pair answers as usual and tells its player once that the partner plays alone) | The joining phone, once a second while its waiting screen has no host that answers: to `255.255.255.255` and to the `x.y.z.255` of each of its private IPv4 addresses, port `FIND_PORT`. |
+| `{"t":"here"}` | `port` (the relay's TCP port), `id` (random, per beacon); when the `find` carried a `room`: `room`, `game` (the game identity) and `name` (the host's name); `gname` (the game's name) for a `room` or `pair` find | The host, to the address and port the `find` came from. Its source address is the host. |
+
+One JSON object per datagram, UTF-8, at most 512 bytes (bigger ones and non-objects are ignored). A joiner takes only a `here` whose
+`port` is the relay port it wants, never one of its own process's `id`s, and only while it has no server or the one it has did not answer:
+a server that answers is never second-guessed. Nothing here is authenticated: discovery only says where the relay is. A `find` that carries
+a `room` is answered only by the beacon whose relay holds that room (the code typed on the Join screen), and its `here` names the room's game
+so the joiner can check it has it; a `find` without a room is answered with the beacon alone. A `here` for a correct room code (or a pairing)
+also carries `key`, the room's join secret. Wrong room codes are answered with nothing and back the asking address off per IP (3 free
+misses, then 1, 2, 4... s, up to 300 s); a wrong pairing is not counted.
+
+**Playing the shared game alone and joining live.** Once the starter is chosen and a battle ended after it, the client's status line says so
+(`al.ms`; `al.bt` is true while a battle is on) and the portal lets the guest open its together game on its own: a room on this device's relay,
+not advertised, with nobody in it, so every story gate that waits for the partner stays shut (the slot's run digest is the host's already: no
+refused "other run"). While it plays alone the guest asks by pair id with `alone: 1` (see `find`), and when the host's room answers, the guest is
+asked "Join?" (after the battle, if one is on). Joining calls `coop.switch(code, addr, port)`: the client leaves its own room without a notice
+and joins the host's, in the same emulator, with the game as it is in RAM. The host's beacon, on a pair `find` with `alone`, tells its player
+once per session that the partner plays alone.
+
+## Server to client
+
+| `t` | Fields | When |
+|---|---|---|
+| `joined` | `room`, `host` (bool), `peer` (bool: there is already another player), `saved` (the room's last joint save, the lowest over the occupied seats); trio rooms add `n: 3` and `seat` | After `create` or `join`. |
+| `peer_joined` | `seat` (trio rooms) | Another player has entered your room. Trio rooms: sent to both others. |
+| `peer_left` | `quit` (`true`: they left on purpose), `seat` (trio rooms) | The other player left or their connection dropped. Trio rooms: sent to both others. |
+| `promoted` | | You are now the host (pair rooms only; a trio room never promotes). |
+| `trio` | `seats` (3 bools: occupied), `you`, `why`, `who` | Trio rooms: how the room stands. Sent to every seat on a join, leave and quit. |
+| `viewing` | `room`, `seat`, `pub` | Answer to `view`. |
+| `fr` | `from` plus the publisher's fields (`w`, `h`, `z`, `d`) | Viewer channel only: a frame of the watched seat. |
+| `pong` | | Response to `ping`. |
+| `voice`, `voice_peer` | see "Voice" | Voice chat answers and news. |
+| `error` | `code`, `msg` | `bad_message`, `line_too_long`, `no_such_room`, `room_full`, `already_in_room`, `not_in_room`, `server_busy`, `bad_key` (single-room relay), `no_voice` (this relay runs no voice forwarder; see "Voice"), and the public-server limits (`too_many_connections`, `too_many_rooms`, `too_many_attempts`, `rate_limited`, `too_many_bad_messages`, `room_idle`, `queue_full`; see "Public-server limits"); a viewer connection adds `view_only` and `frame_too_big`. |
+
+## Trio rooms (relay contract v3)
+
+A room made with `create {n:3}` holds three seats (0, 1, 2), all three playing: a **mesh**. Both relays (`server/server.mjs`, `portal/project/relay.gd`)
+implement it the same way.
+
+- **Fan-out.** A game message from a seat goes to **both other seats** with `from: seat` added. `to: seat` sends it to that seat only
+  (pairwise traffic). `echo: true` sends it to all three seats, **the sender included**, in the order the relay took them (the pick).
+  Each sender's order is kept; the interleaving of two senders is not promised the same at both receivers. A `to` that is the sender, not
+  an integer 0 to 2, goes to both others; a message to an empty seat is lost. The sender never gets its own message without `echo`.
+- **Deliveries.** `gf` is queued **per receiver** (`to`, or both others): each receiver's copy carries `from` and an `id` from that
+  receiver's own counter. `hi {q}` resends the receiver's own queue after `q`. `hi {f}` drops, from **both other seats' queues**, the
+  deliveries `from` the sender with `b` >= `n` (what the sender gave after the save it was reloaded from); other senders' deliveries
+  stay. `sd {n, q}` trims the sender's own queue and records its save. `joined.saved` is the **lowest save over the occupied seats**.
+- **News.** `peer_joined {seat}` and `peer_left {seat, quit?}` go to **both** other seats. `trio {seats, you, why, who}` goes to every
+  seat on a join, leave and quit (`why`: `joined`, `left` for a dropped connection, `quit` for `leave`; `who` the seat concerned).
+  **Nobody is promoted.** A seat that dropped comes back with `join {room, seat}` to its own seat. A quit forgets that seat's saves
+  and queues only. A trio room closes when its last seat leaves on purpose, and is kept like any room left empty by dropped connections
+  when the last one drops.
+- **Away seats stay reserved.** A seat whose connection dropped (not a quit) is *away*: it stays reserved for its player until that
+  player quits (`leave`) or the room closes (there is no timer of its own; the room's retention applies when all dropped).
+  A `join` without a seat, or asking for a seat that is held or away, takes the **lowest seat that is empty and not away** (never held,
+  or released by a quit); so a newcomer never takes the host's seat 0 while the host is away. `join {seat}` to an away seat gives it back. A
+  `join` **without a seat** that finds no empty seat that is not away (an app opened again after it was closed, with no memory of its seat)
+  takes the **lowest away seat**, with the same `joined` and news as the rejoin of that seat; a `join` that asks for a held seat never does.
+- **Full.** A `join` when every seat is held, or away and the join named a seat that is held, gets `room_full` ("the room already has three players"), also with a seat dropped.
+- **Viewer channel.** A second connection sends `view {room, seat}` and is answered `viewing {room, seat, pub}`. It takes **no seat**
+  (a full room can still be viewed), and gets only the `fr` frames of that seat: `{t:"fr", from, w, h, z, d}`. `view` with a missing
+  room is `no_such_room`; a bad seat is `bad_message`; a game seat cannot `view` (`already_in_room`). The frames come from a viewer
+  connection that asked `pub: true` and sends `{t:"fr", w, h, z, d}` (`w`, `h` numbers, `d` a string; `z` free): the relay adds `from`
+  (the seat) and passes it to that seat's other viewers. Limits: a frame over **48 KB** gets `frame_too_big`; a publisher is held to
+  about **15 frames a second** (one per 66 ms): when it sends faster only the newest waits and goes out when the cap allows; a reader
+  that does not drain its socket gets only the **newest** frame when it does. `fr` is **never sent to a game seat**, and a game seat that
+  sends `fr` gets `bad_message`. A viewer connection may only `ping`, `leave` (stops viewing) and, with `pub`, `fr`; anything else is
+  `view_only`. The ordinary line limit applies. Viewers also work in pair rooms.
+- **Pair rooms.** Byte for byte as in v1 (`server/golden/pair-stream.json`): a pair forwards messages as they came, no `from`.
+
+### Game-level messages of the trio (forwarded untouched)
+
+The relay does not read these; they are listed so the Lua side and the relay agree on the envelope (`from`, `to`, `echo`).
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `bb` | `on`, `with` (the partner seat of a double, or empty) | Broadcast "in a battle": sent when the sender's game enters or leaves any battle, on hello and on every join. A seat in a battle closes the story gate and the wild pick for the others. Pair rooms carry it too; a duo's client ignores it. A seat's `bb` is cleared by its `peer_left`. Class: broadcast (never addressed, never a barrier; `peers.CLASSES.bb`). |
+| `ov` | `r` (`busy`, `battle`, `map`, `panel`; absent = covered) | Broadcast: this seat needs its own picture (`r`, the reason) or no longer does. Player 1 (the host, seat 0) never sends a reason: its game is the window. Sent after the state has held 10 frames, and again on every hello. Pair rooms carry it too. Class: broadcast (`peers.CLASSES.ov`). The portal reads it through the status line's `ov` field (see "Status line additions"). |
+| `bz` | `k` (`battle`, `talk` or `busy`; absent = free) | Broadcast, partner bubbles: what this seat is busy with, for the bubble over its ghost and the reply to A. Every seat sends it, the host included (`ov` never carries the host's state). Sent after the state has held 10 frames, and again on every hello. Nothing is sent while the seat is alone, in a joint activity (pair battle, pick, trade) or in the same shared dialogue as the partner. Class: broadcast (`peers.CLASSES`). |
+| `bs` | `k` (`on`, `no` or `off`), `m` (up to 2 rows `{b, n, s, l, h, x, t}`: battler 0 or 1, nickname, species, level, HP, max HP, status word), `tx` (up to 4 battle text lines, 80 characters each), `o` (result: `won`, `lost`, `draw`, `ran`, `foe_ran`, `caught`; absent while the battle runs) | Broadcast, watching the partner's battle: a read-only feed of a solo battle (the seat's `bz` is `battle`) for the other player's panel. Every message is a full snapshot, sent when it changes (at most one every 6 frames, memory polled every 4), so the next one repairs a lost one and a viewer who misses them all sees nothing. The fighter sends only battlers 0 and 1, never the party. `k=no` is sent instead while the personal setting `own_watchable` is off (the viewer is told the partner does not want to be watched); `k=off` is sent once when the setting goes back on, to clear a `no`. The panel ends when `bz` leaves `battle`. The receiver clamps every field (`lib/watch.lua` `sanitize`). Class: broadcast (`peers.CLASSES`). The portal reads it as the status line's `watch` field (`state` waiting, on, ended or refused; `who`, `m`, `tx`, `o`) and closes the panel with `coop.watch_stop()`. |
+| `bq` | `s`, `kind`, `a`, `b`, `lone`, `kb` (keep_b), `sp` (split), `hold` (seats whose script waits) | `echo`. The challenged player opens the pick; all three are always in it. The first `bq` in the relay's order counts; a second challenged player's script is released. `a`, `b`, `lone`, `kb`, `sp` are what `pair.decide` gave, so the fighters run the usual pair battle. A seat that is free and not challenged adds itself to `hold` with `bl` + `ready`. |
+| `bj` | `s` | `echo`. The sender joins the queue (the relay's order decides the place). Ignored if the seat is not in `hold` (busy), already queued, or the order is fixed. The third `bj` makes the challenged player send `bg`. There is no time limit. |
+| `bl` | `s`, `ready` (optional) | `echo`. Without `ready`: the sender leaves the queue (Circle); the ones behind move up. With `ready: true`: the sender's game is free and waits on the card (it joins `hold`). Ignored once `bg` arrived. |
+| `bg` | `s`, `f` (`[first, second]`), `r` (reserve) | `echo`. The challenged player, once all three are in the queue. The first fights as link id 0 and sends `pb` with `bp: true` to the second; the reserve waits (its Pokemon enter through `rm`). |
+| `bx` | `s`, `why` | `echo`. Cancel (any drop, a refusal, or the second fighter not answering); the challenged player's script ends and the trainer stays undefeated. |
+| `br` | `s`, `won` | `echo`. Sent by the first fighter when the pair battle ends. A challenged player who sat out stands in: won = the trainers' flags are written and the script goes on, lost = the script ends. |
+| `vs` (not a message) | none | A Lua event, not a network message: the game's native VS screen is up (fighters) or the reveal delay ended (the reserve). The portal closes the pick card. `bx` and `br` are also emitted as events. The status line's `pick` carries `{phase: open or reveal, challenged, kind, queue, hold}`; absent means closed. |
+| `rm` | `s` (the lend key), `mon` (100 bytes in hex, absent for none), `nm` (the reserve's name, 8 bytes in hex, as `gLinkPlayers` keeps it) | Addressed (`to`), the reserve to each fighter on `bg`: its first Pokémon that can fight to the first fighter (slot 2 of the battle party), its second to the second (slot 5). A reserve with one sends the second `rm` without `mon`; with none, both go without `mon` and it is no reserve. A fighter that has no `rm` after 600 frames, or whose reserve left first, battles without it. The fighter's own `ps` says `lt: 1` when it carries one. At the claim both fighters' games write `nm` into the beaten fighter's `gLinkPlayers` entry, so the battle's texts name the reserve; nothing restores it: the next link's exchange writes every entry again. Class: addressed (`peers.CLASSES.rm`); the fighter's exchange partner stays the other fighter. |
+| `gf` kind `br` | `s` (the first fighter's seat), `won`, `ta`, `tb` (the two trainers' ids), `b` | Addressed (`to`), the first fighter to the challenged player who sat out as the reserve, on the delivery queue, next to the `br` echo: a reserve whose game dropped during the battle misses the echo and gets this on rejoin. Still waiting for the result, it is the echo's effect; already released (its script ended when it dropped), a win writes the trainers' flags so they stay beaten, a loss changes nothing. Counts in the joint save's `q` like any delivery. |
+| `gf` kind `rb` | `s` (the lend key), `mons` (each lent Pokémon as the battle left it, hex), `share`, `won`, `lost`, `ml` (money_loss), `b`; or `s`, `x: true` (nothing comes back) | Addressed (`to`), the master to the reserve, on the relay's delivery queue (`id`), so a reserve that dropped gets it on rejoin. Each Pokémon is the copy with more experience of the two fighters' (`pair.pick`). The reserve overwrites its own copies (matched by personality and trainer id), adds `share` on a win (its third of the prize and of Pay Day, rounded down; the master keeps the remainder), evolves the ones that levelled up, and on a loss runs the native whiteout (`CB2_WhiteOut`) and pays `money_loss` % of half its money, as the fighters do. `x` is sent when the battle ended without the reserve's Pokémon (cancelled, or the `rm` never came). Its `id` counts in the joint save's `q` like any delivery. |
+| `bc` | `s` (the pair session), `q` (the request's number), `b` (the claimed battler, 0 or 2), `kind` (`action`, `move` or `mon`; the engine's bag request is answered inside the item flow and never shown), `items` (true: the fighter's game can use items here; absent when it cannot), `mons` (the reserve's two: `[{slot, species, name, hp, max, lvl, moves: [{id, pp}], field}]`), `foes` (`[{b, species, name, hp, max}]` x2), `ally` (the same for the other fighter's battler), `cant` (true: the last switch was refused, it cannot switch now), `bad` (true: the previous answer was refused, ask again) | Addressed (`to` the reserve's seat), the beaten fighter's game to the reserve: one choice to make. The patch parks that battler on `reserve_ctrl` (`RC_B`) from the claim on and answers the engine's CHOOSEACTION, CHOOSEMOVE and CHOOSEPOKEMON with the value Lua writes (`RC_KIND`, `RC_V`); everything else goes to the native controller. The reserve's game keeps the newest `s`/`q`, holds its controls until it answers and shows it in the status line's `rc`. Move names are not sent (ids only). `items` is a boolean on the wire (`lua/lib/coop_reserve.lua` sets the portal's `can_items` from `items == true`); it is absent on foreign-language builds, where the portal greys the item list. The reserve's game adds `items: [{i, n}]` (its own bag) to its status `rc`, never to the wire. After the reserve's `peer_joined`, the beaten fighter's game sends the pending `bc` again; the reserve's game answers only the newest `s`. Class: addressed (`peers.CLASSES.bc`). |
+| `bk` | `s`, `q`, `c` (the choice: `{a: move, switch or item, m: move slot 0-3, tg: target battler 0-3, p: party slot, i: item id}`; `{a: "item", i, p}` uses item `i` (`reserve.ITEM_LIST`: Potions, status cures, X items, Dire Hit, Guard Spec, Revive, Max Revive; no Poke Balls) on the reserve's own Pokémon in slot `p`: a revive needs a fainted lent Pokémon, every other item a standing one); or `s`, `go: true` | Addressed, the reserve to the beaten fighter's game: its answer to request `q` (`lib/reserve.lua` M.check: a move needs PP, a Pokémon must be in the battler's pool, standing and off the field; an action may carry its move or Pokémon, played without asking again). A refused answer sends the same request again with `bad`. With `go: true`, from the other fighter while the reserve is away: "Go on without them", the beaten fighter commands the reserve's Pokémon to the end of the battle. Class: addressed. |
+| `bi` | `s`, `to` (the reserve's seat), `i` (item id), `ok` (true: the fighter's game applied it, false: the engine refused it) | Addressed, the fighter's game to the reserve, once per `{a: item}` answer, after the engine's `PokemonUseItemEffects` ran (0 = applied). The reserve's game takes one `i` out of its own bag only when `ok` is true and it sent that item; a refused item stays in the bag. Class: addressed. |
+| `bw` | `s`, `who` (the reserve's seat, or empty), `why` (`choosing` or `away`) | Broadcast by the beaten fighter's game: the reserve is choosing, or it dropped while a choice waits (`away`, on its `peer_left`: the battle waits, no abort and no time limit, the parked battler counts as busy in `pk.x` so the stuck cut never fires); `who` empty when the choice is in (the closing `bw` then carries `why: ""` too). On the reserve's `peer_joined` the pending `bc` goes again and its controls are held again. Its `quit` hands its Pokémon to the beaten fighter. Class: broadcast. |
+| `rf` | `s`, `b` (the claimed battler) | Addressed, the master to the slave: the master's patch claimed the reserve's two for battler `b` (`RESERVE_FOR` = b + 1) when that fighter's own two were down (battler 0 first on a double KO; once claimed it never moves). The slave's Lua writes it into its own mailbox before the cable carries the next command, so both games refuse the same slots. Class: addressed (`peers.CLASSES.rf`). |
+| `sk` (trio) | guest to host (`to` 0): `c`, `n` as a duo's; host to both: `a` (`[b0, b1, b2]`, each seat's ball, -1 none), `m` (`[0, n1, n2]`, the last request of seats 1 and 2 it handled) | The exclusive starter pick over three seats. The host decides with `story.trio_claim`: a ball one seat holds is refused to the others, and seat 2 may hold only the ball seats 0 and 1 left. Host first: seat 1's YES waits (`PICK_REFUSE` 1) until seat 0 holds a ball, seat 2's until both do. A guest drops its own entry when `m` is not its last request (the duo's "old grant" rule). A duo's `{h, g}` table is ignored in a trio and the trio's `a` never reaches a duo. Seat 2's game gives a fourth species on that ball (its own ROM copy only: the starter sites, `Coop:_fourth_tick`); the rival takes that ball's own species in all three games. Class: broadcast (the guest's request is routed to the host: `peers.TO_HOST`). |
+| `sc` (trio) | as a duo's | Each receiver keeps one record per seat (`peers[s].sc`, never the duo's `peer_sc`). Emerald settles the rival on `third(p0, p1)` (`story.trio_settle`); FireRed's line gives him that ball (`story.trio_line`); the host-first gate holds seat 1 until seat 0's `p`, seat 2 until seats 0's and 1's (`story.trio_gate_open`; seats 0 and 1 send `sc` the frame they hold the starter). |
+| `tb`, `te` (trio) | as a duo's | The scene barrier of three. Each receiver keeps a `tb` per round and per sender seat (`from`), and a wait for all goes on once it has the press of every present seat whose scene has not ended (`te` from that seat), its own included; a menu compares the answers of all of them (`"agree"`: any difference asks the three again; `"host"`: the lowest present seat's answer counts). A `tb` without a seat counts for nobody. A seat that leaves the room stops being waited for. Class: barrier (`tb`), broadcast (`te`). |
+
+In a trio, `iv`, `iy`, `ix`, `zn`, `zr`, `zx` and `sf_no` are addressed with `to` (the counterpart the exchange is with), like `zq`/`zg`;
+the other seat never sees them.
+
+### Watching the partner's battle
+
+The `bz`, `bs` and `ov` messages above carry the feature. While a seat's `bz` is `battle`, the other seats may show a read-only panel fed by that seat's `bs` snapshots. The fighter sends `bs` only while its personal setting `own_watchable` is on (`k=no` otherwise). A viewer ends the panel when `bz` leaves `battle`, when `bs` carries `o`, or with `coop.watch_stop()`; the status line's `watch` field mirrors it.
+
+## Messages between players (the client understands them; the server only forwards them)
+
+Each client sends them when there is a partner in the room. Messages are grouped by function.
+
+### Position, state and settings
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `pos` | `g` map group, `m` map number, `x`, `y` (map coordinates, without the `MAP_OFFSET` offset), `d` direction (1 south, 2 north, 3 west, 4 east), `e` elevation, `s` gender (0 Brendan, 1 May); optional `a` = `[g, m, x, y]`; optional `v` = the avatar flags (`gPlayerAvatar.flags & 0x1E`: 2 Mach bike, 4 Acro bike, 8 surfing, 16 diving), absent on foot; optional `ma` = `[action, x, y]`: a step the player starts this frame; optional `f` = the graphics id of the CFRU follower the player has out (Radical Red; absent without one) | Where the player is. Sent on a change of position, map or direction (at most every 2 frames). `a` is present only on a map that is not outdoors (a house, a cave): the outdoor place it belongs to, the game's escape warp (`SaveBlock1` +0x24, the tile in front of the door the player went in by). The partner indicator uses it (see "Story invitation"). `v` is a duo's partner-avatar state: the receiver draws the ghost with the matching graphics (bike, surf, dive; a variant the game has no sheet for stays the normal one) and spawns it again when `v` changes. `ma` is sent at once, on the frame a step starts, outside the 2-frame limit: `action` is the movement action the game runs, in Emerald's numbering on every game (FireRed and its hacks number these 8 higher: the receiver adds its own offset back), one of the walk (slow, normal, fast, faster), run, ice slide, water current or 2-tile ledge jump groups (first id = south, then north, west, east); `x`, `y` the tile the step starts from. A step that crosses a map connection is sent with the new map's `g`/`m` and the tile it starts from as the new map lays it: one row or column outside it (`-1`, or the width or height). The receiver queues it and the ghost (each ghost of a trio too) runs the same action from that tile, the frame its previous one ends (`lib/partner.lua` replay), placing a step on a connected map through its own map's connections; when steps pile up (a network stall), the one replayed runs a speed faster, or as an ice slide once the backlog is 3 tiles of walking (`catch_up`). Anything else (a malformed `ma`, a ghost drawn away from the partner's tile, another avatar state) leaves the ghost to the position. `f` makes a game draw a second ghost object (local id 0xF3, graphics id `f`, at most 255) one tile behind the partner's tile, opposite the way he faces; it moves and turns with him and goes when `f` goes. In a trio each receiver draws its first ghost's follower as local id 0xF3 and its second ghost's as 0xF0. A game that does not know `v`, `ma` or `f` ignores it. |
+| `flags` | `f`: list of `[id, value]` flags; `v`: list of `[index, value]` vars | Story changes since the last read (every 20 frames). Only flags and vars marked by the policy table. |
+| `state` | `flags`: 300 bytes in hexadecimal, `vars`: 512 bytes in hexadecimal | Full state when the two join (sent at the same time in both directions), and again when one hears the other after a silence. The receiver also sends its position again, even standing still (the sender may have dropped its avatar during a silence only the sender noticed). |
+| `ru` | `r`: the shared rules (the shared keys of `lua/lib/rules.lua`; the receiver fills any missing key with its default) | The host's shared settings count in both games. The host sends it when the partner arrives and every time any shared rule changes (capture, experience, legendaries, story mode, ...). Personal keys never travel. A guest counts every `ru` it takes (the status line's `settings.host_cfg.n`), so the portal writes the agreed values into the guest's game slot (see "Pair play and the game slot"). |
+| `rq` | `id` (integer, the sender's counter), `k` a shared rule key, `v` the value asked (same type as the rule's default) | The guest asks the host to change a shared setting (`docs/settings.md`, "Who decides"). Nothing changes until the host accepts. The host keeps one request per key (the newest); a `v` equal to the host's current value withdraws the pending one. Ignored when the receiver is not the host, or `k` is not a shared key, or `v` has the wrong type. A host's `rq` with `lock` true may carry `items` (a list of `{k, v}`): a profile applied mid-game asks the guest once for all its locked rules, and the one `ra` for that `id` accepts or refuses them as a whole. |
+| `ra` | `id`, `k`, `v` (as in the `rq`), `ok` (boolean) | The host's answer. When `ok` is true the new value reaches the guest in a `ru`. Also sent with `ok` true when the host already had the value (it changed it by hand). |
+| `ro` | `m`: the game's own randomizer mode bits, `s`: its seed, `c`: its level-cap choice, `o`: its EXP option bits | Only for a game with a randomizer of its own: the host sends its state when the partner arrives and when it changes; the guest writes it into its game, so both meet the same randomized Pokémon and give EXP alike. |
+| `rt` | `m`: the game's own randomizer switches (bits of the record's `own_rnd.flags`), `id`: the trainer ID they draw with; `dm` the hack's difficulty flags (bits of `own_mode.flags`), `dv` its difficulty vars' values; `hf` the bits of every flag `lua/data/hackcfg.lua` names for this hack, `hv` the value of every var it names (sorted by id) | Only for a game whose own randomizer follows the trainer ID or that has a mode of its own (Radical Red): the host sends it when the partner arrives and when any field changes; the guest writes it into its game every tick until its starter (`FLAG_SYS_POKEMON_GET`); a started game keeps its own and says so once. With `hf`/`hv` the guest writes the whole configuration instead of `dm`/`dv`'s subset; a malformed pair (wrong count, bits beyond the flags, a var outside 0..0xFFFF) is ignored. A guest that does not know `hf`/`hv` takes `dm`/`dv`; from a host that sends no `hf`/`hv` the guest takes `dm`/`dv`. `fv`: the values of the vars `lua/data/hackcfg.lua` lists as `follow` (Radical Red: the start region answer, which decides the lab's three starters), in the list's order; the guest writes them until its starter, a 0 (question not answered by the host yet) leaves the guest's own answer, a started game keeps its own and logs it once; a host without `fv` or a malformed list (wrong count, outside 0..0xFFFF) leaves the guest's answer alone. |
+| `dx` | `s`: the sender's Pokédex "seen" bitmap (52 bytes in hexadecimal, `SaveBlock2` +0x5C, by national number - 1) | Only while the host's `seen` rule is `"shared"` and the partner is present. Sent in the 20-frame sync when the bitmap changed since the last one (and again after a hello). The receiver ORs it into its three "seen" copies (`SaveBlock2` +0x5C, `SaveBlock1` +0x988 and +0x3B24, which the game wants equal); a malformed `s` is ignored. |
+| `cl` | `f`: the areas where the sender's fallen Pokémon were met (32 bytes in hexadecimal, a bitmap by met location; only with `soul_link`), `c`: the sender's Pokédex "owned" bitmap (52 bytes in hexadecimal, `SaveBlock2` +0x28; only with `species_clause`) | Only while Soul Link or the species clause is on and the partner is present. Sent in the 20-frame sync when either changed since the last one (and again after a hello). The receiver keeps the last one: a party Pokémon met in an area of `f` falls too (Soul Link), and a wild Pokémon of a species in `c` cannot be caught (species clause). A malformed field is ignored. |
+| `rd` | `h` this game's story digest (32-bit FNV-1a over the class 1 flags and the shared vars), `p` its progress (0-100) | Story mode "individual" only: sent every 20 frames when the digest changed, and again on hello. The receiver keeps the last one for the pair (also over a dropped connection) to tell whether the two stories differ: the Reunite is offered and the host's switch back to "together" is refused while they do (see "Reunite"). |
+| `ck` | `on` (`true`), `l` the sender's life | This game's save is flagged as cheat mode. The partner takes the flag only when it is in the game, together and at the same point, and it has seen that very life (`hi.l`); if the sender's game was loaded again meanwhile the message is dropped. Sent on hello and on activation. |
+| `ac` | `c` the sender's clean/assisted bit (`0` clean, `1` its save has had cheat mode on, ever), `q` (optional, `1`) = "tell me yours too" | Each host tells the other whether its own game is clean, so a pair achievement unlocks for both with the right tag. Sent only while the sender's portal shows achievements (`extras.ac`): once when the pair forms (with `q` while the partner's bit is unknown, again every 90 frames up to 300), and again whenever its own bit changes. A host that receives `q` answers with its own `c` and from then on keeps the sender told of changes, even with achievements off. The receiver keeps the bit only while the partner is in the room; any `c` other than `0` or `1` is ignored. A pair achievement waits for the partner's bit (at most 300 frames); a peer that never answers (a build that ignores the unknown type) counts as clean. A partner with `c = 1` makes a pair (P-class) unlock "assisted" for both, and voids a pair challenge (Soul Link) for both. The host and the guest run the same code. |
+
+### Deliveries
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `gf` | `k` type (1 give item, 2 remove item, 3 Pokémon, 4 egg), `i` item or species, `n` quantity or level; optional `u` (`true`: only if they do not have it), `h` (item the Pokémon holds) and, for a gift the hack's own command made, `c` (`b` Ball, `nt` nature, `ab` ability slot, `sh` shiny, `ev` and `iv` six bytes each, `mv` four moves: the receiver's game gives the Pokémon with those); `b` the sender's joint save number when it happened, and `id` (added by the server) | A script in the sender's game gave or removed something that is also due to the partner (see "Deliveries"). |
+
+### Trades and gifts
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `tq` | `s` session id, `k` kind (`trade`, `mon` give Pokémon, `item` give item, `duel`, `reunite`), `m` the offered Pokémon (100 bytes in hexadecimal; `trade`/`mon`), `i` the item (`item`), `n` the sender's name (hexadecimal, game charset) | A trade, gift or invitation request (see "Trades", "The Final Duel", "Reunite"). |
+| `ta` | `s`, `n` the partner's name, `m` their Pokémon (`trade`) | The partner accepted (and, for a trade, chose theirs). Also the screen sync's `ta` (below), which carries `k` instead of `s`. |
+| `tn` | `s`, `why` (`busy`, `full`, `no`, `cancel`, `lost`, `timeout`, `gone`, `invalid`) | No: refused, cancelled or abandoned, at any step before the commit; also "not committed" to a `tz`. |
+| `tp` | `s` | The initiator confirms: go ahead. |
+| `tr` | `s` | The partner checked again and votes ready: it will apply its side when `tc` arrives. |
+| `tc` | `s` | Commit: the initiator gives its side. Sent again on every hello while not acknowledged, and as the answer to a `tz`. |
+| `tk` | `s` | The partner applied its side: the initiator forgets the commit. |
+| `tz` | `s` | The partner lost track of a session after voting ready (a doubt): how did it end? Every 300 frames while together, and on hello. |
+
+### Joint save and checkpoints
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `hi` | `l` this game's life (a random id, new each time a game is loaded or started), `s` the partner's life it last saw, `n` its joint save number, `c` clean (not yet together since loaded), `g` in game (patch loaded), `x` about to go back to the last joint save, `f` first `hi` of this life, `q` the last partner delivery applied in this game; `b`, `bn`, `r`, `rc` the sender's build and ROM (see "Builds, ROMs and checkpoints of another build"); `dg` the started run's digest (u32) and `dl` (`true`) that digest is late, both absent before the starter (see "Pair play and the game slot"); `nm` the player's name, 1-7 bytes of the game's charset in hexadecimal (the name `SaveBlock2` keeps at +0), absent until it is chosen | Sent when any of `l`, `s`, `n`, `c`, `g`, `x`, `nm` changes, on joining and on hello (see "Joint save, pause and return"). The receiver keeps `nm` only when it is 1-7 hex bytes with no control byte (`lib/sibtext.lua` `name_ok`); a trio keeps each seat's. While a partner (a duo) or both (a trio) are present and every name is known, `lib/sibtext.lua` appends one page naming them to the text of a few story beats; the same ROM is required in a room, so the bytes are valid in both games as they are. |
+| `sv` | `s` session id, `n` the joint save number | The sender coordinates a joint save; the receiver freezes in the mod's script and answers `sr`, or `sx`. Crossing asks: a game whose own ask is pending joins a lower seat's `sv` (in a duo the guest joins the host's) and answers `sr` instead of `busy`, dropping its own ask; a game not free holds a partner's `sv` up to 180 frames before answering `busy`; in a trio the lowest asking seat leads, and a free seat waits 36 frames when a lower present seat could still ask. |
+| `sr` | `s` | Ready: frozen in the mod's script. |
+| `sg` | `s` | Go: both save now. |
+| `sx` | `s`, `why` (`busy`, `cancel`, `timeout`, `lost`, `noroom`, ...) | The joint save does not happen (or, from P after a trade, has to wait). |
+| `sd` | `n` the joint save number, `q` the last partner delivery inside it | This game saved as joint save `n`. The server records it and forgets the deliveries up to `q`. |
+| `kl` | `p` the checkpoints this device has (`{ [pair] = [ids] }`, the 8 most recent pairs, newest first), `l` this game's life (absent at the title), `s` the host's life it last saw, `a` (`true`) it played alone after its newest checkpoint, `w` a checkpoint picked before entering, `n` the joint save number of this game (absent at the title); `b`, `bn`, `r`, `rc` as in `hi` | The guest's hello for joint checkpoints, sent on every hello. The host picks the pair and loads the newest checkpoint both have when either game is not the one the other last saw (unless `a`, or it played alone too); with none in common, the first one is taken soon. When both games are in at the same joint save number `n`, newer than the checkpoint's, nothing is loaded and a checkpoint of the games is filed (a crash between the game's save and its checkpoint). |
+| `kp` | `p` the pair id (8 hex digits), `ids` the checkpoint ids both have, `load` (`true`: a `kn` follows); `b`, `bn`, `r`, `rc` as in `hi` | Host to guest: the pair of this session. With a partner on another build `ids` is empty and nothing loads. |
+| `kq` | `s` a random session, `id` the checkpoint id (`<pair>-<n>`), `k` a slot (1-3; absent: an autosave), `pre` (`true`: the game before a load) | Host: take a checkpoint. A calm guest writes its state to `<id>.ss.tmp` and answers `ky`. |
+| `ky` | `s`, `ok` | Guest: took it (or cannot now). On `ok` the host writes its own state and answers `kg`. |
+| `kg` | `s`, `ok` | Host: both have it. The guest renames its `.tmp` to `<id>.ss` and files the entry; on `ok` false it deletes it. |
+| `kn` | `id`, `from` (a label: "slot 2", "the autosave of 10 Oct 14:52"), `m` (optional, `true`: the load is manual, a pick of the player; absent on an auto load such as a reconnect; the run record counts it); `b`, `bn`, `r`, `rc` as in `hi` | Host: load checkpoint `id`. The guest loads it on its next frame and answers `kd`. |
+| `kd` | `id`, `ok`, `why` | Guest: loaded (the host then loads it too) or could not (nothing is loaded). `why` = `refused` (of another build, refused in the guest's game) or `broken` (of this build, its state gives no sound game): the host refuses it too; `build`: the host runs another build. |
+| `kx` | `id` | Host: checkpoint `id` is of another build and its own game refused it (tried and restored before any `kn`). The guest refuses it too; nothing loads. |
+| `kw` | `op` (`save` or `load`), `k` the slot (save) or `id` (load) | Guest: asks the host to save both games in slot `k`, or to load `id` (the host's player answers on the Saves screen). |
+| `kz` | `op`, `id`, `why` | Host: the guest's `kw` was refused or failed. |
+
+### Starters
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `sc` | `p` the player's own starter pick (0 Treecko, 1 Torchic, 2 Mudkip), until settled; `r` the rival's starter, once settled; neither = no starter yet; `k` the row picked on a hack's own starter screen (the record's `PICK_*` consts; `p` and `r` stay unset there, the hack has no rival to settle), counted as the taken row the same way; `l` the rival's ball (0-2) once the game holds a rival line (`VAR_COOP_RIVAL`; FireRed/LeafGreen's shared starter), which the other game adopts when its own pick differs (`story.decide_line`) | The starters. Sent on hello and whenever it changes. Once both picks are known, both games set `VAR_STARTER_MON` so the rival keeps the third (see "Starters and rival"). The pick itself is arbitrated with `sk`; `p` also counts as the partner's taken ball once its screen is over. |
+| `sk` | guest to host: `c` the ball this player claims (0-2) or -1 (none), `n` the request's number; host to guest: `h` the host's claim, `g` the guest's granted claim (-1 = none), `n` the number of the last request it handled | The exclusive pick in parallel. Both players are at the starter balls at once; A on a ball (its confirm opening) is this player's claim, B back to the balls releases it, YES makes it final (kept when the screen ends). The host arbitrates: its own claim is decided locally (it wins a same-frame tie), a guest's claim is granted when the host does not hold that ball, and the host sends its table on every change. The partner's claim (or its `sc.p`) is the taken ball: the patch refuses A on it (`STARTER_TAKEN`) and YES on it (`PICK_REFUSE` 2) with the native failure sound; YES on a claim not granted yet waits silently (`PICK_REFUSE` 1). A guest asks again every 30 frames while not granted (asking again keeps `n`; a new claim or a release takes the next `n` and drops the grant held so far). A table whose `n` is not the guest's last request grants nothing: it answers a request older than a release still on the wire. A message without `n` is taken as before. See "Trio rooms" for the three-seat form. |
+
+### Screen sync
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `tm` | `a`: `"title"` (the intro left for the title), `"ready"` (the title waits for A/START), `"menu"` (the title left for the main menu), `"continue"` or `"new"` (picked that main menu item) | Sent when this game moves forward through the screens before the game, by a press or a screen ending on its own. It is not sent when the game moves because it follows the partner. A partner on an earlier screen follows with START until it is on the same one. For the main menu items, the partner then picks the same item with A. A partner with no save notes that it cannot follow CONTINUE. A partner already on that screen, further on, or in the game ignores it. `a` = `"ask"` with `pick` = `"new"` or `"continue"`: the guest holds its own A at the main menu and asks the host; the host answers with its own `tm` pick (which wins when it made one first) or, when it had none, with the guest's, and both follow it. A guest with no answer after 240 frames lets its press through. |
+| `ts` | `s`: `"pre"` (the screens before the game), `"speech"` (a new game's intro: Birch's speech and the naming screen), `"named"` (the speech after this player answered YES to their name), `"game"` (anything else) | Where this game is. Sent when it changes and again on every hello. While both games are at `"speech"` or `"named"`, the speech is a shared scene: its boxes follow the dialogue mode, and `th` applies. A game at `"named"` waits on its own page ("Waiting for Player 2 to choose their name...") while the partner is at `"speech"` or `"pre"`, and goes on when the partner's `"named"` arrives or the partner is gone. |
+| `th` | `h`: true (this game's text prints sped up), false (not any more, or the sync stopped) | The effect, not the key. True only while this game's printer prints with its sped-up bit set (`hasPrintBeenSpedUp`, set by a new A/B press while a message prints) and its player holds A or B; a key held from before the box, a key the mod pressed and a bit set because of the partner's `th` do not count. Sent only when it changes, while synced text prints (a shared scene, or the speech while together). The receiver holds A while its own text prints (one released frame first, then held every frame, released at a box wait) and sets the bit, so its text prints as fast. |
+| `ig` | `g`: 0 boy, 1 girl | A new game's intro: this player confirmed the gender at the engine's own menu, or (guest only) took the host's after a race. At its own gender menu the receiver moves its cursor to `g` with the menu's own key, and its player can confirm only that choice. If both confirmed different ones before hearing each other, the host's counts: the guest's game writes `playerGender` and answers with `ig`. |
+| `ta` | `k` the wait's key (string, under 300 characters), `r` the menu answer (`gSpecialVar_Result`; only for a menu that is not part of a shared scene: those use `tb`) | This player advanced a text box, a button wait or such a menu of a script. The key is the script's position (pointer, call stack, `data[0]`), the kind (`box`, `yesno`, `multi`) and how many boxes of the same message came before. Sent only while together (`ok`, no trade, pair battle or native save of ours). The receiver presses A (or B for a cancelled multiple choice, with the cursor set to the answer) when it waits at the same key (kept while its own script runs, 600 frames otherwise; a key it already passed is ignored), and forgets it when its script ends. While it holds an advance for a box it has not reached, it holds A while its text prints, so it catches up in real time. Sent only in the `"either"` dialogue mode. |
+| `tb` | `k` the wait's key (as in `ta`), `r` this player's menu answer (yes/no: 1 YES, 0 NO; multiple choice: the item, 127 = B), `n` the round (how many mismatches this key has had here; 0 when missing) | For every menu (yes/no, multiple choice) of a shared scene in either dialogue mode, and for every wait in the "wait for both" mode (`dialogue` = `"both"`): this player pressed on that wait; the press was kept from the game. A game presses the wait itself once it has its own press and the partner's for the same key; for a menu the shared `answer_conflict` decides: `"agree"` compares the two answers of the same round `n` and, if they differ, applies neither and both players answer again (round `n + 1`); `"host"` takes the host's answer. Answers are kept per round. Kept while the receiver runs a script (forgotten when it ends), otherwise 600 frames. |
+| `te` | (none) | This game's shared scene ended. A partner still waiting for both in that scene (a menu or a join's wait; their ways parted earlier, so the partner never comes to it) lets its own press go through instead of waiting for ever. Forgotten when a new scene starts there or the partner's next `ta`/`tb` arrives (a shared scene starts only after a lock-step message sent after the `te`, so it is never stale). |
+
+### Story lock-step, invitations and follow
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `zq` | `s` the sender's request id, `p` the story script's start address (ROM), `g`/`m` the sender's map, `x`/`y`/`d` the sender's tile and facing (1 down, 2 up, 3 left, 4 right), `lt` the localId of the object the player talked to (0 = not a talk), `f` `gSpecialVar_Facing`, `o` `[x, y, d]` the talked object's tile and facing in the sender's game (NPC sync, absent when not a talk), `a` (`true`) an "ask" (`story_follow` = `"ask"`: the receiver's player must say Go first) | The sender's game stopped a story script (the patch's `BLOCKED_KIND` 4) and holds still. The receiver, once on `g:m`, free (no menu, script or battle) and, for an ask, after its player's Go, first walks its player to `x`,`y` facing `d` (a fade when no path is found; nothing when it is already there or further than 40 steps), then holds still too and answers `zr`. If both games asked at once the host's request counts: the guest drops its own. |
+| `zr` | `s` (the `zq` it answers) | The receiver is ready and holds still. The asker starts the script (`CMD_SCENE`) and sends `zg`. |
+| `zg` | `s`, `n` `[[lid, x, y, d], ...]` the sender's self-moving objects on that map (NPC sync, at most 16) | Go: the receiver puts its copies of the talked object (`zq.o`) and of `n` on those tiles (the patch's NPC ring, at most 30 frames, held still meanwhile), then starts the same script now (`CMD_SCENE`, the talked object selected). From here it is a shared scene in both games (boxes and menus in sync; each game's own script gives its own items, no `gf`). |
+| `zx` | `s` | Cancelled, either way: the asker gave up waiting (the B button) or crossed a story warp; a ready receiver dropped its readiness because a newer request came. The other side forgets it and lets its controls go. |
+| `zn` | `s`, `why` (`later`, `not together`, `already done here`) | The receiver will not start it: its player said Later, it is not in "together", or the script's one-time flag is already set in its game. The asker lets go and is told; the story waits. |
+| `zu` | `s` the scene's request id, `n` the step (1 = the scene's first per-player screen) | The per-player step barrier: inside a shared scene each game opened its own screen of `story.STEPS` (the starter choice and its first battle, the wall clock) and this game is back from step `n`, parked on its stand-in (`UI_SCRIPT`) and showing "Waiting for <partner>...". Both go on once each holds the other's `zu` for the same `s` and `n`; a game whose partner is gone past `SCENE_GRACE` (600 frames) goes on alone. |
+| `zb` | `k` the scene it went back from (`"<script address>:<request id>"`) | This game lost the partner in the middle of a shared scene and went back to its in-memory state from just before it. Sent once, when the partner is back and synced. A receiver that still keeps the state of that same scene (it never saw the loss) goes back to it too; otherwise it is ignored. |
+| `iv` | `s` the sender's invitation counter, `a` (`true`) an "ask" of the story follow (together, the sender waits for the partner to accept) | Story mode "together" only: the sender reached a story moment alone (the gate stopped a one-time story script) and invites the partner. Sent once per moment: a new attempt at the same script while it is pending sends nothing. The receiver shows the invitation. Ignored in "individual". |
+| `ix` | `s` (the `iv` it answers), `why`: `later` (from the invited player), `away`, `start`, `mode` (from the inviter) | The invitation is over: the invited player said Later; the inviter walked away (left the map, or went more than 6 tiles from the moment), a story scene started in the inviter's game (both together), or the story mode turned "individual". Both sides forget it; `later` and `away` show a short notice. |
+| `iy` | `s` (the `iv` it answers) | The invited player said Go. The inviter marks its invitation accepted; for an "ask" (`iv.a`) it is told "Player 2 accepted: go on" and the held key is released for that moment. |
+| `sf` | `g0`/`m0` the map the sender left, `g`/`m`/`w`/`x`/`y` the warp's destination (a dynamic warp resolved), `dw`/`ew` the sender's SaveBlock1 `dynamicWarp` and `escapeWarp` (8 bytes each), `fx`/`fy` the tile the sender crossed from, `fd` its facing (1 down, 2 up, 3 left, 4 right); `lh` true for a leash crossing, `ls` the seats taken along (a trio only) | Story follow: the sender crossed a story warp together and waits on the far side, held, until the receiver arrives (no timeout). The receiver, when free and on `g0:m0`, copies `dw`/`ew` into its save and runs a script through `CMD_SCENE`: its player walks to `fx`,`fy` (`applymovement`, a path of at most 40 steps), faces `fd`, and takes the same warp; with no path it only takes the warp. With `lh` (the leash on) it is an ordinary door or a map change, not a story moment: it is accepted in free mode too, asks no "door" autosave and has no story continuation; without `fx` (Fly, Teleport, Dig, a whiteout, a scripted warp) the receiver only takes the warp to `x`,`y` (the sender's arrival tile). A trio receiver whose seat is not in `ls` ignores it. |
+| `sf_no` | `g`, `m`, `why` (`not together`, `crossed`) | The receiver cannot follow (not on `g0:m0`, or not together): the sender stops waiting and is told. `crossed`: both games crossed at once and the receiver's crossing leads (a story crossing first, else the host's, then the lower seat's); the sender drops its own wait and follows the receiver's `sf`, with no notice. |
+
+### NPC sync
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `nm` | `g`/`m` the sender's map, `o` `[[lid, x, y, d], ...]` the objects whose tile or facing changed (map coordinates, facing 1 down, 2 up, 3 left, 4 right) | The steps and turns of the self-moving objects the sender drives, batched every 4 frames. The host drives every synced object it holds; the guest only the ones the host does not hold. The guest replays the host's targets on its copies (walk, run while behind, one placement past 8 targets or off the path); the host keeps a guest's report for the spawn hand-over. Another map's are dropped. |
+| `ns` | `g`, `m`, `o` (as `nm`, every object the sender drives), `a` (`true`: answer with yours) | The whole set the sender drives, on a change of the set and every 120 frames (heals anything lost). For the guest the host's `ns` is the set it follows (what is not in it moves on its own and is reported back). `a` is set on the first one after arriving on a map; the receiver answers with its own `ns`. |
+| `nt` | `g`, `m`, `l` the local id talked to, `x`/`y` its tile in the sender's game, `f` the talker's facing, `s` the sender's talk number | The sender's player started talking to `l` (not a script of the mod, not a shared scene). The receiver puts its copy on `x`,`y` facing the opposite of `f` (the talker's ghost) and holds it busy (the patch's busy list: re-asserted every frame, a talk to it there is refused with the `npc.busy` notice) until `ne`, a map change, the partner leaving or 3600 frames. An `nt` for the object the receiver's own player is talking to is ignored (crossed talks both go on). |
+| `ne` | `g`, `m`, `l`, `s` | That talk's script ended. The receiver drops the hold of `l` if its `nt` number is not newer and gives the object its movement back; an `ne` that overtook its `nt` leaves no hold. |
+| `sy` | `k` effect (1 heal), `g`, `m`, `l` the local id talked to, `n` party size (0 to 6), `x`/`y` the talker's tile | Services: during the sender's own talk the Pokémon Center heal effect (`Task_PokecenterHeal`) appeared in the sender's game. The receiver replays the same effect through the patch (mailbox `SVC_REQ`, cosmetic: no party, money or save is touched) only if it is on the same map, no script runs, and the NPC `l` is within 7 x 4 tiles of its player; the effect is moved by the tiles between the two players and the controls are held (`SVC_HOLD`, counted down by the patch) while its task lasts. It lets go when the task ends, after 600 frames, on a map change, or when the partner leaves (then `SVC_ABORT` restarts the music). Carried by the plain FireRed, LeafGreen and Emerald dumps (hacks keep `GAME_SERVICES` 0). Not sent for the PC or the clerk: the PC has no effect task and the clerk's only visible part, its facing, is already in `nt`. |
+| `fq` | `g`, `m`, `l` the object, `k` kind (1 cut tree, 2 smashed rock, 3 pushed boulder), `d` the push direction (1 down, 2 up, 3 left, 4 right; only `k` 3), `x`/`y` the tile the object ends on in the sender's game | The sender's object went on the field obstacle's held movement (the game's own cut, smash or slow walk of a push; the mod reads the action id, listed per game in `lua/data/<id>/npc.lua` `actions`, not the object's graphics). The receiver, on the same map and once no script runs and the object is neither busy nor moving, gives its copy the same action through the NPC ring (a slow step for a push, placing the copy first if it was not one tile before `x`,`y`); after a cut or smash it removes the object with `CMD_REMOVE_OBJ`, which also sets the object's flag, so it stays gone when it leaves the screen and comes back (a tree regrows on a new map load, as in the game). A request that finds no free moment in 300 frames is dropped. The replayed action is not reported back. A game whose data has no `actions` neither sends nor replays it. |
+| `tw` | `g`, `m`, `l` the trainer's local id, `x`/`y` its tile in the sender's game, `d` its facing (1 down, 2 up, 3 left, 4 right) | A trainer object (template `trainerType` not 0, not a synced walker) walked to the sender's player when it spotted him, and its new tile and facing held for 10 frames; sent also while the pair battle runs. The receiver, on the same map, keeps it until no script, save or battle runs, then walks its copy there (one step, or a placement when farther), turns it and gives it the FACE type of that facing, as the spotted game's own `PlayerFaceApproachingTrainer` left it. No reply; a `tw` for another map or for an object that is not such a trainer is dropped. |
+| `tx` | `g`, `m`, `l` the trainer's local id | A trainer object (template `trainerType` not 0, not a synced walker) started holding the game's exclamation-mark action (it spotted the sender's player), sent once per sighting. The receiver, on the same map, shows the "!" over its copy of that trainer (the game's own question-mark/exclamation icon effect through the patch), if no script, save or battle runs within 60 frames; otherwise it is dropped. No reply. |
+
+### Extras and signals
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `xw` | `h`, `g`, `s`, `o` (booleans) | Only when an extra is on: what the sender wants of the partner: `h` its party HP, `g` its story progress, `s` its counters, `o` the sender's OBS view is on and wants the partner's OBS snapshot. Sent when the wish changes and on every reconnect; the partner answers with `px` and sends nothing while all are false. |
+| `px` | `h` the sender's party as `[hp1, max1, hp2, max2, ...]` (at most 6 pairs, eggs left out, integers 0-999); `g` story percent (0-100) and `m` the next milestone (text, at most 60 characters); `c` Pokémon caught, `f` faints; `o` the sender's OBS snapshot (`lua/lib/obs.lua`: party `p`, badge mask `b`, minutes `t`, area `a`, links `z`, graveyard `d`, name maps `nm`/`am`) | The data `xw` asked for, only the parts asked for, only when it changed, at most once per 15 frames (4 a second). `o` is sent only while the receiver asked with `xw.o`. The receiver checks every field and ignores what is not valid (`obs.lua` `valid` range-checks and caps the snapshot). |
+| `qs` | `k` the quick signal (1-5, the index in `lua/lib/hud.lua` `SIGNALS`: "Come here", "Wait", "Let's go", "Look!", "Thanks") | A quick signal. At most one sent every 120 frames (2 s) and one shown every 60 frames; the receiver shows it only when the player asked for signals. |
+
+A receiver ignores whatever is not valid (wrong types, ids out of range, flags its policy does not share).
+
+## Sync policy (`lua/data/flags.lua`, generated by `tools/gen-tables.mjs`)
+
+- Each flag has a class: `0` is not synced (temporary, per-player system, Pokédex, etc.), `1` shared with a union on joining,
+  `2` shared where the host decides on joining (map-state switches, `FLAG_HIDE_*`).
+- The shared vars are those ending in `_STATE` plus a short list; the rest are per player.
+- **On joining**, each side sends `state` and computes the merge: class 1 flags = union (if either has it, both have it);
+  class 2 flags and shared vars = the value of the game further on in the story (`flagsync.theirs_ahead`: more class 1
+  flags the other lacks, ground and hidden items left out; a tie goes to the shared vars further on, then to the host).
+  A ground item set by the merge is also removed from the map the player stands on.
+- **While running**, changes are detected by comparing against the last snapshot and `flags` is sent. What is received is noted
+  in the snapshot so it is not returned (no echo).
+- **Quest Log recap (FireRed/LeafGreen, `lib/qlog.lua`)**: while a game replays its Quest Log (`gQuestLogState` 2 or 3, the
+  recap shown on CONTINUE) it sends no `flags`, no `state` snapshot, no `rd` and offers no Reunite, because each recap scene
+  copies recorded flags and vars into the save and the game restores the real ones at the end; the scan's baseline stays at the
+  values from before the recap. A `flags` message that arrives meanwhile is held and applied after the recap (a write made
+  during the recap is lost at the restore). Emerald has no recap and is unchanged.
+- **Story mode "individual"**: no flag or var is synced, live or at the join (`flagpolicy.individual`, set with the rule in force); only
+  the unique legendaries under the "thrower" rule still travel. Back to "together" (allowed only with equal stories), both games send
+  `state` again and the merge settles the class 2 toggles. A join merge in "together" that gives a game the "received" flag of an HM or
+  key item also gives it the item (`reunite.gifts`, through the delivery queue).
+
+## "Together" rule
+
+The client writes `GATE_CLOSED = 1` in the mailbox when there is a room and the partner is not on the same map within 6 tiles
+(Chebyshev distance, `lua/lib/together.lua`; the radius is the host's `together_tiles`, 0 = same map at any
+distance). With the gate closed, the patch's code stops a one-use trainer from seeing you
+and cancels a one-use script when it starts. With no room the game is the original. After a cancelled story trigger the
+client sets `gPlayerAvatar.runningState` to NOT_MOVING, so the player is not held on the trigger's tile.
+
+## Pair battle
+
+Messages between players, over the same channel as `pos` or `flags`. They are only sent with a partner in the room.
+
+| `t` | Fields | Meaning |
+|---|---|---|
+| `pb` | `a`, `b` trainer ids (pret), `lone` (a single trainer sends out two), `keep_b` (the pair's partner trainer is also left defeated), `init` (whoever asks talked to the trainer), `tid` trainer id of the requester (32 bits), `sp` (optional, `true` = the rival's party is split in order with the small rival), `bp` (`true` in a trio's pick); wild pairs add `w`, `wa`, `wb`; the Final Duel adds `d` | Pair battle request. Sent by whoever triggered the battle (`lua/lib/pair.lua`, `decide`). With `bp: true` (a trio's pick) the second fighter accepts it only when its own pick has `bg`, the sender is first in the queue and its game is idle; the first in the queue is link id 0. A `pb` without `w` is a trainer battle. |
+| `pb_ok` | `tid` | The partner is free and accepts. Both start the choose-3 selection. |
+| `pb_no` | `why` (text) | The partner cannot right now (menu, script or battle). Whoever asked retries every 60 frames, up to 10 times, and then plays the original battle alone. `why` = `"no_mons"`: the partner has no Pokémon that can fight; no retry, whoever asked plays the original battle alone at once and is told why. `why` = `"crossed"`: both had an encounter at once and each asked the other: the host rejects the guest's with `"crossed"` (it does not count as a refusal or a retry) and the guest drops theirs and accepts the host's, a single 2v2. Other values: `busy`, `invalid request`. |
+| `ps` | `sel` chosen slots (1-6, in order), `sp` their species; `n` (wild: how many Pokémon this player has outside the battle); `r` (master only: the whole rules table); `lt` (1 when the fighter carries a lent reserve Pokémon) | This player's choice of 3. The other shows it in a notice ("Your partner chooses: ..."). In the wild case there is no menu: `sel` is the first 3 standing, and `n` says whether the caught Pokémon fits in their party or goes to the box. `r` (`lua/lib/rules.lua`, `docs/settings.md`) is adopted by the slave for that battle (its own do not count) and both write it into the mailbox's `RULES`; a table from the network is merged with the defaults: only the known keys with the same type count. |
+| `vl` | `c`: list of link commands (16 bytes each, in hexadecimal) | The virtual cable: the link commands that this player's game sent over the serial port. The other puts them in the mailbox's incoming queue. |
+| `iu` | `base` (0 or 3: where the sender's Pokémon start in the battle party), `p` their 3 Pokémon (300 bytes in hex), `st` list of `{ b, d, f }`: battler (0 or 2), 8 stat-stage differences and `f` = 1 if Focus Energy was set | This player used an item in battle. The other copies those Pokémon, updates HP, status and PP of the battler on the field and adds the stage differences (between 0 and 12). They go as a difference because on the slave those stages are not the battle's. |
+| `pm` | `p`: the battle party (600 bytes in hex), `am` (optional, `true`: a Pokémon lent by the reserve went out holding an Amulet Coin in the sender's game), `pd` (master only: `gPaydayMoney` at the end) | On ending, the battle party as it was left in this game. Each keeps, of their own Pokémon, the copy with more experience (experience is gained in the game that handles the Pokémon). With `pd`, each adds their share of Pay Day money on winning (`prize_split`, half by default; with their Amulet Coin) and asks for `CMD_PICKUP` in their game. |
+| `pk` | (none); in battle `s` and `x`: this player's bits in `gBattleControllerExecFlags` (0-15, the battlers whose controller is still running in their game) | Heartbeat: with a partner in the room, every 30 frames. Any message from the partner counts as a sign of life; 600 frames (10 s) without any during a pair battle (or its request) cancel it. If for 20 heartbeats in a row (10 s) a game waits for the partner to finish a battler that, according to their `x`, the partner is not running, and the cable has not moved between heartbeats, the battle is stuck and is cancelled (`pc`). |
+| `pc` | `why` (text) | This player cancelled the pair battle (the partner stopped answering or the battle got stuck for 10 s). The other cancels it too and notices it in their console. |
+| `lq` | `k` (1 learn: "Delete a move?" and which; 2 "Stop learning it?"; 3 level box; 4 Pokédex "caught"; 5 its page; 6 "nickname?"; 0 = just the Pokémon as it ended up), `q` request number, `mon` slot 3-5, `p` the Pokémon (100 bytes in hex) and, if `k` is 1 to 3, `mv` the move and `st` the 6 stats from before the level-up (12 bytes in hex) | From the master to the slave. One of the slave's Pokémon leveled up in battle (the master applies the experience, in its copy). The slave copies the Pokémon and, if `k` > 0, shows that native screen to its player. After each answer another arrives with `k` = 0. `k` 4 to 6 (wild battle, without `mon`, `p`, `mv` or `st`) are sent when B threw: that native capture command runs in B's game. |
+| `la` | `q`, `a` (`k` = 1: forgotten move 0-3 or 4 = do not learn it; `k` = 2: 0 yes, 1 no; `k` = 3: 0; `k` = 4: 0 new, 1 already there; `k` = 5: 0; `k` = 6: 0 continue (no nickname and party full: box text), 1 skip) | From the slave to the master. The answering player's reply; the master applies it with the same native battle command and, for `k` 4 to 6, continues the script on that side. It is ignored if `q` is not the request in progress. |
+| `cs` | `w` (1 = A threw, 2 = B threw), `sw` (1 = the caught Pokémon was opponent 3 and slots 0 and 3 of the opponent party were swapped), `p0`, `p3` (slots 0 and 3 of the opponent party, 100 bytes each in hex), `s` | Wild battles: from the master to the slave, once, as soon as the Ball captures. The slave copies the two slots (and the caught Pokémon's personality and id in battler 1, which the Pokédex page reads) and notes who threw. Discarded outside a running wild battle, from another session, or with invalid `w` or sizes. |
+| `ct` | `c` (0-3, the "sent to the PC" text that applies), `str1`, `str2`, `str3` (10, 11 and 10 bytes in hex: destination box, nickname, box full from before), `s` | Wild battles: from the thrower's game to the other, once, as soon as its code has the box texts ready. The other copies them into `STR1..3` and prints them with the same texts. Ignored outside a running wild battle, with another session or with invalid sizes. |
+
+A receiver ignores a `pb` without numeric `a`, `b` or `tid` (it answers `pb_no`) and the `vl`, `ps`, `iu` and `pm` that
+arrive with no battle running or with a size different from the expected one.
+
+**Session.** All the messages in the table above except `pk` outside battle carry `s`: the battle session identifier (a
+random 31-bit integer set by whoever sends `pb`, the same in its retries). `pb_ok` and `pb_no` return it; whoever asked
+ignores the answer with another `s`. `vl`, `ps`, `iu`, `pm`, `lq`, `la`, `pc` and the `x` of `pk` with an `s` that is not the
+running (or requested) battle's are discarded: after a cut, what was still on its way from the previous battle does not slip
+into the next. In addition, at the start of each session the cable queues in the mailbox are emptied (the commands the cut
+battle did not get to send are not from the new session).
+
+Mailbox commands (`patches/mailbox.h`): `CMD_PAIR_BATTLE` (starts the link multi battle with the two trainers),
+`CMD_TRAINER_BATTLE` (the original battle that was requested), `CMD_CHOOSE_HALF` (native "choose 3" screen),
+`CMD_HEAL_PARTY` (heals the whole party after losing) and `CMD_PAIR_RELEASE` (the request was cancelled before the battle: the waiting
+trainer script ends without a battle). Mailbox fields: `PB_ABORT` (0x48, Lua asks to cut a battle that has already started: 1 requested,
+2 cut), `PB_SHOW_A` and `PB_SHOW_B` (0x4C and 0x4E, u16: the trainer shown as opponent 1 and 2) and `PB_TEXT_A` and `PB_TEXT_B` (0x50
+and 0x54, u32: their defeat text in the ROM, or 0).
+
+### Wild pairs
+
+A wild pair battle is the same pair battle with `pb` carrying `w` (true: wild) and `wa`, `wb` (the two wild Pokémon, 100 bytes each in hex),
+sent by whoever had the encounter; `a` and `b` go as 0. The receiver answers `pb_no` if `w` arrives without valid `wa`/`wb`. If it cannot be
+done (the partner is not free after the retries, or it is cancelled before the battle), whoever asked plays the encounter's original 1v1
+(`CMD_WILD_BATTLE`). The extra fields of `ps`, `cs`, `lq`, `la`, `ct` and `pb_no` are in the table above.
+
+Mailbox: `PB_WILD` (0x49), `WB_ENABLED` (0x4A, Lua: the partner is near and free; an encounter waits for Lua), `WB_REQ` (0x4B, the code:
+there is a pending encounter with its two wild Pokémon in `WILD_A`/`WILD_B`), `WG_INFO`/`WG_KIND`/`WG_ARG` (0x58-0x5D: the table and method
+of the wild Pokémon generated on this frame), `PARTY_N_A`/`PARTY_N_B` (0x5E-0x5F), `CATCH_WHO`, `CATCH_WAIT`, `END_SENT`, `CATCH_SWAP`
+(0x46B-0x46E), `WILD_A` (0x480) and `WILD_B` (0x4E4), 100 bytes each, `RULES` (0x548: bit 0 capture "one", bit 1 experience "half", bit 2
+guaranteed fleeing, bit 3 friendly fire off, bit 4 last Pokémon not in turns, bit 5 fleeing needs both), `BALL_T` (0x549, the opponent the
+Ball aims at while choosing), `BALL_WHO` (0x54A), `BALL_RIGHT` (0x54B), `CATCH_READY` (0x54C), `CATCH_STR_IN` (0x54D), `CATCH_STR_C`
+(0x54E), `STR1` (0x550), `STR2` (0x55A), `STR3` (0x566). `MB_SIZE` = 0x570. Commands: `CMD_WILD_BATTLE` (11, the original 1v1 of the
+pending encounter), `CMD_GIVE_MON` (12, `WILD_A` to the party or the box: `CMD_RESULT` 0 party, 1 box, 2 does not fit; it gives the caught
+Pokémon as is with `CopyMon`/`CopyMonToPC`, without touching its original trainer, which Lua already changed), `CMD_EVOLVE` (13, `arg` =
+slot: native evolution scene; `CMD_RESULT` 1 = does not evolve) and `CMD_PICKUP` (14, native Pickup on this game's party, in the world).
+
+Guaranteed fleeing (`RULES` bit 2): outside pair battles Lua writes only this bit; a pair battle writes the whole encoding (bit 2 from the
+master's rule, only if every save is flagged). `HandleAction_Run` ends the battle with outcome RAN when the bit is on and the battle is a
+wild one.
+
+### Trio wild battle
+
+A trio plays the same wild pair battle as a duo, always between two seats (never a triple).
+
+- **The pick.** At the encounter the finder takes the nearest partner: present, not refused, not silent, not in a battle (`bb`), its position known
+  and on the finder's GBA screen. Distance is Chebyshev; a tie goes to the lower seat. No partner: the original 1v1. `WB_ENABLED` follows the pick,
+  not the story gate. A pinned ally (pair busy, `pb` pending, trade) that is not the pick also gives the 1v1.
+- **Addressing.** `pb`, `pb_ok`, `pb_no` go with `to` the partner; the third seat sees nothing and its story waits.
+- **Link id.** The lower seat of the pair is link id 0 (master), the other 1. A crossing (both ask at once) is only between the two asking each
+  other; the lower seat's request wins (`pb_no crossed` to the higher).
+- **Busy.** A partner in a battle or busy answers `pb_no busy`; after `WB_RETRIES` the finder plays the 1v1. Either player may catch either wild Pokémon.
+
+### Status line additions
+
+The status line is the console line `@@coop-status` that the client prints and the portal reads. It carries optional fields while a feature is in use:
+
+- **Trio room:** `trio {you, seats:[{state: empty|here|away, place, name, bb, with}], split, hold}` and, during a battle,
+  `battle {on, fight, seat, watch?, fighter:{name,hp,max}, foe:{name,hp,max}}`. The duo status is unchanged.
+
+#### Own view
+
+- `ov` while some seat needs its own picture: `me` (the reason this seat holds, absent when none) and `seats` (a map from a
+  seat number as text to the reason that seat sent in `ov`, only for seats in the room). The key follows Coop's `ov_rev`. The portal tells
+  Lua that a panel of its own is open with `coop.panel(true|false)`. The rule is `lua/lib/own_view.lua`; `Portal.own_view(status)` reads the field.
+
+#### Other fields
+
+- **Leash:** `leash {n, far}`: `n` the leash in tiles, `far` true once this player has been stretched (a partner beyond `n` or on an
+  unconnected map) for `LEASH_FAR` frames (600, 10 s) while not itself waiting or following. Absent while the leash is off or nobody is here.
+  The key follows Coop's `leash_rev`. The portal's in-game Menu shows "Go to my partner" while `far` is true.
+- **Watch, pick, reserve:** `watch`, `pick` and `rc` as described with `bs`, `vs` and `bc`.
+- **Extras:** `x` while an extra is in use: `me` (own `g` percent and `m` milestone), `peer` (the partner's `hp` list, `g`, `m`, `c` caught,
+  `f` faints), `st` (this pair's counters `steps`, `won`, `caught`, `pcaught`, `secs`, `faints`, `pfaints`), `ff` (the fast-forward is safe
+  now) and `sig` (`n` a counter, `k` the last signal received). The key follows `x.rev`. The settings view gains `rnd_fixed` (true once the
+  randomizer is fixed by the started game). The portal calls `coop.extras({hp, pr, st, ff})` to say what it wants and `coop.signal(i)` to
+  send a signal. Extras are sent only when the sender's player turned one on (and `qs` when the player pressed a signal), so at the defaults
+  a pair exchanges nothing for them. A partner that leaves clears what it sent and asked on the other side.
+- **Game slot:** see "Pair play and the game slot".
+
+A console line is cut at 4095 bytes by the portal's core, so the randomizer's spoiler log (about 130 KB with every option on) is not in
+the status line. The settings view carries `rnd_log_sig` instead, and the log goes out once per configuration as lines
+`@@coop-debug rndlog {"sig","i","n","t"}` (whole lines of text, under 3500 bytes each). The portal puts them together and fills
+`rnd_log` back in the status that names the same `sig`.
+
+## Battle latency
+
+No message or field is involved: what travels inside `vl` and the order in which the slave applies it are specified here. The virtual
+cable is 16 bytes per command, one block per player. Inside the battle each block is a command, an answer or a "finished" from
+`PrepareBufferDataTransferLink` (byte 0: 0, 1 or 2).
+
+- **Commands that wait for the slave** (`link_sync` in `patches/coop.c`): those answered by the player controller, on
+  battlers 0 and 2: `GETMONDATA` (0), `GETRAWMONDATA` (1), `CHOOSEACTION` (18), `YESNOBOX` (19), `CHOOSEMOVE` (20), `OPENBAG`
+  (21), `CHOOSEPOKEMON` (22), `EXPUPDATE` (25) and the `*RETURNVALUE*` ones (33-36); and `ENDLINKBATTLE` (55) on any battler.
+  With these, the master waits for the slave's answer and "finished".
+- **The rest is shown without waiting**: the master, on receiving the command, does not set the slave's bit; the slave **does
+  not send** the answer or the "finished" of those commands (its `link_send` discards them) and clears its own bit itself.
+- **Bit 7 of byte 0** (`LINK_GROUP`): the master sets it on the first command of each script step (the one it sends with no
+  controller in progress). The slave does not start that command until its controllers have finished everything before it,
+  nor any command to a battler that is still running the previous one. It never holds back a command that its own game sent
+  (the `GETMONDATA` of a Potion used from its bag). The bit is removed before the game reads the block.
+- **Backpressure**: the slave can be several commands behind. The cable does not deliver the `0xBBBB` of a new block while its
+  ring of battle blocks (`gLinkBattleRecvBuffer`, 0x1000 bytes, with no overflow control in the game) has more than half
+  unread.
+- **`lq`, `cs` and `ct` in their place**: in the slave they are applied only when every `vl` that arrived earlier has already
+  gone into the game (the mailbox's incoming queue empty); until then they wait in Lua's tray, in order with the `vl`s. In
+  addition, a mailbox command for the slave (`lm_run`) waits until it has shown everything the master sent. With the battle
+  running (`VL_ACTIVE` = 1), a `vl` goes to the queue as soon as it arrives, without waiting for the next frame.
+
+## Deliveries
+
+- **What a script gave.** Four `bl` hooks on the script commands (`ScrCmd_additem`, `ScrCmd_removeitem`, `ScrCmd_givemon`
+  and `ScrCmd_giveegg`) call the native function. If it succeeds, they note it in a mailbox ring (`MB_OFF_GIFT`, 8 entries of
+  8 bytes: id, held item, type, quantity or level, pocket). `giveitem` and `finditem` go through `additem`. The client
+  empties the ring on every frame, decides what is also due to the partner (`lua/lib/gifts.lua`) and sends it in a `gf`.
+- **The receiver** puts it in a queue and applies it one at a time with `CMD_GIFT` (15), when free: in the world, with no
+  script, menu or battle. `CMD_GIFT` calls its game's native functions directly, without going through the hooks: that is
+  the "already replicated" mark and nothing goes back to the sender.
+  - Fields: `arg` type; `x` id; `y` the other item that counts as "already has it" (one bike for the other) or the item the
+    Pokémon holds; `obj` quantity or level; `gfx` = 1 if it is "only if they do not have it".
+    A Pokémon of a hack's own give command: the sender's hook notes it as 4 consecutive ring entries (type 5: the first holds
+    species, held item, level, Ball and nature, the other three ability, shiny, six EVs, six IVs and four moves) and the receiver
+    sets `gfx` = 2 with those bytes written to the mailbox's `STR1` area (Ball, nature, ability, shiny, EVs, IVs, moves): the patch
+    then calls the hack's own function with them.
+  - `CMD_RESULT`, for items: 0 given, 1 does not fit, 2 already had it. For Pokémon: 0 to the party, 1 to the PC, 2 does not
+    fit.
+- **A legendary the partner already caught** (only with the `"thrower"` rule). When its set flag arrives through `flags`
+  (or the join merge) and the object is on the current map, the client removes it with `CMD_REMOVE_OBJ` (16): `obj` is the
+  localId, `x` the map and `y` the group. Ground and hidden items are per player: their flags never travel.
+- **When a `gf` is sent**: only in story mode "together", while both are together, and only when the partner's game did not run
+  the same script (a shared scene it declined or never answered, or a script that is not a shared scene, such as a Gym Leader's TM
+  after the pair battle). Never in "individual" and never apart.
+- **Battles.** `reset_battle_state` clears the battle mailbox only up to `MB_OFF_BATTLE_END`; the deliveries ring is outside
+  it and survives the battle.
+
+## Trades
+
+- **The mod's script.** The patch runs a small script that only shows what Lua asks (`tr_step`, `patches/coop.c`). Lua writes one
+  step into the mailbox (`TR_TEXT`, `TR_ARG`, `TR_ITEM`, `TR_POS`, then `TR_UI`); when the step is done the patch writes the
+  answer in `TR_ANS` and increments `TR_SEQ`.
+  - UI steps: `SAY` (message, A), `SHOW` (message without waiting), `ASK` (native yes/no), `MENU` (native multichoice),
+    `PARTY_MENU` (native party screen; answer the slot), `BAG` (native bag in choose mode; answer the item, 0 = closed),
+    `SCENE` (the native in-game trade scene, evolution by trade included).
+  - Synchronous steps: `CHECK` (room bits: party, PC, bag for `TR_ITEM`, important item), `STORE` (the Pokémon in `WILD_A`
+    to the party or the PC, friendship and Pokédex as in a trade), `TAKE` (remove a party or box slot), `ADD_ITEM` /
+    `REMOVE_ITEM` (one unit). `END` releases the player.
+  - `TR_ACTIVE` = 1 while the script runs. `TR_CAN_B` = 1 lets B cancel a network wait (`TR_CANCEL`).
+- **Opening it.** Pressing A on the partner's avatar starts the script in the talker's game (`TR_TALK` = 1). For a request
+  from the partner, `CMD_TRADE_OPEN` (17) starts it when the player is free; `CMD_RESULT` 1 = busy (answered `tn busy`).
+- **Handover in two steps** between the initiator I (who talked) and the partner P:
+  1. I: menu, then its choice (party or bag); sends `tq`.
+  2. P: `CHECK` (refuses `full` before asking: no room in party and PC, no room in the pocket, or an important item); native
+     yes/no; for a trade, its choice; sends `ta`.
+  3. I: for a trade, its own yes/no with both names; sends `tp`.
+  4. P: notes a doubt and sends `tr`.
+  5. I: notes the commit, sends `tc` and only then gives its side (trade scene, `TAKE` or `REMOVE_ITEM`).
+  6. P: on `tc`, applies its side (trade scene, `STORE` or `ADD_ITEM`), sends `tk` and forgets the doubt.
+- **Failures.** Before step 5 nothing has moved: any `tn`, B, a timeout (I waits 600 frames for `tr`) or a lost partner
+  cancels both sides, and the side that gives up sends `tn` so the other does not wait. After step 5 the trade completes:
+  P waits 1200 frames for `tc`; without it, P ends "in doubt" and asks with `tz` until I answers. A late `tc` is applied in
+  a session of its own when P is free. If P has no room by then, it holds it and retries on the next hello.
+
+## Starters and rival
+
+- **Mailbox.** `PICK_REFUSE` (0x1F, u8, Lua): 1 = YES on the open confirm is held (this player's claim is not granted yet), 2 = refused
+  with the failure sound (the partner holds that ball). `STARTER_TAKEN` (0x25, u8, Lua): the partner's claim or pick + 1; A on it in the
+  native starter scene is refused with the failure sound. `PB_PIC_B` (0x3B, u8, Lua): the front picture of opponent 2 (0 = that of the
+  trainer shown), sent with every `CMD_PAIR_BATTLE`. `PB_LONE` = 2: the trainer's party is split in order, the first half (rounded up) for
+  opponent 1 and the rest for opponent 2.
+- **Commands.** Birch's bag is an ordinary lock-step scene in both games; the pick is arbitrated with `sk`. `CMD_SET_GENDER` (19):
+  `CMD_ARG` is the new gender (SaveBlock2 and the avatar, which is redrawn on foot).
+- **The rival's pair battle.** Rival trainers are kind 5 in `lua/data/pairs.lua`. One Pokémon: `lone` as any lone trainer.
+  More: `lone` and `sp`; both games then send `PB_LONE` 2, `PB_TEXT_B` 0 (the small rival does not talk) and `PB_PIC_B`
+  from `lua/data/sprites.lua`. A rival already defeated (the partner's game still shows her until the map reloads) answers
+  with `CMD_PAIR_RELEASE`: no battle.
+
+## Convenience, cheat mode and free mode
+
+- **Mailbox.** `CMD_PC` (20): `CMD_ARG` 0 opens the Pokémon storage, 1 the item storage (the native screens, run from a
+  small script so the controls are locked and given back; answer 1 = refused because a script is already running).
+  `CMD_HEAL_PARTY` arg 1 also plays the item sound.
+- **The cheat flag and log** live in unused saved script variables, so a save and a joint save carry them and a return to
+  the last joint save takes them back. All are policy 0 (not synced): `VAR_COOP_CHEAT` (0x40F7) holds `0x8000` (on) plus
+  the mask of kinds ever used (bit k-1 for kind k); `VAR_COOP_LOG` (0x40F8..0x40FE) is a ring of 7 entries
+  `(kind << 12) | (play minutes / 5)`; `VAR_COOP_LOG_N` (0x40FF) counts uses. Kinds: 1 enable, 2 candies, 3 money,
+  4 flee, 5 balls, 6 items, 7 badges, 8 partner (the flag came from the partner).
+- **Activation.** `enable_cheat_mode` flags this save and sends `ck`. The partner flags its own on the `ck` once both
+  games are at the same point (see `ck` above). Both saves get it; neither can be un-flagged.
+- **Free mode (story mode "individual").** A shared setting: the host's value counts in both games (`ru`; the guest asks with `rq`).
+  When it is effective the mailbox gate is forced open for the story (Calvin, bags, deliveries) while `real_gate` keeps the true
+  distance for wild 2v2, trades, pair battle decisions and the starter hold. A trainer battle on its own is then the original one against
+  the trainer alone and the whole prize is the player's.
+
+## Joint save, pause and return
+
+- **The numbers.** `VAR_COOP_SAVE` (0x40DB) is the joint save number, written into the game just before every joint save,
+  so the save carries it. `VAR_COOP_QIN` (0x40DC) is the id of the last partner delivery applied in this game. Neither is
+  synced. Each joint save is `max(this game's n, the partner's n) + 1`.
+- **Mailbox.** `SV_PAIRED` (0x5C5, u8, Lua): 1 = this game has a partner, so the start menu's save waits for the partner's
+  game. `SV_STATE` (0x5C6, u8): the code sets ASK (1) when the start menu reaches "SAVING..."; Lua answers GO (2) or CANCEL
+  (3); the code runs the save on GO and sets IDLE (0) when it is done (`gSaveAttemptStatus` 1 = saved). B on the message
+  cancels. Script steps: `TR_SAVE` (14, the native save; answer 1 = saved) and `TR_RESET` (15, `DoSoftReset`).
+- **A joint save.** The coordinator sends `sv {s, n}`. The partner opens the mod's script ("Your partner is saving.") and sends
+  `sr`. The coordinator writes `n`, sends `sg` and saves; the partner saves on `sg`. Each game then sends `sd {n, q}`. `sx`
+  cancels at any step; two `sv` crossing each other both cancel (`busy`). From the start menu the coordinator is the game
+  whose player chose SAVE; after a trade or gift it is P, in the same session, once its side is in (I waits up to 1200
+  frames for `sv`); a late commit applied in its own session also ends with one. A `sv` with no session starts one of its
+  own in the receiver (or gets `sx busy`).
+- **Together and at the same point** (`_synced`): both games are in the room and in game, neither is about to go back, and
+  the partner has seen this game's life (or this game is clean or has no joint save yet). When a partner was seen and the
+  two are not synced, the game waits in the mod's script ("Waiting for your partner...") and goes on when they are. A `leave`
+  forgets the partner: no wait.
+- **Back to the last joint save.** When the partner's life changes (their game was loaded again) while this game went on
+  after a joint save (`n` > 0, not clean), this game goes back too: "Back to the last save you made with your partner.",
+  then `TR_RESET`; the player picks CONTINUE. Its `hi` carries `x` meanwhile.
+- **A save made alone is progress.** A game that saves with START > SAVE while nobody is paired (a guest playing the shared game alone) is
+  newer than the pair's checkpoints: at the next rejoin neither game loads a checkpoint (`kl` `a`), each keeps its own save, and the next pair
+  checkpoint ends the mark. It is not a joint save and does not change the number. The same holds for the host that stays after a `leave`: with no partner seen it
+  is never sent back to the last joint save, and after a mere drop its save waits for the partner, so none is made alone.
+- **Coming back.** A dropped connection (not `leave`) makes the client join the same room and seat every 300 frames by
+  itself. `error no_such_room` forgets the room and the partner.
+- **Deliveries kept by the server.** On `gf` the server numbers the delivery for its receiver (`id`) and keeps it. On a
+  `hi` it resends what that seat has not applied (`id` > `q`), and, if the `hi` carries `f`, forgets the deliveries that
+  seat sent from its joint save `n` on (`b` >= `n`: they never happened). On `sd` it forgets the receiver's deliveries up to
+  `q`. A receiver ignores an `id` it already has, and applies deliveries only when the two are synced.
+- **No deliveries made alone or in "individual".** Items belong to each player: a `gf` is only sent in story mode "together"
+  while both are together, when the partner's game did not run the script itself.
+
+### Joint checkpoints
+
+Emulator save states both games take at once under one id, kept on each device. Loading one is
+not a return to the last joint save: the loading game takes a new life and, for the next 600 frames, a partner `hi` of a new life
+does not set `must_reload` or the pause, and the partner's game messages other than `hi`, `pk`, `pos`, `ts`, `ru`, `ck` and
+`rd` are dropped. Deliveries: no checkpoint is taken while a delivery waits to be applied or within 600 frames of one sent, so
+every delivery before a checkpoint is inside it; after a load, the first `hi` of the new life (`f`) drops the deliveries after
+the joint save it carries, and the rest are sent again from `q`.
+
+### Builds, ROMs and checkpoints of another build
+
+`lua/lib/build.lua`.
+
+- **The fingerprint.** Every checkpoint entry in `index.json` carries `fp` = { `s` the patch's sha1 (first 16 hex digits), `l` the
+  Lua bundle's hash (FNV-1a 64 over every file `coop_main.lua` reaches through `require`, this ROM's `data/<dir>/` first; 16
+  hex), `m` the mailbox layout's hash (size, magic, address and every field offset; 8 hex), `v` the battery save layout
+  (below), `b` the portal's export number when it passed one }. Two builds are the same mod when `s`, `l`, `m`, `v` match; `b`
+  is for people. An entry written by a build that did not record a fingerprint has no `fp`.
+- **The identity in messages.** `hi`, `kl`, `kp` and `kn` carry `b` = `"<s>.<l>.<m>.<v>"`, `bn` the export number, `r` the ROM
+  file's sha1 (the portal's `coop.build_info({ build, rom })`, sent before it connects; absent in the bench) and `rc` the CRC32
+  of the image the emulator runs (8 hex). Another ROM: `r` both present and different, or `rc` different. Another build:
+  `b` different or absent.
+- **Another ROM.** Both players see "Your partner is playing another game or another version of it. You can't play together:
+  pick the same game on both phones." Nothing of the partner's is taken but the four messages above (which tell it again).
+- **Another build ("one updated").** Both see "Your partner has another version of the app. Update both phones to the same
+  version. Until then, shared saves are off." The pair plays on together; no checkpoint is taken, offered or loaded (`kp` with
+  no ids, `kn` answered `kd` `why = build`, slots and loads refused). Seen once per partner and per change.
+- **Both updated.** The same build again: checkpoints as before. A checkpoint of the old build loads by the rule below, once.
+- **A checkpoint of another build.** `m` or `v` differs: refused unloaded (the old game's data would be read at the wrong
+  places). Only `s` or `l` differ: migrated. The game as it is is kept in memory, the
+  state loads, `gMain.callback1` back to `CB1_Overworld` when it points into the old patch, the mailbox's magic cleared (install
+  starts the whole mailbox again), the patch installed, and the game is kept only when it is sound: the patch is in, the
+  player is in the overworld with no script running and the controls free, no command of the mod under way, and neither the CPU
+  (`pc`, `lr`) nor a return address on the user stack points into the patch region. Else the kept game comes back. The host
+  tries its own state first (and restores it) before any `kn`; refused, it sends `kx`. The guest checks its own on `kn` and
+  answers `kd` `why = refused`. Both players see "This shared save is from another version of the app and can't be loaded,
+  so nothing was loaded. To go back, use your in-game save: CONTINUE."
+- **Never twice.** A refused entry is marked `x` in the index (its file stays) and is never announced, shared, shown on the
+  Saves screen or loaded again; the older entries of that pair from another build are marked with it, so a rejoin never goes
+  further back. A checkpoint of the current build is then due.
+- **The battery save layout.** `SAVE_LAYOUT` = 1: the vars `VAR_COOP_SAVE` (16603, 0x40DB), `VAR_COOP_QIN` (16604, 0x40DC),
+  `VAR_COOP_CHEAT` and its log (16631-16639, 0x40F7-0x40FF), `VAR_COOP_DUELS` (16568, 0x40B8) and `VAR_COOP_DUEL_WINS` (16571,
+  0x40BB), and the solo home's areas. The marker: in the solo home (`Save:home()`, `SB1_UNUSED`), offset
+  0x10, u16 0x5356 ("VS"), u8 the layout, u8 0; written once per game life after the patch is in, so the next in-game save
+  carries it. No marker = layout 1. A build that moves one of these bumps `SAVE_LAYOUT`, which also refuses every checkpoint of the old layout.
+
+### Pair play and the game slot
+
+`lua/lib/coop.lua` (`_peer_ident`, `_digest_write`, `_own_cfg_apply`, `settings_view`), `lua/lib/runrec.lua`.
+
+- **The run's digest in `hi`.** The run record's creation digest (below) rides in `hi` as `dg` (an integer 0..0xFFFFFFFF) with `dl = true`
+  when it is late; both are absent while the game has not reached its starter. `hi` is sent again whenever either changes.
+- **Another run.** When both games have a digest, neither is late and the two differ, both refuse the partner (`peer_bad =
+  "cfg"`): as for another ROM nothing of the partner's is taken but `hi`, `kl`, `kp` and `kn` (which tell it again), no checkpoint,
+  and both players see "Your partner's game started with other settings than yours, so it is another run. You can't play these
+  two games together: pick the game you share on both phones, or start a new one." (`note.peer_cfg`, once per refusal). The
+  refusal is weighed again at every `hi` and whenever this game's own digest changes; when it ends ("the same run again") both
+  say hello again, so the rules and the rest go round as at a join.
+- **Never refused.** A game before its starter (no `dg`), a late digest (a game this build first saw already started: its state
+  is that of the moment it was seen, not of its starter) and a partner of a build that sends no `dg` are never refused.
+- **The empty slot.** A guest before its starter takes everything of its host's that fixes the run: the shared rules (`ru`),
+  the trainer ID and own randomizer switches (`rt` `m`, `id`), and the hack's whole configuration (`rt` `hf`, `hv`). When it
+  reaches its starter in its host's room while the host's started run has told a digest that is not late, it writes the host's
+  digest into its own run record, so a later change of the host's game after its own starter never splits the pair; a state that
+  hashes otherwise is logged ("run: the host's run taken ...").
+- **The digest, version 2.** Version byte 2 (+0x12). The hash adds the hack's whole configuration state where
+  `lua/data/hackcfg.lua` has a record (every flag bit and var value it names), where version 1 had only `own_mode`'s subset. A version 1
+  record reads as none and is written again (late, since the game is seen already started).
+- **The status line's game-slot fields** (`settings`, all optional): `rnd_cfg` the started game's randomizer as its save keeps it
+  (absent before the starter); `run_hack` = { `digest` (8 hex), `late`, `hack_config` (`"hack"` / `"portal"`), `hack_mode` (the
+  `hackcfg` mode whose whole state the game holds, absent when none matches), `hack_rnd` (own randomizer switches) }, present
+  once the game has started; `host_cfg` = { `n` how many `ru` this guest took, `fresh` its game has not reached its starter },
+  on a guest only; `peer_cfg` = { `mine`, `theirs` } the two digests (8 hex) while another run is refused. The agreed values
+  themselves stay in `settings.shared`.
+- **Compatibility.** Every field is optional. A partner that does not know `dg`, `dl`, `hf` or `hv` ignores them (and, sending no `dg`,
+  is never refused); a portal that does not know a status field ignores it.
+
+## The Final Duel
+
+- **The battle.** The pair battle's messages and session (`pb`, `pb_ok`, `pb_no`, `vl`, `ps`, `pk`, `pc`), with one more
+  field in `pb`: `d` = 1 (single) or 2 (double). `a` and `b` are 0. The receiver accepts it only if it agreed on that very
+  duel in the last 600 frames (the invitation's `duel_allow`); otherwise `pb_no` with `invalid request`. A busy partner
+  is asked again every 60 frames, up to 10 times. `ps` carries an empty `sel` (nothing is chosen) and `pm`, `iu`, `lq`,
+  `la`, `cs` and `ct` are never sent.
+- **Mailbox.** `PB_DUEL` (0x571, u8, Lua): 0 = a pair battle, 1 = the duel as a single, 2 = as a double; written before
+  every `CMD_PAIR_BATTLE`. `PB_DUEL_OUT` (0x572, u8, the code): the duel's `gBattleOutcome` as this game saw it (1 won,
+  2 lost, 3 drew).
+- **The invitation.** A trade session with `k` = `duel`: `tq {s, k, d, n}` (`d` = the initiator's duels played), `ta {s,
+  d, f, n}` (`f` = the partner's pick, 0 when the format is forced), `tp {s, f}` (the agreed format), `tn {s, why}` (`no`,
+  `busy`, `differ`, `invalid`, or a cancel). Nothing is committed: no `tr`, `tc`, `tk` or joint save follow.
+- **The record.** `VAR_COOP_DUELS` (0x40B8) and `VAR_COOP_DUEL_WINS` (0x40BB) in each player's own save, never synced and
+  never sent.
+
+## Story invitation
+
+`iv` and `ix` in the tables above, and `pos.a`. A dropped partner clears both sides'
+invitations without a message. Both relays forward them as any other message between players.
+
+## Story follow
+
+`zq`, `zr`, `zg`, `zx`, `zn`, `zu`, `zb`, `sf`, `sf_no`, `iy` and `iv.a` in the tables above. Every story start, a trigger's, an NPC's or
+a map's arrival scene, goes through the lock-step request; both relays forward the messages unchanged. The patch's mailbox fields for it:
+`LOCKSTEP` (0x654, the client's switch), `STORY_N`/`STORY_LIST` (0x655/0x658, the current map's story scripts, at most 32), `UI_SCRIPT`
+(0x6D8, the stand-in of the per-player step barrier: `waitstate; goto <itself>`, the goto pointed on at the release) and `FOLLOW` (0x6E0,
+the follower's walk and warp script, run with `CMD_SCENE`). The patch stops a story script that is not the mod's own `CMD_SCENE` while
+`LOCKSTEP` is on (`BLOCKED_KIND` 4).
+
+## NPC sync
+
+`nm`, `ns`, `nt`, `ne`, `sy` (services) and `fq` (field obstacles) in the tables above; `zq.o` and `zg.n` are optional (a mod that sends
+neither starts the scene without NPC sync). Both relays forward the messages unchanged. A message holds at most 16 objects (the
+engine's object slots) x 4 numbers; `nm` goes at most every 4 frames per game and only while both players are on the same map.
+
+## Leash through doors and map changes
+
+No message of its own: `sf` carries `lh`/`ls` and `sf_no` carries `why = crossed` (the table above); both relays forward them unchanged.
+With `leash_tiles` above 0 a player never changes map alone: a warp tile sends `sf` with `lh` and the tile crossed from, a map change
+with no warp tile (Fly, a whiteout) sends it with the arrival tile and no `fx`, and the one who went first waits there, held, until
+every player taken along arrived. A partner in a battle, a menu or a script follows once free. A partner behind a door is measured at
+its anchor (the warp tile it left by) until it comes back.
+
+- **Status line.** `leash {n, far}` (see "Status line additions").
+- **Lua call.** `coop.go_partner()`: a warp to the partner's tile (a trio: the first other player apart or beyond `n`), run as a
+  followed warp-only crossing once this game is free; the partner, waiting, stops waiting on arrival. Returns `false` and the reason
+  (`the leash is off`, `no partner in the room`, `already on the way`, `not in the overworld`, `the partner's position is not known`)
+  and shows the `note.go_partner_cant` notice when it cannot.
+- **Bench.** `COOP_BENCH_LEASH=n` turns the leash on (host rule `leash_tiles = n`) right after `Duo.connect`, for running any scenario
+  with it on.
+
+## Reunite
+
+Story mode "individual" only, with stories that differ (`rd`).
+
+- **The session.** A trade session with `k` = `reunite`: `tq {s, k, c, n}` (`c` = the initiator's pick: 1 Player 1's story,
+  the host's; 2 Player 2's; in a trio `c` is the initiator's position in the pair, 1 = the lower seat), `ta {s, c}` (the partner's pick; no `k`, so it is never taken for the screen sync's `ta`).
+  Different picks: both end, nothing changes. The same pick: the game whose story was chosen sends it, in `ta {s, c, f, v}`
+  when that is the partner or `tp {s, f, v}` when it is the initiator (`f` 300 bytes of flags, `v` 512 bytes of vars, in
+  hexadecimal as in `state`); the other game adopts it and answers `tr {s}`. `tn {s, why}` (`no`, `busy`, `invalid`, or a
+  cancel) ends it before that. Nothing is committed: no `tc`, `tk` or joint save follow.
+- **Adopting.** Every story flag (class 1 and 2, set and clear) and every shared var is written as in the chosen story;
+  ground and hidden items and per-player flags stay. Then the HMs and key items the chosen story assumes and the adopter's
+  own story never got go through the delivery queue (`CMD_GIFT`, "only if they lack it").
+
+## Voice
+
+Voice travels over UDP, beside the TCP room line, through the relay's own voice forwarder (`server/voice.mjs`): the TCP line
+hands out a token, the UDP socket carries Opus packets between the seats of one room. The forwarder never reads, logs or
+stores a payload; the payload is encrypted end to end and the header below stays plaintext.
+
+Defaults the client follows: voice is **off** when a room opens; joining it is the player's choice, then the microphone is
+open (push-to-talk is an option); in a Local game there is voice **only between players on different devices** (a Wi-Fi or hotspot
+join), see "Voice in a Local game" below; two windows on one computer never send `voice`.
+
+### TCP messages (on the room line)
+
+| `t` | Direction | Fields | Meaning |
+|---|---|---|---|
+| `voice` | client to server | none | Join the voice chat. Asking again while in it revokes the old token and issues a new one (for a network change: the new address binds the new token). |
+| `voice` | client to server | `off: true` | Leave the voice chat. |
+| `voice` | server to client | `token` (32 hex chars), `port`, `seat` | Joined: send UDP to the relay's host on `port` with this token. A forwarded peer message never carries `token`, so the client tells the two apart. |
+| `voice` | server to client | `queued` | The server's voice slots are full; this is the place in the queue. A slot is granted (a `voice` with `token`) when one frees up; the queue is renumbered on every change. |
+| `voice` | server to client | `off: true`, `why` | Out of the voice chat: `off` (asked), `idle` (no voice packet for the idle limit) or `same_device` (Local game relay, see below). |
+| `voice_peer` | server to client | `seat`, `on` | Another seat of the room joined (`on: true`) or left (`on: false`) the voice chat. |
+| `error` | server to client | `code: no_voice` | This relay runs without voice (`VOICE=off`). Without a room: `not_in_room`. |
+
+Leaving the room or closing the line takes the seat out of the voice chat and revokes its token.
+
+### UDP packets
+
+All integers big-endian. Client to forwarder:
+
+| Bytes | Field |
+|---|---|
+| 1 | version, `1` |
+| 1 | type: `0x01` audio (forwarded), `0x02` hello (answered, not forwarded: proves UDP works and keeps a NAT mapping open) |
+| 16 | the token, raw bytes |
+| 2 | `seq`, the sender's packet number (wraps at 65536) |
+| rest | audio: one Opus packet (the encrypted payload); hello: nothing |
+
+Forwarder to client: version `1`, type `0x81` (audio from `seat`) or `0x82` (hello acknowledged, with the client's own
+`seat`), 1 byte `seat`, 2 bytes `seq`, then the payload. The seat is the sender's seat now (a promoted host is seat 0).
+
+Rules the forwarder enforces:
+
+- A packet with an unknown token, a bad version or type, or shorter than its header is dropped without an answer (no
+  reflection, no amplification). Over 512 bytes, dropped.
+- A token is bound to the address and port that first used it; packets with that token from anywhere else are dropped. After a
+  network change the client asks `voice` again for a new token.
+- An audio packet reaches the other seats of the same room that have a token and have sent at least one packet (so the
+  forwarder knows their address); never the sender, never another room.
+- Rate cap per seat: a token bucket of 60 packets per second (burst 25) and 16,000 bytes per second; packets over it are
+  dropped. 20 ms Opus at 32 kbit/s is 50 packets and about 3,100 bytes per second.
+- A seat with no audio packet for 10 minutes is released (`voice` `off` `why: idle`); hellos do not count. The other half
+  of the idle rule (no game input for 10 minutes) is the client's to apply, since the relay cannot see input: it sends
+  `voice` `off`. Both limits are settings.
+- At most 400 voice seats per server; requests beyond that wait in the queue.
+
+### Voice in a Local game
+
+The in-app relay (`portal/project/relay.gd`) carries the same voice protocol, with a UDP socket beside its TCP port (the same port number
+when it is free; the `voice` reply's `port` says which). It is there only in Local-game mode (`single_room_join`) and answers `voice`
+itself instead of forwarding it. It grants a token only while the room has a seat that dials from another device; otherwise it answers
+`voice` with `off: true, why: "same_device"`, so two windows of one computer never get voice. The caps are the online forwarder's (size,
+per-seat packet and byte rates, idle release, a packet only from the address that first used its token, room-scoped, payload opaque).
+Voice stays off until the player turns it on, and it is marked Experimental.
+
+### Server settings
+
+`VOICE=off` runs the relay without a forwarder (`voice` is answered with `no_voice`). `VOICE_PORT` is the UDP port, by default
+the same number as the TCP `PORT`; the host must let UDP through on it. The Local game's own relay has a forwarder of its own (see above).
+
+### Codec (client)
+
+Opus (libopus 1.6.1, in the portal's native extension: `VoiceEncoder`, `VoiceDecoder`, `VoiceCodec`), 48 kHz mono, VOIP mode,
+32 kbit/s, 20 ms frames, complexity 5, in-band FEC on with a 10 % expected loss, DTX off (the client's own voice gate decides
+when to send). The encoder resamples the capture bus's rate (usually 44.1 kHz) to 48 kHz. A lost packet is rebuilt from the
+next packet's FEC, or concealed when that one is lost too.
+
+**Talk spurts.** The voice gate sends nothing while it is closed, so a pause leaves no gap in `seq` and no timestamp: a receiver cannot
+tell it from a late packet. The first packet of every talk spurt after the first therefore carries a `seq` 16 higher than the
+previous packet's (the sender skips 16 numbers; the 32-bit counter of the encryption skips with it, so no nonce repeats). A receiver
+reads a jump of 8 or more as the start of a spurt: it conceals nothing for the skipped numbers, does not count the wait as lateness,
+and plays the old spurt's queued frames out first. A loss burst of 8 or more packets reads the same way, which is harmless.
+
+### Encryption of the payload
+
+The relay and the forwarder carry ciphertext only. The cipher is XChaCha20-Poly1305, key agreement is X25519, both from Monocypher
+4.0.2 (class `VoiceCrypto` in the native extension). Each player draws, when it joins the voice chat, a secret X25519 key and a
+random 32-byte **sending key**. Every packet that player sends is sealed with its sending key; the other seats learn that key
+through the room line, sealed under the secret they share with that player.
+
+Messages on the room line, `t: "vc"` (a game-layer message: the relay forwards it untouched, to every other seat in a pair or trio
+room; a trio relay adds `from`, which the receiver trusts over the claimed `seat`). Ignored by a client that is not in the voice chat.
+
+| `k` | Fields | Meaning |
+|---|---|---|
+| `pk` | `seat`, `pk` (64 hex chars) | My X25519 public key. Sent when I join the voice chat, and again when somebody joins it or when I hear a public key I had not heard (so a newcomer gets it before the key sealed to it). |
+| `key` | `seat`, `to`, `n` (48 hex, the nonce), `c` (96 hex, 32 B key + 16 B tag) | My sending key, sealed for seat `to` under the BLAKE2b hash of the X25519 shared secret and both public keys; the associated data is `"vck" || from || to`. A seat answers a new `pk` with one. |
+| `in` | `seat` | "My player touched the game", at most every 30 s: the input half of the idle rule (no game input from any player of the room for 10 minutes and every client leaves the voice chat). |
+
+An audio packet's payload (the part after the 5-byte forwarder header) is `hi16 || ciphertext || tag`: `hi16` is the high half of a
+32-bit packet counter (the header's `seq` is the low half), the nonce is 24 zero bytes with `hi16 || seq` in the last four, the
+associated data is `version || seq || hi16` (the header fields the forwarder reads, so changing one breaks the tag), the key is the
+sender's sending key. A packet that fails its tag, or comes from a seat whose sending key has not arrived, is dropped like a lost
+one (the jitter buffer rebuilds the frame from the next packet's FEC). A packet is 18 bytes longer than its Opus frame, inside the
+forwarder's 512-byte cap.
+
+What it protects: the relay operator, the network and anyone who is not in the room cannot hear the call. A player in the room can
+(they hold the room code, which is the secret of the room), and the room line itself is not encrypted (a relay operator could swap
+public keys and listen; the transport is as trusted as the TCP line is). It is end-to-end between the players of a room, not
+against a hostile relay that actively substitutes keys.

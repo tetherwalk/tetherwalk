@@ -1,0 +1,98 @@
+{
+ "challenge": {
+  "battle_style": "set",
+  "clause_evasion": true,
+  "items": "wild_only",
+  "level_cap": "boss",
+  "trainer_ai": "smart",
+  "trainer_level": 3
+ },
+ "easy": {
+  "money_loss": 25,
+  "trainer_level": -3
+ },
+ "hard": {
+  "battle_style": "set",
+  "trainer_ai": "smart",
+  "trainer_level": 3
+ },
+ "hardcore_nuzlocke": {
+  "battle_style": "set",
+  "dupes_clause": true,
+  "first_encounter": true,
+  "items": "wild_only",
+  "level_cap": "boss",
+  "level_cap_effect": "hard",
+  "nickname": true,
+  "permadeath": true,
+  "shiny_clause": true
+ },
+ "ironmon_kaizo": {
+  "battle_style": "set",
+  "first_encounter": true,
+  "permadeath": true
+ },
+ "ironmon_standard": {
+  "first_encounter": true,
+  "permadeath": true
+ },
+ "ironmon_survival": {
+  "battle_style": "set",
+  "centers": "limit",
+  "first_encounter": true,
+  "permadeath": true
+ },
+ "ironmon_ultimate": {
+  "battle_style": "set",
+  "first_encounter": true,
+  "permadeath": true
+ },
+ "monolocke": {
+  "dupes_clause": true,
+  "first_encounter": true,
+  "nickname": true,
+  "permadeath": true,
+  "shiny_clause": true
+ },
+ "nuzlocke": {
+  "dupes_clause": true,
+  "first_encounter": true,
+  "nickname": true,
+  "permadeath": true,
+  "shiny_clause": true
+ },
+ "recommended": {
+  "hm_bag": true,
+  "own_indoors": "run",
+  "own_repel_renew": true,
+  "own_text_speed": "fast"
+ },
+ "relaxed": {
+  "encounter_rate": 50,
+  "exp_mult": 150,
+  "hm_bag": true,
+  "money_loss": 0,
+  "money_mult": 150,
+  "own_indoors": "run",
+  "own_repel_renew": true,
+  "own_text_speed": "fast",
+  "shiny": "gen6",
+  "trainer_level": -3
+ },
+ "soul_link": {
+  "dupes_clause": true,
+  "first_encounter": true,
+  "items": "wild_only",
+  "level_cap": "boss",
+  "level_cap_effect": "hard",
+  "nickname": true,
+  "permadeath": true,
+  "shiny_clause": true,
+  "trades": "items",
+  "wipe": "retry"
+ },
+ "super_nuzlocke": {
+  "first_encounter": true,
+  "lives": 20
+ }
+}

@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Navigation helpers of the settings screen: the category rail, the search field, the experience-level filter and the jump from a
+# search hit to its option. Created by settings_screen.gd, which keeps the state and delegates here.
+extends RefCounted
+
+const Lang := preload("res://lang.gd")
+const OptionMeta := preload("res://option_meta.gd")
+const UI := preload("res://ui.gd")
+const UiPrefs := preload("res://ui_prefs.gd")
+
+var scr # the screen this helper works for
+
+
+func _init(screen) -> void:
+	scr = screen
+
+
+# The level of detail (basic, advanced): stored with the other [ui] preferences, applied at once to every card
+func set_level(v: String) -> void:
+	if not OptionMeta.LEVELS.has(v):
+		return
+	scr.level = v
+	UiPrefs.load_from(scr.cfg, scr.config_path)
+	UiPrefs.set_value("settings_level", v)
+	scr.level_pick.select(OptionMeta.LEVELS.find(v))
+	_gate()
+
+
+# Shows every card whose level the chosen one includes (each level includes the ones below it); the catalog pages do it in _apply_filter
+func _gate() -> void:
+	for page in scr.pages:
+		scr._apply_filter(page)
+	var live: Array = []
+	for r in scr.regs:
+		if is_instance_valid(r.node):
+			r.node.visible = _level_ok(r.key)
+			live.append(r)
+	scr.regs = live
+	scr._controls._sync_heads()
+	if scr.search_page >= 0 and scr.tabs.current_tab == scr.search_page:
+		_fill_search()
+
+
+func _level_ok(key: String) -> bool:
+	return not OptionMeta.has(key) or OptionMeta.shows_at(OptionMeta.level_of(key), scr.level)
+
+
+# A card that is not a catalog rule (a device option, a hand-built row): kept so the level and the search reach it
+# words: extra search words for a card the catalog does not describe (OptionMeta has no entry for it)
+func _reg(key: String, node: Control, label: String, page: String, words := "") -> void:
+	node.set_meta("opt_id", key)
+	scr.regs.append({"key": key, "node": node, "label": label, "page": page, "words": words})
+	node.visible = _level_ok(key)
+
+
+func _cat_of(page: String) -> String:
+	for cat in scr.CAT_PAGES:
+		if page in scr.CAT_PAGES[cat]:
+			return cat
+	return ""
+
+
+func _page_at(i: int) -> String:
+	var b = scr.page_buttons.get_child(i) if i >= 0 and i < scr.page_buttons.get_child_count() else null
+	return str(b.name) if b != null else ""
+
+
+# A category: its first page (or the page last shown in it)
+func _pick_category(cat: String) -> void:
+	if scr.query != "":
+		scr.search_field.text = ""
+		scr.query = ""
+	var want: Array = scr.CAT_PAGES.get(cat, [])
+	var here = _page_at(scr.tabs.current_tab)
+	if here in want and scr.tabs.current_tab != scr.search_page:
+		scr._on_page(scr.tabs.current_tab)
+		return
+	if not want.is_empty() and scr.page_buttons.get_node_or_null(NodePath(want[0])) != null:
+		scr.tabs.current_tab = scr.page_buttons.get_node(NodePath(want[0])).get_index()
+
+
+# The search field: results replace the page while there is text, the page it was started from comes back when it is emptied
+func _on_query(t: String) -> void:
+	scr.query = t.strip_edges()
+	if scr.query == "":
+		if scr.tabs.current_tab == scr.search_page:
+			scr.tabs.current_tab = scr.return_tab
+			if scr.return_home:
+				scr.at_home = true # started from the category list (compact): back to it
+				scr._sync_home()
+		return
+	if scr.tabs.current_tab != scr.search_page:
+		scr.return_tab = scr.tabs.current_tab
+		scr.return_home = scr.at_home
+		scr.tabs.current_tab = scr.search_page
+	_fill_search()
+
+
+func _fill_search() -> void:
+	var box: VBoxContainer = scr.tabs.get_child(scr.search_page).get_child(0)
+	for c in box.get_children():
+		box.remove_child(c)
+		c.queue_free()
+	var q = scr.query.to_lower()
+	var hits := 0
+	for r in _cards():
+		if not _level_ok(r.key):
+			continue
+		var cat := OptionMeta.category_of(r.key) if OptionMeta.has(r.key) else _cat_of(str(r.page))
+		var words := OptionMeta.keywords_of(r.key) + " " + str(r.get("words", ""))
+		if not (str(r.label).to_lower().contains(q) or r.key.to_lower().contains(q) or words.to_lower().contains(q) or Lang.t(cat).to_lower().contains(q)):
+			continue
+		hits += 1
+		var key: String = r.key
+		var b := UI.button("%s  -  %s" % [r.label, Lang.t(cat)], func(): _go_to(key))
+		b.name = "hit_" + key.replace("/", "_")
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(b)
+	if hits == 0:
+		var none = scr._rows._note(Lang.t("No option matches your search."))
+		none.name = "no_match"
+		box.add_child(none)
+
+
+# Every card of the tree with its place: the catalog rules (rows) and the others (regs)
+func _cards() -> Array:
+	var out: Array = []
+	for id in scr.rows:
+		var r: Dictionary = scr.rows[id]
+		if r.get("entry") != null and is_instance_valid(r.node):
+			out.append({"key": id, "node": r.node, "label": Lang.t(str(r.entry.get("label", id))), "page": r.page})
+	for r in scr.regs:
+		if is_instance_valid(r.node):
+			out.append(r)
+	return out
+
+
+# A search hit was pressed: the search is cleared, the page opens, the option is brought into view (its section opens)
+func _go_to(key: String) -> void:
+	for r in _cards():
+		if r.key != key:
+			continue
+		scr.search_field.text = ""
+		scr.query = ""
+		scr.show_page(r.page)
+		if scr.rows.has(key) and scr.cfg.get_value(scr.UI_SECTION, scr._ui_key(r.page, _section_of(key)), false) == true:
+			scr._toggle_section(r.page, _section_of(key))
+		var sc = scr.tabs.get_node(NodePath(r.page)) as ScrollContainer
+		if sc != null:
+			sc.ensure_control_visible.call_deferred(r.node)
+		return
+
+
+func _section_of(id: String) -> String:
+	for s in scr.secs.values():
+		for e in s.entries:
+			if e.id == id:
+				return s.id
+	return ""

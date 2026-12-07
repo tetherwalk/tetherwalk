@@ -1,0 +1,855 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The lobby's friends list and the flows that start play: partner menus, settings and slot pages, local and hosted games,
+# the relay, connecting to a room, and the Wi-Fi and hotspot callbacks of the local game.
+# A RefCounted controller owned by main.gd (the `*_ctl` members): `shell` is the main Control, and the state it works on is
+# read and written as `shell.<member>`.
+
+extends RefCounted
+
+const CrashLog := preload("res://crash_log.gd")
+const ExtrasEvents := preload("res://extras_events.gd")
+const HackCfg := preload("res://hack_cfg.gd")
+const JoinGame := preload("res://join_game.gd")
+const LanBeacon := preload("res://lan_beacon.gd")
+const Lang := preload("res://lang.gd")
+const NameStep := preload("res://name_step.gd")
+const TwoPlayers := preload("res://two_players.gd")
+const LocalGame := preload("res://local_game.gd")
+const MyGames := preload("res://my_games.gd")
+const NoticeFilter := preload("res://notice_filter.gd")
+const Notices := preload("res://notices.gd")
+const Portal := preload("res://portal.gd")
+const Relay := preload("res://relay.gd")
+const ReportBundle := preload("res://report_bundle.gd")
+const RomLibrary := preload("res://rom_library.gd")
+const Seats := preload("res://seats.gd")
+const Settings := preload("res://settings.gd")
+const SettingsScreen := preload("res://settings_screen.gd")
+const SlotCopy := preload("res://slot_copy.gd")
+const SlotScreen := preload("res://slot_screen.gd")
+const SlotStore := preload("res://slot_store.gd")
+const UI := preload("res://ui.gd")
+const UIScale := preload("res://ui_scale.gd")
+const UITheme := preload("res://ui_theme.gd")
+
+var shell # main.gd: owns this controller and holds the state it works on
+
+
+func _init(main) -> void:
+	shell = main
+
+
+func _fill_friends() -> void:
+	for c in shell.friends_box.get_children():
+		shell.friends_box.remove_child(c)
+		c.queue_free()
+	var shown = shell.friends.list.filter(func(f: Dictionary) -> bool: return shell.online_rooms or f.local)
+	if shown.is_empty():
+		shell.friends_box.add_child(UI.label(Lang.t("Nobody yet: partners you play with appear here."), "DimLabel"))
+	for i in shell.friends.list.size():
+		var f: Dictionary = shell.friends.list[i]
+		if not (shell.online_rooms or f.local): # the online rooms are hidden: only the local partners can be played again
+			continue
+		var detail: String = Lang.t("Local game, no internet (%s)") % f.last if f.local else Lang.t("room %s on %s (%s)") % [f.room, f.server, f.last]
+		var trailing := HBoxContainer.new() # Play again at the end of the row; Rename and Forget behind the overflow
+		trailing.add_theme_constant_override("separation", 4)
+		var again := UI.button(Lang.t("Play again"), func(): _play_again(i))
+		trailing.add_child(again)
+		UI.on_class(again, func(cls: Dictionary): again.visible = cls.width != UIScale.COMPACT) # a phone upright: the row itself plays again (pressing it), so the name keeps the room
+		trailing.add_child(_overflow_button(Lang.t("More"), func(): _partner_menu(i)))
+		var row := UI.list_row(f.name, detail, func(): _play_again(i), trailing)
+		row.name = "Partner%d" % i
+		shell.friends_box.add_child(row)
+
+# The "..." button of a row: a ghost button as wide as a touch target, named for what it opens
+func _overflow_button(tip: String, on_press: Callable) -> Button:
+	var b := UI.button("...", on_press, "ghost")
+	b.name = "Overflow"
+	b.tooltip_text = tip
+	b.custom_minimum_size.x = UITheme.MIN_BUTTON
+	return b
+
+# A partner's overflow: Rename (a field in a dialog) and Forget (after a confirmation)
+func _partner_menu(i: int) -> void:
+	if i >= shell.friends.list.size():
+		return
+	var who: String = shell.friends.list[i].name
+	UI.choice(who, "", [
+		{"text": Lang.t("Play again"), "name": "PlayAgainPartner", "on": func(): _play_again(i)},
+		{"text": Lang.t("Rename..."), "name": "RenamePartner", "on": func(): _rename_dialog(i)},
+		{"text": Lang.t("Forget"), "kind": "danger", "name": "ForgetPartner", "on": func(): _confirm_forget(i)},
+		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "partner_menu"})
+
+func _rename_dialog(i: int) -> void:
+	if i >= shell.friends.list.size():
+		return
+	NameStep.rename_dialog(shell, Lang.t("Rename"), SlotStore.clean_name(str(shell.friends.list[i].name)), func(text: String): _rename_friend(i, text),
+		{"dialog": "rename_dialog", "field": "rename_field", "save": "RenameSave"})
+
+func _confirm_forget(i: int) -> void:
+	if i >= shell.friends.list.size():
+		return
+	UI.choice(Lang.t("Forget"), Lang.t("Forget %s? You can always play together again.") % shell.friends.list[i].name, [
+		{"text": Lang.t("Forget"), "kind": "danger", "name": "ForgetConfirm", "on": func(): _forget_friend(i)},
+		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "forget_dialog"})
+
+func _rename_friend(i: int, text: String) -> void:
+	if i < shell.friends.list.size() and SlotStore.clean_name(text) != "" and shell.friends.list[i].name != SlotStore.clean_name(text):
+		shell.friends.rename(i, text)
+		shell.roms_ctl._save_cfg()
+
+func _forget_friend(i: int) -> void:
+	shell.friends.forget(i)
+	shell.roms_ctl._save_cfg()
+	_fill_friends()
+
+func _play_again(i: int) -> void:
+	var f: Dictionary = shell.friends.list[i]
+	var pair := str(f.get("pair", "")) # the game this partner shared is selected
+	if f.local: # the game card of this partner continues; without one, host or join again (a new Wi-Fi, a new relay)
+		var card := _continue_card_of(i)
+		if not card.is_empty():
+			shell.games_ctl._continue_game(card)
+			return
+		_choose_slot(SlotStore.KIND_TOGETHER, _open_local, pair)
+		return
+	_choose_slot(SlotStore.KIND_TOGETHER, func(): _play(f.room, f.server), pair)
+
+# The My games card of the partner in friends row `i` ({} when no card holds that pair)
+func _continue_card_of(i: int) -> Dictionary:
+	for e: Dictionary in MyGames.collect(shell.roms_ctl._slot_store(), shell.games_ctl._game_list(), shell.cfg, shell.friends.list):
+		if int(e.partner_index) == i and str(e.kind) == SlotStore.KIND_TOGETHER:
+			return e
+	return {}
+
+# Join (the button or Enter in the code field): the game to play first, the one this room's partner shared selected
+func _join_code(code: String) -> void:
+	var i = shell.friends.find(_server_text(""), Portal.filter_room(code) if code != "" else code, false)
+	_choose_slot(SlotStore.KIND_TOGETHER, func(): _play(code), str(shell.friends.list[i].get("pair", "")) if i >= 0 else "")
+
+# the pair id of the newest Local game partner ("" when none)
+func _local_pair() -> String:
+	for f: Dictionary in shell.friends.list:
+		if f.local:
+			return str(f.get("pair", ""))
+	return ""
+
+# every way to play from the lobby
+# opens the slot list of the selected game first, picking mode (slot_screen.gd for_play): the slots of `kind` and the free places that can
+# take it, the one this partner's pair id is in (else the one played last) selected. Its Play sets slot_pick and runs `then`; Back returns.
+# No game selected, or one that cannot start: `then` as before (it says why).
+func _choose_slot(kind: String, then: Callable, pair := "") -> void:
+	if shell.selected_rom == "" or not SlotStore.sha_ok(shell.selected_rom) or _play_missing() != "":
+		then.call()
+		return
+	CrashLog.note("slots", "pick " + kind)
+	shell.lobby.hide()
+	shell.settings.lacks = shell.roms_ctl._lacks_of(shell.selected_rom)
+	shell.settings.unavailable = shell.roms_ctl._unavailable_of(shell.selected_rom)
+	var store = shell.roms_ctl._slot_store()
+	var s := SlotScreen.new()
+	s.busy = shell.roms_ctl._slot_busy
+	s.for_play = kind
+	s.chosen = SlotScreen.preselect(store.list(shell.selected_rom, shell.cfg), kind, _pair_slot(pair))
+	s.setup(store, shell.selected_rom, shell.settings.game_name, shell.settings, shell.cfg, HackCfg.id_of_scopes(shell.settings.scopes))
+	s.closed.connect(func():
+		shell.slots_screen = null
+		s.queue_free()
+		shell.lobby.show())
+	s.changed.connect(shell.roms_ctl._fill_roms)
+	s.open_settings.connect(func(n: int): _open_slot_settings(n, "", s))
+	s.play_slot.connect(func(n: int, k: String):
+		shell.slots_screen = null
+		s.queue_free()
+		shell.lobby.show()
+		shell.slot_pick = n
+		_named_first(n, k, func():
+			if kind == SlotScreen.FOR_ANY: # the one play entry: the game picked decides how it is played
+				(_play_alone if k == SlotStore.KIND_ALONE else _open_local).call()
+			else:
+				then.call()))
+	shell.slots_screen = s
+	shell.screens.push(s, func(): if not s.close_card(): s.closed.emit())
+	shell.add_child(s)
+
+# The lobby's one play entry (the local game; the online rooms are behind online_rooms): the list of every game of the selected ROM, and the
+# game picked decides how it is played. An alone game starts on the device's own relay with nobody in it and its story is individual (nothing
+# waits for a partner); a together game opens the local pairing (QR, Wi-Fi) as before. `_choose_slot` dispatches on the kind of the slot picked.
+func _play_menu() -> void:
+	_choose_slot(SlotScreen.FOR_ANY, _open_local, _local_pair())
+
+# the slot of the selected game whose joint checkpoints hold pair id `pair` (checkpoints/<sha1><tag>/index.json "pairs"), 0 = none
+func _pair_slot(pair: String) -> int:
+	if pair == "" or shell.selected_rom == "":
+		return 0
+	for n in range(1, RomLibrary.MAX_SLOTS + 1):
+		var f = shell.library.checkpoints_path(shell.selected_rom, n).path_join("index.json")
+		if not FileAccess.file_exists(f):
+			continue
+		var j: Variant = JSON.parse_string(FileAccess.get_file_as_string(f))
+		if j is Dictionary and j.get("pairs") is Dictionary and (j.pairs as Dictionary).has(pair):
+			return n
+	return 0
+
+# one Settings tree with three entry points (settings_screen.gd's SCOPE_*): the lobby's (this device's own values; a game's rules wait
+# behind the save-file picker), a save file's (its rules, bound to its record while the page is open) and the game's own (_open_game_settings).
+func _open_settings(page := "", send := false) -> void:
+	_show_settings(page, send, SettingsScreen.SCOPE_LOBBY, 0, null)
+
+# The save-file entry: slot 0 or no game selected has no record to bind, so the tree opens as it does inside a game (every option, no binding)
+func _open_slot_settings(slot := 0, page := "", from: Control = null) -> void:
+	_show_settings(page, false, SettingsScreen.SCOPE_SAVE if slot > 0 and shell.selected_rom != "" else SettingsScreen.SCOPE_GAME, slot, from)
+
+# The save files the Rules header's picker offers: the selected game's configured ones
+func _save_choices() -> Array:
+	var out: Array = []
+	if shell.selected_rom == "":
+		return out
+	for r in shell.roms_ctl._slot_store().list(shell.selected_rom, shell.cfg):
+		if r.configured or r.has_game:
+			out.append({"slot": r.slot, "title": SlotScreen.title_of(int(r.slot), str(r.kind if r.kind != "" else SlotStore.legacy_kind(int(r.slot))))})
+	return out
+
+func _show_settings(page: String, send: bool, scope: String, slot: int, from: Control) -> void:
+	CrashLog.note("settings")
+	var hidden: Control = from if from != null else shell.lobby
+	hidden.hide()
+	shell.backdrop.set_covered(true) # Settings is an opaque screen: the background stops behind it
+	shell.settings.lacks = shell.roms_ctl._lacks_of(shell.selected_rom)
+	shell.settings.unavailable = shell.roms_ctl._unavailable_of(shell.selected_rom)
+	var bound := false
+	var title := ""
+	if scope == SettingsScreen.SCOPE_SAVE:
+		var rec = shell.roms_ctl._slot_store().get_slot(shell.selected_rom, slot, shell.cfg)
+		var kind := str(rec.get("kind", SlotStore.legacy_kind(slot)))
+		title = SlotScreen.title_of(slot, kind)
+		bound = shell.settings.bind_slot(shell.roms_ctl._slot_store(), shell.selected_rom, slot, kind, shell.cfg) == ""
+		shell.settings.show_unsupported = true
+	var s := SettingsScreen.new()
+	s.set_anchors_preset(Control.PRESET_FULL_RECT)
+	s.scope = scope
+	s.slot_title = title
+	s.slot_started = scope == SettingsScreen.SCOPE_SAVE and shell.library.slot_has_game(shell.selected_rom, slot)
+	s.save_choices = _save_choices()
+	s.save_slot = slot if scope == SettingsScreen.SCOPE_SAVE else 0
+	s.allow_update_check = true # the lobby's Settings only: a check is never started from inside a game
+	shell.flow_ctl._voice_wire(s) # before setup(): setup builds the pages, and the Voice section reads voice_offered
+	s.setup(shell.settings, shell.cfg, shell.config_path, {}, false, shell.touch_prefs, shell.gamepad, shell.partner_prefs, shell.overlay_prefs, shell.extras_prefs, shell.sound_prefs)
+	s.bundle = _report_bundle()
+	s.restored.connect(_on_restored)
+	if page != "":
+		s.show_page(page)
+	if send:
+		s.send_report.call_deferred()
+	s.edit_layout.connect(shell.menu_ctl._open_layout_editor)
+	s.edit_overlays.connect(shell.boxes_ctl._open_overlay_editor)
+	s.overlay_changed.connect(shell.boxes_ctl._stream_changed) # first: the restyle below draws the panel with the new values
+	s.overlay_changed.connect(shell.boxes_ctl._restyle_overlays)
+	s.ui_size_changed.connect(shell._fit_scale)
+	s.tutorial_requested.connect(func(): shell.lobby_ctl._show_tutorial(Callable(), s))
+	s.update_check_requested.connect(func(): shell.updater.manual())
+	s.setup_requested.connect(func(): shell.lobby_ctl._show_setup(s))
+	s.achievements_changed.connect(func(on: bool):
+		shell.ach_on = on
+		shell.roms_ctl._save_cfg()
+		shell.flow_ctl._send_extras())
+	var leave := func():
+		if bound:
+			shell.settings.unbind(shell.cfg)
+			shell.roms_ctl._save_cfg()
+		shell.settings.show_unsupported = false
+		shell.backdrop.set_covered(false) # reads the Background setting again
+		s.queue_free()
+	s.language_changed.connect(func():
+		var here := s.current_page()
+		leave.call()
+		shell.lobby_ctl._rebuild_lobby()
+		if from != null and is_instance_valid(from):
+			from.queue_free()
+			shell.slots_screen = null
+		hidden.hide()
+		if scope == SettingsScreen.SCOPE_SAVE:
+			_open_slots()
+			_open_slot_settings(slot, here, shell.slots_screen)
+		else:
+			_show_settings(here, false, scope, slot, null))
+	s.save_chosen.connect(func(n: int): # the Rules header's picker: this tree again, on that save file (its record bound, this one's written)
+		var here := s.current_page()
+		leave.call()
+		hidden.hide()
+		_show_settings(here, false, SettingsScreen.SCOPE_SAVE, n, from))
+	s.closed.connect(func():
+		leave.call()
+		if from != null and is_instance_valid(from):
+			from.show()
+		else:
+			shell.lobby.show())
+	s.two_players_requested.connect(func():
+		s.closed.emit()
+		shell.open_two_players.call_deferred())
+	shell.screens.push(s, func(): s.closed.emit(), false, true) # B is read by the screen itself (a button being assigned owns it)
+	shell.add_child(s)
+
+# A together game this device hosts that never started and has no partner yet is named first, whatever list made it (the New game wizard
+# names its own; a guest's join names its partner). `go` runs once both names are stored; Back leaves the game as it was.
+func _named_first(n: int, kind: String, go: Callable) -> void:
+	var store: SlotStore = shell.roms_ctl._slot_store()
+	var rec: Dictionary = store.get_slot(shell.selected_rom, n, shell.cfg)
+	var started := store.list(shell.selected_rom, shell.cfg).any(func(r: Dictionary) -> bool: return int(r.slot) == n and bool(r.has_game))
+	# the seats of one screen (two or three players at one device, a phone as a seat) play side by side: nobody is named there
+	if kind != SlotStore.KIND_TOGETHER or TwoPlayers.active != null or started or str(rec.get("partner", "")) != "" or str(rec.get("role", "")) == JoinGame.ROLE_GUEST:
+		go.call()
+		return
+	var step := NameStep.new()
+	var game := str(rec.get("name", ""))
+	step.setup(true, game if game != "" else shell.settings.game_name, "")
+	step.back.connect(func(): step.queue_free())
+	step.done.connect(func(g: String, w: String):
+		store.update(shell.selected_rom, n, {"name": g, "partner": w}, shell.cfg)
+		step.queue_free()
+		shell.roms_ctl._fill_roms()
+		go.call())
+	shell.screens.push(step, func(): step.back.emit())
+	shell.add_child(step)
+
+# the slot list of the selected game (Games), opened from its library card
+func _open_slots() -> void:
+	if shell.selected_rom == "":
+		return
+	CrashLog.note("slots")
+	shell.lobby.hide()
+	shell.settings.lacks = shell.roms_ctl._lacks_of(shell.selected_rom)
+	shell.settings.unavailable = shell.roms_ctl._unavailable_of(shell.selected_rom)
+	var s := SlotScreen.new()
+	s.busy = shell.roms_ctl._slot_busy
+	s.setup(shell.roms_ctl._slot_store(), shell.selected_rom, shell.settings.game_name, shell.settings, shell.cfg, HackCfg.id_of_scopes(shell.settings.scopes))
+	s.closed.connect(func():
+		shell.slots_screen = null
+		s.queue_free()
+		shell.lobby.show())
+	s.changed.connect(shell.roms_ctl._fill_roms)
+	s.open_settings.connect(func(n: int): _open_slot_settings(n, "", s))
+	s.play_slot.connect(func(n: int, kind: String):
+		shell.slots_screen = null
+		s.queue_free()
+		shell.lobby.show()
+		shell.slot_pick = n
+		_named_first(n, kind, func():
+			if kind == SlotStore.KIND_ALONE:
+				_play_alone()
+			elif shell.online_rooms:
+				_play("")
+			else:
+				_open_local())) # the online rooms are hidden: a together game is played through the local pairing
+	shell.slots_screen = s
+	shell.screens.push(s, func(): if not s.close_card(): s.closed.emit())
+	shell.add_child(s)
+
+# the report and restore logic over this app's library and the game picked
+func _report_bundle() -> ReportBundle:
+	var b = ReportBundle.new(shell.library, shell.hacks)
+	b.config_path = shell.config_path
+	b.reports_dir = Seats.user(b.reports_dir, shell.seat_no()) # a seat's reports and restore backups are its own (seats.gd)
+	b.backups_dir = Seats.user(b.backups_dir, shell.seat_no())
+	b.selected = shell.selected_rom
+	b.partner_build = shell.partner_build
+	return b
+
+# A report or a save was restored (or undone) from Settings: what the app holds in memory is read again from portal.cfg, or the next change
+# would write the old values back over it
+func _on_restored(cfg_changed: bool) -> void:
+	if cfg_changed:
+		shell.cfg.load(shell.config_path)
+		Lang.load_from(shell.cfg)
+		shell.settings.load_from(shell.cfg)
+		shell.touch_prefs.load_from(shell.cfg)
+		shell.partner_prefs.load_from(shell.cfg)
+		shell.overlay_prefs.load_from(shell.cfg)
+		shell.extras_prefs.load_from(shell.cfg)
+		shell.sound_prefs.load_from(shell.cfg)
+		shell.sound_prefs.apply()
+		shell.stream_prefs.load_from(shell.cfg)
+		shell.obs_ctl.set_panel(shell.stream_prefs.value("on"))
+		shell.ach_on = shell.cfg.get_value("achievements", "on", true) != false
+		shell.gamepad.load_from(shell.cfg)
+		shell.friends.load_from(shell.cfg)
+		shell.selected_rom = shell.lobby_ctl._stored_selection()
+	shell.roms_ctl._fill_roms()
+
+func _open_local(host := false, cont := {}) -> void:
+	if not host and shell.games_ctl._picked_together_slot(): # a together game with a save is continued, never set up again on the old screen
+		shell.games_ctl._continue_together(shell.selected_rom, shell.slot_pick)
+		return
+	CrashLog.note("local game")
+	shell.lobby.hide()
+	var s := LocalGame.new()
+	var slot = shell.slot_pick if shell.slot_pick > 0 else _kind_slot(SlotStore.KIND_TOGETHER) # the slot picked before it (_choose_slot); else the together game played last; its checkpoints
+	shell.slot_pick = 0
+	if host: # New game's host screen: the QR and the room code only; Continue's too, waiting for its partner
+		s.host_only = true
+		s.continue_plan = cont
+		var pair_id := str(cont.get("pair", "")) # the game's identity: the slot's, made now when the game has none (join_game.gd host_pair)
+		if pair_id == "" and shell.selected_rom != "":
+			pair_id = JoinGame.host_pair(shell.roms_ctl._slot_store(), shell.cfg, shell.selected_rom, slot, _has_checkpoints(shell.selected_rom, slot))
+		var gname := JoinGame.host_label(shell.roms_ctl._slot_store(), shell.cfg, shell.selected_rom, slot) # the game's name as the host gave it, for the guest's copy
+		s.host_info = {"game": _game_identity(shell.selected_rom), "name": _host_name(), "pair": pair_id, "gname": gname}
+		s.room_key_of = func(code: String) -> String: return shell.relay.room_key(code) if shell.relay != null else "" # the join QR's secret
+		s.reserve_room = func() -> String:
+			var code: String = shell.relay.reserve_room() if shell.relay != null else ""
+			if code != "":
+				shell.hosted[code] = {"game": _game_identity(shell.selected_rom), "name": _host_name(), "pair": pair_id, "gname": gname} # the beacon answers a joiner who types this code, or asks for this pair
+			return code
+		s.release_room = func(code: String):
+			shell.hosted.erase(code)
+			if shell.relay != null:
+				shell.relay.release_room(code)
+	s.saves_dir = shell.library.checkpoints_path(shell.selected_rom, slot) if shell.selected_rom != "" else ""
+	var pair: Variant = shell.cfg.get_value("portal", "local_pair", {})
+	s.cannot_play = _cannot_play
+	s.setup(start_relay, func(info: Dictionary): shell.local_info = info, str(shell.cfg.get_value("portal", "local_server", Settings.server(shell.cfg))), null, _play_missing,
+		pair if pair is Dictionary else {}, _remember_pairing)
+	s.closed.connect(func():
+		s.queue_free()
+		shell.lobby.show()
+		if host and _free_unplayed(slot): # the host left before the game began: the save file the wizard made goes again
+			shell.roms_ctl._fill_roms())
+	s.add_rom.connect(func():
+		s.queue_free()
+		shell.lobby.show()
+		shell.roms_ctl._browse())
+	s.play.connect(func(server: String, room: String):
+		s.queue_free()
+		shell.lobby.show()
+		var wifi := s.game_wifi()
+		shell.slot_pick = slot
+		_play(room, server, true, false, s.prefer) # the online server in the lobby is left as it was
+		if shell.core != null: # what Android may take away while the app sleeps, and what the game asks for again on resume
+			shell.game_wifi = wifi
+			shell.game_hotspot = server.begins_with("127.") and str(shell.local_info.get("ssid", "")) != "")
+	shell.screens.push(s, s.request_back) # one level up inside it first (the saves, the waiting card), and a host is asked before leaving
+	shell.add_child(s)
+
+# Whether the slot's checkpoint folder already holds a pair (its joint saves)
+func _has_checkpoints(sha1: String, slot: int) -> bool:
+	return not MyGames.pairs_of(shell.library, sha1, slot).is_empty()
+
+# What the join QR says about the game: the hack's id for a hack, else the ROM's sha1 (qr.gd join_text)
+func _game_identity(sha1: String) -> String:
+	if shell.hacks.exists(sha1):
+		for h in shell.hacks.hacks:
+			if h.sha1 == sha1:
+				return str(h.get("id", sha1))
+	return sha1
+
+# The host's name on the QR and on the partner's card: [portal] host_name, else this device's model, else "Player 1"
+func _host_name() -> String:
+	var n = SlotStore.clean_name(str(shell.cfg.get_value("portal", "host_name", "")))
+	if n == "":
+		n = SlotStore.clean_name(OS.get_model_name())
+	if n == "" or n == "GenericDevice":
+		n = Lang.t("Player 1")
+	return n
+
+# The last successful join of this device as the joining side: the host's Wi-Fi and server, so the next time is one button.
+func _remember_pairing(pair: Dictionary) -> void:
+	shell.cfg.set_value("portal", "local_pair", pair)
+	shell.roms_ctl._save_cfg()
+
+func _play_alone(asked := false, target := 0) -> void:
+	if target == 0:
+		target = shell.slot_pick
+	shell.slot_pick = 0
+	if shell.selected_rom != "" and not asked:
+		var plan := _d41_plan(target)
+		if not plan.is_empty():
+			# the first time in the player's own slot while the pair's has a game: start from nothing, or from a copy of it.
+			# in the slot picked
+			Notices.open("D41", shell, {}, {"fresh": _play_alone.bind(true, int(plan.to)), "copy": _copy_to_alone.bind(plan)})
+			return
+	if start_relay() != "":
+		_port_busy(_play_alone.bind(true, target))
+		return
+	shell.slot_pick = target if target > 0 else _kind_slot(SlotStore.KIND_ALONE)
+	_play("", "127.0.0.1:%d" % Portal.LOCAL_PORT, true, true)
+
+# The place a game of `kind` starts in when none was picked (slot_pick 0): the game of that kind played last, else the newest saved or first
+# configured one, else a free place (SlotScreen.preselect, the same choice the slot list marks: the kind's usual number first, then the first
+# free one). Only when the store gives none (no game picked, or all six places hold games of the other kind) the old number of the kind.
+func _kind_slot(kind: String) -> int:
+	var n = SlotScreen.preselect(shell.roms_ctl._slot_store().list(shell.selected_rom, shell.cfg), kind) if shell.selected_rom != "" else 0
+	return n if n > 0 else (RomLibrary.SLOT_ALONE if kind == SlotStore.KIND_ALONE else RomLibrary.SLOT_TOGETHER)
+
+# The own slot has never been started (no file: mGBA makes one the first time it runs) and a together slot has a saved game (by kind;
+# `target` is the alone slot picked, 0 = the one offered)
+func _first_alone(target := 0) -> bool:
+	return not _d41_plan(target).is_empty()
+
+func _d41_plan(target := 0) -> Dictionary:
+	return SlotCopy.offer(shell.roms_ctl._slot_store(), shell.library, shell.selected_rom, shell.cfg, target) if shell.selected_rom != "" else {}
+
+func _copy_to_alone(plan := {}) -> void:
+	shell.roms_ctl._save_cfg()
+	if plan.is_empty():
+		plan = _d41_plan()
+	var why: String = SlotCopy.apply(shell.roms_ctl._slot_store(), shell.library, shell.selected_rom, plan, shell.cfg) if not plan.is_empty() else "nothing"
+	if why != "":
+		CrashLog.note("game", "copy to the own slot failed: " + why)
+		return
+	if int(plan.from) == RomLibrary.SLOT_TOGETHER and int(plan.to) == RomLibrary.SLOT_ALONE:
+		Settings.copy_together_to_alone(shell.cfg) # the legacy sections, for older builds (they read only slots 1 and 2)
+	shell.roms_ctl._save_cfg()
+	shell.roms_ctl._fill_roms()
+	_play_alone(true, int(plan.to))
+
+func _play_missing() -> String:
+	if not ClassDB.class_exists("MgbaCore"):
+		return "no_core"
+	return shell.lobby_ctl._missing_of(shell.selected_rom)
+
+# What the beacon says of a room it holds: the game, the host's name and the room's join secret (the beacon only answers a joiner
+# that already named the room's code or its saved pair, see lan_beacon.gd)
+func _hosted_answer(code: String) -> Dictionary:
+	var h: Dictionary = shell.hosted.get(code, {})
+	return {"game": str(h.get("game", "")), "name": str(h.get("name", "")), "pair": str(h.get("pair", "")), "gname": str(h.get("gname", "")), "key": shell.relay.room_key(code) if shell.relay != null else ""}
+
+func start_relay() -> String:
+	if shell.relay:
+		return ""
+	var r := Relay.new()
+	r.single_room_join = true # the other phone joins by scanning the QR: no room code to type, but the QR's secret (docs/protocol.md)
+	if r.listen(Portal.LOCAL_PORT) != OK:
+		return "port_busy"
+	shell.relay = r
+	shell.beacon = LanBeacon.new() # a joiner on the same home Wi-Fi finds this relay by asking
+	shell.beacon.lookup = func(code: String) -> Dictionary: # a joiner typed a room code: only the device that holds it answers
+		return _hosted_answer(code.to_upper()) if shell.relay != null and shell.relay.has_room(code) and shell.hosted.has(code.to_upper()) else {}
+	shell.beacon.pair_lookup = func(pair: String) -> Dictionary: # the partner of a saved game asks for its host by the pair id
+		if shell.relay == null or pair == "":
+			return {}
+		var code := JoinGame.room_of_pair(shell.hosted, pair, shell.relay.has_room)
+		if code == "":
+			return {}
+		var a := _hosted_answer(code)
+		a["room"] = code
+		return a
+	shell.beacon.alone_asked.connect(func(_pair: String): shell.solo_ctl.partner_alone_asked()) # an alone guest asked for this host's pair
+	if shell.beacon.listen(Portal.FIND_PORT, Portal.LOCAL_PORT) != OK: # not fatal: the joiner can still type the server
+		CrashLog.note("local game", "LAN discovery off: UDP port %d is taken" % Portal.FIND_PORT)
+	return ""
+
+func _port_busy(again: Callable) -> void:
+	Notices.open("D3", shell, {"port": Portal.LOCAL_PORT}, {"retry": again})
+
+func _cannot_play(code: String, owner: Node = null) -> void:
+	var over: Node = owner if owner != null else shell
+	var sha1 = shell.selected_rom
+	match code:
+		"no_core":
+			Notices.open("N2", over)
+		"no_base":
+			Notices.open("D10", over, {"base": shell.hacks.base_label(shell.hacks.status(shell.library, sha1).base)}, {"add": shell.roms_ctl._browse, "delete": func(): shell.roms_ctl._delete_rom(sha1)})
+		"no_patch":
+			Notices.open("D11", over, {}, {"add": shell.roms_ctl._browse_patch, "delete": func(): shell.roms_ctl._delete_rom(sha1)})
+		_:
+			Notices.open("D1", over, {}, {"add": shell.roms_ctl._browse})
+
+func _hack_problem(r: Dictionary, sha1: String) -> void:
+	match str(r.get("reason", "")):
+		"no_base":
+			_cannot_play("no_base")
+		"no_patch":
+			_cannot_play("no_patch")
+		"gone":
+			if shell.selected_rom == sha1:
+				shell.selected_rom = ""
+			shell.roms_ctl._fill_roms()
+		_:
+			Notices.open("D39", shell, {"details": str(r.get("error", ""))}, {"add": shell.roms_ctl._browse_patch, "delete": func(): shell.roms_ctl._delete_rom(sha1)})
+
+# The relay address of an online game: the one given (a partner's, the Local game's), else the one set in Settings > Common settings
+func _server_text(server := "") -> String:
+	return server if server != "" else Settings.server(shell.cfg).strip_edges()
+
+# Start the game and connect: room "" creates a room, a code joins that room. solo: "Play alone" (its own rolling autosave);
+# prefer: the joint checkpoint picked on the Local game screen ("" = the newest both games have).
+func _play(room: String, server := "", local := false, solo := false, prefer := "") -> void:
+	var picked: int = shell.slot_pick # the place a wizard or a join made for this start: freed again if the game never runs
+	var text := _server_text(server)
+	var srv := Portal.parse_server(text)
+	var missing := _play_missing()
+	if missing != "":
+		shell.slot_pick = 0
+		_free_unplayed(picked)
+		_cannot_play(missing)
+		return
+	if srv.has("error"):
+		shell.slot_pick = 0
+		_free_unplayed(picked)
+		Notices.open("N3", shell, {"text": str(srv.error)}, {"settings": _open_settings})
+		return
+	if not Portal.valid_room(room):
+		_free_unplayed(picked)
+		return # the code field only holds letters and digits (Portal.filter_room): nothing the player typed gets here
+	NoticeFilter.remember_room(Portal.room_code(room)) # never the join secret that may follow the code
+	# Play never opens the tutorial or the first-run assistant (setup_assistant.gd is shown at the first launch, once)
+	_remember_server(text, local)
+
+	DirAccess.make_dir_recursive_absolute(shell.library.saves_dir)
+	var slot = shell.slot_pick if shell.slot_pick > 0 else _kind_slot(SlotStore.KIND_ALONE if solo else SlotStore.KIND_TOGETHER) # a slot picked in the list; else the game of this kind played last, else a free place (any place takes either kind)
+	shell.slot_pick = 0
+	var bound = shell.settings.bind_slot(shell.roms_ctl._slot_store(), shell.selected_rom, slot, "alone" if solo else "together", shell.cfg) # the slot's values come from its record
+	if bound != "":
+		CrashLog.note("game", "slot store: " + bound)
+	elif shell.roms_ctl._slot_store().update(shell.selected_rom, slot, {"played": int(Time.get_unix_time_from_system())}, shell.cfg) != "": # the slot picker selects it next time
+		CrashLog.note("game", "slot store: played not kept")
+	shell.playing_slot = slot
+	shell.host_cfg_n = -1
+	shell.peer_cfg_key = ""
+	shell.first_join_run = false
+	shell.noted_pair = ""
+	shell.settings.show_unsupported = true # the rows the game cannot take stay in the in-game Settings, greyed, with the hack's name
+	shell.roms_ctl._save_cfg()
+	shell.cfg.set_value("portal", "last_slot", slot) # the report bundle names the slot played last
+	var save = ProjectSettings.globalize_path(shell.library.save_path(shell.selected_rom, slot)) # a hack's save is named after its patched hash, like a ROM's
+	var image := PackedByteArray() # a hack: the patched image, rebuilt in memory from the original and the patch, never written
+	var is_hack = shell.hacks.exists(shell.selected_rom)
+	if is_hack:
+		var built = shell.hacks.image(shell.library, shell.selected_rom)
+		if built.has("error"):
+			CrashLog.note("game", "hack not rebuilt: " + str(built.get("reason", "")))
+			_free_unplayed(slot)
+			_hack_problem(built, shell.selected_rom)
+			return
+		image = built.data
+	shell.roms_ctl._cancel_cover() # one core at a time
+	var kept = shell.library.backup_save(shell.selected_rom, slot) # mGBA writes the save in place: the last good copy is kept first (a failure is noted, never blocks the start)
+	if kept != "":
+		CrashLog.note("game", "save backup: " + kept)
+	shell.core = ClassDB.instantiate("MgbaCore")
+	CrashLog.note("game", "load (%s, room %s)" % ["local" if local else "online", room if room != "" else "new"])
+	var loaded: bool = shell.core.load_rom_bytes(image, save) if is_hack else shell.core.load_rom(ProjectSettings.globalize_path(shell.library.rom_path(shell.selected_rom)), save)
+	image = PackedByteArray()
+	if not loaded or not shell.core.load_script(Portal.lua_main()):
+		var why = "\n".join(shell.core.take_logs())
+		shell.core = null
+		if local:
+			_release_wifi() # no game uses the host's Wi-Fi the Local screen joined
+		CrashLog.note("game", "load failed: " + why.substr(0, 300))
+		_free_unplayed(slot)
+		Notices.open("D2", shell, {"details": why}, {"again": shell.roms_ctl._browse})
+		return
+	shell.core.run_lua(Portal.GATE_CALL) # a reconnect waits for this portal's verdict on the host (reach_probe.gd)
+	shell.core.run_lua(Portal.SOCKET_CLOSE_FIX) # before any socket: a closed one must not be closed again at unload
+	shell.settings.lacks = shell.roms_ctl._lacks_of(shell.selected_rom) # the game being started, not the one Settings was last opened for
+	shell.settings.unavailable = shell.roms_ctl._unavailable_of(shell.selected_rom)
+	var sent: Dictionary = shell.settings.for_client() # before the game starts: the rules and the options table
+	shell.core.run_lua(Portal.rules_call(sent.rules))
+	shell.core.run_lua(Portal.options_call(sent.options))
+	shell.core.run_lua(Portal.build_call(Portal.build_number(), shell.selected_rom)) # who this is, for the partner
+	shell.panels_ctl._push_honor()
+	shell.core.run_lua(shell.partner_prefs.lua_call())
+	shell.core.run_lua(shell.flow_ctl._extras_call())
+	shell.textbox_sent = false # a new client starts with it off (Coop:textbox); told only when the player turned it on
+	shell.panels_ctl._send_textbox()
+	shell.extras_events = ExtrasEvents.new()
+	shell.extras_shown = false
+	shell.ff_clock = 0.0
+	var cp_dir = shell.library.checkpoints_path(shell.selected_rom, slot) # the joint checkpoints of this ROM (the own slot's folder for "Play alone")
+	DirAccess.make_dir_recursive_absolute(cp_dir)
+	var rec_now: Dictionary = shell.roms_ctl._slot_store().get_slot(shell.selected_rom, slot, shell.cfg)
+	var game_pair := ""
+	if not solo and JoinGame.continue_plan(rec_now).role == JoinGame.ROLE_HOST: # the host starts the joint game from the pair its slot holds
+		game_pair = JoinGame.host_pair(shell.roms_ctl._slot_store(), shell.cfg, shell.selected_rom, slot, _has_checkpoints(shell.selected_rom, slot))
+	var cp_call = Portal.checkpoints_call(ProjectSettings.globalize_path(cp_dir), solo, 1 if shell.library.save_info(shell.selected_rom, slot).saved else 0, game_pair) # has a save
+	if cp_call != "":
+		shell.core.run_lua(cp_call)
+		if prefer != "":
+			shell.core.run_lua("coop.cp_prefer(%s)" % Portal.to_lua(prefer))
+	shell.saves_view = {}
+	shell.solo_quiet = solo
+	shell.server_text = text
+	shell.playing_local = local
+	shell.status = {}
+	shell.obs_ctl.game_left()
+	shell.settings_view = {}
+	shell.last_answer_n = 0
+	shell.last_refused_n = 0
+	shell.last_req_key = ""
+	shell.had_partner = false
+	shell.tracked_room = ""
+	shell.game_wifi = {}
+	shell.game_hotspot = false
+	shell.wifi_lost = false
+	shell.wifi_asked = false
+	shell.hotspot_lost = false
+	shell.hotspot_asked = false
+	shell.roms_ctl._slot_store().update(shell.selected_rom, slot, {"provisional": false}, shell.cfg) # the game ran: the save file is kept from now on
+	_connect(room)
+	shell.lobby.queue_free()
+	shell.game_ctl._game_screen()
+
+# Frees the save file a New game wizard or a join made when its game never ran (SlotStore.free_if_unplayed); true when it did
+func _free_unplayed(slot: int) -> bool:
+	if slot <= 0 or shell.selected_rom == "":
+		return false
+	var freed: bool = shell.roms_ctl._slot_store().free_if_unplayed(shell.selected_rom, slot, shell.cfg)
+	if freed:
+		shell.roms_ctl._fill_roms()
+	return freed
+
+# The relay address of this game. An online one is the lobby's server; a Local game's is kept apart (the lobby's must not turn into
+# 192.168.49.1 or 127.0.0.1), and only a joiner's gateway is worth keeping: the host's own relay is "this device".
+func _remember_server(text: String, local: bool) -> void:
+	if not local:
+		shell.cfg.set_value("portal", "server", text)
+	elif not text.begins_with("127."):
+		shell.cfg.set_value("portal", "local_server", text)
+	shell.roms_ctl._save_cfg()
+
+# The client's socket:connect blocks the app until the host answers, so the host is probed first (reach_probe.gd, a frame at a time)
+# and the client is only told to connect once its port accepted a connection (_poll_reach).
+func _connect(room: String) -> void:
+	NoticeFilter.remember_room(room) # the code of a room this device joins never shows in a notice
+	var srv = Portal.parse_server(shell.server_text)
+	if srv.has("error"): # no server set: nothing to connect to (a join without a server set has nothing to connect to)
+		return
+	shell.probe_kind = "first"
+	shell.probe_room = room
+	shell.probe.start(srv.host, srv.port)
+	shell.connect_started = Time.get_ticks_msec()
+
+# Live join of a guest playing alone: the host's port is probed, then the running client is switched into its room (solo_play.gd)
+func start_switch() -> void:
+	var srv = Portal.parse_server(shell.server_text)
+	if srv.has("error") or shell.core == null:
+		return
+	shell.probe_kind = "switch"
+	shell.probe.start(srv.host, srv.port)
+
+func _poll_reach() -> void:
+	if shell.core == null:
+		if shell.probe_kind != "":
+			shell.probe.cancel()
+			shell.probe_kind = ""
+		return
+	var now := Time.get_ticks_msec()
+	if shell.probe_kind == "":
+		if shell.status.get("reconnecting", false) and now >= shell.again_at: # the client waits for a verdict before it dials again
+			var srv = Portal.parse_server(shell.server_text)
+			if not srv.has("error"):
+				shell.probe_kind = "again"
+				shell.probe.start(srv.host, srv.port)
+		return
+	var verdict = shell.probe.poll()
+	if verdict == "":
+		return
+	var kind = shell.probe_kind
+	shell.probe_kind = ""
+	if kind == "switch":
+		var sw = Portal.parse_server(shell.server_text)
+		if verdict == "yes":
+			shell.core.run_lua(Portal.switch_call(sw.host, sw.port, shell.probe_room))
+		else:
+			CrashLog.note("game", "live join: no answer from %s:%d" % [sw.host, sw.port])
+			shell.solo_ctl.later()
+			shell.panels_ctl._game_notice(Lang.t("Could not reach your partner. Try again later."))
+		return
+	if kind == "first":
+		var srv = Portal.parse_server(shell.server_text)
+		if verdict == "yes":
+			shell.core.run_lua(Portal.connect_call(srv.host, srv.port, shell.probe_room, shell.room_seats))
+		else:
+			CrashLog.note("game", "no answer from %s:%d" % [srv.host, srv.port])
+			if shell.notice != null:
+				Notices.open("D13", shell, {"where": "%s:%d" % [srv.host, srv.port]}, {
+					"retry": shell.flow_ctl._retry_connect, "change": shell.flow_ctl._change_address})
+	else:
+		shell.core.run_lua(Portal.reach_call(verdict == "yes"))
+		shell.again_at = now + shell.REACH_EVERY_MS
+
+# The joiner's Wi-Fi to the host went (the plugin already let it go). The client reconnects by itself once it is back.
+func _on_wifi_failed(why: String) -> void:
+	if shell.core == null or shell.game_wifi.is_empty():
+		return # not in a game on the host's Wi-Fi: the Local game screen handles its own joins
+	var code := Notices.reason_code(why) # the plugin sends a code (and Android's own words after a "|"): the words go to the log only
+	var raw := Notices.reason_raw(why)
+	CrashLog.note("game", "Wi-Fi lost: %s %s" % [code, raw])
+	var was_asked = shell.wifi_asked
+	shell.wifi_lost = true
+	shell.wifi_asked = false
+	if was_asked: # the ask itself failed: no loop, the next resume tries once more
+		Notices.open("D32", shell, {"code": code, "details": raw}, {"retry": _ask_wifi, "quit": shell.flow_ctl._quit_to_lobby})
+	elif not shell.app_paused:
+		_ask_wifi()
+	shell.flow_ctl._refresh_hud()
+
+func _ask_wifi() -> void:
+	if shell.hotspot == null or shell.game_wifi.is_empty():
+		return
+	shell.wifi_asked = true
+	CrashLog.note("game", "join the host's Wi-Fi again")
+	shell.hotspot.join_wifi(str(shell.game_wifi.get("ssid", "")), str(shell.game_wifi.get("password", "")), str(shell.game_wifi.get("security", "")))
+	shell.flow_ctl._refresh_hud()
+
+func _on_wifi_joined(gateway: String) -> void:
+	if shell.core == null or shell.game_wifi.is_empty() or not shell.wifi_lost:
+		return
+	shell.wifi_lost = false
+	shell.wifi_asked = false
+	CrashLog.note("game", "Wi-Fi back (gateway %s)" % gateway)
+	shell.panels_ctl._game_notice(Lang.t("Back on the host's Wi-Fi. Waiting for your partner..."))
+	shell.flow_ctl._refresh_hud()
+
+# The host's hotspot went (Android may stop it while the phone sleeps): opened again with the same name if Android gives it back.
+func _on_hotspot_stopped() -> void:
+	if shell.core == null or not shell.game_hotspot:
+		return
+	CrashLog.note("game", "the hotspot stopped")
+	shell.hotspot_lost = true
+	if not shell.app_paused and not shell.hotspot_asked:
+		_ask_hotspot()
+	shell.flow_ctl._refresh_hud()
+
+func _retry_hotspot() -> void:
+	if shell.core != null and not shell.hotspot_asked:
+		_ask_hotspot()
+
+func _ask_hotspot() -> void:
+	if shell.hotspot == null:
+		return
+	shell.hotspot_asked = true
+	CrashLog.note("game", "open the hotspot again")
+	shell.hotspot.start()
+	shell.flow_ctl._refresh_hud()
+
+func _on_hotspot_started(ssid: String, password: String) -> void:
+	if shell.core == null or not shell.game_hotspot or not shell.hotspot_asked:
+		return
+	shell.hotspot_lost = false
+	shell.hotspot_asked = false
+	if ssid == str(shell.local_info.get("ssid", "")) and password == str(shell.local_info.get("password", "")):
+		CrashLog.note("game", "the hotspot is back")
+		shell.panels_ctl._game_notice(Lang.t("Your Wi-Fi is back. Your partner reconnects by itself."))
+	else: # Android chose a new name: the partner needs the new code (the menu shows it)
+		CrashLog.note("game", "the hotspot is back with a new name")
+		shell.local_info = shell.local_info.merged({"ssid": ssid, "password": password}, true)
+		shell.panels_ctl._game_notice(Lang.t("Your Wi-Fi came back with a new name: your partner must scan the new code."))
+		if is_instance_valid(shell.menu) and not shell.menu.visible:
+			shell.menu_ctl._toggle_menu()
+	shell.flow_ctl._refresh_hud()
+
+func _on_hotspot_failed(why: String) -> void:
+	if shell.core == null or not shell.game_hotspot or not shell.hotspot_asked:
+		return
+	shell.hotspot_asked = false # hotspot_lost stays: the next resume tries once more
+	var code := Notices.reason_code(why)
+	var raw := Notices.reason_raw(why)
+	CrashLog.note("game", "the hotspot did not open again: %s %s" % [code, raw])
+	Notices.open("D33", shell, {"code": code, "details": raw}, {"retry": _retry_hotspot, "quit": shell.flow_ctl._quit_to_lobby})
+	shell.flow_ctl._refresh_hud()
+
+# Back to the phone's own network (no-op when this app joined none).
+func _release_wifi() -> void:
+	if Engine.has_singleton("LocalHotspot"):
+		Engine.get_singleton("LocalHotspot").release_wifi()

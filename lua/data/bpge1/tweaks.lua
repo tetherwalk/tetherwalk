@@ -1,0 +1,36 @@
+return {
+  rate = { div = 1600, orig = { 0x21C8, 0x00C9 } },
+  sites = {
+    ["PlayerNotOnBikeMoving+0x76"] = { orig = 0xD029, map = { [true] = 0xD129 } },
+    ["EnterSafariMode+0x1a"] = { orig = 0x0092, map = { [1000] = 0x00D2 } },
+  },
+  add = {
+    { 0x08046354, 0x0600, "egg_hatch", { [200] = 0x0640 } },
+    { 0x08046356, 0x0E00, "egg_hatch", { [200] = 0x0E40 } },
+    { 0x08046358, 0x28FF, "egg_hatch", { [200] = 0x287F } },
+  },
+  counts = { trainers = 743, items = 375, money = 105 },
+  dex = { magic = 0x1B },
+  areas = { off = 0x40 },
+  boss = { [0] = 14, 21, 24, 29, 43, 43, 47, 50, 63 },
+  rnd = {
+    species = 412,
+    trainers = 743,
+    groups = 43,
+    itemGfx = 92,
+    itemMax = 374,
+    keyPocket = 2,
+    poolMax = 251,
+    tutorMask = { 0xFF, 0x7F },
+    starterTypes = { 12, 11, 10 },
+    starters = {
+      { 0x08169C09, 1 },
+      { 0x08169DD6, 2 },
+      { 0x08169E0C, 3 },
+      { 0x08169C0E, 3 },
+      { 0x08169DDB, 1 },
+      { 0x08169E11, 2 },
+    },
+    rival = { classes = { 81, 89, 90 }, slots = { 1, 1, 1, 3, 3, 3, 2, 2, 2 } },
+  },
+}

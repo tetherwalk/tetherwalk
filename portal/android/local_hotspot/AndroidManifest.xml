@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The LocalHotspot plugin's manifest: merged into the portal's APK by the Gradle export. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools" package="com.tetherwalk.localhotspot">
+    <uses-sdk android:minSdkVersion="24" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- join_wifi(): requestNetwork with a WifiNetworkSpecifier -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- LAN discovery (lan_beacon.gd, lan_find.gd): Godot takes Wi-Fi's multicast lock for a broadcast socket only with this
+         permission, and some Wi-Fi drivers drop broadcasts without the lock -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- LocalOnlyHotspot: Android 13+ needs NEARBY_WIFI_DEVICES (never used for location); Android 8-12 needs location -->
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
+    <!-- self-update: install_apk() hands the downloaded, checksum-verified APK to the system installer (the player confirms there) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application>
+        <meta-data android:name="org.godotengine.plugin.v2.LocalHotspot" android:value="com.tetherwalk.localhotspot.LocalHotspot" />
+        <!-- the ZXing scan screen: free rotation instead of the library's landscape-only default -->
+        <activity android:name="com.journeyapps.barcodescanner.CaptureActivity" android:screenOrientation="fullSensor" tools:replace="android:screenOrientation" />
+    </application>
+</manifest>
