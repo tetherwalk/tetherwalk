@@ -26,7 +26,7 @@ import { arena } from '../arena.mjs';
 export const title = 'Extreme+ (bench only): the decision hook\'s choices are the ones executed, its faults fall back to the native AI, and with it off nothing changes';
 export const unlocked = true;
 export function skip() {
-  if (!K.ORACLE) return `no damage oracle on ${REC.id} (vanilla Emerald and FireRed rev 0 only)`;
+  if (!K.ORACLE) return `no damage oracle on ${REC.id} (the original games only)`;
   return undefined;
 }
 

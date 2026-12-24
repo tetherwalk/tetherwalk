@@ -20,6 +20,7 @@ func _initialize() -> void:
 	await slot_list_and_actions()
 	await get_back_and_export()
 	await import_save()
+	await import_other_game()
 	await damaged_save()
 	await settings_pages()
 	for id in ["rr41"]:
@@ -226,6 +227,27 @@ func slot_list_and_actions() -> void:
 	await process_frame
 
 
+# A battery save whose one good copy says this play time (save_peek.gd reads it): 14 sectors with their footer and checksum
+func played_save(path: String, minutes: int) -> void:
+	var data := PackedByteArray()
+	data.resize(0x20000)
+	for i in 14:
+		var at := i * 0x1000
+		if i == 0:
+			data.encode_u16(at + 0x0E, minutes / 60)
+			data.encode_u8(at + 0x10, minutes % 60)
+		var sum := 0
+		for o in range(0, 0xF2C, 4):
+			sum = (sum + data.decode_u32(at + o)) & 0xFFFFFFFF
+		data.encode_u16(at + 0xFF4, i)
+		data.encode_u16(at + 0xFF6, ((sum >> 16) + sum) & 0xFFFF)
+		data.encode_u32(at + 0xFF8, 0x08012025)
+		data.encode_u32(at + 0xFFC, 1)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_buffer(data)
+	f.close()
+
+
 # ---- get a save back, export ----------------------------------------------------------------------------------------------------
 
 func get_back_and_export() -> void:
@@ -258,6 +280,70 @@ func get_back_and_export() -> void:
 	ok("g4_export_says_the_folder", dlg_text(dlg_named("export_done_dialog")).contains(ProjectSettings.globalize_path(out).get_base_dir().get_file()), dlg_text(dlg_named("export_done_dialog")))
 	clear_dialogs()
 	await process_frame
+	# two hours of play that no copy holds: the card says so where an uninstall erases the saves, until the save is exported
+	played_save(lib.save_path(sha, 1), 119)
+	ok("copy_short_game_is_quiet", store.uncopied(sha, 1, main.cfg) == 0)
+	played_save(lib.save_path(sha, 1), 200)
+	ok("copy_long_game_counts", store.uncopied(sha, 1, main.cfg) == 200, str(store.uncopied(sha, 1, main.cfg)))
+	main.games_ctl.uninstall_erases = false
+	main.games_ctl._fill_games()
+	ok("copy_computer_card_is_quiet", main.games_box.find_child("Game_*", true, false) != null and main.games_box.find_child("CopyLine", true, false) == null)
+	main.games_ctl.uninstall_erases = true
+	main.games_ctl._fill_games()
+	var line: Node = main.games_box.find_child("CopyLine", true, false)
+	ok("copy_phone_card_says_it", line != null and line.get_child(0).text.contains("3 h 20 min") and line.find_child("KeepCopy", true, false) is Button)
+	s.changed.connect(main.games_ctl._fill_games)
+	s.write_save(1, out)
+	ok("copy_exported_and_quiet", store.uncopied(sha, 1, main.cfg) == 0 and main.games_box.find_child("CopyLine", true, false) == null)
+	# a controller's focus after "Saved as": the card was built again under the dialog
+	main.gamepad.add_device(0, "Test pad", "guid-m", false, 0)
+	var picker := func(_name: String, on_path: Callable): on_path.call(out)
+	for way in ["keep", "menu"]:
+		clear_dialogs() # the "Saved as" of an earlier export must not answer for this one
+		await process_frame
+		played_save(lib.save_path(sha, 1), 320)
+		main.games_ctl._fill_games()
+		await process_frame
+		var card: Node = main.games_box.find_child("Game_*", true, false)
+		var from: Button = card.find_child("KeepCopy", true, false) if way == "keep" else card.find_child("GameButtons", true, false).get_child(card.find_child("GameButtons", true, false).get_child_count() - 1)
+		from.grab_focus()
+		var helper: SlotScreen = main.games_ctl._slot_helper({"sha1": sha, "slot": 1, "game": "A game", "kind": "alone"})
+		helper.save_picker = picker
+		if way == "keep":
+			helper.export_save(1)
+		else:
+			from.pressed.emit()
+			await process_frame
+			main.games_helper.save_picker = picker
+			dlg_named("slot_menu").find_child("slot_export_1", true, false).pressed.emit()
+		await process_frame
+		await process_frame
+		dlg_named("export_done_dialog").find_child("ok", true, false).pressed.emit()
+		for i in 4:
+			await process_frame
+		var held: Control = root.gui_get_focus_owner()
+		ok("copy_%s_focus_stays_on_the_games" % way, held != null and main.games_box.is_ancestor_of(held), str(held))
+		clear_dialogs()
+		await process_frame
+	played_save(lib.save_path(sha, 1), 200)
+	s.write_save(1, out) # the copy the checks below count from
+	clear_dialogs()
+	await process_frame
+	played_save(lib.save_path(sha, 1), 330)
+	ok("copy_asked_again_later", store.uncopied(sha, 1, main.cfg) == 130)
+	played_save(lib.save_path(sha, 1), 150) # another game in the same place: the old copy is not of this one
+	ok("copy_new_game_starts_over", store.uncopied(sha, 1, main.cfg) == 150)
+	played_save(lib.save_path(sha, 1), 200)
+	s.write_save(1, out)
+	store.reset(sha, 1, main.cfg) # New game with the same settings: the copy made before is of the game that went
+	played_save(lib.save_path(sha, 1), 330)
+	ok("copy_after_new_game_counts_it_all", store.uncopied(sha, 1, main.cfg) == 330, str(store.uncopied(sha, 1, main.cfg)))
+	played_save(out, 500)
+	ok("copy_import_works", store.import_save(sha, 1, FileAccess.get_file_as_bytes(out), "", main.cfg) == "")
+	ok("copy_imported_save_is_a_copy", store.uncopied(sha, 1, main.cfg) == 0, str(store.uncopied(sha, 1, main.cfg))) # the player has that file
+	clear_dialogs()
+	await process_frame
+	fake_save(lib.save_path(sha, 1), [3])
 	# an export that cannot be finished leaves the previous export of that name whole
 	var kept := "user://kept.sav"
 	dummy(kept, 64, 9)
@@ -357,12 +443,22 @@ func get_back_and_export() -> void:
 	s._confirm_restore(4, {"name": "x", "deleted": true, "time": 1700000000})
 	ok("g4_restore_deleted_game_brings_its_own", not dlg_text(dlg_named("D52")).contains("in common"))
 	clear_dialogs()
+	await process_frame
+	# an older kept copy put back: no exported copy holds what is played from here on
+	played_save(lib.save_path(sha, 1), 101)
+	wipe_tree(lib.slot_backups_dir(sha, 1))
+	ok("copy_old_copy_kept", lib.backup_save(sha, 1, false) == "" and lib.list_backups(sha, 1).size() == 1)
+	played_save(lib.save_path(sha, 1), 300)
+	s.write_save(1, out)
+	clear_dialogs()
+	ok("copy_old_copy_restored", store.restore_backup(sha, 1, lib.list_backups(sha, 1).back(), "", main.cfg) == "")
+	played_save(lib.save_path(sha, 1), 340)
+	ok("copy_after_restore_counts_it_all", store.uncopied(sha, 1, main.cfg) == 340, str(store.uncopied(sha, 1, main.cfg)))
 	main.queue_free()
 	await process_frame
 
 
 # ---- import a save (.sav) -----------------------------------------------------------------------------------------------------
-
 func import_save() -> void:
 	var main = await boot()
 	var lib: RomLibrary = main.library
@@ -423,6 +519,12 @@ func import_save() -> void:
 	ok("imp_a_new_place_asks_who_plays", dlg_named("import_kind") != null and not lib.slot_has_game(sha, 1))
 	dlg_named("import_kind").find_child("import_alone", true, false).pressed.emit()
 	await process_frame
+	# fake_save's file holds no complete copy: a free place to play alone is asked about it too
+	var asked_first := dlg_named("import_plan_dialog")
+	ok("imp_an_unsure_file_is_asked_about", asked_first != null and dlg_text(asked_first).contains("may be damaged") and not lib.slot_has_game(sha, 1))
+	if asked_first != null:
+		button(asked_first, "Import").pressed.emit()
+		await process_frame
 	var rec := store.get_slot(sha, 1, main.cfg)
 	ok("imp_export_delete_import_gives_the_same_bytes", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and rec.get("kind") == "alone" and rec.get("origin") == "imported"
 		and dlg_named("import_done_dialog") != null and not dlg_text(dlg_named("import_done_dialog")).contains("Get a save back"))
@@ -514,6 +616,67 @@ func import_save() -> void:
 	await press(s, "slot_more_2")
 	ok("imp_a_guest_may_import", not dlg_named("slot_menu").find_child("slot_import_2", true, false).disabled)
 	clear_dialogs()
+	main.queue_free()
+	await process_frame
+
+
+# A save of another game into Emerald through the save list: asked before anything else, and each of the three answers
+func import_other_game() -> void:
+	var made := preload("res://tests/check_save_peek.gd")
+	var main = await boot()
+	var lib: RomLibrary = main.library
+	var em := "f3ae088181bf583e55daf962a92bb46f4f1d07b7"
+	dummy(lib.rom_path(em), 0x200, 9)
+	main.selected_rom = em
+	for n in [1, 2]:
+		wipe_tree(lib.slot_backups_dir(em, n))
+		wipe_tree(lib.checkpoints_path(em, n))
+		DirAccess.remove_absolute(lib.save_path(em, n))
+	DirAccess.remove_absolute(lib.saves_dir.path_join(em + ".slots.json"))
+	var store: SlotStore = main._slot_store()
+	var theirs: PackedByteArray = made.of_game("frlg")
+	var f := FileAccess.open("user://imp_firered.sav", FileAccess.WRITE)
+	f.store_buffer(theirs)
+	f.close()
+	var s := SlotScreen.new()
+	var asked := [0]
+	s.busy = func() -> bool: return false
+	s.setup(store, em, "Emerald", main.settings, main.cfg)
+	main.add_child(s)
+	await process_frame
+	s.open_picker = func(_filter: String, on_path: Callable):
+		asked[0] += 1
+		if asked[0] != 2: # the second opening is cancelled
+			on_path.call("user://imp_firered.sav")
+	s.import_save(1)
+	await process_frame
+	var d := dlg_named("import_other_dialog")
+	ok("imp_other_game_is_asked_before_who_plays", d != null and dlg_named("import_kind") == null and dlg_text(d).contains("FireRed or LeafGreen") and dlg_text(d).contains("Emerald"), dlg_text(d))
+	if d != null:
+		d.cancel()
+		await process_frame
+		ok("imp_other_game_cancel_changes_nothing", not lib.slot_has_game(em, 1) and not store.exists(em, 1, main.cfg) and ChoiceDialog.pending().is_empty())
+		asked[0] = 0
+		s.import_save(1)
+		await process_frame
+		dlg_named("import_other_dialog").find_child("other_file", true, false).pressed.emit()
+		await process_frame
+		ok("imp_other_game_choose_another_opens_the_picker", asked[0] == 2 and not lib.slot_has_game(em, 1) and ChoiceDialog.pending().is_empty(), str(asked))
+		fake_save(lib.save_path(em, 1), [3])
+		var mine := FileAccess.get_file_as_bytes(lib.save_path(em, 1))
+		s.refresh()
+		s.import_save(1)
+		await process_frame
+		dlg_named("import_other_dialog").find_child("anyway", true, false).pressed.emit()
+		await process_frame
+		var plan := dlg_named("import_plan_dialog")
+		ok("imp_confirmation_says_what_is_in_the_file", plan != null and dlg_text(plan).contains("12 h 40") and dlg_text(plan).contains("2 badges · RALTS Lv. 9")
+			and FileAccess.get_file_as_bytes(lib.save_path(em, 1)) == mine, dlg_text(plan))
+		button(plan, "Import").pressed.emit()
+		await process_frame
+		ok("imp_other_game_anyway_imports_and_keeps_the_old_one", FileAccess.get_file_as_bytes(lib.save_path(em, 1)) == theirs and lib.list_deleted(em, 1).size() == 1)
+	clear_dialogs()
+	s.queue_free()
 	main.queue_free()
 	await process_frame
 
@@ -735,7 +898,7 @@ func hack_pages(id: String) -> void:
 	# 2. the configuration choice and the mode picker
 	var conf: OptionButton = ctl(sc, "hack_config")
 	var mode: OptionButton = ctl(sc, "hack_mode")
-	ok("g4_%s_config_choice" % id, conf != null and conf.item_count == 2 and conf.get_item_text(0) == "Portal configuration" and conf.get_item_text(1) == "Hack configuration" and not conf.disabled)
+	ok("g4_%s_config_choice" % id, conf != null and conf.item_count == 2 and conf.get_item_text(0) == "App configuration" and conf.get_item_text(1) == "Hack configuration" and not conf.disabled)
 	var want_modes: Array = HackCfg.modes(id)
 	ok("g4_%s_mode_picker" % id, mode != null and mode.item_count == want_modes.size() + 1 and mode.get_item_text(0) == "Ask in the game"
 		and range(want_modes.size()).all(func(i): return mode.get_item_text(i + 1) == want_modes[i][1]), str(mode.item_count if mode != null else -1))
@@ -743,14 +906,18 @@ func hack_pages(id: String) -> void:
 	await process_frame
 	ok("g4_%s_mode_saved_in_the_slot" % id, record_of(main, 1).get("settings", {}).get("hack_mode") == want_modes[want_modes.size() - 1][0])
 	var rnd: OptionButton = ctl(sc, "hack_rnd")
+	rnd.grab_focus() # a pad or the keyboard: the focus is on the control being used
 	pick_text(rnd, "Choose the switches")
 	await process_frame
+	ok("g4_%s_rnd_pick_keeps_focus" % id, sc.get_viewport().gui_get_focus_owner() == ctl(sc, "hack_rnd"))
 	var bit0: CheckBox = sc.find_child("rnd_bit_0", true, false)
 	ok("g4_%s_rnd_switches" % id, bit0 != null and bit0.text == "Species" and sc.find_child("rnd_bit_%d" % (HackCfg.rnd_names(id).size() - 1), true, false) != null)
 	if bit0 != null:
+		bit0.grab_focus()
 		bit0.button_pressed = true
 		bit0.toggled.emit(true)
 		await process_frame
+		ok("g4_%s_rnd_switch_keeps_focus" % id, sc.get_viewport().gui_get_focus_owner() == sc.find_child("rnd_bit_0", true, false))
 	ok("g4_%s_rnd_mask_saved" % id, int(record_of(main, 1).get("settings", {}).get("hack_rnd", -1)) == 1, str(record_of(main, 1).get("settings", {})))
 	if id == "rr41": # Species and Scaled species are one question's two answers
 		var bit1: CheckBox = sc.find_child("rnd_bit_1", true, false)
@@ -760,10 +927,12 @@ func hack_pages(id: String) -> void:
 		ok("g4_rr41_species_exclusive", int(record_of(main, 1).get("settings", {}).get("hack_rnd", -1)) == 2)
 	# 3. hack configuration: the keys the hack owns grey out with the reason
 	var before_ai: Variant = main.settings.values.get("ai_level")
+	ctl(sc, "hack_config").grab_focus()
 	pick_text(ctl(sc, "hack_config"), "Hack configuration")
 	await process_frame
 	await process_frame
 	sc = settings_screen_of(main)
+	ok("g4_%s_config_pick_keeps_focus" % id, sc.get_viewport().gui_get_focus_owner() == ctl(sc, "hack_config"))
 	ok("g4_%s_hack_config_saved" % id, record_of(main, 1).get("settings", {}).get("hack_config") == "hack" and main.settings.hack_config_on())
 	var owned: Array = main.settings.owned_ids().filter(func(i): return main.settings.entry(i).get("live", false) and not main.settings.entry(i).get("custom", false))
 	var shown_owned: Array = owned.filter(func(i): return sc.find_child("owned_" + i, true, false) != null)

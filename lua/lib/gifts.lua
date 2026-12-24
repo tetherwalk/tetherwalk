@@ -22,19 +22,60 @@ local OWN_CHOICE_MON = set(syms.gifts.own_choice)
 local BIKES = syms.gifts.bikes
 local IS_BIKE = #BIKES == 2 and set(BIKES) or {}
 
+-- Key items each player picks for themselves (FireRed's Mt. Moon fossils): the partner has their own
+local OWN_ITEM = set(syms.gifts.own_items or {})
+
+-- The one-time gift Pokemon and eggs (symbols.lua gift_once): { map group, map number, done flag, hide flag, show flag },
+-- 0 = none. Each player's own flags: the partner who is sent the gift gets theirs set, one who was away fetches it later
+local ONCE = syms.gift_once or {}
+local function int(v, lo, hi) return math.type(v) == "integer" and v >= lo and v <= hi and v or nil end
+
+--- The index of the one-time gift given on this map, or nil.
+---@param group integer
+---@param num integer
+---@return integer?
+function M.once_at(group, num)
+  for i, r in ipairs(ONCE) do if r[1] == group and r[2] == num then return i end end
+  return nil
+end
+
+--- The flags of the one-time gift a message carries (`o`): done, and the hide flag or nil. nil for any other message.
+---@param msg table
+---@return integer? done
+---@return integer? hide
+function M.once_flags(msg)
+  local r = (msg.k == G.MON or msg.k == G.EGG) and ONCE[int(msg.o, 1, #ONCE) or 0]
+  if not r then return nil end
+  return r[3], r[4] ~= 0 and r[4] or nil
+end
+
+--- The hide flags to clear: the game shows that object again once `show` is set and it was not taken (the Hall of Fame does
+--- it in the game of whoever played it; a partner who joined later only adopted the flag).
+---@param flag fun(id:integer):integer?
+---@return integer[]
+function M.unhide(flag)
+  local out = {}
+  for _, r in ipairs(ONCE) do
+    if r[5] ~= 0 and flag(r[5]) == 1 and flag(r[3]) == 0 and flag(r[4]) == 1 then out[#out + 1] = r[4] end
+  end
+  return out
+end
+
 local function is_hm(id) return id >= K.ITEM_HM01 and id <= K.ITEM_HM08 end
 local function is_bike(id) return IS_BIKE[id] == true end
-local function int(v, lo, hi) return math.type(v) == "integer" and v >= lo and v <= hi and v or nil end
 
 --- e = { kind, id, item, n, pocket } (Box:gift_take). Returns the message for the partner, or nil if it belongs only to whoever received it.
 --- HMs and key items: both players (u = only if they do not have it). Leader TMs: both. Removing a key item (handing in the Devon Goods,
 --- a fossil...): also for the partner, except the bikes (each keeps their own). Gift Pokémon and eggs: both
 --- players, each their own. own: the species the starter scripts give while rnd_starters is on (lib/randomizer.lua starter_gifts), each
 --- player's own pick like the original starters in OWN_CHOICE_MON (the table is static, so a randomized starter must not be shared).
+--- once: the one-time gift of the map it was given on (M.once_at), sent as `o`.
 ---@param e table gift event
 ---@param own table<integer,boolean>?
+---@param once integer?
 ---@return table? msg
-function M.share(e, own)
+function M.share(e, own, once)
+  if (e.kind == G.ADD or e.kind == G.REMOVE) and OWN_ITEM[e.id] then return nil end
   local function own_pick(id) return OWN_CHOICE_MON[id] or (own ~= nil and own[id] == true) end
   if e.kind == G.ADD then
     if e.pocket == K.POCKET_KEY_ITEMS or is_hm(e.id) then return { t = "gf", k = G.ADD, i = e.id, n = e.n, u = true } end
@@ -42,18 +83,18 @@ function M.share(e, own)
   elseif e.kind == G.REMOVE then
     if e.pocket == K.POCKET_KEY_ITEMS and not is_bike(e.id) then return { t = "gf", k = G.REMOVE, i = e.id, n = e.n } end
   elseif e.kind == G.MON then
-    if not own_pick(e.id) then return { t = "gf", k = G.MON, i = e.id, n = e.n, h = e.item } end
+    if not own_pick(e.id) then return { t = "gf", k = G.MON, i = e.id, n = e.n, h = e.item, o = once } end
   elseif e.kind == G.CUSTOM then
     -- a hack's own give command (a custom give command): the partner's copy carries every field the hack chose
     if not own_pick(e.id) then
       local p = e.pay
       local ev, iv, mv = { p:byte(3, 8) }, { p:byte(9, 14) }, {}
       for k = 0, 3 do mv[k + 1] = string.unpack("<I2", p, 15 + k * 2) end
-      return { t = "gf", k = G.MON, i = e.id, n = e.n, h = e.item,
+      return { t = "gf", k = G.MON, i = e.id, n = e.n, h = e.item, o = once,
         c = { b = e.ball, nt = e.nature, ab = p:byte(1), sh = p:byte(2), ev = ev, iv = iv, mv = mv } }
     end
   elseif e.kind == G.EGG then
-    return { t = "gf", k = G.EGG, i = e.id, n = 0 }
+    return { t = "gf", k = G.EGG, i = e.id, n = 0, o = once }
   end
   return nil
 end

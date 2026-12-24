@@ -20,12 +20,16 @@ local build = require("lib.build")
 local tune = require("lib.tune")
 local invite = require("lib.invite")
 local partner = require("lib.partner")
+local art = require("lib.art")
 local A = require("data.symbols").addr
 local policy = require("lib.flagpolicy")
 local reunite = require("lib.reunite")
 local guide = require("lib.guide")
+local watch = require("lib.watch")
 local K = require("data.symbols").const
 
+local FIGHT_NOTE_AFTER = 180 -- frames the other two have fought before the third is told (their lend of its Pokemon comes first)
+local LEFT_WAIT = 600 -- frames a game that is to load its partners' checkpoint says so (Coop:_trio_cp_leaving)
 local SID_CAP = 64 -- session ids remembered (sid -> seat); a full table starts again (a session lives a few seconds)
 local BAD_RANK = { build = 1, cfg = 2, rom = 3 }
 
@@ -56,6 +60,7 @@ return function(Coop, D)
   ---@param msg table the relay's "joined" message
   function Coop:_trio_joined(msg)
     self.trio = msg.n == 3
+    self.screen:room_joined(self.trio)
     if not self.trio then self.peers, self.seat = nil, nil; self.trade:room(); return end
     local seat = int(msg.seat)
     if not peers.valid_seat(seat) then seat = self.is_host and peers.HOST_SEAT or 1 end
@@ -99,6 +104,7 @@ return function(Coop, D)
     p.present, p.last = true, self.frame
     self:_away_drop(s)
     p.ff = nil -- it tells its own again; an older build never does
+    self:_x_seat_reset(s)
     self.last_peer = self.frame
     self:_trio_aggregate()
     self:notify(say("note.seat_joined", say("note.player", s + 1)))
@@ -119,10 +125,18 @@ return function(Coop, D)
     p.bad, p.bbad, p.dg, p.b, p.bn = nil, nil, nil, nil, nil
     p.bb = nil -- docs/protocol.md: a seat's bb is cleared by its peer_left
     p.ff = nil
+    self:_x_seat_reset(s)
     self:_away_drop(s)
+    self:_bz_drop(s)
+    if self.is_host then -- a request does not outlive its asker (a request's id carries the seat)
+      for i = #self.reqs, 1, -1 do
+        if self.reqs[i].id % peers.SEATS == s then table.remove(self.reqs, i) end
+      end
+    end
     if self.ls_in and self.ls_in.from == s then self.ls_in = nil end -- its scene request goes with it
     if self.bs_peer then self.bs_peer[s] = nil end -- and its battle: whoever takes the seat sends its own
     if self.watching == s then self:watch_stop() end
+    if self.cp_req and self.cp_req.from == s then self.cp_req, self.cp_rev = nil, self.cp_rev + 1 end -- nobody left to answer
     if quit then self.challenge:forget(s) end
     if quit then self:_ob_drop(function(it) return it.to == s end, "its receiver left the room", true) end
     self:_rc_left(s, quit) -- a reserve's drop holds the battle (`bw` away), its quit hands its Pokémon to the beaten fighter
@@ -141,16 +155,52 @@ return function(Coop, D)
     local ally = self.ally == s
     if ally then self.ally = nil end
     self:_trio_aggregate()
-    if ally or not self.partner_present then -- the duo's pairwise state (a trio makes it per seat)
+    if not self.partner_present then -- the duo's pairwise state (a trio makes it per seat)
       self.peer_sc = nil
-      self.screen.want, self.screen.peer, self.screen.peer_auto = nil, nil, nil
+      self.screen.want, self.screen.peer, self.screen.peer_auto, self.screen.at = nil, nil, nil, {}
       self.screen:partner_left()
-      self.invite_out, self.invite_in = nil, nil
+      self.invite_out, self.invite_in, self.invite_next = nil, nil, nil
       self.follow, self.lead, self.follow_in = nil, nil, nil
+    else
+      self:_trio_seat_gone(s)
     end
     if was then self:notify(say(quit and "note.seat_left" or "note.seat_lost", say("note.player", s + 1))) end
     if ally or not self.partner_present then
       self:_pair_lost("the partner has disconnected", nil, nil, not quit and "note.pair_cancelled_lost" or nil)
+    end
+  end
+
+  --- Seat `s` left and another stays: of the screens, the invitations and the crossings only what was that seat's goes.
+  ---@param s integer
+  function Coop:_trio_seat_gone(s)
+    self.screen:seat_left(s)
+    local i = self.invite_in
+    if i and i.also and (i.from == s or i.also.from == s) then -- two asked about the same moment: the one who stays still does
+      if i.from == s then i.s, i.from = i.also.s, i.also.from end
+      i.also = nil
+    elseif i and i.from == s then
+      self.invite_in = nil
+    end
+    if self.invite_next and self.invite_next.from == s then self.invite_next = nil end
+    local o = self.invite_out
+    if o and o.need and o.need[s] then -- the invitation goes on with those left; their Go may be all that was missing
+      o.need[s] = nil
+      if not next(o.need) then
+        self.invite_out = nil
+      elseif not o.ok then
+        local all = true
+        for f in pairs(o.need) do all = all and o.oks[f] == true end
+        if all then
+          o.ok = true
+          if o.ask then self:notify(say("note.partner_accepted", o.who)) end
+        end
+      end
+    end
+    if self.follow_in and self.follow_in.from == s then self.follow_in = nil end
+    local l = self.lead
+    if l and l.seats then
+      l.seats[s] = nil
+      if not next(l.seats) then self.follow, self.lead = nil, nil end
     end
   end
 
@@ -159,6 +209,7 @@ return function(Coop, D)
   function Coop:_trio_lost()
     if not self.peers then return end
     self:_bpk_left(nil)
+    local here = self:_trio_present()
     for s = 0, peers.SEATS - 1 do
       local p = self.peers[s]
       p.present, p.remote, p.hi, p.state, p.pc, p.old_at = false, nil, nil, nil, nil, nil
@@ -170,6 +221,9 @@ return function(Coop, D)
     -- this game's own connection is gone: a choice asked of it may be settled meanwhile, and that word would not reach it
     -- (the beaten fighter asks again when it is back and still wants one)
     self.rc_req, self.rc_bw = nil, nil
+    -- a checkpoint's take or load does not wait for them, as when they are the ones cut off: back in the room, that wait would hide
+    -- from this game that a partner went back to its save meanwhile (Coop:_trio_on_hi)
+    if self.is_host then for _, s in ipairs(here) do self:_trio_cp_gone(s) end end
   end
 
   -- ---- the single partner the duo code reads -------------------------------------------------------------------------------
@@ -323,7 +377,10 @@ return function(Coop, D)
     if peers.refused(p) then return true end
     -- a load under way: what a seat's game sent before its new game's first "hi" is from the game being replaced
     local x = self.cp_expect
-    if x and not x.peer and not (x.got and x.got[f]) and not CP_THROUGH[t] and not CP_TYPES[t] then return true end
+    if x and not x.peer and not (x.got and x.got[f]) and not CP_THROUGH[t] and not CP_TYPES[t] then
+      if t == "tq" then self:send({ t = "tn", s = msg.s, why = "busy", to = f }) end -- its player is told, not left waiting
+      return true
+    end
     return false, f
   end
 
@@ -385,8 +442,11 @@ return function(Coop, D)
     if t == "pos" then
       local g, m, x, y, d = int(msg.g), int(msg.m), int(msg.x), int(msg.y), int(msg.d)
       if g and m and x and y and d then
+        local prev = p.remote
         p.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) or 0,
+          var = art.variant_of(int(msg.v) or 0), -- bike, surf, dive: see Coop:_trio_looks
           fol = int(msg.f) }
+        p.remote.trail = partner.trail(prev, p.remote, self.geo_rel)
         p.steps = partner.take_step(p.steps, msg.ma, g, m) -- That seat's steps, replayed by its ghost (GQ1/GQ2)
         local a = type(msg.a) == "table" and msg.a
         if a and int(a[1]) and int(a[2]) and int(a[3]) and int(a[4]) then
@@ -486,7 +546,8 @@ return function(Coop, D)
     self.challenge:peer_life(f, l)
     if f == peers.HOST_SEAT then self.cp_peer_life = l end -- a guest's checkpoint hello names the host's game (Coop:_cp_hello)
     local x = self.cp_expect -- a checkpoint load in every game: their new games are not a return to a joint save
-    if x and x.armed and h.f == true then
+    local lo = self.cp_load_out -- its new game may greet before the other guest has answered: that is the one waited for too
+    if x and h.f == true and (x.armed or lo and lo.said and lo.said[f]) then
       x.got = x.got or {}
       x.got[f] = true
       local all = true
@@ -494,10 +555,14 @@ return function(Coop, D)
       if all then x.peer = true end
     end
     local n = int(h.n) or 0
-    if not x and peers.must_go_back(p, l, n, { clean = self.clean, ingame = self.ingame, n = self:_n() }) then
+    -- it loaded the checkpoint this game came from, after the others did (Coop:_trio_cp_bring), from another game or from joint saves
+    -- made there without this one: nothing this game did is undone
+    local caught_up = self.cp_from and h.ck == self.cp_from and not (p.hi and p.hi.ck == h.ck and (int(p.hi.n) or 0) <= n)
+    if not x and not caught_up and peers.must_go_back(p, l, n, { clean = self.clean, ingame = self.ingame, n = self:_n() }) then
       if not self.must_reload then self:notify(say("note.cp_peer_back")) end
       self.must_reload = true
       self.trade:lost()
+      p.state = nil -- its story snapshot still waiting (a battle) was the lost game's (lib/coop/save.lua)
     end
     if not x and self:_hi_left(p.hi, h, p.seen) then p.state = nil; self:_partner_game_left(f) end -- the story of the game it left: the one it loads tells its own
     if h.x == true then p.state = nil end -- that seat has to load: what waits from it is of the game it throws away
@@ -559,10 +624,12 @@ return function(Coop, D)
     if pos then self.trio_pos = pos end
     self:_trio_aggregate()
     self:_trio_bb()
+    self:_trio_fight_note()
     if not (self.in_room and self.ingame and self.life) or self.must_reload then return end
     self:_bpk_tick()
     for _, s in ipairs(self:_trio_present()) do
-      if self:_trio_peer_synced(s) then
+      -- one still in the game a checkpoint load replaced is about to load it too: nothing done here goes with that game
+      if self:_trio_peer_synced(s) and not self:_trio_old_story(s) then
         local p = self.peers[s]
         local w = p.with or {}
         w.mine, w.theirs = self:_n(), p.n
@@ -656,6 +723,24 @@ return function(Coop, D)
     self:send({ t = "bb", on = on, with = with })
   end
 
+  --- The third player, on the map while the other two fight each other's battle together: told once who is fighting. Not
+  --- while this game is in a battle of its own or lends its Pokemon to theirs (held a moment: the lend comes after the `bb`).
+  function Coop:_trio_fight_note()
+    if not (self.trio and self.in_room and self.ingame and self.peers and self.seat) then return end
+    local a, b
+    for s = 0, peers.SEATS - 1 do
+      local p = s ~= self.seat and self.peers[s]
+      local w = p and p.bb and p.bb.with
+      if w and w > s and w ~= self.seat and self.peers[w] and self.peers[w].bb and self.peers[w].bb.with == s then a, b = s, w end
+    end
+    if not a then self.fight_since, self.fight_told = nil, nil return end
+    if self.fight_told or self.lend or self.bb_key ~= "off" then self.fight_since = nil return end
+    self.fight_since = self.fight_since or self.frame
+    if self.frame - self.fight_since < FIGHT_NOTE_AFTER then return end
+    self.fight_told = true
+    self.env.notify(say("note.others_fighting", say("note.player", a + 1), say("note.player", b + 1)))
+  end
+
   --- The status feed (coop-status, only in a trio room, a duo room's status stays as it was). The room card
   --- (portal/project/trio_room.gd): who is where and who is in a battle. No map names exist in Lua: `place` and `name` stay empty
   --- (the card says "Player N" and no place when the game did not say).
@@ -695,15 +780,13 @@ return function(Coop, D)
       return nil
     end
     if self.bb_key == nil or self.bb_key == "off" then return nil end
-    local m, bytes = self.env.mem, 0x58
-    bytes = K.BM_BYTES or bytes
-    local function side(b)
-      local at = A.gBattleMons + b * bytes
-      local sp = m.read16(at)
-      return { name = sp > 0 and guide.species_name(m, sp) or "", hp = m.read16(at + (K.BM_HP or 0x28)),
-        max = m.read16(at + (K.BM_HP or 0x28) + 4) }
+    local m = self.env.mem
+    local leads = watch.leads(m, A, K, self.pair:joined())
+    local function side(x)
+      if not x then return { name = "", hp = 0, max = 0 } end
+      return { name = guide.species_name(m, x.sp), hp = x.h, max = x.x }
     end
-    return { on = true, fight = true, seat = self.seat, fighter = side(0), foe = side(1) }
+    return { on = true, fight = true, seat = self.seat, fighter = side(leads[1]), foe = side(leads[2]) }
   end
 
   -- Can seat s play the story with this game now: here, its position known, near (together_tiles) and free (not in a
@@ -1032,15 +1115,21 @@ return function(Coop, D)
   -- Host: a guest's checkpoint hello. The first guest in (the host alone until now) is the duo's hello: the pair, and a load of
   -- the newest checkpoint both have when either game changed. A guest joining two who are already together never loads the
   -- others' games (they played on without it): it catches up through the life rule and the join merge. But one that was here when
-  -- a load was asked and lost its link before it loaded is brought to it (Coop:_trio_cp_bring).
+  -- a load was asked and lost its link before it loaded is brought to it, and so is one that comes back a moment after the first
+  -- guest in, with whom this game loaded the newest checkpoint: it left the same game they did (Coop:_trio_cp_bring).
   function Coop:_trio_cp_hello(msg, f)
     if not (self.is_host and self.cp) then return end
     self.cp_guests[f] = msg
     local others = 0
     for _, s in ipairs(self:_trio_present()) do if s ~= f then others = others + 1 end end
-    if others == 0 then
+    if self:_trio_cp_was_cut(f) then msg.w = nil
+    elseif others == 0 then
       self.cp_peer_life = self.peers[f].cp_life
-      return self:_cp_on_hello(msg)
+      self.cp_kw_from = f -- a pick before entering is this guest's request
+      self.cp_met = type(msg.s) == "string" and msg.s or nil
+      self:_cp_on_hello(msg)
+      self.cp_kw_from, self.cp_met = nil, nil
+      return
     end
     if self:_trio_cp_bring(f) then msg.w = nil end
     local theirs = (not self.peer_bad and type(msg.p) == "table") and msg.p or {}
@@ -1050,7 +1139,11 @@ return function(Coop, D)
     self.cp_rev = self.cp_rev + 1
     if #ids == 0 and not self.peer_bad then self:_cp_due("start") end
     local w = type(msg.w) == "string" and msg.w or nil
-    if w and self.cp_both[w] then self:_cp_ask(w) end -- a guest's pick before entering: asked as in a duo
+    if w and self.cp_both[w] then -- a guest's pick before entering: asked as in a duo
+      self.cp_kw_from = f
+      self:_cp_ask(w)
+      self.cp_kw_from = nil
+    end
   end
 
   -- Host: every present guest answered the take (or left)
@@ -1074,7 +1167,7 @@ return function(Coop, D)
     if lo.yes then
       local left = {}
       for s, l in pairs(self.cp_asked or {}) do if not lo.said[s] then left[s] = l end end
-      self.cp_owed = { id = lo.id, label = lo.label, lives = left }
+      self.cp_owed = { id = lo.id, label = lo.label, lives = left, was = self.cp_were, said = lo.said }
       self:_cp_on_msg("kd", { t = "kd", id = lo.id, ok = true })
     else
       self:_cp_on_msg("kd", { t = "kd", id = lo.id, ok = false, why = lo.bad or lo.why })
@@ -1085,9 +1178,46 @@ return function(Coop, D)
   -- nothing has not loaded it (its link was cut before the "kn" came).
   function Coop:_trio_cp_asked()
     local owed = self.cp_owed
+    self.cp_cut = nil
     self.cp_asked = {}
+    self.cp_were = { [self.life or ""] = true, [self.cp_met or ""] = true } -- this game's lives the load leaves behind
     if owed and owed.mine == self.life then for s, l in pairs(owed.lives) do self.cp_asked[s] = l end end
     for _, s in ipairs(self:_trio_present()) do self.cp_asked[s] = self.peers[s].cp_life end
+  end
+
+  -- This player went back to the battery save of the game the three had left for a checkpoint (a reset, or the app closed, and
+  -- CONTINUE), and another is still in the game of that checkpoint: this one loads it too, alone. Its joint save is of the game nobody
+  -- plays any more: played on from it, a Pokémon exchanged there is in two games or in none. nil: nothing to load
+  function Coop:_trio_cp_left()
+    if not self.synced then return nil end
+    local id, e, n, s = self:_trio_cp_left_for()
+    if not id or not (self.trade.s == nil and self:_cp_can_load()) then return nil end -- tried again once it is free
+    self.env.log("checkpoint: joint save " .. n .. " was left for " .. id .. ", where seat " .. s .. " still is: loaded here too")
+    return { id = id, label = e.t and "auto:" .. math.tointeger(e.t) or "some", only = true }
+  end
+
+  -- What _trio_cp_left would load: its id and entry, this game's joint save number and the seat that is in it. nil: nothing
+  function Coop:_trio_cp_left_for()
+    if not (self.ingame and self.cp and self.cp_pair and not self.cp_from) then return nil end
+    if self.cp_expect or self.cp_hold or self.cp_out or self.cp_in or self.cp_load_out or self.cp_mine then return nil end
+    local n = self:_n()
+    if not self:_cp_was_left(self.cp_pair, n) then return nil end
+    for _, s in ipairs(self:_trio_present()) do
+      local hi = self.peers[s].hi
+      local id = hi and checkpoint.valid_id(hi.ck) and hi.ck or nil
+      local e = id and self.cp:has(id) and self.cp:find(self.cp_pair, id)
+      if e and e.n and e.n < n and int(hi.n) == e.n then return id, e, n, s end
+    end
+  end
+
+  -- This game is about to be thrown away for that checkpoint: its "hi" says so (x), and nobody is together with it meanwhile. Said to
+  -- be together, a partner that went back to the battery too had to go back again when this one loaded, this one then for that
+  -- partner, and so on with no end. Not for longer than LEFT_WAIT: a load that cannot be made must not keep the three apart
+  function Coop:_trio_cp_leaving()
+    if self.left_life ~= self.life then self.left_life, self.left_at = self.life, nil end
+    if self.must_reload or not self:_trio_cp_left_for() then return false end
+    self.left_at = self.left_at or self.frame
+    return self.frame - self.left_at <= LEFT_WAIT
   end
 
   -- Host: this game loaded `id` too. A seat that was owed it and is back already is asked now.
@@ -1098,21 +1228,56 @@ return function(Coop, D)
     for _, s in ipairs(self:_trio_present()) do self:_trio_cp_bring(s) end
   end
 
-  -- Host: seat `f` never got the last load, is still in the game it had then (the same life) and did not play alone since: it is
-  -- asked to load it now, alone. Only while this game is the one it loaded. True when it was asked.
+  -- Host: seat `f` never got the last load and did not play alone since: it is asked to load it now, alone. It is still in the game it
+  -- had then (the same life), or it was not in the room and the last it saw of this game is what the load left behind. Only while this
+  -- game is the one it loaded. True when it was asked.
   function Coop:_trio_cp_bring(f)
     local owed, k = self.cp_owed, self.cp_guests[f]
     local l = owed and owed.lives[f]
-    if not (l and k and owed.mine and owed.mine == self.life) or self.peer_bad or peers.refused(self.peers[f]) then return false end
-    if k.l ~= l or k.a == true then owed.lives[f] = nil; return false end
+    if not (owed and k and owed.mine and owed.mine == self.life) or self.peer_bad or peers.refused(self.peers[f]) then return false end
+    local late = type(k.l) == "string" and type(k.s) == "string" and k.s ~= "" and owed.was and owed.was[k.s] and not owed.said[f]
+    if k.a == true or not (late or l and k.l == l) then owed.lives[f] = nil; return false end
     if not (self.cp:has(owed.id) and self.cp:shared(checkpoint.pair_of(owed.id), type(k.p) == "table" and k.p or {})[owed.id]) then return false end
     self.env.log("checkpoint: seat " .. f .. " missed the load of " .. owed.id .. ": asked again")
     self:_cp_say_load(owed.id, owed.label, nil, f)
     return true
   end
 
+  -- Host: the load `lo` ends here without every answer: kept, for a seat that did load it (_trio_cp_was_cut)
+  function Coop:_trio_cp_unsaid(lo)
+    local lives = {}
+    for s, l in pairs(self.cp_asked or {}) do lives[s] = l end
+    self.cp_cut = { id = lo.id, label = lo.label, man = lo.man, mine = self.life, lives = lives }
+  end
+
+  -- Host: a link was cut with a load under way, and seat `f` comes back in another game than the one it was asked in: it loaded
+  -- it, and only its "kd" was lost. This game loads it too, and whoever is still in the old game is asked again (_trio_cp_here).
+  function Coop:_trio_cp_was_cut(f)
+    local cut, k, lo = self.cp_cut, self.cp_guests[f], self.cp_load_out
+    if lo and lo.g then -- back before the wait was over: its new game is the answer that was lost
+      local l = self.cp_asked and self.cp_asked[f]
+      if lo.g.need[f] and not lo.g.got[f] and l and k and k.l and k.l ~= l and k.a ~= true and not peers.refused(self.peers[f]) then
+        self:_trio_cp_kd({ id = lo.id, ok = true }, f)
+        return true
+      end
+      return false
+    end
+    if not cut or cut.mine ~= self.life then self.cp_cut = nil; return false end
+    if not (k and k.l and cut.lives[f]) or k.l == cut.lives[f] or k.a == true or peers.refused(self.peers[f])
+      or self.cp_load_now then return false end
+    local id = cut.id
+    self.cp_cut = nil
+    if not (self.cp:has(id) and self.cp:shared(checkpoint.pair_of(id), type(k.p) == "table" and k.p or {})[id]) then return false end
+    self.env.log("checkpoint: seat " .. f .. " loaded " .. id .. " while this game was cut off: loaded here too")
+    cut.lives[f] = nil
+    self.cp_owed = { id = id, label = cut.label, lives = cut.lives }
+    self.cp_load_now = { id = id, label = cut.label, man = cut.man }
+    return true
+  end
+
   function Coop:_trio_cp_kd(msg, f)
     local owed = self.cp_owed
+    if self.is_host and owed and owed.said and msg.id == owed.id and msg.ok == true then owed.said[f] = true end
     if self.is_host and owed and owed.lives[f] and msg.id == owed.id and msg.ok == true then
       owed.lives[f] = nil
       self.state_due = true -- the story the two made since goes to the game it just loaded
@@ -1141,6 +1306,7 @@ return function(Coop, D)
     local lo = self.cp_load_out
     if lo and lo.g and lo.g.need[s] and not lo.g.got[s] then
       lo.why = lo.why or "the partner left"
+      if self.peers[s].cp_life then self:_trio_cp_unsaid(lo) end -- a cut, not a goodbye: it may have loaded it
       if peers.gather_add(lo.g, s) then self:_trio_cp_loaded(lo) end
     end
     if self.cp_pair and #self:_trio_present() > 0 then

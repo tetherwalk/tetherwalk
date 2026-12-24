@@ -19,13 +19,15 @@ local encode_json = json.encode
 -- the server's own types, and hand-written examples (docs/protocol.md) of what no test sends through a socket or a sender
 local SERVER = { joined = true, peer_joined = true, peer_left = true, pong = true, error = true, promoted = true, trio = true, ga = true }
 local HAND = {
+  '{"t":"ax"}',
   '{"t":"joined","room":"AB12","host":false,"peer":true,"saved":3}', '{"t":"joined","room":"AB12","host":true,"peer":false,"saved":0,"n":3,"seat":0}',
   '{"t":"peer_joined","seat":1}', '{"t":"peer_left","quit":true,"seat":1}', '{"t":"pong"}', '{"t":"promoted"}', '{"t":"ga","uid":"00112233445566ff"}',
+  '{"t":"pairkey","ok":true}', '{"t":"pairkey","k":"' .. ("0123456789abcdef"):rep(4) .. '"}', '{"t":"pairkey","wait":45}',
   '{"t":"error","code":"room_full","msg":"full"}', '{"t":"trio","seats":[true,true,false],"you":0,"why":"join","who":1}',
   '{"t":"bi","s":1,"to":2,"i":13,"ok":true}', '{"t":"bx","s":1,"why":"no","echo":true}',
   '{"t":"cl","f":"0000000000000000000000000000000000000000000000000000000000000001","c":"01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","ty":1}',
   '{"t":"cs","w":1,"sw":0,"p0":"00","p3":"00","s":1}', '{"t":"fq","g":1,"m":2,"l":3,"k":3,"d":1,"x":5,"y":6}',
-  '{"t":"ig","g":1}', '{"t":"iu","base":3,"p":"00","st":[{"b":0,"d":[0,0,0,0,0,0,0,0],"f":0}],"ip":1}',
+  '{"t":"ig","g":1}', '{"t":"lf","g0":13,"m0":22,"dw":[13,17,255,0,2,0,1,0]}', '{"t":"iu","base":3,"p":"00","st":[{"b":0,"d":[0,0,0,0,0,0,0,0],"f":0}],"ip":1}',
   '{"t":"la","q":1,"a":0}', '{"t":"lq","k":1,"q":1,"mon":3,"p":"00","mv":15,"st":[20,10,10,10,10,10]}',
   '{"t":"pc","why":"stuck","s":1}', '{"t":"ro","m":1,"s":12345,"c":0,"o":0}', '{"t":"sf_no","g":1,"m":2,"why":"not together"}',
   '{"t":"sy","k":1,"g":1,"m":2,"l":3,"n":2,"x":5,"y":6}', '{"t":"th","h":true}', '{"t":"tm","a":"continue"}',

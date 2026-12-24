@@ -29,7 +29,7 @@ static func _esc(s: String) -> String:
 
 
 # The one QR a host shows (docs/protocol.md, "The join QR"). A Wi-Fi QR with extra fields, so a phone's own camera still offers the
-# Wi-Fi and an older portal still reads the Wi-Fi part: WIFI:T:WPA;S:<ssid>;P:<password>;V:1;A:<host:port>;R:<code>;K:<join secret>;G:<game>;N:<name>;;
+# Wi-Fi and an older portal still reads the Wi-Fi part: WIFI:T:WPA;S:<ssid>;P:<password>;V:1;A:<host:port>;R:<code>;K:<join secret>;I:<pair>;F:<find word>;G:<game>;N:<name>;;
 # With no Wi-Fi to join (a PC on its own network) the same fields follow COOP: instead of the Wi-Fi ones.
 # info: {ssid, password (the hotspot, "" ssid = none), server ("host:port"), room (the code), key (the room's join secret), game (the ROM's sha1, or the hack's id), name (the host)}.
 # `L` is the host's name for the game (gname). Over the version-10 limit it goes first, then the host's name, then the game.
@@ -52,7 +52,7 @@ static func _join_text(info: Dictionary) -> String:
 	var ssid := str(info.get("ssid", ""))
 	var out := wifi_text(ssid, str(info.get("password", ""))).left(-1) if ssid != "" else "COOP:" # the Wi-Fi record minus the ";" that closes it
 	out += "V:%d;" % JOIN_VERSION
-	for f in [["A", "server"], ["R", "room"], ["K", "key"], ["I", "pair"], ["G", "game"], ["N", "name"], ["L", "gname"]]:
+	for f in [["A", "server"], ["R", "room"], ["K", "key"], ["I", "pair"], ["F", "find"], ["G", "game"], ["N", "name"], ["L", "gname"]]:
 		var v := str(info.get(f[1], ""))
 		if v != "":
 			out += "%s:%s;" % [f[0], _esc(v)]
@@ -65,7 +65,7 @@ static func join_parse(text: String) -> Dictionary:
 	text = text.strip_edges()
 	var upper := text.to_upper()
 	var fields := _fields(text)
-	var out := {"version": 0, "ssid": "", "password": "", "security": "", "server": "", "room": "", "key": "", "pair": "", "game": "", "name": "", "gname": ""}
+	var out := {"version": 0, "ssid": "", "password": "", "security": "", "server": "", "room": "", "key": "", "pair": "", "find": "", "game": "", "name": "", "gname": ""}
 	if upper.begins_with("WIFI:"):
 		var w := wifi_parse(text)
 		if w.has("error"):
@@ -89,6 +89,8 @@ static func join_parse(text: String) -> Dictionary:
 				secret += c
 		out.key = secret
 		out.pair = str(fields.get("I", "")).strip_edges().to_lower() if str(fields.get("I", "")).strip_edges().length() == 8 and str(fields.get("I", "")).strip_edges().is_valid_hex_number() else "" # the game pair id (8 hex)
+		var word := str(fields.get("F", "")).strip_edges().to_lower()
+		out.find = word if word.length() == 8 and word.is_valid_hex_number() else "" # the host's find word, only when it has one (8 hex)
 		out.game = str(fields.get("G", ""))
 		out.name = str(fields.get("N", ""))
 		out.gname = str(fields.get("L", ""))

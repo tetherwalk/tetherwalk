@@ -85,6 +85,12 @@ func reset() -> void:
 	# you, names and the wait line belong to the room
 
 
+## The room was left (Quit to menu, or the client gave it up): nobody waits for an answer any more, and the next game starts clean
+func left() -> void:
+	reset()
+	_wait(-1, "")
+
+
 func set_you(seat: int) -> void:
 	you = seat if seat >= 0 and seat < SEATS else -1
 
@@ -173,12 +179,16 @@ func _wait(who: Variant, why: String) -> void:
 ## The status line: `rc` is the request the reserve has to answer (nil when none: the card closes); `trio` carries the line the others show
 ## (choosing = the seat, hold = the dropped reserve a battle waits for).
 func take_status(st: Dictionary) -> void:
+	if st.get("in_room", true) == false:
+		if st.get("reconnecting", false) != true and (open or wait_who >= 0): # a cut it is getting over keeps the card
+			left()
+		return
 	var rc: Variant = st.get("rc")
 	if rc is Dictionary:
 		var ev: Dictionary = (rc as Dictionary).duplicate()
 		ev["t"] = "bc"
 		_open(ev)
-	elif open and st.get("in_room", true):
+	elif open:
 		reset()
 	var tr: Variant = st.get("trio")
 	if tr is Dictionary:
@@ -190,6 +200,8 @@ func take_status(st: Dictionary) -> void:
 			_wait(hold, "slow" if tr.get("slow", false) == true else "away")
 		else:
 			_wait(-1, "")
+	else: # no `trio` once the room is gone: nobody is waited for
+		_wait(-1, "")
 
 
 ## The line the other two portals show: "Carl is choosing" or "Carl is disconnected: the battle waits". Empty for the one choosing

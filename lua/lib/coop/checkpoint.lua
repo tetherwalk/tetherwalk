@@ -14,7 +14,9 @@ local build = require("lib.build")
 local expected = require("data.expected")
 local runrec = require("lib.runrec")
 local peers = require("lib.peers")
+local logline = require("lib.logline")
 local A, K = syms.addr, syms.const
+local strings = require("lib.strings")
 local C = require("lib.coop.common")
 local say, M, Coop, int, random_pair = C.say, C.M, C.Coop, C.int, C.random_pair
 
@@ -27,6 +29,8 @@ local say, M, Coop, int, random_pair = C.say, C.M, C.Coop, C.int, C.random_pair
 
 M.CP_TIMER = 18000     -- 5 minutes from one autosave to the next
 M.CP_SOLO_WAIT = 600   -- "Save now" alone waits up to 10 s for a free frame (a door, a step onto a trigger, a box) before it says no
+M.CP_AWAY_FIRST = 3600 -- the partner gone: the first rolling copy a minute later, then every CP_TIMER
+M.CP_PLAYED = 3600     -- less play than this after a load: the game it put is not worth a copy
 M.CP_RETRY = 60        -- a due autosave is tried again every second until both games are calm
 M.CP_BUSY_RETRY = 120  -- the partner still in a battle, or on the last text of a trade: a load of ours is asked again every 2 s
 M.CP_REPLY = 600       -- frames a take or a load waits for the partner's answer
@@ -46,9 +50,10 @@ end
 ---@param l any
 ---@return boolean
 function M.label_is_key(l)
-  return type(l) == "string" and (l:match("^slot:%d+$") or l:match("^auto:%d+$") or l == "own" or l == "some")
+  return type(l) == "string" and (l:match("^slot:%d+$") or l:match("^auto:%d+$") or l == "own" or l == "mine" or l == "some")
 end
-local function auto_text(t) return say("note.cp_auto_label", os.date("%d %b %H:%M", t)) end
+-- the date is numbers in the language's own order (cp.date is an os.date format, so not formatted by say): no month names
+local function auto_text(t) return say("note.cp_auto_label", os.date(strings.get("cp.date"), t)) end
 --- The words, in the dump's language, for a load label: a key is translated, an old English label is read back, other text is kept.
 ---@param l any a label key, an older label or free text
 ---@return string
@@ -58,6 +63,7 @@ function M.label_text(l)
   if k then return say("note.cp_slot_label", tonumber(k)) end
   if t then return auto_text(tonumber(t)) end
   if l == "own" or l == "your own autosave" then return say("note.cp_own_label") end
+  if l == "mine" then return say("note.cp_mine_label") end -- a "Save now" or a copy from before a load
   if l == "some" or l == "a save" then return say("note.cp_some_label") end
   return l
 end
@@ -93,9 +99,11 @@ function Coop:checkpoints(root, opts)
     self.env.log("checkpoint: the list of saves could not be read; recovered from a copy or the files")
     self:notify(say("note.cp_index_damaged"))
   end
+  self.cp:keep_away() -- an earlier run's rolling copy holds what that run played: not this game's to replace
   self.cp_solo = opts.solo == true
   if not self.cp_solo and checkpoint.valid_pair(opts.pair) and not self.cp:recent() then -- saves that exist keep their own pair
     self.cp_pair = opts.pair end
+  self.cp_had = self.cp:recent() ~= nil -- a pair with joint saves: cp_pair waits for the partner's hello, the rolling copy does not
   -- whether this slot's game has a save on this device (the portal's slot; nil = not said). A game without one tells the partner
   -- with its NEW GAME pick, and a game with one does not follow such a pick (lib/screen.lua on_tm)
   if opts.saved ~= nil then self.screen.saved = opts.saved == true end
@@ -109,14 +117,16 @@ function Coop:checkpoints(root, opts)
 end
 
 --- This player's game is still: in the overworld with the patch, free, no script, menu, command or battle of ours under way.
+---@param done_ok? boolean a stub command that has run and only waits to be collected (box:idle()) does not count: the copy before a
+---  load is not lost to the partner's ghost being spawned that very frame
 ---@return boolean
-function Coop:_cp_still()
+function Coop:_cp_still(done_ok)
   local m, box = self.env.mem, self.box
-  return self.ingame and loader.installed(self.env) and self.save:overworld()
+  return self.ingame and loader.installed(self.env) and self.save:overworld() and not self:_paused()
     and m.read8(A.sGlobalScriptContextStatus) == 2 and m.read8(A.sLockFieldControls) == 0 and box:idle()
     and box:u8("SV_STATE") == 0 and box:u8("PB_REQ") == 0 and box:u8("WB_REQ") == 0
     and not self.pair:busy() and not self.pb_request and not self.pb_fallback and not self.trade.s
-    and next(self.trade.doubts) == nil and not self.native_save and not self.pending and not self.back
+    and next(self.trade.doubts) == nil and not self.native_save and (done_ok or not self.pending) and not self.back
     and not self:_ql_replaying() -- the CONTINUE recap moves the player and fills SaveBlock1 with its own flags and vars (never true on Emerald)
 end
 
@@ -135,6 +145,19 @@ end
 function Coop:_cp_can_load()
   if self.pair:busy() or self.pb_request or self.trade:trading() or self.native_save then
     return false, "your game is busy (a battle, trade or save with your partner)"
+  end
+  return true
+end
+
+-- Are the games of the room at the same joint save? When they are not and an older checkpoint puts them together (note.cp_differ asks
+-- for it), no automatic one is taken: it would keep the mix, and be the newest of all
+function Coop:_cp_alike()
+  if next(self.cp_both or {}) == nil then return true end
+  local n = self:_n()
+  if not self.trio then return self.peer_hi == nil or int(self.peer_hi.n) == n end
+  for _, s in ipairs(self:_trio_present()) do
+    local hi = self.peers[s].hi
+    if hi and int(hi.n) ~= n then return false end
   end
   return true
 end
@@ -247,12 +270,11 @@ function Coop:_set_peer_bad(bad, theirs)
   end
 end
 
--- The entry that names checkpoint id here (its pair's, or the solo autosave), or nil
+-- The entry that names checkpoint id here (its pair's, or a one-sided one), or nil
 function Coop:_cp_entry(id)
   local cp, p = self.cp, checkpoint.pair_of(id)
   if p then return (cp:find(p, id)) end
-  local s = cp.idx.solo[1]
-  return s and s.id == id and s or nil
+  return (cp:find_solo(id))
 end
 
 --- Checkpoint `id` is of another build and does not load into this one: it is never offered or loaded again here
@@ -298,6 +320,7 @@ function Coop:_cp_hello()
   if not self.cp or self.is_host then return end
   -- a new link with the host: a load asked over the last one may never be answered (its app restarted), so it can be asked again
   if self.cp_mine then self.cp_mine, self.cp_rev = nil, self.cp_rev + 1 end
+  self.cp_pre = nil
   self:send(self:_with_ident({ t = "kl", p = self.cp:announce(), l = self.ingame and self.life or nil, s = self.cp_peer_life,
     a = self.cp:alone_since() or nil, w = self.cp_prefer, n = self.ingame and self:_n() or nil }))
   self.cp_prefer = nil -- a choice made before entering is used once
@@ -345,11 +368,17 @@ end
 function Coop:_cp_on_hello(msg)
   local cp = self.cp
   local theirs = type(msg.p) == "table" and msg.p or {}
-  if self.peer_bad then theirs = {} end -- another build: nothing is offered or loaded across builds
   local p, id = cp:common(theirs)
+  -- another build: nothing is offered or loaded across builds. The pair they share is still theirs, so the Saves screen lists its
+  -- copies meanwhile; another ROM or another run has no pair in common
+  if self.peer_bad then
+    theirs = {}
+    if self.peer_bad ~= "build" then p = nil end
+  end
   p = p or self.cp_pair or random_pair()
   self.cp_pair = p
   self.cp_both = cp:shared(p, theirs)
+  self.cp_pre = nil
   local ids, seq = {}, 0
   for i in pairs(self.cp_both) do ids[#ids + 1] = i end
   table.sort(ids)
@@ -415,7 +444,7 @@ function Coop:_cp_on_hello(msg)
   self.cp_rev = self.cp_rev + 1
   if out then
     self:_cp_send_load(out.id, out.label)
-    self.cp_load_out.man, self.cp_load_out.again = out.man, out.again
+    if self.cp_load_out then self.cp_load_out.man, self.cp_load_out.again = out.man, out.again end
   elseif load then
     local e, k = cp:find(p, load)
     self.env.log("checkpoint: both games load " .. load)
@@ -432,14 +461,16 @@ end
 ---@param id string
 function Coop:_cp_ask(id)
   local e, k = self.cp:find(self.cp_pair, id)
-  self.cp_req = { id = id, label = label_of(e, k) }
+  local from = self.trio and self.cp_kw_from or nil -- a trio: the seat that asks, told the answer and named in the question
+  self.cp_req = { id = id, label = label_of(e, k), from = from }
   self.cp_rev = self.cp_rev + 1
   -- the portal opens its own dialog from the status line's saves.req
   local r = self.cp_req
+  local who = from and say("note.player", from + 1) or self:_partner_name()
   if self.gbox.on then -- the game's yes/no box asks it (YES loads; NO and B are "not now": the menu keeps the request)
-    self.gbox:push({ text = say("box.cp_asks", self:_partner_name(), label_text(r.label)), ask = "cp", valid = function() return self.cp_req == r end,
+    self.gbox:push({ text = say("box.cp_asks", who, label_text(r.label)), ask = "cp", valid = function() return self.cp_req == r end,
       answer = function(yes) if yes and self.cp_req == r then self:cp_answer(true) end end }, self.frame)
-  elseif not self:_portal() then self:notify(say("note.cp_asks", self:_partner_name(), label_text(r.label))) end
+  elseif not self:_portal() then self:notify(say("note.cp_asks", who, label_text(r.label))) end
 end
 
 -- Host: a checkpoint of both games. o = { slot = 1..3 (a manual save; else an autosave), pre = the game before a load,
@@ -478,6 +509,8 @@ function Coop:_cp_commit(o)
   end
   self.cp_rev = self.cp_rev + 1
   if o.slot and not ok then return false end
+  -- the game before a load is filed: that load needs no copy of its own (the host's carries the load's id, the guest's as `keep`)
+  if o.pre then self.cp_pre = { id = o.keep or (o.load and o.load.id), till = self.frame + M.CP_REPLY } end
   if self.cp_both then self.cp_both[o.id] = true end
   self.env.log(string.format("checkpoint %s (%s)", o.id, o.slot and ("slot " .. o.slot) or o.pre and "before a load" or "autosave"))
   return true
@@ -549,11 +582,12 @@ function Coop:_cp_begin_load(id, label, auto, manual)
   local fresh = self.cp_fresh -- a NEW GAME with no checkpoint of its own yet: it is not kept (it would open a pair of its own)
   self.cp_fresh, self.cp_hold = nil, nil
   if self.trio then self:_trio_cp_asked() end
-  if not auto and not fresh and self:_cp_calm() then
+  -- three games at different joint saves are not copied before the load: the copy would hold the mix they are getting out of
+  if not auto and not fresh and self:_cp_calm() and (not self.trio or self:_cp_alike()) then
     self:_cp_take({ pre = true, load = { id = id, label = label, man = manual } })
   else
     self:_cp_send_load(id, label, manual)
-    self.cp_load_out.again = auto and not manual -- nobody picked it: a busy partner is asked again (kd)
+    if self.cp_load_out then self.cp_load_out.again = auto and not manual end -- nobody picked it: a busy partner is asked again (kd)
   end
   return true
 end
@@ -584,6 +618,12 @@ end
 -- manual: a load the player picked (the Saves screen), counted in the run record (lib/runrec.lua); an auto-reconnect load is not. The
 -- "kn" message carries it as m = true so the guest's game counts the same load.
 function Coop:_cp_send_load(id, label, manual)
+  -- A room of three with nobody left in it (the links went while the state before the load was taken): no answer can come, and the
+  -- wait would hide from this game that a partner went back to its save meanwhile (Coop:_trio_on_hi)
+  if self.trio and #self:_trio_present() == 0 then
+    self.cp_load_out, self.cp_expect = nil, nil
+    return self:event("load_failed", { why = "no_answer", id = id }, "note.cp_no_answer")
+  end
   self.cp_load_out = { id = id, label = label, man = manual, till = self.frame + M.CP_REPLY }
   if self.trio then self.cp_load_out.g, self.cp_load_out.said = peers.gather(id, self:_trio_present()), {} end --
   self.cp_expect = { till = self.frame + M.CP_REPLY + M.CP_EXPECT }
@@ -610,26 +650,64 @@ end
 --- What this game was doing that the loaded one never did: everything in flight is dropped.
 function Coop:_cp_forget()
   local box = self.box
-  self.pending, self.obj_id, self.last_gate, self.last_hb = nil, nil, nil, nil
+  self.pending, self.rb_msg, self.obj_id, self.last_gate, self.last_hb = nil, nil, nil, nil, nil
   self.extras:dropped()
   self.blocked_seen, self.scene_seq = box:u32("BLOCKED_COUNT"), box:u32("SCENE_SEQ")
   self.pb_request, self.pb_retry_at, self.pb_fallback, self.pb_release, self.duel_go = nil, nil, false, false, nil
-  self.pb_continue = false
+  self.pb_continue, self.ask_held = false, false
   self.bp, self.bp_mine = nil, nil
   self.scene, self.ls_out, self.ls_in, self.ls_again, self.cancel_ls, self.holding = nil, nil, nil, nil, false, false
   self.follow, self.lead, self.wait, self.follow_in, self.back, self.cont = nil, nil, nil, nil, nil, nil
-  self.invite_out, self.invite_in, self.at_map, self.calm, self.loaded_at = nil, nil, nil, nil, nil
+  self.sb_gave = nil
+  self.flags_held, self.ql_held = {}, {} -- the partner's story writes not applied yet: they belong to the game left behind
+  self.invite_out, self.invite_in, self.invite_next, self.at_map, self.calm, self.loaded_at = nil, nil, nil, nil, nil, nil
   self.crossed, self.leash_seen, self.leash_anchor, self.leash_near, self.leash_at = nil, {}, {}, {}, nil -- the leash measures the loaded positions afresh
   self.trade.s, self.trade.want_open, self.trade.scene = nil, false, nil
   local sc = self.screen
   self.screen = screen.new(self.env.mem)
   self.screen.peer, self.screen.mode, self.screen.host, self.screen.conflict = sc.peer, sc.mode, sc.host, sc.conflict
+  self.screen.at = sc.at
   self.screen.saved = sc.saved
   self.ts_sent, self.sync, self.state_due, self.last_sent, self.pending_state = nil, flagsync.new(), true, nil, nil
   self.cp_was_scene = false
   if self.keys_added ~= 0 and self.env.keys then self.env.keys.clear(self.keys_added) end
   self.keys_added = 0
-  self.flags_held, self.ql_held = {}, {} -- the partner's story writes not applied yet: they belong to the game left behind
+end
+
+-- This game as it is, kept as a one-sided "before" entry right before a load replaces it (keep: the id being loaded). Returns the
+-- store's change (done, undo), or nil when it could not be written: the load goes on.
+function Coop:_cp_keep(keep, away)
+  local cp = self.cp
+  local id = cp:next_solo()
+  if env_save(self, cp:tmp(id)) and cp:promote(id) then
+    local change = cp:add_before({ id = id, t = os.time(), zone = self:_cp_zone(), n = self:_n(), fp = build.fp(),
+      away = away }, keep)
+    if change then return change end
+  end
+  cp.fs.remove(cp:tmp(id))
+  self:dbg("the game before the load could not be kept")
+end
+
+-- Every frame of the pair game: with the partner gone or not here yet, what is played here is what their load replaces, and the
+-- game may not be still at that moment. One rolling copy in "before", which replaces only itself.
+function Coop:_cp_away_tick()
+  if self.partner_present or not (self.cp_pair or self.cp_had) then self.cp_away_at = nil; return end
+  local f = self.frame
+  if not self.cp_away_at then self.cp_away_at = f + M.CP_AWAY_FIRST end
+  if f < self.cp_away_at then return end
+  local loaded = self.cp_loaded_at
+  if (loaded and f - loaded < M.CP_PLAYED) or not self:_cp_still(true) then
+    self.cp_away_at = f + M.CP_RETRY
+    return
+  end
+  local change = self:_cp_keep(nil, true)
+  if change then
+    change.done()
+    self.cp_rev = self.cp_rev + 1
+    self.cp_away_at = f + M.CP_TIMER
+  else
+    self.cp_away_at = f + M.CP_RETRY
+  end
 end
 
 --- Loads checkpoint `id` into this game: the ROM copy patched first (a state runs our stub from its first frame), then the state,
@@ -668,6 +746,14 @@ function Coop:_cp_do_load(id, label, probe, manual, only)
     self:dbg("could not keep this game to come back to")
     return fail("this game could not be kept", not probe and "note.cp_load_fail")
   end
+  local copy, filed = nil, self.cp_pre
+  if not probe then
+    self.cp_pre = nil
+    local played = not (self.cp_loaded_at and self.frame - self.cp_loaded_at < M.CP_PLAYED)
+    if played and not (filed and filed.id == id and self.frame <= filed.till) and self:_cp_still(true) then
+      copy = self:_cp_keep(id)
+    end
+  end
   local ok, err = loader.patch_rom(env)
   local loaded = false
   if ok then
@@ -680,10 +766,15 @@ function Coop:_cp_do_load(id, label, probe, manual, only)
   if ok then ok, err = loader.install(env) end
   if ok and how ~= "same" then ok, err = self:_cp_sound(how == "migrate") end
   if probe or not ok then
+    local back = true
     if undo then
-      if not env.state_restore(undo) then self:dbg("could not bring this game back") end
+      back = env.state_restore(undo)
+      if not back then self:dbg("could not bring this game back") end
     end
     if probe and ok then return true end
+    if copy then -- the game is as it was: so is the list; a game that could not be brought back keeps its copy
+      if back and (undo or not loaded) then copy.undo() else copy.done() end
+    end
   end
   if not ok then
     self:dbg("could not load the save " .. id .. " (" .. how .. "): " .. tostring(err))
@@ -698,8 +789,10 @@ function Coop:_cp_do_load(id, label, probe, manual, only)
   self.install_err, self.was_installed, self.want_stub = nil, true, true
   self:_cp_forget()
   self:_cp_forget_load()
+  self.ingame = true -- loaded from the title too: Coop:_n reads this game's number, not the one from before the load
   self.trade:went_back(self:_n())
   self:_new_life()
+  self.cp_from = id
   self:_run_after_load(run_before, manual)
   self.seen, self.peer_hi = nil, nil
   if self.peers then self:_trio_forget_peers(only) end -- every game of the trio is a new one
@@ -713,8 +806,16 @@ function Coop:_cp_do_load(id, label, probe, manual, only)
     cp:add_auto(p, { id = id, t = cp:now(), zone = e and e.zone or "", n = self:_n(), from = label, fp = e and e.fp })
   end
   self.cp_last, self.cp_due = self.frame, nil
+  self.cp_loaded_at, self.cp_away_at = self.frame, nil
+  -- a rolling copy still listed holds a game this load replaced (the game was not still for a newer one)
+  local rolled = cp:keep_away()
   self.cp_rev = self.cp_rev + 1
   self:notify(say("note.cp_loaded", label_text(label)))
+  if rolled and not copy and not manual then self:notify(say("note.cp_kept")) end
+  if copy then
+    copy.done()
+    if not manual then self:notify(say("note.cp_kept")) end
+  end
   return true
 end
 
@@ -756,7 +857,11 @@ function Coop:_cp_on_msg(t, msg)
     if msg.ok == true then self:send({ t = "kg", s = o.s, id = o.id, ok = filed and true or false }) end
     if not ok then
       cp.fs.remove(cp:tmp(o.id))
-      if o.slot and not self.cp_unwritten then self:event("peer_busy", { slot = o.slot }, "note.cp_peer_busy") end
+      if o.slot and not self.cp_unwritten then
+        -- the partner had its own: then it is this game that moved on while waiting (a menu, the help screen), so the partner is not blamed
+        if msg.ok == true then self:event("not_possible", { op = "save", why = "busy" }, "note.cp_no_save")
+        else self:event("peer_busy", { slot = o.slot }, "note.cp_peer_busy") end
+      end
     end
     if o.load then self:_cp_send_load(o.load.id, o.load.label, o.load.man) end -- the load goes on with or without the save before it
   elseif t == "kg" then -- guest: the host filed it too (or not)
@@ -781,7 +886,7 @@ function Coop:_cp_on_msg(t, msg)
     elseif ok and e and e.x then ok, why = false, "refused"; self:notify(say("note.cp_old_refused")) end
     if ok then ok, why = self:_cp_can_load(); if not ok then why = "busy" end end
     if ok then
-      local from = M.label_is_key(msg.fk) and msg.fk or type(msg.from) == "string" and msg.from:sub(1, 60) or "some"
+      local from = M.label_is_key(msg.fk) and msg.fk or type(msg.from) == "string" and logline.clip(msg.from, 60) or "some"
       self.cp_load_now, self.cp_mine = { id = id, label = from, ack = true, man = msg.m == true, only = self.trio and int(msg.to) == self.seat }, nil
       self.cp_rev = self.cp_rev + 1
     else
@@ -842,12 +947,14 @@ function Coop:_cp_tick()
   if now then
     self.cp_load_now = nil
     local ok, why = self:_cp_do_load(now.id, now.label, nil, now.man, now.only)
+    if ok and now.mark then cp:mark_alone() end -- the player's choice of this game: a rejoin does not load the pair's over it
     if now.ack then
       self:send({ t = "kd", id = now.id, ok = ok, why = not ok and ((why == "refused" or why == "broken") and why or "the load failed") or nil })
     end
     if now.only then self.cp_expect = nil end -- the other two loaded it before: no new games of theirs to wait for
     if ok and self.is_host and self.trio then self:_trio_cp_here(now.id) end
   end
+  if self.trio and not self.cp_load_now then self.cp_load_now = self:_trio_cp_left() end
   local x, f = self.cp_expect, self.frame
   if x and (f > x.till or (x.peer and x.loaded and self.synced)) then self.cp_expect = nil end
   if self.cp_out and f > self.cp_out.till then
@@ -857,8 +964,11 @@ function Coop:_cp_tick()
     elseif o.slot then self:event("peer_busy", { slot = o.slot }, "note.cp_peer_busy") end -- the player's own save: said
   end
   if self.cp_in and f > self.cp_in.till then self.cp_in = nil; self:_cp_ask_waiting() end
-  if self.cp_load_out and f > self.cp_load_out.till then
+  if self.cp_load_out and f > self.cp_load_out.till and self.cp_load_out.g and self.cp_load_out.yes then
+    self:_trio_cp_loaded(self.cp_load_out) -- one of the two loaded it and the other says nothing: as when that one's link is cut
+  elseif self.cp_load_out and f > self.cp_load_out.till then
     local lo = self.cp_load_out
+    if lo.g then self:_trio_cp_unsaid(lo) end
     local lid, label, again, told = lo.id, lo.label, lo.again, lo.told
     self.cp_load_out, self.cp_expect = nil, nil
     -- nobody picked it: still owed, asked again (given up, a trade cut between its two saves left one Pokemon in both games)
@@ -869,13 +979,13 @@ function Coop:_cp_tick()
     local h, sc = self.cp_hold, self.screen
     -- a NEW GAME left by a reset for CONTINUE, before it was ever saved: the old game is back, and its pair with it
     if self.cp_fresh and not self.cp_fresh_saved and sc.chose == "continue" and not screen.in_speech(sc.where)
-      and not screen.in_speech(sc.peer) then
+      and not sc:partner_in_speech() then
       self.cp_fresh = nil
     end
     -- NEW GAME picked: a game in a new game's speech, or one that picked NEW GAME (a hack whose new game opens in the
     -- overworld). Not a game that started it by itself (no save, so no menu): that one gets the pair's checkpoint back.
     local picked = not sc.auto_new and (sc.chose == "new" or screen.in_speech(sc.where))
-      or not sc.peer_auto and (sc.peer_chose == "new" or screen.in_speech(sc.peer))
+      or not sc.peer_auto and (sc.peer_chose == "new" or sc:partner_in_speech())
     if h and picked then
       self.cp_hold, self.cp_fresh, self.cp_fresh_saved = nil, true, nil -- NEW GAME: nothing loads, and the old saves are kept as they are
       self:_cp_due("start")
@@ -895,33 +1005,36 @@ function Coop:_cp_tick()
     -- never while a load waits: the two games are still of two different moments
     if self.cp_due and not self.cp_hold and not self.cp_out and not self.cp_load_out and f >= self.cp_try_at then
       self.cp_try_at = f + M.CP_RETRY
-      if self:_cp_calm() then self:_cp_take({}) end
+      if self:_cp_calm() and self:_cp_alike() then self:_cp_take({}) end
     end
   elseif self.cp_solo and not self.partner_present and f - self.cp_last >= M.CP_TIMER and f >= self.cp_try_at then
     self.cp_try_at = f + M.CP_RETRY
     if self:_cp_still() then self:_cp_take_solo() end
   end
+  if not self.cp_solo then self:_cp_away_tick() end
 end
 
--- The rolling autosave of "Play alone", taken now (the caller checked the game is still): one file, always the newest
-function Coop:_cp_take_solo()
+-- A save of "Play alone", taken now (the caller checked the game is still): the rolling autosave (one file, always the newest), or
+-- with `hand` the "Save now" one, which only the next "Save now" replaces
+function Coop:_cp_take_solo(hand)
   local cp = self.cp
   local id = cp:next_solo()
   if env_save(self, cp:tmp(id)) and cp:promote(id) then
-    if not cp:set_solo({ id = id, t = os.time(), zone = self:_cp_zone(), n = self:_n(), fp = build.fp() }) then
+    local set = hand and cp.set_hand or cp.set_solo
+    if not set(cp, { id = id, t = os.time(), zone = self:_cp_zone(), n = self:_n(), fp = build.fp() }) then
       if not self.cp_unindexed then self.cp_unindexed = true; self:notify(say("note.cp_unwritten")) end
       return false
     end
     self.cp_unindexed = nil
     self.cp_last = self.frame
     self.cp_rev = self.cp_rev + 1
-    self.env.log("checkpoint " .. id .. " (alone)")
+    self.env.log("checkpoint " .. id .. (hand and " (alone, by hand)" or " (alone)"))
     return true
   end
   return false
 end
 
---- "Save now" on the Saves screen of "Play alone": the same rolling autosave, on demand. A raw emulator state in the device's
+--- "Save now" on the Saves screen of "Play alone": an entry of its own, which the rolling autosave never replaces. A raw emulator state in the device's
 --- checkpoint folder, like every checkpoint: the .sav is never written (that is the game's own START > SAVE).
 --- A game that is not free at the instant of the press (a door's fade, a step onto a trigger, a command of ours, a text) is not
 --- refused: the save waits for the next free frame (Coop:_cp_solo_want_tick) and the player is told only when none came within
@@ -932,7 +1045,7 @@ function Coop:cp_save_solo()
   if not self.cp or not self.cp_solo or self.partner_present then return false, "no such slot" end
   if self.cp_solo_want then return true end -- one press is already waiting
   if self:_cp_still() then
-    if self:_cp_take_solo() then return true end
+    if self:_cp_take_solo(true) then return true end
     return false, "the checkpoint could not be written"
   end
   self.cp_solo_want = { till = self.frame + M.CP_SOLO_WAIT }
@@ -951,7 +1064,7 @@ function Coop:_cp_solo_want_tick()
   elseif self:_cp_still() then
     self.cp_solo_want = nil
     self.cp_rev = self.cp_rev + 1
-    if not self:_cp_take_solo() then self:cp_refused("save", "the checkpoint could not be written") end
+    if not self:_cp_take_solo(true) then self:cp_refused("save", "the checkpoint could not be written") end
     return
   elseif self.frame > w.till then
     why = "your game was not free for 10 s (a menu, a text, a battle or a scene)"
@@ -984,7 +1097,7 @@ function Coop:cp_save(k)
   return true
 end
 
---- Load checkpoint `id`: with the partner both games load it (a guest's is a request to the host); alone only the solo autosave.
+--- Load checkpoint `id`: with the partner both games load it (a guest's is a request to the host); alone only this device's own entries.
 ---@param id string
 ---@return boolean ok
 ---@return string? why the reason when it was refused
@@ -995,7 +1108,9 @@ function Coop:cp_load(id)
     if not id:match("^solo%-") then return false, "your saves together load with your partner in the game" end
     local ok, why = self:_cp_can_load()
     if not ok then return false, why end
-    self.cp_load_now = { id = id, label = "own", man = true }
+    -- in a game together, a copy or a hand save picked alone is the game the player chose (_cp_tick marks it)
+    local _, kind = cp:find_solo(id)
+    self.cp_load_now = { id = id, label = kind == "solo" and "own" or "mine", man = true, mark = not self.cp_solo and (kind == "before" or kind == "hand") }
     return true
   end
   if self.peer_bad then return false, "your partner runs another version" end
@@ -1019,7 +1134,7 @@ function Coop:cp_answer(accept)
   self.cp_rev = self.cp_rev + 1
   local ok, why = false, "Player 1 said no"
   if accept then ok, why = self:_cp_begin_load(r.id, r.label, nil, true) end
-  if not ok and why ~= "refused" then self:send({ t = "kz", op = "load", id = r.id, why = why }) end -- refused: "kx" told it
+  if not ok and why ~= "refused" then self:send({ t = "kz", op = "load", id = r.id, why = why, to = r.from }) end -- refused: "kx" told it
   return ok
 end
 
@@ -1029,7 +1144,7 @@ function Coop:cp_prefer_id(id)
   self.cp_prefer = checkpoint.valid_id(id) and id or nil
 end
 
---- The Saves screen: the history and the slots of this pair (or of the last one, alone), the solo autosave, and what waits.
+--- The Saves screen: the history and the slots of this pair (or of the last one, alone), this device's own entries, and what waits.
 ---@return table? view nil while checkpoints are off
 function Coop:saves_view()
   local cp = self.cp
@@ -1038,6 +1153,7 @@ function Coop:saves_view()
   local v = cp:view(self.cp_pair or cp:recent(), together and self.cp_both or nil)
   v.host, v.together = self.is_host, together
   v.can_solo = (self.cp_solo and not self.partner_present) or nil -- "Play alone": the Saves screen offers Save now
+  v.other = together and self.peer_bad == "build" or nil -- the partner has another version of the app: the list shows, nothing loads or saves
   v.pb = self.peer_bn -- the partner's build number, for the report bundle's partner.build; nil until its hi arrives
   v.req = self.cp_req and { id = self.cp_req.id, label = self.cp_req.label } or nil -- the KEY, as every entry's `from`: the portal says it in its own language
   v.mine = self.cp_mine and self.cp_mine.id or nil

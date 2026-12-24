@@ -672,6 +672,41 @@ T.story_menus_in_every_order_and_network = fast(function()
   assert(n == 124)
 end)
 
+-- One pressed and the other does not: after ten seconds each side is told once, the slow one that the partner waits, the quick
+-- one whom the game waits for. An answer that comes sooner is never commented on.
+T.a_long_wait_at_a_shared_menu_is_told_on_both_sides = function()
+  local S = require("lib.strings")
+  local late, quick = S.get("note.waits_for_you"):gsub("%%s", ""), S.get("story.wait_partner"):gsub("%%s.*", "")
+  local function told(env, text)
+    local n = 0
+    for _, x in ipairs(env.notices) do if type(x) == "table" and x.t and x.t:find(text, 1, true) then n = n + 1 end end
+    return n
+  end
+  for _, net in ipairs({ "N0", "N1" }) do
+    for _, idle in ipairs({ 300, 1500 }) do
+      local w = menu_world("O1", net, 1, { dialogue = "either", answer_conflict = "agree" })
+      for _, g in ipairs(w.games) do open_menu(g.env.mem, MENU_PTR, "yesno") end
+      local base = { [w.envA] = told(w.envA, quick), [w.envB] = told(w.envB, quick) }
+      local closed = 0
+      local function game(g, held)
+        local m = g.env.mem
+        if menu_open(m) and held & KEY_A ~= 0 then closed = closed + 1; close(m, NEXT, m.read8(SA.sMenu + 2) == 0 and 1 or 0) end
+      end
+      for t = 0, idle + 200 do
+        if t == 5 then w.envA.held = KEY_A elseif t == idle then w.envB.held = KEY_A end
+        w.step(game)
+        if closed == 2 then break end
+      end
+      local want, name = idle > screen.HELD and 1 or 0, net .. " idle " .. idle
+      assert(closed == 2, name .. ": both menus closed")
+      assert(told(w.envB, late) == want, name .. ": the slow player told " .. told(w.envB, late))
+      assert(told(w.envA, late) == 0, name .. ": the quick player is not told to press")
+      assert(told(w.envA, quick) - base[w.envA] == want, name .. ": the quick player told " .. told(w.envA, quick) - base[w.envA])
+      assert(told(w.envB, quick) == base[w.envB], name .. ": the slow player waits for nobody")
+    end
+  end
+end
+
 -- an own multiple choice: each player picks an item (a way of 1-3 private boxes), then the join's wait (a box) both pass together
 local OWN_JOIN, OWN_WAIT = 0x08300300, 0x08300308
 local function own_menu_case(order, net, mode, a, b, tA, tB, seed)

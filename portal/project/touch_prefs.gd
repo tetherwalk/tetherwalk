@@ -136,7 +136,7 @@ func load_from(cfg: ConfigFile) -> void:
 			continue
 		for n in NAMES:
 			var p: Variant = raw.get(n)
-			if p is Dictionary and p.get("x") is float and p.get("y") is float and p.get("s") is float:
+			if p is Dictionary and (p.get("x") is float or p.get("x") is int) and (p.get("y") is float or p.get("y") is int) and (p.get("s") is float or p.get("s") is int):
 				set_place(o, n, p.x, p.y, p.s)
 
 

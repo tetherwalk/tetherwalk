@@ -23,7 +23,7 @@ local M = {}
 M.BYTES = 100          -- sizeof(struct Pokemon)
 M.BOX_BYTES = 80       -- sizeof(struct BoxPokemon)
 --- True when this game's PC does not hold BoxPokemon structs: a CFRU build (MON_PLAIN) keeps 58-byte packed records behind a
---- pointer table the data do not name, so its boxes must be neither read nor written as 80-byte structs.
+--- pointer table, so its boxes must be neither read nor written as 80-byte structs (M.in_packed_pc finds a Pokémon in them).
 ---@param const table symbols.lua `const` of the game
 ---@return boolean
 function M.packed_pc(const) return (const.MON_PLAIN or 0) ~= 0 end
@@ -382,7 +382,42 @@ function M.flat_layout(const, L, MARK_MASK, MARK)
   return L
 end
 
-local L = M.layout(require("data.symbols").const)
+local const = require("data.symbols").const
+local L = M.layout(const)
 for k, v in pairs(L) do M[k] = v end
+
+-- Nincada leaves two Pokémon with one personality and one trainer id: Ninjask and a Shedinja. Whoever looks for a Pokémon by those
+-- must tell the two apart. Only Shedinja is set apart, as it never evolves: Nincada, and any other, keeps its identity as it evolves
+local SHEDINJA = const.SPECIES_SHEDINJA or 303
+--- What tells a Pokémon from the others of its game, kept as it evolves: personality, trainer id, and whether it is the Shedinja.
+---@param mon string the Pokémon's bytes
+---@return string
+function M.ident(mon) return mon:sub(1, 8) .. (M.has(mon) and M.species(mon) == SHEDINJA and "S" or "") end
+--- The identity (M.ident) of the Pokémon at an address in the game's memory.
+---@param m table memory object with readRange
+---@param a integer address of the struct
+---@return string
+function M.ident_at(m, a) return M.ident(m.readRange(a, M.BOX_BYTES)) end
+
+--- Is this Pokémon in the boxes of a packed PC (M.packed_pc)? A record keeps the personality, the OT id and the species.
+---@param m table memory object with read16 and read32
+---@param c table symbols.lua `const` of the game
+---@param mon string the Pokémon's bytes
+---@return boolean
+function M.in_packed_pc(m, c, mon)
+  local pid, ot = string.unpack("<I4I4", mon)
+  local shed = M.species(mon) == SHEDINJA
+  for b = 0, (c.CFRU_PC_BOXES or 0) - 1 do
+    local box = m.read32(c.CFRU_PC_TABLE + b * 4)
+    for i = 0, c.CFRU_PC_SLOTS - 1 do
+      local a = box + i * c.CFRU_PC_SIZE
+      if m.read32(a) == pid and m.read32(a + 4) == ot then
+        local species = m.read16(a + c.CFRU_PC_SPECIES)
+        if species ~= 0 and (species == SHEDINJA) == shed then return true end
+      end
+    end
+  end
+  return false
+end
 
 return M

@@ -17,6 +17,7 @@ const Portal := preload("res://portal.gd")
 const Settings := preload("res://settings.gd")
 const SlotStore := preload("res://slot_store.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
+const SoundPrefs := preload("res://sound_prefs.gd")
 const VoiceChat := preload("res://voice_chat.gd")
 const VoicePrefs := preload("res://voice_prefs.gd")
 const COUNT_LUA := "fe6c_frames = 0; fe6c_cb = callbacks:add('frame', function() fe6c_frames = fe6c_frames + 1 end)"
@@ -172,8 +173,7 @@ func feeder_for(m: Node, pitch: float) -> Node:
 	player.bus = m.voice.mic_bus_name()
 	f.add_child(player)
 	root.add_child(f)
-	player.play()
-	f.pb = player.get_stream_playback()
+	f.pb = SoundPrefs.play_generated(player)
 	return f
 
 

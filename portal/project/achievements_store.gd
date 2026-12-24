@@ -2,7 +2,7 @@
 
 ## The achievements this player has unlocked: user://achievements.json, one entry per
 ## game family and id with the time, whether it was assisted (the cheat bit was on), the seat (0 solo, 1 host, 2 guest) and, for the
-## difficulty ones, the hack mode label. The game's client (lua/lib/achieve.lua) only reports the unlocks of its session (the last 16
+## difficulty ones, the hack mode label. The game's client (lua/lib/achieve.lua) only reports the unlocks of its session (the last 16, more when one look unlocks more,
 ## events, ids that restart every session); this file is the memory across sessions. Rules:
 ##  - add() is idempotent: a repeat event changes nothing, and the first time stays.
 ##  - merge() / import_text() only add: an unlock is never dropped, and when both sides have one the earlier time stays.
@@ -19,6 +19,7 @@ const MAX_ENTRIES := 5000 # an import from a stranger is capped; the real catalo
 
 var path := PATH
 var entries := {} # "fam:id" -> {"id", "fam", "t", "as", "seat", "mode"?}
+var progress := {} # fam -> {"who", "tid", "n": {counter: count}}: how far the locked counting ones are, of the last game played
 var corrupt := false # the file was unreadable at load_file: it was renamed aside
 
 
@@ -70,6 +71,7 @@ static func clean(e: Variant) -> Dictionary:
 ## Loads the file. "" = fine (also when there is none yet), "corrupt" = it could not be read (renamed aside, the store is empty)
 func load_file() -> String:
 	entries = {}
+	progress = {}
 	corrupt = false
 	if not FileAccess.file_exists(path):
 		return ""
@@ -81,6 +83,7 @@ func load_file() -> String:
 		return "corrupt"
 	for e: Dictionary in got.entries:
 		_put(e)
+	progress = got.progress
 	return ""
 
 
@@ -100,17 +103,66 @@ static func parse(text: String) -> Dictionary:
 			skipped += 1
 		elif out.size() < MAX_ENTRIES:
 			out.append(e)
-	return {"entries": out, "skipped": skipped}
+	var counts := {}
+	if data.get("progress") is Dictionary:
+		for f: Variant in data.progress:
+			var p := clean_progress(data.progress[f])
+			if valid_name(f) and not p.is_empty():
+				counts[f] = p
+	return {"entries": out, "skipped": skipped, "progress": counts}
 
 
-func to_text() -> String:
+## {"who", "tid", "n"} of a status line's or a file's counts, or {} when there is nothing usable
+static func clean_progress(p: Variant) -> Dictionary:
+	if not p is Dictionary or not p.get("n") is Dictionary or not p.get("who") is String or not (p.get("tid") is int or p.get("tid") is float):
+		return {}
+	var n := {}
+	for k: Variant in p.n:
+		if valid_name(k) and (p.n[k] is int or p.n[k] is float) and int(p.n[k]) >= 0:
+			n[k] = int(p.n[k])
+	return {} if n.is_empty() else {"who": str(p.who).left(16), "tid": clampi(int(p.tid), 0, 65535), "n": n}
+
+
+## Takes the status line's counts (x.ach.p). The same save keeps the counters this line does not carry (the pair's, while apart);
+## another save starts over. True when something changed
+func take_progress(ach: Variant) -> bool:
+	if not ach is Dictionary or not valid_name(ach.get("fam")):
+		return false
+	var p := clean_progress(ach.get("p"))
+	if p.is_empty():
+		return false
+	var old: Dictionary = progress.get(ach.fam, {})
+	if old.get("who") == p.who and old.get("tid") == p.tid:
+		var n: Dictionary = old.n.duplicate()
+		n.merge(p.n, true)
+		p.n = n
+	if old == p:
+		return false
+	progress[ach.fam] = p
+	return true
+
+
+## [count, goal] of a locked counting achievement in the last game of the family, never past the goal; [] when nothing is known
+func count_for(fam: String, id: String) -> Array:
+	var c := preload("res://achievements_catalog.gd").count_of(id)
+	var n: Dictionary = progress.get(fam, {}).get("n", {})
+	if c.is_empty() or has(fam, id) or not n.has(c[0]):
+		return []
+	return [mini(int(n[c[0]]), int(c[1])), int(c[1])]
+
+
+## The file's text; with_counts: also the counts of the game played here (the export leaves them out: they are not achievements)
+func to_text(with_counts := false) -> String:
 	var list: Array = entries.values()
 	list.sort_custom(func(a, b): return int(a.t) < int(b.t) or (int(a.t) == int(b.t) and key(a.fam, a.id) < key(b.fam, b.id)))
-	return JSON.stringify({"v": FORMAT, "entries": list}, " ")
+	var out := {"v": FORMAT, "entries": list}
+	if with_counts and not progress.is_empty():
+		out["progress"] = progress
+	return JSON.stringify(out, " ")
 
 
 func save() -> bool:
-	return Portal.write_atomic(path, to_text().to_utf8_buffer()) == OK
+	return Portal.write_atomic(path, to_text(true).to_utf8_buffer()) == OK
 
 
 # ---- the entries --------------------------------------------------------------------------------------------------------------------
@@ -157,7 +209,7 @@ func add(fam: String, id: String, t: int, assisted := false, seat := 0, mode := 
 
 
 ## What the status line's x.ach (lib/achieve.lua Ach:view: {seq, ev: [{id, n, as, seat, mode?}], fam}) adds: the entries that were new.
-## The window repeats the last 16 events on every status line; the ones stored already are skipped, so this can be called on each line.
+## The window repeats the latest events on every status line; the ones stored already are skipped, so this can be called on each line.
 func take_view(ach: Variant, now: int) -> Array:
 	var fresh: Array = []
 	if not ach is Dictionary or not ach.get("ev") is Array or not valid_name(ach.get("fam")):

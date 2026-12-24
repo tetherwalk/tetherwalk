@@ -38,3 +38,23 @@ test('Local game over a virtual network: TCP when UDP is blocked, why a join fai
   assert.equal(r.status, 0, text.slice(-1500));
   assert.ok(lines.some((l) => l.startsWith('LANFAR done failed=0')), lines.slice(-3).join('\n'));
 });
+
+test('Local game, leaving and coming back: the host keeps its code while the app stays open, a new app is found by the pair', { skip, timeout: 120000 }, () => {
+  const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_lan_return.gd'], { encoding: 'utf8', timeout: 100000, windowsHide: true, env: { ...scratch.env, COOP_PORTAL_LANG: 'en' } });
+  const text = `${r.stdout}\n${r.stderr}`;
+  const lines = text.split('\n').filter((l) => l.startsWith('LANRETURN '));
+  assert.ok(!/SCRIPT ERROR/.test(text), text.slice(-2000));
+  assert.deepEqual(lines.filter((l) => /=FAIL/.test(l)), [], text.slice(-1500));
+  assert.equal(r.status, 0, text.slice(-1500));
+  assert.ok(lines.some((l) => l.startsWith('LANRETURN done failed=0')), lines.slice(-3).join('\n'));
+});
+
+test('Local game with the host\u2019s phone asleep or behind another app: the screen stays on, the joiner is told, the search goes on', { skip, timeout: 200000 }, () => {
+  const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_host_away.gd'], { encoding: 'utf8', timeout: 180000, windowsHide: true, env: { ...scratch.env, COOP_PORTAL_LANG: 'en' } });
+  const text = `${r.stdout}\n${r.stderr}`;
+  const lines = text.split('\n').filter((l) => l.startsWith('HOSTAWAY '));
+  assert.ok(!/SCRIPT ERROR/.test(text), text.slice(-2000));
+  assert.deepEqual(lines.filter((l) => /=FAIL/.test(l)), [], text.slice(-1500));
+  assert.equal(r.status, 0, text.slice(-1500));
+  assert.ok(lines.some((l) => l.startsWith('HOSTAWAY done failed=0')), lines.slice(-3).join('\n'));
+});

@@ -154,7 +154,7 @@ func route() -> void:
 	ok("plan_keeps_what_was_stored", plan.partner == "Ana" and plan.pair == "p1" and plan.addr == "10.0.0.2:7777" and plan.hotspot == true and plan.role == "guest", str(plan))
 	ok("waiting_text_names_the_partner", JoinGame.waiting_text("Ana") == "Waiting for Ana..." and JoinGame.waiting_text("") == "Waiting for your partner...")
 	ok("hotspot_text", JoinGame.scan_title("Ana") == "Scan Ana's code", JoinGame.scan_title("Ana"))
-	ok("not_found_text_says_why", JoinGame.not_found_text("Ana").contains("not opened") and JoinGame.not_found_text("Ana").contains("same Wi-Fi") and JoinGame.not_found_title("Ana") == "Ana is not here yet")
+	ok("not_found_text_says_why", "\n".join(PackedStringArray(JoinGame.not_found_steps("Ana"))).contains("open this game") and "\n".join(PackedStringArray(JoinGame.not_found_steps("Ana"))).contains("same Wi-Fi") and JoinGame.not_found_title("Ana") == "Ana is not here yet")
 	# a first join through a hotspot's QR keeps that for Continue
 	var lib := RomLibraryStub.make("user://f4_continue_check")
 	var st := SlotStore.new(lib)
@@ -184,6 +184,8 @@ func host_waiting() -> void:
 	lg._show_room_host("", "", "127.0.0.1:7777")
 	var w: Label = lg.find_child("host_waiting", true, false)
 	ok("host_waits_for_the_partner_by_name", w != null and w.text == "Waiting for Ana...", w.text if w else "no label")
+	var early: Label = lg.find_child("host_early", true, false)
+	ok("host_told_it_can_start_before_the_partner", early != null and early.text == "You can start before your partner joins: the code stays in the menu, under Room.", early.text if early else "no label")
 	ok("host_screen_has_qr_and_code", lg.find_child("host_qr", true, false) != null and lg.find_child("host_code", true, false).text == "ROOM42")
 	ok("host_title_is_continue", lg._title.text == "Continue", lg._title.text)
 	lg.request_back()
@@ -229,6 +231,25 @@ func guest_by_pair() -> void:
 		await process_frame
 	ok("other_pair_is_not_found", not other.waiting and other.look_again.visible, other.wait_title.text)
 	other.queue_free()
+	# a host that removed somebody is found only with the pair's word, which the guest's save file keeps
+	beacon.pair_lookup = func(pair: String) -> Dictionary: return {"room": "ROOM42", "game": SHA_A, "name": "Ana", "find": "11223344"} if pair == "p1" else {}
+	for row: Array in [["", false], ["11223344", true]]:
+		var rec := {"role": "guest", "partner": "Ana", "pair": "p1", "addr": "", "hotspot": false, "game": SHA_A}
+		if row[0] != "":
+			rec["find"] = row[0]
+		var g := guest(rec)
+		g.find_port = beacon.port()
+		g.join_port = PORT
+		g.find_to = PackedStringArray(["127.0.0.1"])
+		g.find_limit_s = 1.5
+		await process_frame
+		await process_frame
+		var until := Time.get_ticks_msec() + 4000
+		while not g.waiting and g.continuing and Time.get_ticks_msec() < until:
+			beacon.poll()
+			await process_frame
+		ok("removed_host_%s" % ("found_with_the_word" if row[1] else "silent_without_the_word"), g.waiting == row[1])
+		g.queue_free()
 	beacon.stop()
 
 
@@ -269,7 +290,7 @@ func not_found() -> void:
 		await process_frame
 	var took := Time.get_ticks_msec() - t0
 	ok("not_found_is_bounded", not lg.continuing and took < 3500, str(took))
-	ok("not_found_title_and_text", lg.wait_title.text == "Ana is not here yet" and lg.wait_note.text.contains("not opened") and lg.wait_note.text.contains("same Wi-Fi"), lg.wait_title.text + " / " + lg.wait_note.text)
+	ok("not_found_title_and_text", lg.wait_title.text == "Ana is not here yet" and lg.fail.text().contains("open this game") and lg.fail.text().contains("same Wi-Fi"), lg.wait_title.text + " / " + lg.fail.text())
 	ok("not_found_offers_try_again", lg.look_again.visible and lg.look_again.text == "Try again" and not lg.wait_dots.visible)
 	ok("no_scan_without_a_scanner", not lg.scan_button.visible)
 	lg._look_again()

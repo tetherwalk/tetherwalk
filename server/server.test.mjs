@@ -39,10 +39,21 @@ async function connect(s) {
   sock.on('error', () => {});
   c.send = (m) => sock.write(typeof m === 'string' ? m : JSON.stringify(m) + '\n');
   c.next = () => c.msgs.length ? Promise.resolve(c.msgs.shift())
-    : new Promise((res, rej) => { c.waiters.push(res); setTimeout(() => rej(new Error('timed out waiting for a message')), 2000); });
+    : new Promise((res, rej) => { // generous, for a loaded machine; cleared so that it never keeps a finished test waiting
+      const timer = setTimeout(() => rej(new Error('timed out waiting for a message')), 30_000);
+      c.waiters.push((m) => { clearTimeout(timer); res(m); });
+    });
   await new Promise((r) => sock.once('connect', r));
   s.clients.push(c);
   return c;
+}
+
+// waits for the fact, not for a time that a busy machine can overrun
+async function until(f, what) {
+  for (let i = 0; !f(); i++) {
+    assert.ok(i < 3000, what);
+    await new Promise((r) => setTimeout(r, 10));
+  }
 }
 
 async function room(s) {
@@ -179,7 +190,10 @@ test('missing room, message without a room and double join give an error without
 
 // A phone that goes from Wi-Fi to mobile data leaves a connection nobody closed: the relay still holds its seat, and what it forwards
 // to it keeps that connection open. Its player comes back by a new one.
-test('a seat whose connection went silent goes back to the player who names it, and to nobody else', async () => {
+test('a seat whose connection went silent goes back to the player who names it, and to nobody else', async (t) => {
+  // The Node relay is in this process and takes its clock from the test; the Godot one only has the real one
+  if (RELAY === 'node') t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const pass = (ms) => (RELAY === 'node' ? t.mock.timers.tick(ms) : new Promise((r) => setTimeout(r, ms)));
   const s = await start({ seatSilentMs: 400 });
   const { a, b, code } = await room(s);
   let gone = false;
@@ -189,7 +203,11 @@ test('a seat whose connection went silent goes back to the player who names it, 
   assert.equal((await a.next()).t, 'pong');
   early.send({ t: 'join', room: code, seat: 0 });
   assert.equal((await early.next()).code, 'room_full', 'heard a moment ago: the seat is taken');
-  for (let i = 0; i < 6; i++) { b.send({ t: 'pos', g: 0, m: 9, x: i, y: 1, d: 1 }); await new Promise((r) => setTimeout(r, 100)); }
+  for (let i = 0; i < 6; i++) {
+    b.send({ t: 'pos', g: 0, m: 9, x: i, y: 1, d: 1 });
+    assert.equal((await a.next()).x, i); // the relay has read it
+    await pass(100);
+  }
   const other = await connect(s);
   other.send({ t: 'join', room: code });
   assert.equal((await other.next()).code, 'room_full', 'a join that names no seat frees none');
@@ -202,12 +220,16 @@ test('a seat whose connection went silent goes back to the player who names it, 
   assert.equal(j.host, true);
   assert.equal((await b.next()).t, 'peer_left');
   assert.equal((await b.next()).t, 'peer_joined');
-  await new Promise((r) => setTimeout(r, 100));
+  await until(() => gone, 'the old connection is closed');
   assert.ok(gone, 'the old connection is closed');
   a2.send({ t: 'pos', g: 0, m: 9, x: 5, y: 5, d: 1 });
   assert.equal((await b.next()).x, 5);
   // the app closed and opened again names its seat with `was` (the portal keeps it)
-  for (let i = 0; i < 6; i++) { a2.send({ t: 'pos', g: 0, m: 9, x: i, y: 1, d: 1 }); await new Promise((r) => setTimeout(r, 100)); }
+  for (let i = 0; i < 6; i++) {
+    a2.send({ t: 'pos', g: 0, m: 9, x: i, y: 1, d: 1 });
+    assert.equal((await b.next()).x, i);
+    await pass(100);
+  }
   const b2 = await connect(s);
   b2.send({ t: 'join', room: code, was: 1 });
   const back = await b2.next();
@@ -386,7 +408,7 @@ test('a line that is too long closes the connection', async () => {
   const a = await connect(s);
   a.send('x'.repeat(500));
   assert.equal((await a.next()).code, 'line_too_long');
-  await new Promise((r) => setTimeout(r, 50));
+  await until(() => a.closed, 'closed');
   assert.equal(a.closed, true);
   await s.stop();
 });
@@ -394,7 +416,7 @@ test('a line that is too long closes the connection', async () => {
 test('an idle connection is closed', async () => {
   const s = await start({ idleMs: 100 });
   const a = await connect(s);
-  await new Promise((r) => setTimeout(r, 400));
+  await until(() => a.closed, 'closed');
   assert.equal(a.closed, true);
   await s.stop();
 });

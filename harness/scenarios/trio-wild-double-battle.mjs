@@ -18,6 +18,7 @@ import { chooseMove, waitTurn, pairState, strong, GROWL, TACKLE } from './pair-b
 import { encounter, last, CAUGHT, DOUBLE, TRAINER, runBy, RAN, route101Done } from './wild-pair-battle.mjs';
 import { balls, setHp, nickAndFinish, menuOf, armBall } from './wild-pair-catch-one-rule.mjs';
 import { throwAt } from './wild-pair-catch-free.mjs';
+import { msgRe } from '../lib/msg.mjs';
 
 export const title = 'TG-TW: the wild double battle for three: the nearest free seat on the screen, catches by each player, busy or far gives the 1 v 1';
 
@@ -108,6 +109,9 @@ export default async function (t, states) {
         t.check('(1.1) the third player waits: its story gate is shut, it is in the world, in the same place and in no pair battle',
           (await boxb(C, 'GATE_CLOSED')) === 1 && (await inOverworld(C)) && pc.x === c0.x && pc.y === c0.y && !(await running(C)),
           `C ${posStr(pc)} gate ${await boxb(C, 'GATE_CLOSED')}`);
+        await duo.step(300);
+        const fighting = msgRe('note.others_fighting'), told = C.logs.filter((l) => fighting.test(l));
+        t.check('(1.1) the third player is told once who is fighting; the two fighters are not', told.length === 1 && !A.hasLog(fighting) && !B.hasLog(fighting), told.join(' | ') || 'no notice');
       }
       await setHp(A, 1, 999); await setHp(A, 3, 999);
       let th;

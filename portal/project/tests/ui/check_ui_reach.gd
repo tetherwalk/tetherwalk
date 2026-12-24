@@ -335,16 +335,17 @@ func settings_pages(screen: Node) -> void:
 			audit("page_" + str(page).to_lower().replace(" ", "_"), screen)
 			if page == screen.PAGE_CONTROLLER:
 				await visit("shortcuts", func(): return screen.find_child("shortcuts_button", true, false), func(): return main.shortcuts_page)
-			var help := button(screen, "Show the tutorial again")
+			var help := button(screen, "Help")
 			if help != null and help.is_visible_in_tree():
-				await visit("help", func(): return button(screen, "Show the tutorial again"), func(): return child_of(main, "help_page.gd"), help_scrolls)
+				await visit("help", func(): return button(screen, "Help"), func(): return child_of(main, "help_page.gd"), help_scrolls)
 
 
-# The Help page has only its Back button: the arrows scroll the text under it
+# The Help page: the arrows go down the index and the topics and the view follows
 func help_scrolls(help: Node) -> void:
 	var scroll: ScrollContainer = help.find_children("*", "ScrollContainer", true, false)[0]
-	down()
-	await frames()
+	for i in 14:
+		down()
+		await frames()
 	ok("%s_help_arrows_scroll" % tag, scroll.scroll_vertical > 0 or scroll.get_v_scroll_bar().max_value <= scroll.size.y + 1.0, str(scroll.scroll_vertical))
 
 

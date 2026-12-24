@@ -491,9 +491,9 @@ test('app: room codes cannot be found by trying, and who has the secret is not h
 
 test('app: a made-up seat secret on view does not get round the limit on codes', godotOnly, async (t) => {
   const r = await relay(t, { secret: true });
-  const host = await r.client();
-  host.say({ t: 'join', room: `${r.room}~${r.key}`, seat: 0, v: 4 });
-  const { vk } = await host.next('joined');
+  const player = await r.client();
+  player.say({ t: 'join', room: `${r.room}~${r.key}`, seat: 1, v: 4 }); // seat 0 of a reserved room gives its secret to this device only
+  const { vk } = await player.next('joined');
   const guess = await r.client('127.0.0.9');
   const view = async (room, k) => { guess.say({ t: 'view', room, seat: 0, k }); return await guess.next(); };
   for (let i = 0; i < 30; i++) guess.say({ t: 'view', room: i % 2 ? r.room : 'ZZZZ', seat: 0, k: 'f'.repeat(24) }); // a right code with a wrong secret counts as well

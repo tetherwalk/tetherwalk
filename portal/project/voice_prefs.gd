@@ -13,9 +13,9 @@ const PTT_KEY := KEY_V # held to talk when the mode is push to talk (the room pa
 # the rows the Voice section draws through settings_screen.gd's _pref_rows (same row format as audio_prefs.gd)
 const CATALOG: Array[Dictionary] = [
 	{"id": "on", "kind": "bool", "default": false, "label": "Voice chat",
-		"desc": "Talk to the other players of your room with your microphone. Off until you turn it on; it never works in a Local game."},
+		"desc": "Talk to the other players with your microphone when each of you plays on their own device. Off until you turn it on."},
 	{"id": "mode", "kind": "choice", "default": "open", "label": "Microphone mode",
-		"desc": "Open microphone sends your voice when you speak. Push to talk sends it only while you hold the V key or the Talk button of the room page.",
+		"desc": "Open microphone sends your voice when you speak. Push to talk sends it only while you hold the V key, or from pressing Talk on the room page until you press Stop talking.",
 		"values": [["open", "Open microphone"], ["ptt", "Push to talk"]]},
 	{"id": "show_talking", "kind": "bool", "default": true, "label": "Show who is talking",
 		"desc": "A small box over the game names who is talking and says when your own microphone is being sent."},

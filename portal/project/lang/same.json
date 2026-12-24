@@ -4,6 +4,7 @@
   "x2",
   "x3",
   "x4",
+  "x8",
   "LB / L1",
   "RB / R1",
   "LT / L2",
@@ -21,10 +22,10 @@
   "%s (%d)",
   "%d BP",
   "Radical Red 4.1",
-  "%s x%d",
-  "Streaming"
+  "%s x%d"
  ],
  "es": [
+  "Streaming",
   "Normal",
   "Original",
   "1/8192 (original)",
@@ -45,6 +46,8 @@
   "%d h %d min"
  ],
  "fr": [
+  "Badge %d",
+  "Streaming",
   "Sessions",
   "Pages",
   "Pixel",
@@ -95,6 +98,7 @@
   "%d h %d min"
  ],
  "de": [
+  "Streaming",
   "Skin",
   "Scanlines",
   "Touch",
@@ -157,6 +161,7 @@
   "%d h %d min"
  ],
  "it": [
+  "Streaming",
   "Pixel",
   "Controller %d",
   "Controller %d: %s",
@@ -190,6 +195,10 @@
   "%d h %d min"
  ],
  "id": [
+  "Streaming",
+  "Pokémon Emerald",
+  "Pokémon FireRed",
+  "Pokémon LeafGreen",
   " ms",
   "%s (controller %d)",
   "%s Lv. %d",
@@ -220,6 +229,7 @@
   "Enter",
   "Exp. Share",
   "FNT",
+  "Fairy",
   "Feb",
   "Fighting",
   "Fire",
@@ -324,6 +334,9 @@
   "%d h %d min"
  ],
  "ru": [
+  "Pokémon Emerald",
+  "Pokémon FireRed",
+  "Pokémon LeafGreen",
   "Emerald",
   "HP %d / %d",
   "PP %d",
@@ -347,6 +360,10 @@
   "GBA ROM"
  ],
  "pt": [
+  "Streaming",
+  "Pokémon Emerald",
+  "Pokémon FireRed",
+  "Pokémon LeafGreen",
   " ms",
   " s",
   "1/8192 (original)",
@@ -403,6 +420,10 @@
   "%d h %d min"
  ],
  "pl": [
+  "Streaming",
+  "Pokémon Emerald",
+  "Pokémon FireRed",
+  "Pokémon LeafGreen",
   "Emerald",
   "Co-op",
   "OK",
@@ -479,6 +500,10 @@
   "GBA ROM"
  ],
  "tr": [
+  "Streaming",
+  "Pokémon Emerald",
+  "Pokémon FireRed",
+  "Pokémon LeafGreen",
   "Emerald",
   "Co-op",
   "HP %d / %d",

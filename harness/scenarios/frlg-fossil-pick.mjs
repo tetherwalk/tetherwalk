@@ -13,7 +13,9 @@
 // var 1 (Miguel's trigger off), warped next to the fossils. Only on a game with PLACE.fossils (FireRed).
 import { flag, bagCount } from '../lib/game.mjs';
 import { PLACE } from '../lib/addr.mjs';
-import { pickRuns } from './frlg-dojo-pick.mjs';
+import { pickRuns, atThePlace } from './frlg-dojo-pick.mjs';
+import { KEY } from '../lib/emu.mjs';
+import { awaitConfirm } from './frlg-starters-pick.mjs';
 
 export const title = 'FireRed Mt. Moon: the Dome / Helix fossils picked like the starters, each player keeps their own';
 
@@ -25,4 +27,16 @@ export default async function (t, states) {
     got: async (e, i) => (await bagCount(e, P.items[i])) === 1 && (await flag(e, P.own[i])) === 1,
     show: async (e) => `bag ${await bagCount(e, P.items[0])}/${await bagCount(e, P.items[1])} own flags ${await flag(e, P.own[0])}${await flag(e, P.own[1])}`,
   });
+  // (3) one picks before the other has said anything, as two people who walk up one after the other: the fossil is not
+  // delivered to the partner, who is still standing by the other one
+  const d = await atThePlace(t, states, P, 0, 1, '(3)');
+  try {
+    await d.A.press(KEY.A, 4, 4);
+    await awaitConfirm(d, [[d.A, 0]]);
+    await d.step(30);
+    await d.A.press(KEY.A, 4, 40); // YES in A only
+    for (let k = 0; k < 4; k++) { await d.A.press(KEY.A, 4, 60); await d.step(240); }
+    const a = await bagCount(d.A, P.items[0]), b = await bagCount(d.B, P.items[0]);
+    t.check(`(3) A takes the ${P.names[0]} first: A has it, B is not given one`, a === 1 && b === 0, `A ${a}, B ${b}`);
+  } finally { await d.close(); }
 }

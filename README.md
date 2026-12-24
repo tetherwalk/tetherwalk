@@ -66,7 +66,7 @@ Each player needs a device and their own ROM of the game.
 4. **Play.** The [player's guide](docs/guide.md) walks through the first game; every option is in [settings](docs/settings.md).
 
 > [!NOTE]
-> Uninstalling the Android app deletes your saves, and 0.1.0-alpha.1 cannot export them; the release after it can. See the [release notes](RELEASE-alpha.md) and the [guide](docs/guide.md).
+> Uninstalling the Android app deletes your saves, and 0.1.0-alpha.1 cannot export them; from 0.1.0-alpha.2 on the app can. See the [release notes](RELEASE-alpha.md) and the [guide](docs/guide.md).
 
 ## What works with what
 
@@ -76,8 +76,9 @@ Each player needs a device and their own ROM of the game.
 | Game languages | English (Beta); Spanish, French, German, Italian (Experimental). Radical Red: English only |
 | Devices | Android 10 or newer, Windows, Linux, in any mix. Android and Windows are Experimental. iPhone and iPad only as a controller for a PC (experimental). No macOS |
 | Same Wi-Fi or a phone's hotspot | Works. This is the usual way |
-| Virtual network (VPN) between two homes | From the release after 0.1.0-alpha.1, set up by you: see [the guide](docs/guide.md#playing-from-two-different-homes). Experimental: connection tested on Linux with Tailscale, WireGuard and Hamachi, and on one Android tablet with Tailscale; not yet with a phone, on Windows or with other programs |
+| Virtual network (VPN) between two homes | From 0.1.0-alpha.2 on, set up by you: see [the guide](docs/guide.md#playing-from-two-different-homes). Experimental: connection tested on Linux with Tailscale, WireGuard and Hamachi, and on one Android tablet with Tailscale; not yet with a phone, on Windows or with other programs |
 | Online rooms | Not offered yet |
+| Modified versions of those games | From 0.1.0-alpha.2 on: play alone, or together when the app's check accepts it, with no promise that a given one works |
 | Other ROM hacks, Japanese games | Not supported |
 
 ## Supported games
@@ -110,7 +111,7 @@ The exact ROM dumps are in [`lua/data/roms.lua`](lua/data/roms.lua) and explaine
 | Extreme+ difficulty | Experimental |
 | Randomizer, voice chat (PC only for now), speed x2-x4 | Experimental |
 | Android build | Experimental |
-| Windows build, from the release after 0.1.0-alpha.1 | Experimental |
+| Windows build, from 0.1.0-alpha.2 on | Experimental |
 | Online rooms | Not offered yet |
 
 The Windows package of that release has only been started on Linux with Wine, not on a real Windows PC; 0.1.0-alpha.1 was tried on one.
@@ -139,7 +140,7 @@ No. They are options, and they start off. With nothing changed you play the orig
 <details>
 <summary><strong>Can we play over the internet?</strong></summary>
 
-Not yet. Today the two devices connect over a local network: a phone's own hotspot or the same Wi-Fi. From the release after 0.1.0-alpha.1, two homes can also play over a virtual network (a program such as Tailscale that joins your two devices, not a VPN that hides your address) that you set up: [the guide](docs/guide.md#playing-from-two-different-homes) explains it. It is experimental. Online rooms are on the roadmap.
+Not yet. Today the two devices connect over a local network: a phone's own hotspot or the same Wi-Fi. From 0.1.0-alpha.2 on, two homes can also play over a virtual network (a program such as Tailscale that joins your two devices, not a VPN that hides your address) that you set up: [the guide](docs/guide.md#playing-from-two-different-homes) explains it. It is experimental. Online rooms are on the roadmap.
 </details>
 
 <details>

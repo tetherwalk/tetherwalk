@@ -6,6 +6,9 @@ const Portal := preload("res://portal.gd")
 const NoticeFilter := preload("res://notice_filter.gd")
 const OverlayNotice := preload("res://overlay_notice.gd")
 const Lang := preload("res://lang.gd")
+const Friends := preload("res://friends.gd")
+const GameFlow := preload("res://screens/game_flow.gd")
+const SlotStore := preload("res://slot_store.gd")
 
 var failed := 0
 var checks := 0
@@ -20,7 +23,7 @@ func ok(name: String, cond: bool, detail := "") -> void:
 
 
 func friendly() -> String:
-	return Lang.t("Something went wrong. The details are in the log.")
+	return Lang.t("Something went wrong. If it acts oddly, close the app and open it again.")
 
 
 # What the bubble would be given for one console line: the text of a notice line after the bubble's own cleaning, or the one friendly
@@ -52,6 +55,7 @@ func _initialize() -> void:
 	caps()
 	room()
 	sink()
+	names()
 	error()
 	print("NF done (%d checks, %d failed)" % [checks, failed])
 	quit(1 if failed > 0 else 0)
@@ -401,6 +405,43 @@ func sink() -> void:
 	n.text = "x".repeat(60)
 	ok("sink_refuses_a_blob", n.text == "")
 	n.free()
+
+
+class FakePanels extends RefCounted:
+	var said: Array = []
+	func _game_notice(text: String) -> void:
+		said.append(text)
+
+
+class FakeRoms extends RefCounted:
+	func _save_cfg() -> void:
+		pass
+
+
+class FakeShell extends RefCounted:
+	var playing_local := false
+	var server_text := "relay.test:4000"
+	var friends := Friends.new()
+	var core: Variant = null
+	var panels_ctl := FakePanels.new()
+	var roms_ctl := FakeRoms.new()
+
+
+# "Waiting for <name>" after Play again (screens/game_flow.gd), for any name the name rules allow
+func names() -> void:
+	var lost := []
+	for n: String in ["Ash_99", "___", "Marta.soler", "Ann.gd", "Coop-Kid", "Traceback", "x:1:", "Ana"]:
+		var shell := FakeShell.new()
+		shell.friends.remember(shell.server_text, "ROOM", "now")
+		shell.friends.rename(0, n)
+		shell.friends.meeting = {"server": shell.server_text, "room": "ROOM"}
+		GameFlow.new(shell)._on_pair(Portal.PAIR_PREFIX + JSON.stringify({"code": "pair_seat", "room": "ROOM", "seat": 1, "vk": "", "peer": false}))
+		var said: Array = shell.panels_ctl.said
+		var shown := NoticeFilter.clean(str(said[0])) if said.size() == 1 else ""
+		var want := n.replace("_", " ").strip_edges()
+		if SlotStore.name_problem(n) != "" or not shown.replace("\u2060", "").begins_with("Waiting for %s. " % (want if want != "" else "your partner")):
+			lost.append("%s -> %s" % [n, shown])
+	ok("a_partners_name_never_costs_the_waiting_notice", lost.is_empty(), str(lost))
 
 
 func error() -> void:

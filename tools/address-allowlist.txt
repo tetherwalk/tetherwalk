@@ -27,6 +27,7 @@ harness/scenarios/screen-sync-shared-scene.mjs|0x0203f140|mod-owned scratch area
 harness/scenarios/screen-sync-shared-scene.mjs|0x0203f180|mod-owned scratch area of the stub (patches/coop.c layout)
 harness/scenarios/randomizer-basics.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
 harness/scenarios/route-guide.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+harness/scenarios/together-center-alone.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
 harness/scenarios/balance-leader-ai.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
 harness/scenarios/balance-leader-ai.mjs|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
 harness/scenarios/balance-leader-ai.mjs|0x08000000|ROM base (GBA hardware, identical on every ROM): a ROM address to its cart0 offset
@@ -54,6 +55,8 @@ lua/lib/save.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
 harness/scenarios/save-blocks-moving.mjs|0x02000000|EWRAM base, where every ROM has gHeap (GBA hardware / the engine's fixed heap address)
 lua/lib/screen.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
 lua/lib/screen.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/trade.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/trade.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
 harness/scenarios/rr41-basics.mjs|0x0203f780|rr41 mailbox address the scenario proves (patches/coop.c layout, Q3 bounds)
 harness/scenarios/rr41-trainer-party.mjs|0x08c2c000|bench-only logging shim placed in the free area of the in-memory rr41 ROM copy
 harness/scenarios/rr41-trainer-party.mjs|0x0203ff80|bench-only log buffer in unused EWRAM
@@ -70,3 +73,7 @@ harness/scenarios/toxic-debris-pair-battle.mjs|0x02023d74|rr41 gBattlescriptCurr
 harness/scenarios/toxic-debris-pair-battle.mjs|0x02023dde|rr41 gSideStatuses (scenario runs on rr41 only, N24)
 harness/scenarios/toxic-debris-pair-battle.mjs|0x02023de4|rr41 gSideTimers (scenario runs on rr41 only, N24)
 harness/scenarios/toxic-debris-pair-battle.mjs|0x08000000|GBA cart0 base (hardware, identical on every ROM)
+lua/lib/selftest.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
+lua/lib/selftest.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/randomizer-trainers-evolve.mjs|0x0203ff10|bench-only script, in the mod's reserved EWRAM between the mailbox and the oracle block (same on the three originals)
+harness/scenarios/trio-reserve-replaces-fighter.mjs|0x02000000|EWRAM..ROM bounds of a pointer read for a diagnostic (GBA hardware, identical on every ROM)

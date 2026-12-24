@@ -35,12 +35,12 @@ async function start(opts = {}, relayOpts = {}) {
       });
       s.on('error', () => {});
       s.say = (m) => s.write(JSON.stringify(m) + '\n');
-      s.next = async (pred, ms = 1000) => {
-        const t0 = Date.now();
+      s.next = async (pred, ms = 30_000) => {
+        const t0 = performance.now();
         for (;;) {
           const i = s.msgs.findIndex(pred);
           if (i >= 0) return s.msgs.splice(i, 1)[0];
-          if (Date.now() - t0 > ms) throw new Error(`no matching message; got ${JSON.stringify(s.msgs)}`);
+          if (performance.now() - t0 > ms) throw new Error(`no matching message; got ${JSON.stringify(s.msgs)}`);
           await wait(5);
         }
       };
@@ -94,10 +94,11 @@ async function room(env, n = 2) {
   return seats;
 }
 
-async function until(f, ms = 1000) {
-  const t0 = Date.now();
+// generous limits, for a loaded machine: what is waited for ends the wait at once
+async function until(f, ms = 30_000) {
+  const t0 = performance.now();
   while (!f()) {
-    if (Date.now() - t0 > ms) throw new Error('timed out');
+    if (performance.now() - t0 > ms) throw new Error('timed out');
     await wait(5);
   }
 }
@@ -155,7 +156,9 @@ test('unknown tokens, foreign addresses, bad headers and oversized packets are d
     stranger.out(T_AUDIO, a.token, 1, Buffer.from('stolen token, other address'));
     stranger.send(Buffer.from([9, 9, 9]), env.vport, '127.0.0.1');
     a.udp.out(T_AUDIO, a.token, 2, Buffer.alloc(300));
-    await wait(100);
+    const { stats } = env.voice;
+    await until(() => stats.dropUnknown + stats.dropAddr + stats.dropSize >= 5); // the forwarder has read all five
+    await wait(20); // and an answer, if it sent one, is here
     assert.equal(stranger.got.length, 0, 'nothing is ever sent back to an unknown peer');
     assert.equal(audio(b.udp).length, 0);
     assert.equal(env.voice.stats.dropUnknown, 3);
@@ -164,12 +167,14 @@ test('unknown tokens, foreign addresses, bad headers and oversized packets are d
   } finally { await env.stop(); }
 });
 
-test('the rate cap holds a flood to the burst plus the refill', async () => {
+test('the rate cap holds a flood to the burst plus the refill', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); // the refill runs on the test's clock
   const env = await start({ pps: 50, burst: 10 });
   try {
     const [a, b] = await room(env);
     for (let i = 0; i < 200; i++) a.udp.out(T_AUDIO, a.token, i, Buffer.alloc(60));
-    await wait(150);
+    t.mock.timers.tick(150); // what the flood meets when it is read within 150 ms
+    await until(() => audio(b.udp).length + env.voice.stats.dropRate >= 200);
     const n = audio(b.udp).length;
     // the hello took one token from the bucket; 150 ms refill = 7.5 more at 50/s
     assert.ok(n >= 9 && n <= 20, `forwarded ${n}`);
@@ -177,12 +182,14 @@ test('the rate cap holds a flood to the burst plus the refill', async () => {
   } finally { await env.stop(); }
 });
 
-test('the byte cap stops large packets before the packet count does', async () => {
+test('the byte cap stops large packets before the packet count does', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); // nothing refills while the machine is busy
   const env = await start({ pps: 1000, burst: 1000, bps: 2000, maxPacket: 512 });
   try {
     const [a, b] = await room(env);
     for (let i = 0; i < 20; i++) a.udp.out(T_AUDIO, a.token, i, Buffer.alloc(480));
-    await wait(100);
+    t.mock.timers.tick(100);
+    await until(() => audio(b.udp).length + env.voice.stats.dropRate >= 20);
     const n = audio(b.udp).length;
     assert.ok(n >= 3 && n <= 5, `forwarded ${n} packets of 500 bytes under a 2000 B/s cap`);
   } finally { await env.stop(); }
@@ -223,7 +230,7 @@ test('a seat whose relay line drops or leaves loses its token; the others are to
     c.line.say({ t: 'leave' });
     await b.line.next((m) => m.t === 'voice_peer' && m.seat === 2 && !m.on);
     c.udp.out(T_AUDIO, c.token, 1, Buffer.from('gone'));
-    await wait(80);
+    await until(() => env.voice.stats.dropUnknown >= 2);
     assert.equal(audio(b.udp).length, 0);
     assert.equal(env.voice.stats.dropUnknown, 2);
     assert.equal(env.voice.slots(), 1);
@@ -247,32 +254,50 @@ test('asking again gives a new token (a changed network) and the old one stops w
   } finally { await env.stop(); }
 });
 
-test('a player who only listens keeps the slot while the partner talks, or while the game is being played', async () => {
+test('a player who only listens keeps the slot while the partner talks, or while the game is being played', async (t) => {
+  // the forwarder's clock and sweeps are the test's: each beat is read before the time moves on
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
   const env = await start({ idleMs: 300, sweepMs: 20 });
   try {
     const [a, b] = await room(env);
-    const beats = [setInterval(() => a.udp.out(T_HELLO, a.token, 0), 60)];
-    try {
-      beats.push(setInterval(() => b.udp.out(T_AUDIO, b.token, 1, Buffer.from('b')), 40));
-      await wait(900);
-      assert.equal(env.voice.slots(), 2, 'listening to the partner');
-      clearInterval(beats.pop());
-      beats.push(setInterval(() => a.line.say({ t: 'pos', x: 1 }), 40));
-      await wait(900);
-      assert.equal(env.voice.slots(), 2, 'nobody talks, but they play');
-    } finally { beats.forEach(clearInterval); }
+    const keepalive = async () => {
+      const n = a.udp.got.length;
+      a.udp.out(T_HELLO, a.token, 0);
+      await until(() => a.udp.got.slice(n).some((x) => x[1] === T_HELLO_ACK));
+    };
+    for (let ms = 0; ms < 900; ms += 50) {
+      const n = audio(a.udp).length;
+      await keepalive();
+      b.udp.out(T_AUDIO, b.token, 1, Buffer.from('b'));
+      await until(() => audio(a.udp).length > n);
+      t.mock.timers.tick(50);
+    }
+    assert.equal(env.voice.slots(), 2, 'listening to the partner');
+    for (let ms = 0; ms < 900; ms += 50) {
+      await keepalive();
+      a.line.say({ t: 'pos', x: 1 });
+      await b.line.next((m) => m.t === 'pos');
+      t.mock.timers.tick(50);
+    }
+    assert.equal(env.voice.slots(), 2, 'nobody talks, but they play');
   } finally { await env.stop(); }
 });
 
-test('with nobody talking nor playing for idleMs the slots are released, keepalives do not hold them, and the seats are told', async () => {
+test('with nobody talking nor playing for idleMs the slots are released, keepalives do not hold them, and the seats are told', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
   const env = await start({ idleMs: 150, sweepMs: 20 });
   try {
     const [a, b] = await room(env);
-    const keep = setInterval(() => { a.udp.out(T_HELLO, a.token, 0); a.line.say({ t: 'ping' }); }, 30);
-    try {
-      for (const p of [a, b]) assert.deepEqual(await p.line.next((m) => m.t === 'voice' && m.off, 1000), { t: 'voice', off: true, why: 'idle' });
-      assert.equal(env.voice.slots(), 0);
-    } finally { clearInterval(keep); }
+    for (let ms = 0; ms < 600 && env.voice.slots(); ms += 30) {
+      const n = a.udp.got.length;
+      a.udp.out(T_HELLO, a.token, 0);
+      a.line.say({ t: 'ping' });
+      await until(() => a.udp.got.length > n);
+      await a.line.next((m) => m.t === 'pong');
+      t.mock.timers.tick(30);
+    }
+    for (const p of [a, b]) assert.deepEqual(await p.line.next((m) => m.t === 'voice' && m.off), { t: 'voice', off: true, why: 'idle' });
+    assert.equal(env.voice.slots(), 0);
     assert.equal(env.voice.stats.released, 2);
   } finally { await env.stop(); }
 });

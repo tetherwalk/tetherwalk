@@ -221,7 +221,7 @@ func _player(bus: String, rate: float, seconds: float) -> AudioStreamPlayer:
 	p.stream = g
 	p.bus = bus
 	root.add_child(p)
-	p.play()
+	Prefs.play_generated(p)
 	return p
 
 

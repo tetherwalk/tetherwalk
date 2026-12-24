@@ -27,7 +27,7 @@ import { mirrorShare } from './difficulty-ladder-keys.mjs';
 export const title = 'Extreme+ (bench only): first strength reading, seeded singles mirror battles against native Extreme';
 export const unlocked = true;
 export function skip() {
-  if (!K.ORACLE) return `no damage oracle on ${REC.id} (vanilla Emerald and FireRed rev 0 only)`;
+  if (!K.ORACLE) return `no damage oracle on ${REC.id} (the original games only)`;
   return undefined;
 }
 

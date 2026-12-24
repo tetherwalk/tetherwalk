@@ -46,6 +46,7 @@ const CATALOG: Array[Dictionary] = [
 # windowed one. Not a setting: no row on the page.
 const PLACE_KEY := "place"
 const PLACE_MIN := Vector2i(320, 240) # smaller than this is not a window anybody left
+const FIRST_MIN := Vector2i(720, 480) # the project's own window: a first start opens at least this large where the screen has it
 const CASCADE := 48 # how far a second window opens from the default place, per seat, so it never covers the first exactly
 
 var values := {}
@@ -106,7 +107,7 @@ static func for_device(rows: Array[Dictionary]) -> Array[Dictionary]:
 
 ## The name the page shows (its node name stays)
 static func page_text(page: String) -> String:
-	return "Sound" if on_phone() and page == "Sound and window" else page
+	return "Picture and sound" if page == "Sound and window" else page
 
 
 ## [[name, label], ...] of the outputs the system offers, "Default" first. The names are the system's own: the row is "raw" (not translated).
@@ -136,6 +137,16 @@ static func ensure_buses() -> void:
 			AudioServer.add_bus(1)
 			AudioServer.set_bus_name(1, n)
 		AudioServer.set_bus_send(AudioServer.get_bus_index(n), "Master")
+
+
+## Plays `player` (an AudioStreamGenerator is its stream) and returns the playback, which from now on holds that stream. The engine's
+## playback only points at it, and the audio thread mixes the playback's fade-out after the player is gone: with the stream already freed
+## it read a rate from freed memory, and could crash or turn for ever with the audio lock held, so the app stopped answering.
+static func play_generated(player: AudioStreamPlayer) -> AudioStreamGeneratorPlayback:
+	player.play()
+	var playback: AudioStreamGeneratorPlayback = player.get_stream_playback()
+	playback.set_meta("stream", player.stream)
+	return playback
 
 
 ## The Master bus volume in dB for a percent (0 is silence)
@@ -184,7 +195,7 @@ static func remembers(pc: bool, display: String, args: PackedStringArray, faked:
 
 
 ## Where to put a saved window, given the usable rectangle of every connected screen: {"rect": Rect2i, "max": bool}, or {} for the
-## default place (nothing saved, a broken record, or the screen it was on is gone). Never larger than its screen, never off it.
+## first place (nothing saved, a broken record, or the screen it was on is gone). Never larger than its screen, never off it.
 ## frame: how far the window's frame reaches above and left of the picture area (the title bar must stay reachable).
 static func fit_place(saved: Dictionary, screens: Array, frame := Vector2i.ZERO) -> Dictionary:
 	for k in ["x", "y", "w", "h"]:
@@ -215,6 +226,15 @@ static func place_of(mode: int, rect: Rect2i, screen: Rect2i, kept: Dictionary) 
 	return {"x": r.position.x, "y": r.position.y, "w": r.size.x, "h": r.size.y, "max": true}
 
 
+## The window of a first start (or of a saved one whose screen is gone): three quarters of the screen, centred, never wider than 16:9 of
+## its height. The project's own 720x480 is a stamp on a PC monitor, and two players shared it.
+static func first_place(screen: Rect2i, frame := Vector2i.ZERO) -> Rect2i:
+	var room := Rect2i(screen.position + frame, screen.size - frame)
+	var h := room.size.y * 3 / 4
+	var size := Vector2i(mini(room.size.x * 3 / 4, h * 16 / 9), h).max(FIRST_MIN).min(room.size)
+	return Rect2i(room.position + (room.size - size) / 2, size)
+
+
 ## Where another seat's window opens: a step down and right of the default place, back up and left where the screen has no room
 static func cascade(at: Vector2i, size: Vector2i, screen: Rect2i, seat: int) -> Vector2i:
 	var step := Vector2i(CASCADE, CASCADE) * (seat - 1)
@@ -228,7 +248,7 @@ func restore_place() -> void:
 	var frame := (DisplayServer.window_get_position() - DisplayServer.window_get_position_with_decorations()).max(Vector2i.ZERO)
 	var to := fit_place(place, screens, frame)
 	if to.is_empty():
-		return
+		to = {"rect": first_place(DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen()), frame), "max": false}
 	DisplayServer.window_set_size(to.rect.size)
 	DisplayServer.window_set_position(to.rect.position)
 	if to.max:

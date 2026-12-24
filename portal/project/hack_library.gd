@@ -9,6 +9,8 @@
 ##                                                      so it lives only here: never in the repository, never in a report bundle. It is
 ##                                                      checked by its sha1 on every use and rebuilt when missing or wrong; deleting the
 ##                                                      hack deletes it.
+## The player may also bring the game already patched (add_image). It is then kept as that image, and the index says "whole": neither
+## the original nor the patch is needed.
 ## The patched image's sha1 is the hack's identity: its saves, checkpoints and selection use it exactly like a ROM's sha1.
 extends RefCounted
 
@@ -18,6 +20,8 @@ const BetaScope := preload("res://beta_scope.gd")
 const Apply := preload("res://patch_apply.gd")
 const Util := preload("res://patch_util.gd")
 const Lang := preload("res://lang.gd")
+const HEADER := 0xC0
+const MAX_IMAGE := 33554432 # 32 MiB, the largest GBA cartridge
 const MAX_PATCH := 67108864 # 64 MiB: no patch is bigger than the ROM it patches
 
 var patches_dir := "user://patches"
@@ -38,7 +42,7 @@ static func identify(rom: PackedByteArray, patch: PackedByteArray, known: Array,
 	for h in known:
 		if h.sha1 == sha1:
 			if h.base != base.sha1:
-				return Util.fail("base", Lang.t("%s needs %s.") % [h.name, _base_name(h.base, bases)])
+				return Util.fail("base", Lang.t("%s needs %s.") % [h.name, label_of(h.base, bases)])
 			if not h.get("playable", true) or not BetaScope.hack_offered(h):
 				return Util.fail("not_playable", Lang.t("%s is recognized, but the mod cannot play it yet.") % h.name) # blocked, or not in the public release (beta_scope.gd)
 			return {"record": h, "data": r.data, "sha1": sha1, "base": base.sha1, "format": r.format}
@@ -92,6 +96,39 @@ func add_patch(lib, patch_path: String) -> Dictionary:
 	return {"error": worst.error, "reason": reason}
 
 
+## Takes a picked file that is already the patched game: the exact image of a known and playable hack, told by its sha1. Returns
+## {"sha1", "record", "new"}, {} when it is not one (nothing is written), or {"error", "reason"}.
+func add_image(path: String) -> Dictionary:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {}
+	var head := f.get_buffer(HEADER)
+	if head.size() < HEADER or f.get_length() > MAX_IMAGE or not hacks.any(func(h): return h.code == RomLibrary.header(head).code):
+		return {}
+	f.seek(0)
+	var data := f.get_buffer(MAX_IMAGE)
+	f.close()
+	var sha1 := RomLibrary.sha1_of(data)
+	for h in hacks:
+		if h.sha1 != sha1 or not h.get("playable", true) or not BetaScope.hack_offered(h):
+			continue
+		var fresh := not exists(sha1)
+		DirAccess.make_dir_recursive_absolute(index_dir)
+		var cfg := ConfigFile.new()
+		if fresh or cfg.load(_index_path(sha1)) != OK: # with the original and the patch already here, both stay as they are
+			cfg.set_value("hack", "id", h.id)
+			cfg.set_value("hack", "name", h.name)
+			cfg.set_value("hack", "base", h.base)
+			cfg.set_value("hack", "patch", str(h.get("patch_sha1", "")))
+			cfg.set_value("hack", "format", h.format)
+		cfg.set_value("hack", "whole", true)
+		var portal := preload("res://portal.gd")
+		if portal.write_atomic(cache_path(sha1), data) != OK or portal.save_cfg(cfg, _index_path(sha1)) != OK:
+			return {"error": Lang.t("Could not save the ROM inside the app. Free some space and try again."), "reason": "save_failed"}
+		return {"sha1": sha1, "record": h, "new": fresh}
+	return {}
+
+
 func _keep(r: Dictionary, patch: PackedByteArray) -> Dictionary:
 	var fresh := not FileAccess.file_exists(_index_path(r.sha1))
 	var patch_sha1 := RomLibrary.sha1_of(patch)
@@ -103,6 +140,8 @@ func _keep(r: Dictionary, patch: PackedByteArray) -> Dictionary:
 	if not have and preload("res://portal.gd").write_atomic(p, patch) != OK:
 		return {"error": Lang.t("Could not save the patch inside the app."), "reason": "save_failed"}
 	var cfg := ConfigFile.new()
+	if not fresh:
+		cfg.load(_index_path(r.sha1)) # an image the player brought whole stays marked
 	cfg.set_value("hack", "id", r.record.id)
 	cfg.set_value("hack", "name", r.record.name)
 	cfg.set_value("hack", "base", r.base)
@@ -132,6 +171,12 @@ func image(lib, sha1: String) -> Dictionary:
 	var cfg := ConfigFile.new()
 	if not exists(sha1) or cfg.load(_index_path(sha1)) != OK:
 		return {"error": Lang.t("That hack is not in this app any more."), "reason": "gone"}
+	if cfg.get_value("hack", "whole", false) == true:
+		var kept := cached_image(sha1)
+		if not kept.is_empty():
+			return {"data": kept, "cached": true}
+		if not status(lib, sha1).ok: # nothing to build it from again
+			return {"error": Lang.t("The game could not be started. The file may be damaged: add it again."), "reason": "no_image"}
 	var base_path: String = lib.rom_path(str(cfg.get_value("hack", "base", "")))
 	if not FileAccess.file_exists(base_path):
 		return {"error": Lang.t("The original ROM this hack needs is not in this app any more. Add it again."), "reason": "no_base"}
@@ -196,21 +241,28 @@ func cache_bytes(sha1: String) -> int:
 	return n
 
 
-## What a stored hack still has, for its card and its start: {"base" (sha1), "has_base", "has_patch", "ok"}. Only existence is checked
+## What a stored hack still has, for its card and its start: {"base" (sha1), "has_base", "has_patch", "whole", "ok"}; whole = the
+## player brought it already patched, so its image is enough. Only existence is checked
 ## here; the hash of the rebuilt image is checked when the game starts (image).
 func status(lib, sha1: String) -> Dictionary:
 	var cfg := ConfigFile.new()
 	if not exists(sha1) or cfg.load(_index_path(sha1)) != OK:
-		return {"base": "", "has_base": false, "has_patch": false, "ok": false}
+		return {"base": "", "has_base": false, "has_patch": false, "whole": false, "ok": false}
 	var base := str(cfg.get_value("hack", "base", ""))
 	var has_base: bool = base.length() == 40 and FileAccess.file_exists(lib.rom_path(base))
 	var has_patch := FileAccess.file_exists(patch_path(str(cfg.get_value("hack", "patch", "")), str(cfg.get_value("hack", "format", ""))))
-	return {"base": base, "has_base": has_base, "has_patch": has_patch, "ok": has_base and has_patch}
+	var whole: bool = cfg.get_value("hack", "whole", false) == true
+	return {"base": base, "has_base": has_base, "has_patch": has_patch, "whole": whole,
+		"ok": (has_base and has_patch) or (whole and FileAccess.file_exists(cache_path(sha1)))}
 
 
 ## The original ROM a hack needs, named for the player: the dump's plain description (the two originals the shipped hacks use are
 ## translated), else the record's own name.
 func base_label(sha1: String) -> String:
+	return label_of(sha1, bases)
+
+
+static func label_of(sha1: String, bases: Array = RomLibrary.SUPPORTED) -> String:
 	match sha1:
 		"f3ae088181bf583e55daf962a92bb46f4f1d07b7":
 			return Lang.t("Pokémon Emerald (English, USA)")
@@ -286,30 +338,47 @@ func carry_save(lib, from: String, to: String, cfg: ConfigFile = null) -> Dictio
 	var carried: Array = []
 	var records := 0
 	var first_backup := ""
+	var side: String = store.sidecar_path(to)
+	var had_side := FileAccess.file_exists(side)
+	var side_was := FileAccess.get_file_as_bytes(side) if had_side else PackedByteArray()
+	var failed := false
 	for slot in range(1, RomLibrary.MAX_SLOTS + 1):
 		var src: String = lib.save_path(from, slot)
 		if not FileAccess.file_exists(src):
 			continue
+		if FileAccess.open(src, FileAccess.READ) == null: # not "no game": it may be one
+			failed = true
+			break
 		var data := FileAccess.get_file_as_bytes(src)
 		if data.is_empty() or not lib.save_info(from, slot).saved:
 			continue
 		DirAccess.make_dir_recursive_absolute(lib.saves_dir)
 		var backup: String = src + ".bak"
 		if Portal.write_atomic(backup, data) != OK:
-			return {"error": Lang.t("Could not carry the saved game over.")}
+			failed = true
+			break
 		var why: String = store.carry(from, to, slot, cfg)
 		if why == "has_game":
 			continue
+		if why == "cannot_write" or Portal.write_atomic(lib.save_path(to, slot), data) != OK:
+			failed = true
+			break
 		if why == "":
 			records += 1
-		if Portal.write_atomic(lib.save_path(to, slot), data) != OK:
-			return {"error": Lang.t("Could not carry the saved game over.")}
 		lib.copy_diary(lib.diary_path(from, slot), lib.diary_path(to, slot))
 		carried.append(slot)
 		if first_backup == "":
 			first_backup = backup
-	if carried.is_empty():
-		return {"error": Lang.t("Could not carry the saved game over.")}
+	if failed: # all or nothing: one slot carried would end the offer (carry_candidates) with the others left behind
+		for slot: int in carried: # copies of `from`'s, in slots that held no game
+			DirAccess.remove_absolute(lib.save_path(to, slot))
+			DirAccess.remove_absolute(lib.diary_path(to, slot))
+		if had_side and not side_was.is_empty():
+			Portal.write_atomic(side, side_was)
+		elif not had_side:
+			DirAccess.remove_absolute(side)
+	if failed or carried.is_empty():
+		return {"error": Lang.t("Could not carry the saved game over. The old saved game is still there.")}
 	return {"ok": true, "backup": first_backup, "slots": carried.size(), "carried": carried, "records": records}
 
 
@@ -323,6 +392,8 @@ func delete(sha1: String) -> void:
 	var format := str(cfg.get_value("hack", "format", ""))
 	DirAccess.remove_absolute(_index_path(sha1))
 	DirAccess.remove_absolute(cache_path(sha1))
+	if patch_sha1 == "":
+		return
 	for h in list():
 		var c2 := ConfigFile.new()
 		if c2.load(_index_path(h.sha1)) == OK and str(c2.get_value("hack", "patch", "")) == patch_sha1:

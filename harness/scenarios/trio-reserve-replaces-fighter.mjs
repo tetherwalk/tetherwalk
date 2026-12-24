@@ -36,21 +36,21 @@ const ONLY = process.env.TRIO_RESERVE_REPLACES_FIGHTER_ONLY; // a debugging aid:
 // each check's detail and traces case (1) every 30 rounds
 const run = (n) => !ONLY || ONLY.split(',').includes(String(n));
 const STATUS = SYM.sGlobalScriptContextStatus;
-const lua = (e, x) => e.lua(`return tostring(${x})`);
+export const lua = (e, x) => e.lua(`return tostring(${x})`);
 const running = async (e) => (await e.r8(STATUS)) !== 2;
 const synced = async (es) => { for (const e of es) if ((await lua(e, 'coop.client:_synced()')) !== 'true') return false; return true; };
-const pairState = (e) => lua(e, 'coop.client.pair.state');
-const aborting = async (e) => (await lua(e, 'coop.client.pair.aborting')) === 'true';
+export const pairState = (e) => lua(e, 'coop.client.pair.state');
+export const aborting = async (e) => (await lua(e, 'coop.client.pair.aborting')) === 'true';
 const hasPick = async (e) => (await lua(e, 'coop.client.bp ~= nil')) === 'true';
 const lendState = (e) => lua(e, 'coop.client.lend and coop.client.lend.state');
-const present = (e, s) => lua(e, `coop.client.peers[${s}].present`);
-const box = (e, k) => lua(e, `coop.client.box:u8("${k}")`).then(Number);
-const hold = (e) => lua(e, 'coop.client:trio_view().hold').then(Number);
-const gone = async (e) => (await lua(e, 'coop.client.rc and coop.client.rc.gone')) === 'true';
+export const present = (e, s) => lua(e, `coop.client.peers[${s}].present`);
+export const box = (e, k) => lua(e, `coop.client.box:u8("${k}")`).then(Number);
+export const hold = (e) => lua(e, 'coop.client:trio_view().hold').then(Number);
+export const gone = async (e) => (await lua(e, 'coop.client.rc and coop.client.rc.gone')) === 'true';
 async function route(d, who, steps) { let p; for (const [dir, n] of steps) p = await d.walk(who, dir, n); return p; }
 
 // the request waiting on C (its command card), reduced: kind, the field one and its moves, the foes standing
-async function request(C) {
+export async function request(C) {
   const s = await C.lua(`local r = coop.client.rc_req
     if not r then return "null" end
     local ms = {}
@@ -66,15 +66,15 @@ async function request(C) {
 }
 const choose = (C, c) => lua(C, `coop.reserve_choose(${c})`);
 
-const TANK = { level: 50, exp: 117360, hp: 250, stat: 300, moves: [[45, 40]], ...(PLACE.pair?.tank ?? {}) }; // Growl only: B stands and deals no damage
-const STRONG = { level: 50, exp: 117360, hp: 200, stat: 300, moves: [[1, 35], [33, 35]], ...(PLACE.pair?.strong ?? {}) };
-const WEAK = { level: 2, exp: 8, hp: 1, stat: 1, moves: [[1, 35]] };
+export const TANK = { level: 50, exp: 117360, hp: 250, stat: 300, moves: [[45, 40]], ...(PLACE.pair?.tank ?? {}) }; // Growl only: B stands and deals no damage
+export const STRONG = { level: 50, exp: 117360, hp: 200, stat: 300, moves: [[1, 35], [33, 35]], ...(PLACE.pair?.strong ?? {}) };
+export const WEAK = { level: 2, exp: 8, hp: 1, stat: 1, moves: [[1, 35]] };
 // Case 5 needs a loss whatever the dice say: a party that deals no damage (Growl, Tail Whip). With Tackle the reserve could win alone.
 const HARMLESS = { ...WEAK, moves: [[45, 40], [39, 30]] };
 const MOVE = 1; // the reserve's choice: its second move (Tackle), never the first, so the PP shows which one was played
 const PARTY_MENU = sym('gPartyMenu'), CB2_PARTY_MENU = fn('CB2_UpdatePartyMenu'); // bench only: the cursor's slot at +9 (as ko-own-half)
 
-async function start(states, { a, b, c }) {
+export async function start(states, { a, b, c }) {
   const d = await Duo.start({ stateA: states.route102, stateB: states.route102 });
   d.C = await Emu.start({ name: 'C', scripts: [LUA_MAIN] });
   d.ports.set(d.C, await d.net.portFor(d.C));
@@ -103,7 +103,35 @@ async function start(states, { a, b, c }) {
   return d;
 }
 
-async function toBattle(t, d, n) {
+// Why a seat has no place on the card: the card as this game holds it and every term of the mod's "free for a pair battle"
+// (lib/coop/pair_battle.lua Coop:_free_for_pair), read at the moment the join fails.
+export const PICK_WHY = `local c = coop.client
+  local m, A, bp, s = c.env.mem, require("data.symbols").addr, c.bp, c.trade.s
+  local hold = {}
+  for k, v in pairs(bp and bp.hold or {}) do if v then hold[#hold + 1] = k end end
+  table.sort(hold)
+  local bad = {}
+  for k, p in pairs(c.peers or {}) do bad[#bad + 1] = k .. ":" .. tostring(p.present) .. "/" .. tostring(p.bad) end
+  table.sort(bad)
+  -- the script the game is in: struct ScriptContext { stackDepth u8, mode u8, comparisonResult u8, nativePtr +4, scriptPtr +8 }
+  local X = A.sGlobalScriptContext
+  local at, text = m.read32(X + 8), {}
+  local bytes = {}
+  if at >= 0x02000000 and at < 0x0A000000 then for k = -8, 7 do bytes[#bytes + 1] = string.format("%02x", m.read8(at + k)) end end
+  for k = 0, 39 do local ch = m.read8(A.gStringVar4 + k); if ch == 0xFF then break end; text[#text + 1] = string.format("%02x", ch) end
+  local o = { ctx = string.format("mode %d native %08x at %08x [%s] talked %d", m.read8(X + 1), m.read32(X + 4), at, table.concat(bytes, " "),
+      m.read16(require("lib.names")("gSpecialVar_LastTalked"))), text4 = table.concat(text, " "), scene = c.scene and c.scene.sid, seat = c.seat, card = bp ~= nil, ch = bp and bp.ch, hold = table.concat(hold, ","),
+    q = bp and table.concat(bp.q, ","), go = bp and bp.go, began = bp and bp.began, ready_sent = bp and bp.ready_sent,
+    hold_me = bp and bp.hold_me, overworld = c.save:overworld(), paused = c:_paused(),
+    installed = require("lib.loader").installed(c.env), pair_busy = c.pair:busy(), pb_request = not not c.pb_request,
+    pb_fallback = not not c.pb_fallback, trade_busy = c.trade:busy(), trade_kind = s and tostring(s.kind or s.role),
+    replaying = c.trade:replaying(), PB_REQ = c.box:u8("PB_REQ"), WB_REQ = c.box:u8("WB_REQ"),
+    lock = m.read8(A.sLockFieldControls), holding = c.holding, script = m.read8(A.sGlobalScriptContextStatus),
+    partner_ok = c:_partner_ok(), synced = c:_synced(), ingame = c.ingame, must_reload = c.must_reload, peers = table.concat(bad, " ") }
+  return require("lib.json").encode(o)`;
+const whyNoCard = async (t, d) => { for (const e of d.all) t.note(`${e.name} card: ${await e.lua(PICK_WHY)}`); };
+
+export async function toBattle(t, d, n) {
   const { A, B, C } = d;
   if ((await lua(A, 'coop.client.RC_CAN()')) !== 'true') {
     t.note('the stub has no reserve_ctrl on this build: the beaten fighter commands');
@@ -114,9 +142,13 @@ async function toBattle(t, d, n) {
   const open = await d.until(async () => (await hasPick(A)) && (await hasPick(B)) && (await hasPick(C))
     && (await lua(A, '#coop.client:pick_view().hold')) === '3', { max: 900 });
   t.check(`(${n}) A is challenged: the card is open in the three games`, open >= 0, `${open} frames`);
+  if (open < 0) await whyNoCard(t, d);
   for (const e of [A, B, C]) {
     const r = await lua(e, 'coop.client:pick_join()');
-    if (r !== 'true') throw new Error(`${e.name}'s pick_join gave ${r}`);
+    if (r !== 'true') {
+      await whyNoCard(t, d);
+      throw new Error(`${e.name}'s pick_join gave ${r}`);
+    }
     await d.step(40);
   }
   const began = await d.until(async () => (await pairState(A)) === 'battle' && (await pairState(B)) === 'battle', { max: 1500 });
@@ -151,7 +183,7 @@ async function sendNext(d, e) {
 // (max: Emerald ends case 1 near round 1050; FireRed, slower per turn, near twice that; French LeafGreen near 3960: its text timing
 // draws other foe AI rolls, the foes wear B's TANK down instead of A's WEAK and the reserve only steps in near round 2910.
 // TRIO_RESERVE_REPLACES_FIGHTER_MAX overrides it for a debug run)
-async function fight(d, fighters, tick, max = Number(process.env.TRIO_RESERVE_REPLACES_FIGHTER_MAX) || 6000) {
+export async function fight(d, fighters, tick, max = Number(process.env.TRIO_RESERVE_REPLACES_FIGHTER_MAX) || 6000) {
   const back = new Map();
   for (let i = 0; i < max && ![...fighters].every((e) => back.get(e)); i++) {
     if (tick && (await tick()) === 'stop') return false;
@@ -171,7 +203,7 @@ async function fight(d, fighters, tick, max = Number(process.env.TRIO_RESERVE_RE
 // trainer's script to end, then plays the native scene (lib/pair.lua _pump_evolve), and the reserve's mailbox fields are cleared only
 // once the pair is idle (lib/coop_reserve.lua _rc_end). A fighter that is busy (a scene, a script, locked controls) gets A pressed;
 // one free in the world gets nothing (A there would talk to the trainer again). Returns the rounds used, or -1.
-async function settle(d, fighters, max = 600) {
+export async function settle(d, fighters, max = 600) {
   for (let i = 0; i < max; i++) {
     let idle = true;
     for (const e of fighters) {
@@ -190,7 +222,7 @@ async function settle(d, fighters, max = 600) {
 
 // The reserve's player: the first request is the replacement (the Pokémon in slot 2 if it can, else 5), each action is the second
 // move at the first foe standing, and once (switch) a switch to its other one. Everything asked and answered goes to the log.
-function reservePlayer(C, { switchOnce = false, item = 0, revive = 0 } = {}) {
+export function reservePlayer(C, { switchOnce = false, item = 0, revive = 0 } = {}) {
   const p = { log: [], switched: false, moved: 0, used: null };
   p.serve = async () => {
     const r = await request(C);
@@ -268,7 +300,7 @@ const linkState = `local A = require("data.symbols").addr
       task(m.read8(A.sLinkReceiveTaskId - 1)), task(rid), box:u8("VL_OUT_HEAD"), box:u8("VL_OUT_TAIL"), box:u8("VL_IN_HEAD"),
       box:u8("VL_IN_TAIL"), box:u8("VL_OVERFLOW"), box:u32("VL_SENT"), box:u32("VL_RECV"), m.read8(A.gBlockReceivedStatus),
       p and p.inbox and #p.inbox or -1, table.concat(blk, " "))`;
-const summary = (log) => log.map((r) => `${r.kind}@${r.field ?? '-'}${r.bad ? '!' : ''}`).join(' ');
+export const summary = (log) => log.map((r) => `${r.kind}@${r.field ?? '-'}${r.bad ? '!' : ''}`).join(' ');
 
 // The seats' scenes after a trio whiteout end on presses: FireRed's (FieldCB_RushInjuredPokemonToCenter, then the nurse's or
 // Mom's script) runs over 1000 frames of text, Emerald's none. 20 frames a try

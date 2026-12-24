@@ -3,7 +3,7 @@
 // node --test tools/route-model.test.mjs  (the ROM part runs when COOP_ROM or the machine's Emerald dump is there)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { gain, levelOf, mediumSlow, parsePairs, sectionBattles, SECTIONS, model, romContext } from './route-model.mjs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';

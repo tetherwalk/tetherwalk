@@ -9,6 +9,10 @@
 #                                       SHA-256 checked) and Gradle's dependencies.
 #        sh portal/export.sh --android --voice-test the voice test APK (portal/dist/android-voice/Tetherwalk-voice-test.apk, same package as the release): voice and online rooms on,
 #                                       RECORD_AUDIO, COOP_VOICE_TEST_RELAY as the default relay.
+#        sh portal/export.sh --linux  Linux x86_64: portal/dist/linux/Tetherwalk/. Needs sh portal/build-linux-portable.sh.
+#        sh portal/export.sh --linux-arm64 Linux arm64, only when asked for (no release takes it): portal/dist/linux-arm64/Tetherwalk/
+#                                       (or COOP_ARM64_OUT, an absolute path ending in /Tetherwalk). Needs sh portal/build-linux-portable.sh --arm64;
+#                                       the smoke test runs under qemu-aarch64 (COOP_ARM64_SYSROOT, default /usr/aarch64-linux-gnu).
 # Both need the Godot 4.7.2 export templates. Variables: GODOT (the console executable), ANDROID_HOME, JAVA17_HOME,
 # COOP_GODOT_ANDROID_SO (--android: a size-optimised libgodot_android.so built by tools/godot-template/build-android.sh, packed
 # instead of the stock engine; unset = the stock engine).
@@ -301,36 +305,64 @@ fi
 # ---- Linux -----------------------------------------------------------------------------------------------------------
 # portal/dist/linux/Tetherwalk/: the x86_64 executable (the .pck embedded), the extension .so next to it, lua/ and the licences,
 # the same layout as the Windows folder. A Linux host runs the export's own smoke test (headless), so the build is checked here.
-if [ "${1:-}" = "--linux" ]; then
+if [ "${1:-}" = "--linux" ] || [ "${1:-}" = "--linux-arm64" ]; then
   [ "$HOSTWIN" = 0 ] || { echo "the Linux export needs a Linux host" >&2; exit 1; }
-  SO=libmgba_godot.linux.template_release.x86_64.so
-  OUT="$P/dist/linux/Tetherwalk"
-  [ -f "$P/project/bin/$SO" ] || { echo "missing the extension: run sh portal/build.sh --linux" >&2; exit 1; }
-  [ -f "$TEMPLATES/linux_release.x86_64" ] || { echo "missing export templates: $TEMPLATES" >&2; exit 1; }
+  if [ "$1" = "--linux-arm64" ]; then
+    ARCH=arm64 PRESET_NAME="Linux arm64" LOG=export-linux-arm64.log SELFCFG=selftest-linux-arm64.cfg
+    OUT=${COOP_ARM64_OUT:-$P/dist/linux-arm64/Tetherwalk}
+    case $OUT in /*/Tetherwalk) ;; *) echo "COOP_ARM64_OUT must be an absolute path ending in /Tetherwalk" >&2; exit 1 ;; esac
+    EXPORT_TO="$OUT/Tetherwalk.arm64"
+    BUILDER="sh portal/build-linux-portable.sh --arm64"
+    LAUNCH='--rendering-method gl_compatibility --rendering-driver opengl3_es ' # the GPUs of small arm64 boards: OpenGL ES 3, no Vulkan
+    # readelf reads any architecture; the host's objdump may not
+    symbols() { readelf -W --dyn-syms "$1"; }
+  else
+    ARCH=x86_64 PRESET_NAME=Linux LOG=export-linux.log SELFCFG=selftest-linux.cfg
+    OUT="$P/dist/linux/Tetherwalk"
+    EXPORT_TO=../dist/linux/Tetherwalk/Tetherwalk.x86_64
+    BUILDER="sh portal/build-linux-portable.sh" LAUNCH=''
+    symbols() { objdump -T "$1"; }
+  fi
+  SO=libmgba_godot.linux.template_release.$ARCH.so
+  [ -f "$P/project/bin/$SO" ] || { echo "missing the extension: run $BUILDER" >&2; exit 1; }
+  [ -f "$TEMPLATES/linux_release.$ARCH" ] || { echo "missing export templates: $TEMPLATES" >&2; exit 1; }
   # a library built on a new host links new glibc symbols and fails to load on older distributions: it must come from
   # sh portal/build-linux-portable.sh (glibc 2.31). COOP_LINUX_MAX_GLIBC overrides the limit for a deliberate newer floor.
   MAXG=${COOP_LINUX_MAX_GLIBC:-2.31}
-  NEED=$(objdump -T "$P/project/bin/$SO" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
-  [ "$(printf '%s\n%s\n' "$NEED" "$MAXG" | sort -V | tail -1)" = "$MAXG" ] || { echo "the extension needs glibc $NEED, newer than $MAXG: run sh portal/build-linux-portable.sh" >&2; exit 1; }
-  rm -rf "$P/dist/linux"
-  mkdir -p "$OUT"
+  NEED=$(symbols "$P/project/bin/$SO" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+  [ "$(printf '%s\n%s\n' "$NEED" "$MAXG" | sort -V | tail -1)" = "$MAXG" ] || { echo "the extension needs glibc $NEED, newer than $MAXG: run $BUILDER" >&2; exit 1; }
+  if [ "$ARCH" = x86_64 ]; then rm -rf "$P/dist/linux"; else rm -rf "$OUT"; fi
+  mkdir -p "$OUT" "$P/dist"
   "$GODOT" --headless --path "$P/project" --import >/dev/null 2>&1 || true
-  "$GODOT" --headless --path "$P/project" --export-release "Linux" ../dist/linux/Tetherwalk/Tetherwalk.x86_64 >"$P/dist/export-linux.log" 2>&1 || true
-  [ -f "$OUT/Tetherwalk.x86_64" ] || { echo "the export produced no executable; see $P/dist/export-linux.log" >&2; exit 1; }
-  [ -f "$OUT/$SO" ] || { echo "the extension .so was not exported next to the executable; see $P/dist/export-linux.log" >&2; exit 1; }
-  chmod +x "$OUT/Tetherwalk.x86_64"
+  "$GODOT" --headless --path "$P/project" --export-release "$PRESET_NAME" "$EXPORT_TO" >"$P/dist/$LOG" 2>&1 || true
+  [ -f "$OUT/Tetherwalk.$ARCH" ] || { echo "the export produced no executable; see $P/dist/$LOG" >&2; exit 1; }
+  [ -f "$OUT/$SO" ] || { echo "the extension .so was not exported next to the executable; see $P/dist/$LOG" >&2; exit 1; }
+  chmod +x "$OUT/Tetherwalk.$ARCH"
   cp -r "$ROOT/lua" "$OUT/lua"
   rm -rf "$OUT/lua/test"
   for want in data/stub.lua data/bpes/stub.lua data/bpes/names.lua data/bpre/stub.lua data/bpre/names.lua data/bpge/stub.lua data/bpge/names.lua data/bpre1/stub.lua data/bpre1/names.lua data/bprs/stub.lua data/bprs/names.lua data/bprf/stub.lua data/bprf/names.lua data/bprd/stub.lua data/bprd/names.lua data/bpri/stub.lua data/bpri/names.lua data/bpgi/stub.lua data/bpgi/names.lua data/bpgd/stub.lua data/bpgd/names.lua data/bpgf/stub.lua data/bpgf/names.lua data/bpgs/stub.lua data/bpgs/names.lua data/bpge1/stub.lua data/bpge1/names.lua data/bpef/stub.lua data/bped/stub.lua data/bpei/stub.lua; do [ -f "$OUT/lua/$want" ] || { echo "the export lacks lua/$want" >&2; exit 1; }; done
   licences "$OUT"
   # the player starts it by double-click or from a terminal; this launcher keeps the folder as the working directory
-  printf '#!/bin/sh\ncd "$(dirname "$0")" && exec ./Tetherwalk.x86_64 "$@"\n' >"$OUT/Tetherwalk.sh"
+  printf '#!/bin/sh\ncd "$(dirname "$0")" && exec ./Tetherwalk.%s %s"$@"\n' "$ARCH" "$LAUNCH" >"$OUT/Tetherwalk.sh"
   chmod +x "$OUT/Tetherwalk.sh"
-  st=$(COOP_PORTAL_CFG="$P/dist/selftest-linux.cfg" COOP_PORTAL_SELFTEST=1 "$OUT/Tetherwalk.x86_64" --headless 2>&1 | grep '^SELFTEST' || true)
-  case "$st" in
-    "SELFTEST extension=true lua=true path="*"/dist/linux/Tetherwalk/lua/coop_main.lua") ;;
-    *) echo "export smoke test failed: $st" >&2; exit 1 ;;
-  esac
+  SMOKE=1
+  TAIL=/dist/linux/Tetherwalk/lua/coop_main.lua
+  set -- # what runs the executable: nothing on a host of its own architecture
+  if [ "$ARCH" = arm64 ]; then
+    TAIL=/Tetherwalk/lua/coop_main.lua
+    if [ "$(uname -m)" != aarch64 ]; then
+      if command -v qemu-aarch64 >/dev/null 2>&1; then set -- qemu-aarch64 -L "${COOP_ARM64_SYSROOT:-/usr/aarch64-linux-gnu}"
+      else SMOKE=0; echo "WARNING: the export smoke test was SKIPPED: no qemu-aarch64 (apt install qemu-user libc6-arm64-cross)" >&2; fi
+    fi
+  fi
+  if [ "$SMOKE" = 1 ]; then
+    st=$(COOP_PORTAL_CFG="$P/dist/$SELFCFG" COOP_PORTAL_SELFTEST=1 "$@" "$OUT/Tetherwalk.$ARCH" --headless 2>&1 | grep '^SELFTEST' || true)
+    case "$st" in
+      "SELFTEST extension=true lua=true path="*"$TAIL") ;;
+      *) echo "export smoke test failed: $st" >&2; exit 1 ;;
+    esac
+    [ "$ARCH" != arm64 ] || echo "$st"
+  fi
   echo "exported: $OUT"
   du -sh "$OUT" | cut -f1
   ls -l "$OUT"

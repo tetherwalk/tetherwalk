@@ -17,18 +17,20 @@ const LABELS := {
 	"back": "Back",
 	"none": "The guide shows the map you stand on. Walk in the game and it appears here.",
 	"unnamed": "This place",
-	"hidden_caption": "Everything is hidden until you tap it.",
-	"note": "Everything below is hidden until you tap it. The OBS view shows only what you revealed.",
+	"hidden_caption": "Everything is hidden until you reveal it.",
+	"own": "This game's own randomizer is on: the Pokémon you meet or receive may differ from these.",
+	"note": "Everything below is hidden until you reveal it. The OBS view shows only what you revealed.",
 	"spent": "Spent: this area's first encounter is used",
 	"fresh": "This area's first encounter is still to come",
 	"items": "Items (%d, %d collected)",
 	"items_none": "No items on the ground here.",
 	"wild": "Wild Pokémon",
 	"wild_none": "No wild Pokémon here.",
+	"wild_not_listed": "Not in this list: roaming Pokémon, swarms and secret fishing spots, if this game has them.",
 	"species": "%s (%d)",
 	"hidden": "hidden",
 	"collected": "collected",
-	"tap": "? (tap to reveal)",
+	"tap": "? (press to reveal)",
 	"shops": "Shops (%d)",
 	"shops_none": "No shops here.",
 	"shop": "Shop %d (%d items)",
@@ -94,6 +96,8 @@ static func from_status(status: Dictionary) -> Dictionary:
 	var v := {"key": "%d:%d" % [_num(rg.g), _num(rg.m)], "area": _text(rg.get("a")), "items": [], "wild": [], "shops": [], "gifts": []}
 	if rg.get("sp") is bool:
 		v["spent"] = rg.sp
+	if _num(rg.get("own")) == 1:
+		v["own"] = true
 	var its := _list(rg.get("it"))
 	for i in mini(its.size(), MAX_ROWS):
 		var it := _dict(its[i])

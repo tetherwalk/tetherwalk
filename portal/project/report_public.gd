@@ -50,6 +50,7 @@ static func scrub(text: String, names: Array = []) -> String:
 	t = _sub(t, "eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+", "<secret>")
 	t = _sub(t, "(?i)\\b(bearer)(\\s+)[\\w.+/=-]+", "$1$2<secret>")
 	t = _sub(t, "(?i)\\b((?:[\\w]*_)?(?:token|secret|password|passwd|apikey|api_key|anon_key|authorization|auth|cookie|key)(?:_[\\w]*)?)([\"']?\\s*[:=]\\s*[\"']?)[^\\s\"',;}\\]]+", "$1$2<secret>")
+	t = _sub(t, "~[A-HJ-NP-Z2-9]{14}\\b", "~<secret>") # before the paths: after "*" it would read as a home folder, key and all
 	# paths: a Windows drive, a Unix home or system folder, "~/"; res:// and user:// are the app's own and stay
 	t = _sub(t, "(?i)(?<![\\w])[a-z]:[\\\\/](?:users[\\\\/][^\\\\/\\r\\n]+[\\\\/]?)?[^\\s\"'<>|]*", "<path>")
 	t = _sub(t, "(?<![\\w:/.])(?:~|/(?:home|users|root|data|storage|sdcard|mnt|tmp|var|opt|usr|run|media|proc|private|sdcard0|system|vendor))(?:/[^\\s\"'<>|]*)?", "<path>")

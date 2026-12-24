@@ -686,8 +686,7 @@ func _new_remote(from: int) -> Remote:
 	r.player.stream = g
 	r.player.bus = r.bus_name
 	add_child(r.player)
-	r.player.play()
-	r.playback = r.player.get_stream_playback()
+	r.playback = SoundPrefs.play_generated(r.player)
 	r.capacity = r.playback.get_frames_available()
 	r.skips_at_start = r.playback.get_skips()
 	_remotes[from] = r
@@ -774,6 +773,9 @@ func _mic_feed(buf: PackedVector2Array, ref: PackedVector2Array, now: int) -> vo
 		else:
 			gate_frames_closed += 1
 			_was_open = false
+			if muted:
+				_pre_roll = [] # muted means muted: the pre-roll must not send it when the mute goes off
+				continue
 			_pre_roll.append(pk)
 			if _pre_roll.size() > PRE_ROLL_FRAMES:
 				_pre_roll.pop_front()

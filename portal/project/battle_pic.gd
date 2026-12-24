@@ -2,7 +2,7 @@
 
 ## The battle picture. What the player who is not fighting sees (a trio's reserve, or a player away): the fighter's game view, live, and
 ## the screen the reserve will command from. When frames stop (the fighter's portal is slow, away or gone) a status card takes its place with
-## what the game messages already carry: the fighter's name and HP and the foe's.
+## the fighter's name and HP and the foe's when the status has them; a reserve's has not, and the card says it waits for the picture.
 ##   set_frame(img)      a decoded frame; the picture shows
 ##   set_battle(info)    {fighter:{name,hp,max}, foe:{name,hp,max}}; fills the card
 ##   tick(now_ms)        shows the card when no frame came for STALE_MS, the picture otherwise
@@ -117,6 +117,12 @@ func _refresh_card() -> void:
 		_rows.remove_child(c)
 		c.queue_free()
 	_title.text = Lang.t("A battle is on")
+	if _fighter.is_empty() and _foe.is_empty(): # a reserve's game knows who fights, not with what: no rows of question marks
+		var l := Label.new()
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.text = Lang.t("Waiting for the picture...")
+		_rows.add_child(l)
+		return
 	_side(Lang.t("Fighter"), _fighter)
 	_side(Lang.t("Foe"), _foe)
 

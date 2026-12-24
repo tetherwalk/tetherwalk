@@ -51,13 +51,14 @@ export function findGodot() {
 
 // A private Godot user:// for one headless check. Godot resolves user:// from XDG_DATA_HOME (Linux) or APPDATA (Windows)
 // and the portal config from COOP_PORTAL_CFG; without them every check writes to the real shared folder, so two test files (or two
-// runs, or two worktrees) running at once overwrite each other's saves, settings and slot files. Call cleanup() in test.after.
+// runs, or two worktrees) running at once overwrite each other's saves, settings and slot files. The app speaks English
+// unless the caller says otherwise: the checks look for its texts, and the machine's own language would hide them. Call cleanup() in test.after.
 export function scratchEnv(prefix) {
   const tmp = mkdtempSync(join(tmpdir(), `${prefix}-`));
   const data = join(tmp, 'data');
   mkdirSync(data, { recursive: true });
   return {
-    env: { ...process.env, XDG_DATA_HOME: data, APPDATA: data, COOP_PORTAL_CFG: join(tmp, 'portal.cfg') },
+    env: { COOP_PORTAL_LANG: 'en', ...process.env, XDG_DATA_HOME: data, APPDATA: data, COOP_PORTAL_CFG: join(tmp, 'portal.cfg') },
     cleanup: () => rmSync(tmp, { recursive: true, force: true }),
   };
 }

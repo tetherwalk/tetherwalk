@@ -58,6 +58,14 @@ function T.join_refuses_what_is_not_a_complete_line()
   assert(L.join({ "hello" }) == nil)
 end
 
+function T.a_clipped_text_never_ends_in_half_a_letter()
+  assert(L.clip("abc", 10) == "abc" and L.clip("abcdef", 3) == "abc")
+  for max = 1, 12 do
+    local out = L.clip("a\u{00F1}\u{00E9}o\u{00FC}\u{00DF}x\u{00C9}", max)
+    assert(utf8.len(out) and #out <= max, max)
+  end
+end
+
 function T.the_notice_prefix_is_a_distinct_whole_word()
   assert(L.NOTICE_PREFIX == "@@coop-notice ")
   assert(L.PART_PREFIX == "@@coop-part ")

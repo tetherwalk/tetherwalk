@@ -171,6 +171,17 @@ func _file() -> void:
 	_put(path, "{\"entries\":[{\"t\":5".to_utf8_buffer())
 	ok("damage_is_set_aside", SessionDiary.append(path, {"t": 1, "min": 2}) == OK and SessionDiary.read(path).size() == 1
 		and FileAccess.get_file_as_string(path + SessionDiary.DAMAGED).ends_with("5"))
+	var kept := JSON.stringify({"entries": [{"t": 9, "min": 4}]})
+	_put(path, kept.to_utf8_buffer())
+	_put(path + SessionDiary.DAMAGED, "older".to_utf8_buffer())
+	FileAccess.set_unix_permissions(path, 0) # held by another program or closed to this one: not damaged
+	if FileAccess.file_exists(path) and FileAccess.open(path, FileAccess.READ) == null:
+		var err := SessionDiary.append(path, {"t": 10, "min": 1})
+		FileAccess.set_unix_permissions(path, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+		ok("an_unreadable_diary_is_left_alone", err != OK and FileAccess.get_file_as_string(path) == kept
+			and FileAccess.get_file_as_string(path + SessionDiary.DAMAGED) == "older", "%d %s" % [err, FileAccess.get_file_as_string(path)])
+	FileAccess.set_unix_permissions(path, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+	DirAccess.remove_absolute(path + SessionDiary.DAMAGED)
 	_put(path, JSON.stringify({"entries": [{"t": 9, "min": 4, "lv1": 12}]}).to_utf8_buffer())
 	ok("a_level_without_its_before", "\n".join(DiaryPage.lines(SessionDiary.read(path)[0])).contains("12"))
 	DirAccess.remove_absolute(path)

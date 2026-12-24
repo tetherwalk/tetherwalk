@@ -7,7 +7,7 @@ local here = arg[0]:gsub("\\", "/"):match("^(.*)/[^/]*$") or "."
 local root = here .. "/.."
 package.path = root .. "/?.lua;" .. package.path
 
-local files = { "json", "framing", "flagsync", "together", "partner", "mailbox", "data", "loader", "veneer", "romselect", "data_games", "bounds", "rr41", "closed_load", "cut_sweep", "strings", "coop", "entry", "mon", "pair", "gifts", "trade", "story", "rivalline", "art", "cheats", "duel", "options", "settings", "screen", "scene_rules", "solo", "reunite", "invite", "follow", "checkpoint", "build", "tweaks", "gamerules", "challenge", "randomizer", "randomizer_tables", "hud", "obs", "icons_cfru", "npcs", "race", "guide", "notices", "logline", "gamebox", "aiplus", "aiplus_play", "tune", "achieve", "runrec", "pair_cfg", "trio", "sibtext", "trio_world", "trio_starter", "trio_pick", "trio_reserve", "leash", "own_view", "bubble", "watch", "cfru_unstall", "netretry", "reason", "fuzz", "wait_notice", "deliveries", "away", "packed_pc" }
+local files = { "json", "framing", "flagsync", "together", "partner", "mailbox", "data", "loader", "veneer", "romselect", "data_games", "bounds", "rr41", "closed_load", "cut_sweep", "strings", "coop", "entry", "mon", "packed_pc", "rr41_balls", "pair", "gifts", "trade", "story", "rivalline", "art", "cheats", "duel", "options", "settings", "screen", "scene_rules", "solo", "reunite", "invite", "follow", "checkpoint", "build", "tweaks", "gamerules", "challenge", "randomizer", "randomizer_tables", "hud", "obs", "icons_cfru", "npcs", "race", "guide", "notices", "logline", "gamebox", "aiplus", "aiplus_play", "tune", "achieve", "runrec", "pair_cfg", "trio", "sibtext", "trio_world", "trio_starter", "trio_pick", "trio_reserve", "trio_trade_cut", "leash", "own_view", "bubble", "follower", "watch", "cfru_unstall", "reason", "fuzz", "wait_notice", "netretry", "deliveries", "away", "roamer", "selftest", "oldnew", "oldnew2", "cut" }
 local part, parts = (arg[1] or ""):match("^(%d+)/(%d+)$")
 if part then
   part, parts = tonumber(part), tonumber(parts)
@@ -16,7 +16,7 @@ elseif arg[1] then
   files = { table.unpack(arg) }
 end
 local seen = 0 -- the parts share the tests out one by one, not the files: a few files hold most of the time
-local pass, fail = 0, 0
+local pass, fail, skip = 0, 0, 0 -- a test that returns "skip: why" could not run here
 for _, name in ipairs(files) do
   local tests = dofile(here .. "/" .. name .. "_test.lua")
   local keys = {}
@@ -25,10 +25,11 @@ for _, name in ipairs(files) do
   for _, k in ipairs(keys) do
     seen = seen + 1
     if not part or (seen - 1) % parts == part - 1 then
-      local ok, err = xpcall(tests[k], debug.traceback)
-      if ok then pass = pass + 1 else fail = fail + 1; print("FAIL " .. name .. "." .. k .. "\n" .. tostring(err)) end
+      local ok, err = xpcall(tests[k], debug.traceback) -- err: the message, or what the test returned
+      if ok and type(err) == "string" and err:find("^skip:") then skip = skip + 1; print("SKIP " .. name .. "." .. k .. ": " .. err:sub(7))
+      elseif ok then pass = pass + 1 else fail = fail + 1; print("FAIL " .. name .. "." .. k .. "\n" .. tostring(err)) end
     end
   end
 end
-print(string.format("lua tests: %d ok, %d failed", pass, fail))
+print(string.format("lua tests: %d ok, %d failed", pass, fail) .. (skip > 0 and ", " .. skip .. " skipped" or ""))
 os.exit(fail == 0 and 0 or 1)

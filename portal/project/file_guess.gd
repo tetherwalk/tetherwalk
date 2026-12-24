@@ -14,7 +14,7 @@ const FAMILY := ["BPE", "BPR", "BPG"] # Emerald, FireRed, LeafGreen: the fourth 
 const LOGO_END := 0xB2 # every GBA cartridge has 0x96 here
 
 
-## "archive", "patch", "save", "language", "other_game" or "" (nothing known)
+## "archive", "patch", "save", "japanese", "revision", "changed", "language", "other_game" or "" (nothing known)
 static func kind(data: PackedByteArray) -> String:
 	if data.size() < 4:
 		return ""
@@ -25,9 +25,45 @@ static func kind(data: PackedByteArray) -> String:
 			return "patch"
 	if RomLibrary.looks_like_save(data):
 		return "save"
-	if data.size() > LOGO_END and data[LOGO_END] == 0x96:
-		return "language" if FAMILY.has(RomLibrary.header(data).code.left(3)) else "other_game"
+	if data.size() > 0xBC and data[LOGO_END] == 0x96:
+		var code: String = RomLibrary.header(data).code
+		return _version(code, data[0xBC]) if FAMILY.has(code.left(3)) else "other_game"
 	return ""
+
+
+# Which version of a game the app plays this is, for a file the app did not take
+static func _version(code: String, revision: int) -> String:
+	if code.ends_with("J"):
+		return "japanese"
+	var same := RomLibrary.SUPPORTED.filter(func(r): return r.code == code)
+	if same.is_empty():
+		return "language"
+	var exact := same.filter(func(r): return r.revision == revision)
+	if exact.is_empty():
+		return "revision"
+	return "changed" if not RomLibrary.offered(exact).is_empty() else "language" # a version this build leaves out
+
+
+static func game_name(code: String) -> String:
+	match code.left(3):
+		"BPE":
+			return Lang.t("Pokémon Emerald")
+		"BPR":
+			return Lang.t("Pokémon FireRed")
+		"BPG":
+			return Lang.t("Pokémon LeafGreen")
+	return ""
+
+
+## The sentence for a file the app did not take, "" for the general one
+static func why(path: String) -> String:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	var data := f.get_buffer(HEAD)
+	var what := kind(data)
+	var header := RomLibrary.header(data)
+	return sentence(what, game_name(header.code), data[0xBC] if data.size() > 0xBC else 0)
 
 
 static func of_file(path: String) -> String:
@@ -36,7 +72,7 @@ static func of_file(path: String) -> String:
 
 
 ## The sentence for the notice; "" keeps the general one.
-static func sentence(what: String) -> String:
+static func sentence(what: String, game := "", revision := 0) -> String:
 	match what:
 		"archive":
 			return Lang.t("It is a compressed file (.zip, .7z or .rar). Extract it on this device and choose the .gba file inside.")
@@ -44,8 +80,38 @@ static func sentence(what: String) -> String:
 			return Lang.t("It is a ROM hack patch, not a game. Add the original game first, then the patch with \"Add a ROM hack patch...\".")
 		"save":
 			return Lang.t("It is a saved game, not the game itself. Add your game first; the save goes in from its card, under \"Save files\".")
+		"japanese":
+			return Lang.t("It is %s in Japanese, which this app does not play. It needs an English, Spanish, French, German or Italian one.") % game
+		"revision":
+			return Lang.t("It is %s, but a revision this app does not play (revision %d).") % [game, revision]
+		"changed":
+			return Lang.t("It says it is %s, but it matches no copy the app knows: it was changed, cut short or damaged.") % game
 		"language":
 			return Lang.t("It is the right game, but in a language or version this app does not play.")
 		"other_game":
 			return Lang.t("It is a different GBA game. Tetherwalk works with Pokémon Emerald, FireRed and LeafGreen.")
 	return ""
+
+
+## The sentence for a zip the app could not take a file from: `what` is game_file.gd's extract() reason or holds() answer
+static func zip_sentence(what: String, want := "rom", names := "") -> String:
+	match what:
+		"locked":
+			return Lang.t("This zip file is protected by a password, so the app cannot open it. Extract it on this device and choose the file inside.")
+		"damaged":
+			return Lang.t("This zip file is damaged or incomplete. Copy it to this device again.")
+		"too_large":
+			return Lang.t("The file inside this zip is too large to be a GBA game or patch.")
+		"method":
+			return Lang.t("This zip file is packed in a way the app cannot open. Extract it on this device and choose the file inside.")
+		"empty":
+			return Lang.t("This zip file is empty.")
+		"patch":
+			return sentence("patch")
+		"save":
+			return sentence("save")
+		"archive":
+			return Lang.t("This zip file holds another compressed file. Extract it on this device and choose the file inside.")
+	if want == "patch":
+		return Lang.t("There is no patch in this zip file. It holds: %s") % names
+	return Lang.t("There is no game in this zip file. It holds: %s") % names

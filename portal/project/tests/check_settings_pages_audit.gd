@@ -110,7 +110,8 @@ func shot(option: String, state: String) -> void:
 		return
 	await settle(4)
 	main.notice.hide() # the harness has no Lua client: its "coop is nil" notice and the fake pad's toast are not part of the picture
-	main.gamepad.toast_panel.hide()
+	if main.gamepad.toast_panel != null: # made with the first toast: a machine with no controller has none
+		main.gamepad.toast_panel.hide()
 	await settle(1)
 	await RenderingServer.frame_post_draw
 	var img := root.get_texture().get_image()
@@ -279,7 +280,8 @@ func run(a: Dictionary) -> void:
 	await settle(2)
 	main.gamepad.devices.clear()
 	main.gamepad._toast_left = 0.0 # the toast of the machine's own "controller" (a keyboard receiver) is not part of the run
-	main.gamepad.toast_panel.hide()
+	if main.gamepad.toast_panel != null: # made with the first toast: a machine with no controller has none
+		main.gamepad.toast_panel.hide()
 	ok("game_screen_is_up", main.screen != null and (desktop or main.pad != null), "no pad on a touch profile")
 	await shot("game-start", "default")
 	if not desktop:
@@ -606,15 +608,16 @@ func extras_page() -> void:
 	await close_settings()
 	var ff := entry_of(cat, "fast_forward")
 	step(120)
-	var base := game_frames(120)
+	# x1 over eight times the steps: over 120 a frame or two of rounding (122 for 120) read as x7.84 at x8, and the bound is 0.15
+	var base: float = game_frames(960) / 8.0
 	var got := {1: base}
-	for k in [2, 3, 4]:
+	for k in [2, 3, 4, 8]:
 		await open_settings(SettingsScreen.PAGE_EXTRAS)
 		await put(SettingsScreen.PAGE_EXTRAS, ff, k)
 		await close_settings()
 		step(30) # let the clock settle after the change
 		got[k] = game_frames(120)
-		ok("extras_fast_forward_x%d_runs_%dx_the_frames" % [k, k], absf(float(got[k]) / float(base) - float(k)) < 0.15, "x1 %d x%d %d" % [base, k, got[k]])
+		ok("extras_fast_forward_x%d_runs_%dx_the_frames" % [k, k], absf(float(got[k]) / float(base) - float(k)) < 0.15, "x1 %.1f x%d %d" % [base, k, got[k]])
 		ok("extras_fast_forward_x%d_shows_the_badge" % k, main.speed_badge.visible and main.speed_badge.text == "x%d" % k, "badge %s %s" % [main.speed_badge.visible, main.speed_badge.text])
 		ok("extras_fast_forward_x%d_shows_on_the_pill" % k, desktop or main.pad.controls["Speed"].text == "x%d" % k, main.pad.controls["Speed"].text if main.pad else "")
 	main.notice.hide()
@@ -625,7 +628,7 @@ func extras_page() -> void:
 	var held := game_frames(120)
 	ok("extras_fast_forward_is_held_in_a_shared_scene", absf(float(held) / float(base) - 1.0) < 0.15, "held %d base %d" % [held, base])
 	main.status = {"x": {"ff": true}}
-	# the pill: one tap cycles x4 -> x1
+	# the pill: one tap cycles x8 -> x1
 	if not desktop:
 		var pill: Control = main.pad.controls["Speed"]
 		main.pad.press(12, rect_of(pill).get_center(), 7000)
@@ -846,7 +849,8 @@ func overlays_page() -> void:
 	await close_settings()
 	step(3)
 	main.notice.hide() # the harness has no Lua client: its "coop is nil" notice is not part of the picture (as in shot())
-	main.gamepad.toast_panel.hide()
+	if main.gamepad.toast_panel != null: # made with the first toast: a machine with no controller has none
+		main.gamepad.toast_panel.hide()
 	step(1)
 	var boxes := _boxes_now()
 	ok("overlay_size_max_boxes_do_not_overlap_each_other", not _overlap(boxes), str(boxes))
@@ -901,7 +905,8 @@ func _large_notice(cat: Array[Dictionary]) -> void:
 			if shots_dir != "":
 				await RenderingServer.frame_post_draw
 				DirAccess.make_dir_recursive_absolute(shots_dir)
-				main.gamepad.toast_panel.hide()
+				if main.gamepad.toast_panel != null: # made with the first toast: a machine with no controller has none
+					main.gamepad.toast_panel.hide()
 				root.get_texture().get_image().save_png(shots_dir.path_join("large-notice-%s-%s-%s.png" % [tag, str(s[0]), "desktop" if desktop else "phone"]))
 	main._dismiss_notice()
 	for s in sizes:

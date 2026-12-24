@@ -134,6 +134,7 @@ const sound = (r) => r && typeof r.code === 'string' && (r.n === 2 || r.n === 3)
   list(r.q, r.n, (q) => Array.isArray(q) && q.every((it) => it && typeof it === 'object')) && list(r.vk, 3, (k) => k === null || typeof k === 'string') &&
   (r.seen === undefined || soundSeen(r.seen, r.n)) &&
   (r.pair === undefined || /^[0-9a-f]{64}$/.test(r.pair)) &&
+  (r.invite === undefined || typeof r.invite === 'string') &&
   (r.n === 2 || list(r.away, 3, (b) => typeof b === 'boolean'));
 
 /**

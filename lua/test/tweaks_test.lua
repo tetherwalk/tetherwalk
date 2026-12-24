@@ -75,6 +75,33 @@ function T.each_tweak_and_back()
   assert(same(env, before), "back after a reload")
 end
 
+-- catch_min shares catch_mult's byte and backup: max(floor, rate x percent), at most 255; both off puts the originals back
+function T.catch_min()
+  local env = rom()
+  local m = env.mem
+  local before = snapshot(env)
+  local a, b = A.gSpeciesInfo + 0x1C + 8, A.gSpeciesInfo + 2 * 0x1C + 8 -- rates 45 and 200
+  local t = tweaks.new(env)
+  local function set(r) t:apply(rules.merge(r)); return m.read8(a), m.read8(b) end
+  local x, y = set({ catch_min = "90" })
+  assert(x == 90 and y == 200, "the floor alone; a rate above it stays: " .. x .. " " .. y)
+  x, y = set({ catch_min = "150", catch_mult = 200 })
+  assert(x == 150 and y == 255, "the floor above the multiplied rate, at most 255: " .. x .. " " .. y)
+  x, y = set({ catch_min = "90", catch_mult = 200 })
+  assert(x == 90 and y == 255, "from the originals, never twice: " .. x .. " " .. y)
+  x, y = set({ catch_min = "255" })
+  assert(x == 255 and y == 255, "255: " .. x .. " " .. y)
+  x, y = set({ catch_mult = 150 })
+  assert(x == 67 and y == 255, "the floor off leaves the multiplier alone: " .. x .. " " .. y)
+  set({ catch_min = "150" })
+  set({})
+  assert(same(env, before), "all back")
+  set({ catch_min = "150" })
+  tweaks.new(env):apply(rules.merge({ catch_min = "off" }))
+  assert(same(env, before), "back after a reload")
+  assert(rules.merge({}).catch_min == "off" and rules.merge({ catch_min = 90 }).catch_min == "off", "no key or a wrong one: off")
+end
+
 function T.exp_share_party_and_back()
   local env = rom()
   local m = env.mem

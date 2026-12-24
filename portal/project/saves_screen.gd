@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 ## The Saves screen: the joint autosaves of both games (the newest and two older ones, dated), the
-## slots 1-3 (date and place) with Load and Save, and this device's own autosave of "Play alone". In a game it shows the client's
+## slots 1-3 (date and place) with Load and Save, and this device's own saves ("Save now" and the autosave of "Play alone", and the
+## game as it was before a load; a Load of one of these asks first). In a game it shows the client's
 ## view (the status line's "saves"); before a game (the Local game screen) it shows the files on this device (disk_view) and a Load
 ## only picks the save the game together starts from. Both games load together: the host decides, a guest's Load is a request.
 extends ColorRect
 
 const CpIndex := preload("res://cp_index.gd")
 const UI := preload("res://ui.gd")
+const Gamepad := preload("res://gamepad.gd")
 const UITheme := preload("res://ui_theme.gd")
 const Lang := preload("res://lang.gd")
 const UIScale := preload("res://ui_scale.gd")
@@ -47,6 +49,12 @@ func refresh(v: Dictionary) -> void:
 	if v == view and box.get_child_count() > 0:
 		return # the same view: the page keeps its scroll and focus
 	view = v.duplicate(true)
+	var focus_back := Gamepad.keep_focus(box)
+	_fill()
+	focus_back.call()
+
+
+func _fill() -> void:
 	for c in box.get_children():
 		box.remove_child(c)
 		c.queue_free()
@@ -67,6 +75,7 @@ func refresh(v: Dictionary) -> void:
 	if req is Dictionary and not before: # the host decides: the guest's load request
 		var rc := UI.card("") # a sentence reads in the text font: as a card's pixel-font heading it took four lines of a phone
 		rc[1].add_child(UI.label(Lang.t("Your partner asks to load %s") % source_text(req.get("label")), "RowTitleLabel"))
+		rc[1].add_child(UI.label(Lang.t("If you load %s, both games, yours too, go back to that point. What you did after it is undone.") % source_text(req.get("label")), "DimLabel"))
 		var row := HBoxContainer.new()
 		row.add_child(UI.button(Lang.t("Accept"), func(): answered.emit(true), "primary"))
 		row.add_child(UI.button(Lang.t("Reject"), func(): answered.emit(false)))
@@ -76,18 +85,38 @@ func refresh(v: Dictionary) -> void:
 		box.add_child(UI.label(Lang.t("Waiting for Player 1 to answer your request."), "DimLabel"))
 	if busy:
 		box.add_child(UI.label(Lang.t("Saving or loading..."), "DimLabel"))
-	var can_load := (before or together) and not busy and mine == ""
+	var other: bool = together and not before and view.get("other", false) == true # the partner has another version of the app (lua Coop:saves_view)
+	var can_load: bool = (before or together) and not busy and mine == "" and not other
 
 	var auto := _list(view.get("auto"))
 	var slots := _list(view.get("slots"))
-	var solo: Variant = view.get("solo")
-	var can_save := together and not before and not busy
+	var own := _own_saves()
+	var can_save: bool = together and not before and not busy and not other
 	var any_slot := slots.any(func(e: Variant) -> bool: return e is Dictionary)
-	if auto.is_empty() and not any_slot and not (solo is Dictionary and not before) and not can_save:
+	if other: # said here too: the notice of the game goes away, and a list where nothing answers looked broken
+		var why := UI.label(Lang.t("Your partner has another version of the app. Saving and loading together works again once both devices are updated. The saves you share are kept."), "RowTitleLabel")
+		why.name = "saves_other_version"
+		box.add_child(why)
+	var none_shared: bool = other and auto.is_empty() and not any_slot
+	if none_shared and own.is_empty():
+		return
+	if auto.is_empty() and not any_slot and (own.is_empty() or before) and not can_save:
 		var none := UI.empty_state(Lang.t("No saves yet"), Lang.t("The first autosave is taken once both of you are in the game."))
 		none.name = "saves_empty"
 		box.add_child(none)
 		return
+	if not none_shared:
+		_shared_rows(auto, slots, can_load, can_save, together)
+
+	if not own.is_empty() and not before:
+		box.add_child(UI.label(Lang.t("On your own"), "HeadingLabel"))
+		for o in own:
+			var date := date_text(int(o[1].get("t", 0)))
+			box.add_child(_row(str(o[0]) % date, str(o[1].get("zone", "")), o[1], not together and not busy, -1, date))
+
+
+# The saves of both: the history and the three checkpoints
+func _shared_rows(auto: Array, slots: Array, can_load: bool, can_save: bool, with_partner: bool) -> void:
 	box.add_child(UI.label(Lang.t("Autosaves"), "HeadingLabel"))
 	if auto.is_empty():
 		box.add_child(UI.label(Lang.t("None yet: the first one is taken once both of you are in the game."), "CaptionLabel"))
@@ -107,12 +136,29 @@ func refresh(v: Dictionary) -> void:
 			box.add_child(_row(Lang.t("Checkpoint %d · %s") % [k, date_text(int(e.get("t", 0)))], str(e.get("zone", "")), e, can_load, k if can_save else -1))
 		else:
 			box.add_child(_row(Lang.t("Checkpoint %d · empty") % k, "", {}, false, k if can_save else -1))
-	if not together and not before:
+	if not with_partner and not before:
 		box.add_child(UI.label(Lang.t("Checkpoints save both games: play with your partner."), "CaptionLabel"))
 
-	if solo is Dictionary and not before:
-		box.add_child(UI.label(Lang.t("On your own"), "HeadingLabel"))
-		box.add_child(_row(Lang.t("Your own autosave · %s") % date_text(int(solo.get("t", 0))), str(solo.get("zone", "")), solo, not together and not busy, -1))
+
+# This device's own saves as [title with %s for the date, entry]: the "Save now" one, the autosave, the copies from before a load
+# (newest first, as the client lists them)
+func _own_saves() -> Array:
+	var out: Array = []
+	if view.get("hand") is Dictionary:
+		out.append([Lang.t("Your own save · %s"), view.hand])
+	if view.get("solo") is Dictionary:
+		out.append([Lang.t("Your own autosave · %s"), view.solo])
+	for e in _list(view.get("before")):
+		if e is Dictionary:
+			out.append([Lang.t("Your game while your partner was away · %s") if e.get("apart") == true else Lang.t("Your game before a load · %s"), e])
+	return out
+
+
+# A load of one of this device's own saves replaces the game at once: ask first
+func _ask_load(id: String, date: String) -> void:
+	UI.choice(Lang.t("Load this save?"), Lang.t("Your game goes back to %s. The game as it is now stays in this list if you are walking around freely.") % date,
+		[{"text": Lang.t("Load"), "kind": "primary", "name": "confirm", "on": func(): load_pressed.emit(id)},
+		{"text": Lang.t("Cancel"), "cancel": true, "name": "cancel"}], {"owner": self, "name": "load_own_ask"})
 
 
 # Where and how this game saves, at the top of the screen: which of the game's own slots it uses (its number and kind) and
@@ -149,13 +195,13 @@ func _help() -> String:
 	if before:
 		parts.append(Lang.t("Pick the save your game together starts from. Your partner's game must have it too, and the host decides. Without a pick, both games go on from the newest save both have."))
 	elif together():
-		parts.append(Lang.t("Both games save together: after a story moment, at a story door, every 5 minutes and after a save in the game. A load loads both games; the game as it was stays in the list as \"Autosave of <date>\"."))
+		parts.append(Lang.t("Both games save together: after a story moment, at a story door, every 5 minutes and after a save in the game. A load loads both games. The game as it was stays in this list if you are walking around freely."))
 	else:
-		parts.append(Lang.t("Your saves together load when your partner is in the game. Alone, your own autosave loads."))
+		parts.append(Lang.t("Your saves together load when your partner is in the game. Alone, the saves under \"On your own\" load."))
 	parts.append(Lang.t("Save from the game's own menu (START > SAVE): it goes into that save file. Autosave also keeps checkpoints here."))
-	parts.append(Lang.t("The checkpoints below are extra saves of both games, not the game's own save."))
+	parts.append(Lang.t("The checkpoints are extra saves of both games, not the game's own save."))
 	if view.get("can_solo", false) == true and not before:
-		parts.append(Lang.t("Save now keeps a checkpoint of your game, to load later. The game's own save is still START > SAVE."))
+		parts.append(Lang.t("Save now keeps your game as it is, to load later, until you press Save now again. The game's own save is still START > SAVE."))
 	return "\n\n".join(parts)
 
 
@@ -184,17 +230,19 @@ func together() -> bool:
 
 # One save: a list row with its name and place; at its end Load (when it may load: in a game together only one both games have)
 # and Save (slot k >= 1). Pressing the row loads.
-func _row(head_text: String, note: String, e: Dictionary, may_load: bool, k: int) -> Control:
+func _row(head_text: String, note: String, e: Dictionary, may_load: bool, k: int, ask := "") -> Control:
 	var id := str(e.get("id", ""))
 	var tail := HBoxContainer.new()
 	tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tail.add_theme_constant_override("separation", 8)
 	var load_cb := Callable()
 	var caption := note
-	if not before and together() and id != "" and e.get("both", true) == false:
+	if not before and together() and id != "" and e.get("both", true) == false and view.get("other", false) != true:
 		caption += (" · " if caption != "" else "") + Lang.t("Your partner's game does not have it.")
 	if id != "":
 		load_cb = func(): load_pressed.emit(id)
+		if ask != "": # ask: the date of one of this device's own saves
+			load_cb = func(): _ask_load(id, ask)
 		var b := UI.button(Lang.t("Pick") if before else Lang.t("Load"), load_cb)
 		b.name = "Load " + id
 		b.disabled = not may_load or (not before and together() and e.get("both", true) == false)

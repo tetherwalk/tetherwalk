@@ -120,6 +120,28 @@ func run() -> void:
 	await settle()
 	ok("seat2_phone_quit_is_off", not shell.is_phone_seat(1) and shell.mains.size() == 2 and shell.mode != "phone", shell.mode)
 
+	# one controller: it is player 1's and the keyboard goes to player 2 by default. Nobody sits there, so the phone still gets seat 2
+	shell.pads.clear()
+	shell.router.pad_seat.clear()
+	shell.set_keyboard_seat(0)
+	shell.add_pad(9100, "Pad", "00000000000000000000000000009100")
+	shell.auto_assign()
+	ok("one_pad_seat_2_is_still_free", shell.router.keyboard_seat == 1 and shell.free_phone_seat() == 1, "%d %d" % [shell.router.keyboard_seat, shell.free_phone_seat()])
+	why = PhoneSeat.add_player(first)
+	await settle()
+	ok("one_pad_phone_is_on_seat_2", why == "" and shell.mains.size() == 2 and shell.is_phone_seat(1), "%s n=%d" % [why, shell.mains.size()])
+	shell.auto_assign()
+	ok("one_pad_keyboard_is_player_1s_beside_a_phone", shell.router.keyboard_seat == 0, str(shell.router.keyboard_seat))
+	if shell.is_phone_seat(1):
+		shell.mains[1].phone_seat.quit_player()
+	await settle()
+	ok("one_pad_keyboard_returns_to_player_2", shell.router.keyboard_seat == 1 and shell.mains.size() == 2, str(shell.router.keyboard_seat))
+	shell.drop_pad(9100)
+	shell.set_keyboard_seat(0)
+	shell.set_keyboard_seat(1)
+	ok("a_chosen_keyboard_takes_seat_2", shell.free_phone_seat() == 2, str(shell.free_phone_seat()))
+	shell.set_keyboard_seat(0)
+
 	shell.show_one_view()
 	why = PhoneSeat.add_player(first)
 	ok("n2_3_one_view_phone_starts", why == "" and shell.mode == "phone" and shell.base_mode == "one_view", "%s %s %s" % [why, shell.mode, shell.base_mode])
@@ -142,7 +164,7 @@ func run() -> void:
 	var win := Rect2(Vector2.ZERO, shell.view_px())
 	var inside := true
 	for r in shell.rects:
-		inside = inside and win.encloses((r as Rect2).grow(-0.5))
+		inside = inside and (not (r as Rect2).has_area() or win.encloses((r as Rect2).grow(-0.5))) # an empty tile cannot shrink
 	ok("rects_inside_the_window", inside, str(shell.rects))
 
 	var phone_size := Vector2i(480, 320)
@@ -166,7 +188,18 @@ func run() -> void:
 	root.remove_child(box3)
 	box3.free()
 
-	# state 3: every seat taken (seat 2 pad, seat 3 phone): a notice, nothing changes
+	# seat 3's phone has not scanned yet: asking again brings its QR back, no notice and no other seat
+	why = PhoneSeat.add_player(first)
+	ok("waiting_seat3_is_shown_again", why == "" and shell.mains.size() == 3, why)
+	await settle(2)
+	var qr := root.find_child("phone_qr", true, false)
+	while qr != null:
+		qr.free()
+		qr = root.find_child("phone_qr", true, false)
+
+	# state 3: every seat taken (seat 2 pad, seat 3 a pad too, its phone server off): a notice, nothing changes
+	PhoneControl.instance.close(3)
+	shell.router.pad_seat[9002] = 2
 	ok("all_taken_free_phone_seat_is_none", shell.free_phone_seat() == -1, str(shell.free_phone_seat()))
 	why = PhoneSeat.add_player(first)
 	ok("all_taken_gives_full", why == "full", why)

@@ -24,7 +24,10 @@ const RouteGuideData := preload("res://route_guide_data.gd")
 const Lang := preload("res://lang.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const Notices := preload("res://notices.gd")
+const FileGuess := preload("res://file_guess.gd")
+const UI := preload("res://ui.gd")
 const SafeFrame := preload("res://safe_frame.gd")
+const UiPrefs := preload("res://ui_prefs.gd")
 
 const SETTLE_FRAMES := 4
 var headless := DisplayServer.get_name() == "headless"
@@ -253,7 +256,8 @@ func measure(n: Node) -> Dictionary:
 		if b is Button and b.text != "" and b.autowrap_mode == TextServer.AUTOWRAP_OFF:
 			var font: Font = b.get_theme_font("font")
 			var w := font.get_string_size(b.text, HORIZONTAL_ALIGNMENT_LEFT, -1, b.get_theme_font_size("font_size")).x
-			if w > r.size.x - 8:
+			var room: float = r.size.x - minf(8.0, b.get_theme_stylebox("normal").get_minimum_size().x) # the keys of the pad's keyboard have thin sides
+			if w > room + 0.5:
 				cut.append("%s (%.0f of %.0f units)" % [b.text.left(50), w, r.size.x])
 	for c in find_all(n, "Control", []):
 		if not c.is_visible_in_tree() or c is Container or c is ScrollBar:
@@ -373,6 +377,9 @@ func first_start() -> void:
 	main.add_child(t)
 	await snap("help-page", t)
 	t.queue_free()
+	load("res://whats_new.gd").open(main.lobby) # the card a player who updates sees once
+	await snap("dialog-whats-new", main.lobby, dialog_measure)
+	await close_dialogs(main)
 	var a := SetupAssistant.new()
 	a.setup(kinds(), load("res://main.gd").KEYS)
 	main.add_child(a)
@@ -552,6 +559,9 @@ func new_game_states(main: Node, store: SlotStore, other: String) -> void:
 	main.add_child(lg)
 	lg._on_hotspot_started_for_check("DIRECT-ab-Pixel", "pw12345678")
 	await snap("host-screen-qr-and-code", lg)
+	UiPrefs.set_value("hide_codes", true)
+	await snap("host-screen-codes-hidden", lg)
+	UiPrefs.set_value("hide_codes", false)
 	lg.queue_free()
 	main.lobby.show()
 
@@ -567,6 +577,16 @@ func join_game_states(main: Node, store: SlotStore) -> void:
 	main.add_child(s)
 	await process_frame
 	await snap("join-empty", s)
+	var kb: Control = load("res://pad_keyboard.gd").open(s.room_edit) # the app's own keyboard, for a controller
+	await snap("join-controller-keyboard", kb)
+	kb.close()
+	s._open_two_homes()
+	await snap("two-homes", s.two_homes)
+	for side in ["host", "join"]:
+		s.two_homes._show(side)
+		await snap("two-homes-" + side, s.two_homes)
+	s.two_homes.back()
+	s.two_homes.back()
 	s.kb_height_override = view().y * 0.4
 	s.room_edit.text = "K7M"
 	s.room_edit.grab_focus()
@@ -777,6 +797,8 @@ func open_local(main: Node) -> Node:
 	main.lobby.hide()
 	var s := LocalGame.new()
 	s.setup(main.start_relay, func(i: Dictionary): main.local_info = i, "192.168.1.20:7777", main.hotspot, main._play_missing)
+	# a home network and a virtual one, whatever the machine that takes the captures has: both choices in the picture, no real address in it
+	s._host.ifaces = func() -> Array: return [{"name": "wlan0", "addresses": ["192.168.1.20"]}, {"name": "tailscale0", "addresses": ["100.90.1.2"]}]
 	main.add_child(s)
 	await process_frame
 	return s
@@ -912,6 +934,12 @@ func in_game() -> void:
 	main._update_partner(false)
 	await snap("game-screen", main)
 	records[-1].merge(game_measure(main))
+	main._on_event({"code": "load_asked", "who": "Ana", "label": "Slot 2"}) # a question that comes up by itself while they play
+	await snap("dialog-game-partner-asks-load", main, dialog_measure)
+	await close_dialogs(main)
+	main.flow_ctl._ask_quit()
+	await snap("dialog-game-quit", main, dialog_measure)
+	await close_dialogs(main)
 	var inv := status_line(false, true)
 	inv["invite"] = {"out": false, "who": "Player 1", "zone": "Route 103", "go": false}
 	main._on_status(inv)
@@ -937,6 +965,9 @@ func in_game() -> void:
 	main._on_status(sv)
 	main._toggle_menu()
 	await snap("game-menu", main.menu)
+	UiPrefs.set_value("hide_codes", true)
+	await snap("game-menu-codes-hidden", main.menu)
+	UiPrefs.set_value("hide_codes", false)
 	main._open_requests_page()
 	await snap("game-requests", main.menu)
 	main._open_menu_page()
@@ -1298,5 +1329,32 @@ func notices_sheet() -> void:
 		Notices.open(id, main, p, {})
 		await snap("dialog-%s" % id, null, dialog_measure)
 		await close_dialogs(main)
+	await add_game_dialogs(main)
 	await drop(main)
+
+
+# Adding a game: every sentence for a file or a zip that is not taken (file_guess.gd), the list of a zip's games and the wait
+func add_game_dialogs(main) -> void:
+	var whys := {}
+	for k in ["japanese", "revision", "changed"]:
+		whys[k] = FileGuess.sentence(k, "Pokémon LeafGreen", 2)
+	for k in ["locked", "damaged", "too_large", "method", "empty", "archive"]:
+		whys[k] = FileGuess.zip_sentence(k)
+	whys["nothing"] = FileGuess.zip_sentence("other", "rom", "holiday_photo_0001.png, readme.txt, notes about the trip.pdf, ...")
+	for k in whys:
+		Notices.open("D4", main, {"why": whys[k]}, {})
+		await snap("dialog-D4-%s" % k, null, dialog_measure)
+		await close_dialogs(main)
+	Notices.open("D7", main, {"why": FileGuess.zip_sentence("other", "patch", "readme.txt, cover.png")}, {})
+	await snap("dialog-D7-zip", null, dialog_measure)
+	await close_dialogs(main)
+	var games := []
+	for n in ["Pokemon - LeafGreen Version (USA, Europe) (Rev 1).gba", "esmeralda.gba", "Pokemon - Version Vert Feuille (France).gba", "firered.gba"]:
+		games.append({"name": n})
+	main.roms_ctl._ask_entry("", games, "rom")
+	await snap("dialog-zip-games", null, dialog_measure)
+	await close_dialogs(main)
+	UI.choice(Lang.t("Opening the zip file..."), "", [{"text": Lang.t("Cancel"), "cancel": true}], {"name": "zip_opening", "owner": main})
+	await snap("dialog-zip-opening", null, dialog_measure)
+	await close_dialogs(main)
 

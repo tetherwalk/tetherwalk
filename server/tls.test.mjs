@@ -37,7 +37,7 @@ function client(sock) {
   return {
     sock,
     say: (m) => sock.write(`${JSON.stringify(m)}\n`),
-    async next() { for (let i = 0; i < 300 && !got.length; i++) await wait(10); return got.shift(); },
+    async next() { for (let i = 0; i < 3000 && !got.length; i++) await wait(10); return got.shift(); },
   };
 }
 
@@ -94,26 +94,38 @@ test('TLS listener: same protocol, same rooms as plain TCP, and a changed certif
 test('TLS listener: a connection that never does the handshake is dropped', { skip: !openssl && 'openssl is not installed' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'relay-tls-'));
   const c = certificate(dir, 'only');
-  const { onConnection } = createServer();
-  const secure = createTlsListener({ onConnection, certFile: c.cert, keyFile: c.key, handshakeMs: 200, maxPending: 2, exemptLoopback: false });
-  const port = await listen(secure);
+  const until = async (f) => { for (let i = 0; i < 3000 && !f(); i++) await wait(10); };
   try {
-    const open = [];
-    const closed = [];
-    for (let i = 0; i < 3; i++) {
-      const s = net.connect(port, '127.0.0.1');
-      s.on('error', () => {});
-      s.on('close', () => closed.push(i));
-      s.resume();
-      open.push(s);
-      await new Promise((ok) => { s.once('connect', ok); });
+    // "at once" can only be told apart from the handshake limit while that limit has not run out: a machine too busy for 200 ms
+    // is given the same scene again with a longer limit
+    for (let handshakeMs = 200; ; handshakeMs *= 4) {
+      const { onConnection } = createServer();
+      const secure = createTlsListener({ onConnection, certFile: c.cert, keyFile: c.key, handshakeMs, maxPending: 2, exemptLoopback: false });
+      const port = await listen(secure);
+      const open = [];
+      try {
+        const closed = [];
+        const began = Date.now();
+        for (let i = 0; i < 3; i++) {
+          const s = net.connect(port, '127.0.0.1');
+          s.on('error', () => {});
+          s.on('close', () => closed.push(i));
+          s.resume();
+          open.push(s);
+          await new Promise((ok) => { s.once('connect', ok); });
+        }
+        await until(() => closed.length);
+        if (Date.now() - began >= handshakeMs && handshakeMs < 10_000) continue;
+        assert.deepEqual(closed, [2], 'past the pending cap the newcomer is dropped at once');
+        await until(() => closed.length === 3);
+        assert.equal(closed.length, 3, 'the silent ones go at the handshake timeout');
+        return;
+      } finally {
+        open.forEach((s) => s.destroy());
+        secure.close();
+      }
     }
-    await wait(80);
-    assert.deepEqual(closed, [2], 'past the pending cap the newcomer is dropped at once');
-    await wait(400);
-    assert.equal(closed.length, 3, 'the silent ones go at the handshake timeout');
   } finally {
-    secure.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

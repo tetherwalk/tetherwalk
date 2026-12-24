@@ -39,6 +39,7 @@ func _init() -> void:
 	ck("bad tick", Smoke.tick_device(PackedStringArray(["--smoke-tick=x"])), -1)
 	ck("changed money differs", Smoke.CHANGED_MONEY != Smoke.MONEY and Smoke.set_money_lua(Smoke.CHANGED_MONEY).contains("54321"), true)
 	ck("solo id", Smoke.solo_id('{"v":1,"pairs":{},"solo":[{"id":"solo-3","t":5}]}'), "solo-3")
+	ck("the hand save first", Smoke.solo_id('{"solo":[{"id":"solo-3"}],"hand":[{"id":"solo-4"}]}'), "solo-4")
 	ck("no solo entry", Smoke.solo_id('{"v":1,"pairs":{},"solo":[]}'), "")
 	ck("no solo key", Smoke.solo_id('{"v":1,"pairs":{}}'), "")
 	ck("broken index", Smoke.solo_id("{nope"), "")

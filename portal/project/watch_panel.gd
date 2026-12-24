@@ -353,14 +353,24 @@ static func build(s: State, on_close: Callable, on_toggle := Callable()) -> Cont
 	var box: VBoxContainer = card[1]
 	box.name = "watch_card_box"
 	box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var scroll := ScrollContainer.new() # a short view or a long language: what does not fit scrolls, the buttons stay in sight
+	scroll.name = "watch_scroll"
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	box.add_child(scroll)
+	var body := VBoxContainer.new()
+	body.name = "watch_body"
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(body)
 	var title := UI.label(Lang.t("Watching %s's battle") % s.who, "HeadingLabel")
 	title.name = "watch_title"
-	box.add_child(title)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	body.add_child(title)
 	var head := headline(s)
 	if head != "":
 		var h := UI.label(head, "DimLabel" if s.state == State.WAITING else "TagLabel")
 		h.name = "watch_headline"
-		box.add_child(h)
+		body.add_child(h)
 	if s.state != State.REFUSED and not s.mons.is_empty():
 		var row := BoxContainer.new() # side by side when wide, stacked when the card is narrow
 		row.name = "watch_mons"
@@ -368,7 +378,7 @@ static func build(s: State, on_close: Callable, on_toggle := Callable()) -> Cont
 		row.resized.connect(func(): row.vertical = row.size.x < 760.0) # a narrow card (a phone upright): one under the other
 		for m: Dictionary in s.mons:
 			row.add_child(_mon_box(s, m))
-		box.add_child(row)
+		body.add_child(row)
 	if s.state != State.REFUSED and not s.lines.is_empty():
 		var tp := PanelContainer.new()
 		tp.name = "watch_text"
@@ -381,20 +391,29 @@ static func build(s: State, on_close: Callable, on_toggle := Callable()) -> Cont
 			ll.name = "watch_line_%d" % i
 			tv.add_child(ll)
 			i += 1
-		box.add_child(tp)
+		body.add_child(tp)
 	var res := outcome_text(s.outcome)
 	if s.state == State.ENDED and res != "":
 		var r := UI.label(res, "HeadingLabel")
 		r.name = "watch_result"
-		box.add_child(r)
-	var spacer := Control.new()
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	box.add_child(spacer)
+		body.add_child(r)
+	var bar := BoxContainer.new() # side by side on a short view (a phone sideways), where two rows of buttons leave the card little room
+	bar.name = "watch_buttons"
+	bar.vertical = true
+	panel.resized.connect(func(): bar.vertical = panel.size.y >= 480.0)
+	box.add_child(bar)
 	var smaller := _no_focus(UI.button(Lang.t("Small card"), func(): on_toggle.call()))
 	smaller.name = "watch_smaller"
-	box.add_child(smaller)
+	smaller.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(smaller)
 	var close := _no_focus(UI.button(Lang.t("Close"), func(): on_close.call(), "primary"))
 	close.name = "watch_close"
-	box.add_child(close)
+	close.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(close)
 	_tappable(panel, on_toggle)
+	# taps pass through to the card (they make it small) unless there is something to drag
+	var fit := func():
+		scroll.mouse_filter = Control.MOUSE_FILTER_STOP if body.get_combined_minimum_size().y > scroll.size.y + 0.5 else Control.MOUSE_FILTER_IGNORE
+	scroll.resized.connect(fit)
+	body.resized.connect(fit)
 	return panel

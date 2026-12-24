@@ -34,7 +34,7 @@ local function all_on(rnd, ours)
 end
 
 local ABSENT = { "rnd_moves", "rnd_tms", "rnd_start_moves", "rnd_ban_moves", "rnd_metronome", "rnd_tm_moves", "rnd_statics", "rnd_shops",
-  "rnd_trades" }
+  "rnd_trades", "rnd_evolved" }
 
 function T.rr41_data_carry_the_cfru_block()
   local R = TW.rnd

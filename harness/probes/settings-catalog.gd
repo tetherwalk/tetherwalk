@@ -83,13 +83,13 @@ func offered(s: Settings, id: String) -> bool:
 	return s.is_listed(id) and s.support_of(id).supported and not s.is_owned(id) and not s.is_hidden(id)
 
 
-func alt_values(e: Dictionary) -> Array:
+func alt_values(of: Variant, e: Dictionary) -> Array: # `of`: the game's Settings, some values exist on one game only
 	match str(e.kind):
 		"bool":
 			return [not bool(e.default)]
 		"choice":
 			var out := []
-			for v in e.values:
+			for v in of.offered_values(e):
 				if v[0] != e.default:
 					out.append(v[0])
 			return out
@@ -125,7 +125,7 @@ func family(fam: String) -> Dictionary:
 			res.unoffered[str(e.id)] = str(base_s.support_of(str(e.id)).kind) + ("/hidden" if base_s.is_hidden(str(e.id)) else "")
 			continue
 		var alts := []
-		for v in alt_values(e):
+		for v in alt_values(base_s, e):
 			var s := fresh(g)
 			s.values[e.id] = v
 			var fc := s.for_client()

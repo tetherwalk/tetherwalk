@@ -7,6 +7,7 @@ const CommandCard := preload("res://command_card.gd")
 const MoveData := preload("res://move_data.gd")
 const TrioCard := preload("res://trio_card.gd")
 const Gamepad := preload("res://gamepad.gd")
+const FAKE_PAD := 15 # the last of Godot's 0-15: a real device 0 on the test machine would pass its "silent" state to the fake pad
 const Lang := preload("res://lang.gd")
 
 var failed := 0
@@ -208,6 +209,21 @@ func state_rows() -> void:
 	ok("status_rc_opens_the_card", c.open and c.kind == "mon" and c.q == 9)
 	c.take_status({"in_room": true})
 	ok("status_without_rc_closes_it", not c.open)
+	# a cut the client is getting over keeps the card; a room that was left takes the card and the line with it
+	c.take_status({"in_room": true, "rc": bc("action", 10), "trio": {"you": 0, "choosing": 1}})
+	c.take_status({"in_room": false, "reconnecting": true})
+	ok("a_short_cut_keeps_the_card", c.can_answer() and c.notice() == "Carl is choosing", c.notice())
+	var rev_was: int = c.rev
+	c.take_status({"in_room": false, "reconnecting": false})
+	ok("a_room_left_closes_the_card_and_the_line", not c.open and c.notice() == "" and c.rev > rev_was, "open=%s %s" % [c.open, c.notice()])
+	c.take_status({"in_room": true, "rc": bc("action", 11), "trio": {"you": 0, "hold": 1}})
+	c.left()
+	ok("quitting_closes_the_card_and_the_line", not c.can_answer() and c.notice() == "")
+	# once the room is lost or left, coop_main's line says in_room false and carries neither `trio` nor `rc`
+	c.take_status({"in_room": true, "trio": {"you": 0, "choosing": 1}, "rc": bc("mon", 10)})
+	c.take_status({"in_room": false})
+	ok("a_lost_room_closes_the_card", not c.open)
+	ok("a_lost_room_ends_the_wait_line", c.notice() == "", c.notice())
 	# the card with the notice naming a hard-coded name
 	var src := ""
 	for f in ["res://reserve_cmd.gd", "res://command_card.gd"]:
@@ -563,7 +579,7 @@ func card_rows() -> void:
 	ok("card_reopens_on_a_re_sent_bc", slot.get_child_count() == 1 and find_named(slot, "cmd_move_0", []).size() == 1)
 	# the pad
 	var g: Gamepad = main.gamepad
-	g.add_device(0, "Test pad", "guid-one", false)
+	g.add_device(FAKE_PAD, "Test pad", "guid-one", false)
 	g.sync_ui_buttons()
 	g.in_use = true
 	main._on_status(room_status(2, {"rc": bc("action", 5)}))
@@ -574,14 +590,14 @@ func card_rows() -> void:
 	var accept := int(g.bindings_for(g.active_guid())["A"].split(":")[1])
 	var back := int(g.bindings_for(g.active_guid())["B"].split(":")[1])
 	var before := core.lua.size()
-	await tap(0, accept)
+	await tap(FAKE_PAD, accept)
 	ok("pad_accept_on_a_move_goes_to_the_target_stage", find_named(slot, "cmd_target_1", []).size() == 1 and core.lua.size() == before, str(core.lua.slice(before)))
 	holder = root.gui_get_focus_owner()
 	ok("pad_focus_is_on_a_target", holder != null and String(holder.name).begins_with("cmd_target_"), str(holder))
-	await tap(0, back)
+	await tap(FAKE_PAD, back)
 	ok("pad_back_leaves_the_target_stage", find_named(slot, "cmd_move_0", []).size() == 1 and find_named(slot, "cmd_target_1", []).is_empty() and core.lua.size() == before)
-	await tap(0, accept)
-	await tap(0, accept)
+	await tap(FAKE_PAD, accept)
+	await tap(FAKE_PAD, accept)
 	ok("pad_accept_on_a_target_sends_the_exact_bk", core.lua.back() == "coop.reserve_choose({ a = \"move\", m = 0, tg = 1 })", str(core.lua.slice(before)))
 	# the card closes when the request is gone
 	main._on_status(room_status(2, {"rc": bc("action", 6)}))

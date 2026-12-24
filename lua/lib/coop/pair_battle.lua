@@ -20,6 +20,7 @@ local tune = require("lib.tune")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int = C.say, C.M, C.Coop, C.int
+local SCRIPT_NONE = 2 -- sGlobalScriptContextStatus with no script running (CONTEXT_SHUTDOWN)
 
 -- ---- pair battle -----------------------------------------------------------------------------------
 
@@ -73,8 +74,32 @@ function Coop:_ask_pair(r)
   if not self.pb_request then self.last_peer = self.frame end -- the wait for a reply counts from the first request
   self.pb_request = r
   r.sid = r.sid or math.random(1, 0x7FFFFFFF) -- the battle session: the same across retries of this request
+  self:_ask_hold_tick() -- from this very frame
   return self:send({ t = "pb", a = r.a, b = r.b, lone = r.lone, keep_b = r.keep_b, init = r.role == 1, sp = r.split or nil,
     tid = pair.trainer_id(self.env.mem), s = r.sid, w = r.wild or nil, wa = r.wa, wb = r.wb, d = r.duel, bp = r.pick or nil })
+end
+
+--- Every frame: who asked while free to move (the Final Duel; a trainer's or a wild encounter's own script already holds its
+--- player, and the pick's card its own) stands still from the request to its answer. A script started in that time would run its own
+--- battle under the pair battle's start, and the two games would never connect. No battle: the controls are given back.
+function Coop:_ask_hold_tick()
+  local r = self.pb_request
+  local want = r ~= nil and r.role ~= 1 and not r.pick
+  if not (want or self.ask_held) or not self.save:overworld() then return end
+  if not want then return self:_ask_let_go() end
+  local m = self.env.mem
+  if m.read8(A.sLockFieldControls) == 0 and m.read8(A.sGlobalScriptContextStatus) == SCRIPT_NONE then
+    m.write8(A.sLockFieldControls, 1)
+    self.ask_held = true
+  end
+end
+
+--- Gives back the controls _ask_hold_tick took, unless something else holds them by now.
+function Coop:_ask_let_go()
+  if not self.ask_held then return end
+  self.ask_held = false
+  local m = self.env.mem
+  if not self.holding and m.read8(A.sGlobalScriptContextStatus) == SCRIPT_NONE then m.write8(A.sLockFieldControls, 0) end
 end
 
 --- Session of the pair battle in progress or requested (nil if there is none).
@@ -95,6 +120,7 @@ function Coop:_pair_begin(r, peer_tid, from)
   if r.id ~= nil then id = r.id end -- the first of the pick's queue is id 0
   local tids = id == 0 and { [0] = me, [1] = peer_tid } or { [0] = peer_tid, [1] = me }
   self.last_peer = self.frame
+  self:_ask_let_go() -- the battle takes them itself in this same frame (Pair:_hold), and gives them back if it is cancelled
   -- a pick with a reserve carries its Pokémon (lend; lent once its `rm` came, rs its seat, lk the lend key)
   local bp = r.pick and self.bp
   local lend = bp and bp.go and bp.q[3] ~= nil or nil
@@ -117,7 +143,7 @@ function Coop:_partner_ok() return self.in_room and self.partner_present and not
 ---@return boolean
 function Coop:_free_for_pair(opening, held)
   local m = self.env.mem
-  return self.save:overworld() and loader.installed(self.env) and not self.pair:busy() and not self.pb_request
+  return self.save:overworld() and not self:_paused() and loader.installed(self.env) and not self.pair:busy() and not self.pb_request
     and (opening or not self.trade:busy()) and not self.trade:replaying()
     and not self.pb_fallback and self.box:u8("PB_REQ") == 0 and self.box:u8("WB_REQ") == 0
     and (m.read8(A.sLockFieldControls) == 0 or (held and self.holding)) and m.read8(A.sGlobalScriptContextStatus) ~= 0
@@ -159,7 +185,7 @@ function Coop:_ov_tick()
 end
 
 --- Every frame: partner bubbles (lib/bubble.lua) show what this game is busy with (a battle of its own, a script, a menu), held 10
---- frames and sent to the others as `bz` {k} on change (nil = free, or busy together with the partner). Every seat sends it, the
+--- frames and sent to the others as `bz` {k, f} on change (nil = free, or busy together with the partner). Every seat sends it, the
 --- host too (unlike `ov`, which is about the window's picture).
 function Coop:_bz_tick()
   local mem = self.env.mem
@@ -170,15 +196,18 @@ function Coop:_bz_tick()
     s.shared = self.scene ~= nil and self.scene.state == "shared" or self.screen.sync == true
     s.battle = (mem.read8(A.gMain + tune.GMAIN_INBATTLE) & tune.INBATTLE_BIT) ~= 0
     s.free = self:_free_for_pair()
-    s.script = mem.read8(A.sGlobalScriptContextStatus) == 0 -- 0: a script runs (_free_for_pair reads the same byte)
+    -- 2: no script. A script that waits (1: a shop, a PC) is still one (_npc_tick reads the byte the same way)
+    s.script = mem.read8(A.sGlobalScriptContextStatus) ~= 2
   end
+  -- `f`: free for sure, so the others may drop a hold on an NPC whose "ne" never came; a joint or shared state says nothing
+  local f = not alone and not s.battle and not s.script and not (self.npcs and self.npcs.talk) or nil
   self.bz = self.bz or own_view.new()
   local k = self.bz:step(bubble.kind(s))
   if alone then self.bz_sent = "off" return end -- nobody to tell; a partner who comes gets it from the hello
-  local key = k or "off"
+  local key = (k or "off") .. (f and "+f" or "")
   if key ~= self.bz_sent then
     self.bz_sent = key
-    self:send({ t = "bz", k = k })
+    self:send({ t = "bz", k = k, f = f })
   end
 end
 
@@ -190,7 +219,17 @@ function Coop:_peer_busy()
   local seat = self.is_host and 1 or peers.HOST_SEAT
   if self.trio and self.peers and self.seat then seat = self:_trio_counterpart() end
   local k = seat and self.bz_peer and self.bz_peer[seat] or nil
+  if k then k = bubble.reply(k, self.frame - (self.bz_since and self.bz_since[seat] or self.frame)) end
   return k, k and self:_partner_name() or nil
+end
+
+--- Whether no other game shows as busy (a battle, a menu): a joint save asks every one of them, not only the one talked to.
+function Coop:_seats_quiet()
+  for seat, k in pairs(self.bz_peer or {}) do
+    local here = not self.trio or self.peers and self.peers[seat] and self.peers[seat].present
+    if here and bubble.reply(k, self.frame - (self.bz_since and self.bz_since[seat] or self.frame)) then return false end
+  end
+  return true
 end
 
 --- The status field `ov` (docs/protocol.md): { me = reason, seats = { ["0"] = reason } } or nil when nobody needs a view.
@@ -246,7 +285,9 @@ function Coop:_on_pair_request(msg, from)
   -- asks for the same pair battle (same first opponent) and the host's counts.
   local cross = own and own.role == 1 and not own.duel and not duel_f and not self.pair:busy()
     and (wild and own.wild or not wild and not own.wild and own.a == a)
-  if not (a and b and tid and sid) or (wild and not (mon_hex(msg.wa) and mon_hex(msg.wb)))
+  -- trainer numbers are 16 bits and a trainer id 32: they are written to memory as they come
+  if not (a and b and tid and sid) or a < 0 or a > 0xFFFF or b < 0 or b > 0xFFFF or tid < 0 or tid > 0xFFFFFFFF
+    or (wild and not (mon_hex(msg.wa) and mon_hex(msg.wb)))
     or (duel_f and (wild or not agreed or agreed.f ~= duel_f or self.frame > agreed.till)) then why = "invalid request"
   elseif cross and self.trio and self.ally ~= from then cross, why = false, "busy" -- asked another seat: not a crossing
   elseif cross and (self.trio and self.seat < from or not self.trio and self.is_host) then why = "crossed"
@@ -254,6 +295,7 @@ function Coop:_on_pair_request(msg, from)
     local bp = self.bp
     if not (bp and bp.go and self.seat == bp.q[2] and from == bp.q[1]) then why = "busy"
     elseif self.pair:busy() or not self.save:overworld() or not loader.installed(self.env) then why = "busy"
+    elseif self:_none_to_pair() then why = "no_mons" -- an open card holds back its whiteout: never an empty team
     else bypass = true end
   elseif not cross and not self:_free_for_pair() then why = "busy"
   elseif not duel_f and self:_none_to_pair() then why = "no_mons" end -- no Pokémon that can fight never battles (lib/coop_ko.lua)
@@ -370,7 +412,10 @@ function Coop:_pair_lost(why, tell, silent, note)
   local sid = self:_pair_sid()
   local any = false
   if self.pair:abort(why) then any = true end
-  if self.bp and (self.pb_request == nil or self.pb_request.pick) then self:_bpk_clear(why, true); any = true end
+  if self.bp and (self.pb_request == nil or self.pb_request.pick) then
+    self:_bpk_clear(why, true)
+    any = any or self.bp == nil -- a battle that goes on without them keeps its pick: nothing was cancelled
+  end
   local r = self.pb_request
   if r then
     self.pb_request, self.pb_retry_at = nil, nil
@@ -435,7 +480,9 @@ function Coop:_pump_pair()
     if r.outcome == pair.OUTCOME.WON then
       self:_x_won()
       local po = self.pair.o
-      self:_x_note("pair_win", { opponent = (not r.wild and po and po.a) or nil })
+      local foe = (not r.wild and po and po.a) or nil
+      self:_run_leader(foe)
+      self:_x_note("pair_win", { opponent = foe })
     end
     self:dbg(string.format("pair battle finished (result %d; prize %s; link commands %d sent, %d received)",
       r.outcome, tostring(r.share), r.sent, r.recv))

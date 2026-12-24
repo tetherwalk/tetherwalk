@@ -37,7 +37,7 @@ async function dial(port = relay.port) {
     sock, got,
     say(m) { sock.write(`${JSON.stringify(m)}\n`); },
     async next(type) {
-      for (let i = 0; i < 500; i++) {
+      for (let i = 0; i < 3000; i++) { // generous, for a loaded machine
         const at = got.findIndex((m) => m.t === type);
         if (at >= 0) return got.splice(at, 1)[0];
         await wait(10);
@@ -261,11 +261,13 @@ test('with a state file, the receiver\'s hi takes a waiting delivery and the ga 
   await p.host.next('ga');
 });
 
-test('a room put away and joined again keeps the memory', nodeOnly, async () => {
+test('a room put away and joined again keeps the memory', nodeOnly, async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); // the room grows old when the test says so, not when the machine is slow
   const s = await own({ roomIdleMs: 300 });
   const p = await pair(s.port);
   p.host.say(gift(1, uid(1)));
   await p.host.next('ga');
+  t.mock.timers.tick(1000);
   await p.host.next('error'); // room_idle
   await wait(100);
   const back = await dial(s.port);

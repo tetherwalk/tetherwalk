@@ -6,7 +6,7 @@
 -- file, and the module keeps no store (the unlock store, `user://achievements.json`, is the portal's).
 --
 -- What an event carries (the status line's x.ach, see Coop:_x_ach):
---   seq  how many unlocks this session produced; ev  the last M.KEEP of them, oldest first:
+--   seq  how many unlocks this session produced; ev  the last M.KEEP of them (all of one look's if more), oldest first:
 --   { id, n = sequence number, as = 1 when assisted (a cheat was ever on), seat = 0 solo / 1 host / 2 guest,
 --     mode = the hack mode bits of the ledger at the first battle and mv = its var (D achievements only) }
 --
@@ -32,7 +32,7 @@ local STAT = { STEPS = 5, TOTAL_BATTLES = 7, POKEMON_CAPTURES = 11, EVOLVED_POKE
 local CLEAR = require("data.flags").named.FLAG_SYS_GAME_CLEAR
 
 local M = {}
-M.KEEP = 16     -- unlock events kept for the status line (the portal reads them every poll; older ones are gone)
+M.KEEP = 16     -- unlock events kept for the status line, more when one look unlocks more (older ones are gone)
 M.EVERY = 60    -- frames between two full looks (Coop:_x_tick calls on its own beat and this module is cheap, but a look reads the bag, dex and flags)
 
 -- Challenge presets, by the ledger's index (+0x0D, 0 = none). APPEND-ONLY: a saved run keeps its number for ever. portal/project/profiles.gd
@@ -247,8 +247,14 @@ local function verdict(f, rule)
   local c, cheat = rule.class, f.cheat
   if c == "S" then return cheat and "assisted" or "clean" end
   if c == "P" then
-    if not f.ctx.room or f.ctx.hold then return nil end
-    return (cheat or f.ctx.partner_cheat) and "assisted" or "clean"
+    if f.ctx.hold then return nil end
+    local theirs = f.ctx.partner_cheat
+    if not f.ctx.room then
+      -- a pair event noted with the partner there, who may have dropped before this look: their bit as it was noted
+      if not rule.event or f.self.q.with == nil then return nil end
+      theirs = f.self.q.with
+    end
+    return (cheat or theirs) and "assisted" or "clean"
   end
   if c == "M" then
     local L = f.ledger
@@ -278,6 +284,7 @@ end
 -- ---- the catalogue -----------------------------------------------------------------------------------------------
 
 local S_, P_ = { class = "S" }, { class = "P" }
+local P_EV = { class = "P", event = true } -- noted while together (Ach:note): the partner may be gone at the look
 local function X(preset, o)
   local r = { class = "X", preset = preset }
   for k, v in pairs(o or {}) do r[k] = v end
@@ -326,6 +333,18 @@ function M.catalogue(fam)
   local function add(id, group, shown, rule, test, o)
     cat[#cat + 1] = { id = id, group = group, shown = shown, rule = rule, test = test, edge = o and o.edge, mode = o and o.mode }
   end
+  -- An achievement that counts something: unlocked at `goal`, and while locked its count is shown (Ach:progress). `key` names the
+  -- counter on the status line (achievements_catalog.gd COUNTS says the same). Never for a hidden row
+  local function counted(id, group, rule, key, goal, get)
+    add(id, group, "visible", rule, function(f) return get(f) >= goal end)
+    cat[#cat].count = { key = key, goal = goal, get = get }
+  end
+  local function badges(f)
+    local n = 0
+    for i = 0, 7 do if f:flag(K.BADGE1_FLAG + i) then n = n + 1 end end
+    return n
+  end
+  local function stat(id) return function(f) return f:stat(id) end end
 
   -- trainers: the flag of a trainer is TRAINER_FLAGS_START + its id; the family's pairs.lua says who is a leader or the rival
   local rivals, leaders, trainers, kinds = {}, {}, {}, hack and fam == "rr41" and { [4] = true } or { [1] = true, [4] = true }
@@ -356,7 +375,7 @@ function M.catalogue(fam)
 
   -- collection
   for _, n in ipairs(extras and extras.dex or dex_values(fam)) do
-    add("dex_owned_" .. n, "Co", "visible", S_, function(f) return f.dex_count >= n end)
+    counted("dex_owned_" .. n, "Co", S_, "dx", n, function(f) return f.dex_count end)
   end
   add("col_full_party", "Co", "visible", S_, function(f) return f.mem.read8(A.gPlayerPartyCount) == 6 end)
   add("col_level_100", "Co", "visible", S_, function(f)
@@ -375,11 +394,11 @@ function M.catalogue(fam)
     for _, id in ipairs(trainers) do if trainer_flag(f, id) then return true end end
     return false
   end)
-  add("bat_trainers_50", "Ba", "visible", S_, function(f) return trainers_beaten(f) >= 50 end)
-  add("bat_battles_500", "Ba", "visible", S_, function(f) return f:stat(STAT.TOTAL_BATTLES) >= 500 end)
-  add("bat_catch_100", "Ba", "visible", S_, function(f) return f:stat(STAT.POKEMON_CAPTURES) >= 100 end)
-  add("bat_evolve_10", "Ba", "visible", S_, function(f) return f:stat(STAT.EVOLVED_POKEMON) >= 10 end)
-  add("bat_steps_20k", "Ba", "visible", S_, function(f) return f:stat(STAT.STEPS) >= 20000 end)
+  counted("bat_trainers_50", "Ba", S_, "tr", 50, trainers_beaten)
+  counted("bat_battles_500", "Ba", S_, "bt", 500, stat(STAT.TOTAL_BATTLES))
+  counted("bat_catch_100", "Ba", S_, "ct", 100, stat(STAT.POKEMON_CAPTURES))
+  counted("bat_evolve_10", "Ba", S_, "ev", 10, stat(STAT.EVOLVED_POKEMON))
+  counted("bat_steps_20k", "Ba", S_, "st", 20000, stat(STAT.STEPS))
 
   -- fun
   add("fun_play_10h", "Fu", "hidden", S_, function(f) return (f.minutes or 0) >= 600 end)
@@ -390,14 +409,22 @@ function M.catalogue(fam)
 
   -- co-op (P): the room, and the pair's counters (ctx.pair when the caller keeps them, else counted here)
   add("coop_first_pair_win", "Cp", "visible", P_, function(f) return f.self:pair_won() >= 1 end)
-  add("coop_pair_win_100", "Cp", "visible", P_, function(f) return f.self:pair_won() >= 100 end)
-  add("coop_caught_25", "Cp", "visible", P_, function(f) return f.self:pair_caught() >= 25 end)
-  add("coop_hours_10", "Cp", "visible", P_, function(f) return f.self:pair_minutes() >= 600 end)
-  add("coop_first_trade", "Cp", "visible", P_, function(f) return f.self.q.trade end)
-  add("coop_first_gift", "Cp", "visible", P_, function(f) return f.self.q.gift end)
+  counted("coop_pair_win_100", "Cp", P_, "pw", 100, function(f) return f.self:pair_won() end)
+  counted("coop_caught_25", "Cp", P_, "pc", 25, function(f) return f.self:pair_caught() end)
+  counted("coop_hours_10", "Cp", P_, "pm", 600, function(f) return f.self:pair_minutes() end) -- minutes (the page says hours)
+  add("coop_first_trade", "Cp", "visible", P_EV, function(f) return f.self.q.trade end)
+  add("coop_first_gift", "Cp", "visible", P_EV, function(f) return f.self.q.gift end)
   add("coop_duel_win", "Cp", "visible", P_, function(f) return f.duel_up end)
-  add("coop_badge_pair", "Cp", "visible", P_, function(f) return f.self.q.leader end)
-  add("coop_all_leaders_pair", "Cp", "visible", P_, function(f) return f.ledger and f.ledger.leaders == 0xFF end)
+  add("coop_badge_pair", "Cp", "visible", P_EV, function(f) return f.self.q.leader end)
+  counted("coop_all_leaders_pair", "Cp", P_, "lb", 8, function(f)
+    local n, l = 0, f.ledger and f.ledger.leaders or 0
+    for i = 0, 7 do
+      local id = K["GYM_LEADER_" .. (i + 1)]
+      -- a leader with no pairing (Radical Red's Giovanni) is only ever fought alone: beaten is enough
+      if (l >> i) & 1 == 1 or (id and not prs[id] and trainer_flag(f, id)) then n = n + 1 end
+    end
+    return n
+  end)
   add("coop_champion_pair", "Cp", "hidden", P_, function() return true end, { edge = true })
 
   -- challenges (X): at the game clear, the ledger says which preset the run began with
@@ -414,11 +441,7 @@ function M.catalogue(fam)
   for _, p in ipairs({ "standard", "ultimate", "kaizo", "survival" }) do chal("chal_ironmon_" .. p, "ironmon_" .. p, { rnd = true }) end
 
   -- difficulty (D)
-  add("dif_extreme_badges_4", "Di", "visible", D("extreme"), function(f)
-    local n = 0
-    for i = 0, 7 do if f:flag(K.BADGE1_FLAG + i) then n = n + 1 end end
-    return n >= 4
-  end)
+  counted("dif_extreme_badges_4", "Di", D("extreme"), "bg", 4, badges)
   add("dif_extreme_clear", "Di", "visible", D("extreme"), function() return true end, { edge = true })
   add("dif_extreme_plus_clear", "Di", "visible", D("extreme+", true), function() return true end, { edge = true })
 
@@ -525,11 +548,14 @@ end
 ---@param kind string "pair_win", "trade" or "gift"
 ---@param o? table event data (`opponent` for "pair_win")
 function Ach:note(kind, o)
+  -- o.with: the partner's cheat bit (true / false) when the caller knows the event happened with them
+  if o and o.with ~= nil then self.q.with = o.with end
   if kind == "pair_win" then
     self.wins = self.wins + 1
     self.q.win = true
     local prs = require("data.pairs")
     local row = o and o.opponent and prs[o.opponent]
+    -- (a leader is told by the pairing's kind; one with no pairing is never fought in a pair battle)
     if row and (row[2] == 4 or (row[2] == 1 and self.family ~= "rr41")) then self.q.leader = true end
   elseif kind == "trade" or kind == "gift" then
     self.q[kind] = true
@@ -576,14 +602,19 @@ function Ach:tick(ctx)
   local id, minutes = identity(self.mem), f.minutes
   if id ~= self.ident or (minutes and self.last_min and minutes < self.last_min) then self:_reset(self.ident == nil) end
   self.ident = id
+  -- the name and the visible trainer ID of the save the counts come from
+  local sb2 = self.mem.read32(A.gSaveBlock2Ptr)
+  self.who = ewram(sb2) and { name = require("lib.trade").untext(self.mem.readRange(sb2, 7):match("^[^\255]*")),
+    tid = self.mem.read16(sb2 + 0x0A) } or nil
 
   -- edges: the game clear, the duel wins, and what the pair did while together
   local clear = f:flag(CLEAR) and 1 or 0
   f.clear_edge = self.prev_clear == 0 and clear == 1
-  self.prev_clear = clear
+  -- held (the partner's bit is not here yet): the edge is still there at the next look
+  if not ctx.hold then self.prev_clear = clear end
   local duel = K.VAR_COOP_DUEL_WINS and f:var(K.VAR_COOP_DUEL_WINS) or 0
   f.duel_up = self.base.duel ~= nil and duel > self.base.duel
-  self.base.duel = duel
+  if not ctx.hold or self.base.duel == nil then self.base.duel = duel end -- held: a win is kept too; the first look is the baseline
   local caught = f:stat(STAT.POKEMON_CAPTURES)
   if ctx.room then
     if minutes and self.last_min and minutes > self.last_min and minutes - self.last_min <= 5 then
@@ -605,12 +636,42 @@ function Ach:tick(ctx)
         if e.rule.class == "D" and f.ledger then ev.mode, ev.mv = f.ledger.modebits, f.ledger.mvar end
         out[#out + 1] = ev
         self.events[#self.events + 1] = ev
-        if #self.events > M.KEEP then table.remove(self.events, 1) end
+        -- the window never drops an event of this look: a save met far into the game unlocks dozens at once
+        while #self.events > math.max(M.KEEP, #out) do table.remove(self.events, 1) end
       end
     end
   end
+  self.counts = self:_counts(f)
   if not ctx.hold then self.q = {} end -- hold: the partner's bit is not here yet, the pair events wait for the next look
   return out
+end
+
+-- The counters of the still locked counting achievements, each cut at the largest goal that still waits for it. A difficulty one
+-- counts only in a run that can still earn it, and the pair's own counters only while the two are together (apart, this game has
+-- none of them and the portal keeps the last ones it was told).
+local PAIR_KEY = { pw = true, pc = true, pm = true }
+function Ach:_counts(f)
+  local n = {}
+  for _, e in ipairs(self.cat) do
+    local c = e.count
+    if c and not self.fired[e.id] and (f.ctx.room or not PAIR_KEY[c.key]) and (e.rule.class ~= "D" or verdict(f, e.rule)) then
+      n[c.key] = math.max(n[c.key] or 0, math.max(0, math.min(math.floor(c.get(f) or 0), c.goal)))
+    end
+  end
+  return n
+end
+
+--- How far the locked counting achievements are, as of the last look: `{ n = { key = count }, who, tid }` and a string that
+--- changes exactly when it does; nil before the first look of a game.
+---@return table|nil progress
+---@return string|nil signature
+function Ach:progress()
+  if not (self.who and self.counts and next(self.counts)) then return nil end
+  local keys, sig = {}, {}
+  for k in pairs(self.counts) do keys[#keys + 1] = k end
+  table.sort(keys)
+  for _, k in ipairs(keys) do sig[#sig + 1] = k .. self.counts[k] end
+  return { n = self.counts, who = self.who.name, tid = self.who.tid }, self.who.name .. self.who.tid .. " " .. table.concat(sig, " ")
 end
 
 --- What the status line carries: nil until something unlocked this session

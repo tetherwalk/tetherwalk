@@ -523,6 +523,19 @@ func speed_logic(path: String) -> void:
 	g2.reset_speed_key()
 	g2.reset_map("guid-speed")
 	ok("speed_reset_restores_tab_and_r3", g2.speed_key == "Tab" and g2.bindings_for("guid-speed")[Gamepad.SPEED] == "b:8")
+	# one key never does two jobs after a reset: the game's defaults come first
+	g2.set_game_key("A", KEY_C)
+	g2.speed_key = "X"
+	g2.hold_key = "Z"
+	g2.set_game_key("B", KEY_V)
+	g2.reset_keys()
+	ok("reset_keys_frees_speed_and_hold", g2.speed_key == "Tab" and g2.hold_key == "" and g2.is_game_key(KEY_X), "%s / %s" % [g2.speed_key, g2.hold_key])
+	g2.speed_key = "Q"
+	g2.set_game_key("A", KEY_TAB)
+	g2.reset_speed_key()
+	ok("reset_speed_gives_the_game_key_its_place", g2.speed_key == "Tab" and g2.key_code("A") == KEY_Q and not g2.is_game_key(KEY_TAB), "%s / %d" % [g2.speed_key, g2.key_code("A")])
+	g2.reset_keys()
+	g2.reset_hold_key()
 	# a cfg written: no speed_key, a map with no Speed entry; the defaults appear and the other bindings stay
 	var old := ConfigFile.new()
 	old.set_value("gamepad", "layout", "label")
@@ -547,7 +560,28 @@ func speed_logic(path: String) -> void:
 	g4.free()
 	g5.free()
 
+# A keyboard's receiver that calls itself a controller (gamepad.gd maybe_none): Settings lists it, nothing else counts it until it is played with
+func silent_logic() -> void:
+	var g := Gamepad.new()
+	g.setup(ConfigFile.new(), "user://check_ui_silent.cfg")
+	g.add_device(0, "Wireless Receiver", "guid-rx", false, 0)
+	g.devices[0].silent = true
+	ok("silent_is_listed_but_not_present", g.attached() and not g.present())
+	g.add_device(1, "Plain pad", "guid-pl", false, 0)
+	ok("silent_leaves_the_real_pad_active", g.present() and g.active_device() == 1, str(g.active_device()))
+	g.remove_device(1)
+	var told := [0]
+	g.changed.connect(func(): told[0] += 1)
+	g.handle(jm(0, JOY_AXIS_LEFT_X, 0.2))
+	g.handle(jb(0, 1, false))
+	ok("silent_stays_so_by_drift_or_a_release", not g.present())
+	g.handle(jb(0, 1))
+	ok("silent_counts_from_its_first_button", g.present() and g.active_device() == 0 and told[0] >= 1, str(told))
+	g.free()
+
+
 func g7_logic() -> void:
+	silent_logic()
 	var g := Gamepad.new()
 	g.setup(ConfigFile.new(), "user://check_ui_g7.cfg")
 	g.add_device(0, "8BitDo A", "guid-8bd", false, 0, "SN1")
@@ -1159,7 +1193,9 @@ func rejoin_after_leave() -> void:
 	await process_frame
 	s.server_edit.text = "127.0.0.1:%d" % relay.port()
 	button(s, "Join").pressed.emit()
-	ok("rejoin_frees_a_silent_seat", await pump(relay, [host], func(): return s.host_ready) and lines.any(func(l: String) -> bool: return l.contains("silent: freed")), str(lines) + " " + s.wait_note.text)
+	var ready: bool = await pump(relay, [host], func(): return s.host_ready) # the page only looks, which takes no seat
+	var back := RelayClient.new(relay.port(), {"t": "join", "room": ""}) # what Join game then does in the game
+	ok("rejoin_frees_a_silent_seat", ready and await pump(relay, [host, back], func(): return back.msgs.size() > 0 and str(back.msgs[0].get("t")) == "joined") and lines.any(func(l: String) -> bool: return l.contains("silent: freed")), str(lines) + " " + str(back.msgs) + " " + s.wait_note.text)
 	ok("rejoin_keeps_the_host", relay.rooms.has(code) and relay.rooms[code].seats[0] != null)
 	s.queue_free()
 	gone.drop()
@@ -1218,13 +1254,13 @@ func waiting_gives_up() -> void:
 	await process_frame
 	fake.scanned.emit("WIFI:T:WPA;S:AndroidShare_4821;P:not-a-secret;;")
 	fake.wifi_joined.emit("127.0.0.1")
-	ok("wait_gives_up", await wait_for_true(func(): return s.wait_title.text == "No game found"), s.wait_title.text)
-	ok("wait_gives_up_says_why", s.wait_note.text.contains("did not answer") and s.wait_note.text.contains("scan its new code") and s.look_again.visible
-		and not s.wait_dots.visible and not s.is_processing() and s.waiting, s.wait_note.text)
+	ok("wait_gives_up", await wait_for_true(func(): return s.fail.visible and s.look_again.visible), s.wait_title.text)
+	ok("wait_gives_up_says_why", s.wait_title.text.contains("did not answer") and s.fail.text().contains("scan its new code") and s.look_again.visible
+		and not s.wait_dots.visible and not s.is_processing() and s.waiting, s.fail.text())
 	s.look_again.pressed.emit()
 	ok("look_again_starts_over", s.wait_title.text == "Waiting for your partner to enter the game" and not s.look_again.visible and s.is_processing() and s.wait_note.text == "")
-	ok("give_up_texts", LocalGame.give_up_text("waiting", false).contains("Start the game") and LocalGame.give_up_text("full", true).contains("two players")
-		and not LocalGame.give_up_text("unreachable", false).contains("new code"))
+	ok("give_up_texts", str(LocalGame.give_up("waiting", false)).contains("Start the game") and str(LocalGame.give_up("full", true)).contains("game is full")
+		and not str(LocalGame.give_up("unreachable", false)).contains("new code"))
 	button(s.wait_box, "Cancel").pressed.emit()
 	ok("give_up_cancel_releases", fake.released == 1 and not s.waiting)
 	s.queue_free()

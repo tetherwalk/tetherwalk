@@ -31,11 +31,12 @@ async function start(states) {
   return d;
 }
 
-// a party Pokémon met in map section `met` (the met location is byte 1 of Misc; the checksum goes up with it)
+// a party Pokémon met in map section `met` (the met location is byte 1 of Misc; the checksum goes up with it), each slot with a
+// personality of its own: the rules know a Pokémon by it, and no two of a real game share one. A multiple of 24 keeps the order of the
+// blocks, and the same number as OT id keeps them unencrypted
 async function give(e, species, slot, count, met) {
   await givePokemon(e, strong(species, [[GROWL, 40], [TACKLE, 35]], { slot, count }));
   const a = PLAYER_PARTY + slot * PB, pid = 24 * (slot + 1);
-  // the challenge rules know a Pokémon by its personality: one for each. The same id leaves the data in clear (key 0) and a multiple of 24 keeps its order (GAEM)
   await e.w32(a, pid);
   await e.w32(a + 4, pid);
   if (MON.flat) { await e.w8(a + 30, met); return; }

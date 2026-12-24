@@ -40,6 +40,7 @@ local function game(host, opts)
     g.frame = g.frame + 1
     local ctx = { frame = g.frame, host = g.host, pos = { group = g.group, map = g.map, x = 10, y = 10, dir = 1 }, mem = g.mem,
       box = g.box, on = g.on, paused = g.paused, saving = g.saving, script = g.mem.read8(STATUS) ~= 2, ours = g.ours, asking = g.asking,
+      free = function(from) return g.free_since and g.free_since[from or 0] end,
       per_player = function(f) return f == OWN_FLAG end,
       own_script = function(a) return a == OWN_SCRIPT end,
       talk_check = function(objs) return g.talking end,
@@ -428,6 +429,78 @@ function T.a_second_hold_before_the_type_is_back_keeps_the_own_type()
   assert(F.npc_obj(h.env, 1).type == WANDER, "still a walker")
 end
 
+-- Over a connection and back within sight (a town's edge): the objects of the first map stay alive meanwhile, with our FACE types on.
+function T.a_step_over_the_border_and_back_keeps_the_own_type()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  assert(is_face(F.npc_obj(g.env, 1).type))
+  g.map, g.on = 10, false
+  run(h, g, 5)
+  g.map, g.on = 9, true
+  run(h, g, 20)
+  assert(is_face(F.npc_obj(g.env, 1).type), "replayed again")
+  g.on = false
+  run(h, g, 5)
+  assert(F.npc_obj(g.env, 1).type == WANDER and F.npc_obj(g.env, 7).type == LOOK, "the partner left: their own movement back")
+end
+
+-- The host's NPC: the partner's talk ends while a script runs here (the ring waits), and that script saves: the flush drops the give-back.
+function T.a_give_back_a_save_flushed_is_done_again()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  talk(g, 7)
+  run(h, g, 4)
+  assert(is_face(F.npc_obj(h.env, 7).type))
+  h.mem.write8(STATUS, 0); h.ours = true
+  run(h, g, 2)
+  talk_end(g)
+  run(h, g, 4)
+  h.saving = true
+  run(h, g, 3)
+  assert(F.npc_obj(h.env, 7).type == LOOK, "the save stores its own type")
+  h.saving = false
+  h.mem.write8(STATUS, 2)
+  run(h, g, 6)
+  assert(F.npc_obj(h.env, 7).type == LOOK and #busy_lids(h) == 0 and not h.s.orig[7], "it looks around again")
+end
+
+-- The partner closed the game and came back: its talks count from 1 again.
+function T.a_partner_back_from_a_restart_holds_an_npc_it_talked_to_before()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  for _ = 1, 3 do
+    talk(h, 7); run(h, g, 4)
+    talk_end(h); run(h, g, 4)
+  end
+  g.on = false
+  run(h, g, 3)
+  h, g.on = game(true), true
+  run(h, g, 20)
+  talk(h, 7)
+  run(h, g, 4)
+  assert(busy_lids(g)[1] == 7, "held for its first talk too")
+end
+
+-- A trainer that walked: the last step of the replay (its facing type) waits for a place in the ring.
+function T.a_full_ring_does_not_lose_the_trainers_facing_type()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  g.s.tpl[7] = { type = LOOK, flag = 0, synced = false, trainer = true }
+  g.s.host_set[7], g.s.orig[7] = nil, nil
+  local push, full = npcs.ring_push, 2
+  npcs.ring_push = function(box, lid, e)
+    if lid == 7 and e.kind == NPC.TYPE and full > 0 then full = full - 1; return false end
+    return push(box, lid, e)
+  end
+  local o = F.npc_obj(g.env, 7)
+  g.mem.write8(A.gObjectEvents + o.slot * 0x24 + 6, LOOK)
+  g.s:on_trainer({ g = 0, m = 9, l = 7, x = o.x, y = o.y, d = 3 }, { frame = g.frame })
+  local ok, err = pcall(function() for _ = 1, 60 do g.tick() end end)
+  npcs.ring_push = push
+  assert(ok, err)
+  assert(full == 0 and F.npc_obj(g.env, 7).type == K.MT_FACE_LEFT, "it keeps facing where the partner's stands: " .. F.npc_obj(g.env, 7).type)
+end
+
 function T.busy_ends_on_map_change_partner_leaving_and_timeout()
   for _, how in ipairs({ "map", "leave", "timeout" }) do
     local h, g = game(true), game(false)
@@ -448,6 +521,40 @@ function T.busy_ends_on_map_change_partner_leaving_and_timeout()
     end
     assert(not g.s.busy[7] and #busy_lids(g) == 0, how .. ": released")
   end
+end
+
+-- A lost "ne": the hold ends once the talker is known to be free for a moment, not 60 s later
+function T.a_lost_ne_ends_when_the_talker_is_known_free()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  g.free_since = { [0] = g.frame } -- free since before the talk: that does not count
+  run(h, g, npcs.FREE_GRACE)
+  talk(h, 7)
+  g.free_since = {} -- the talker says it is talking
+  run(h, g, npcs.FREE_GRACE * 3)
+  assert(g.s.busy[7], "held for as long as the talk goes on")
+  g.free_since = { [0] = g.frame } -- the talk ended, its "ne" never came
+  run(h, g, npcs.FREE_GRACE - 2)
+  assert(g.s.busy[7], "a moment first")
+  run(h, g, 4)
+  assert(not g.s.busy[7] and #busy_lids(g) == 0, "released")
+end
+
+-- a free state heard just before the "nt" (it travelled first) holds for the grace too, and a trio asks the talker's own seat
+function T.a_stale_free_and_another_seats_free_release_nothing()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  local ctx = { frame = g.frame, box = g.box, mem = g.mem, from = 2 }
+  g.free_since = { [2] = g.frame - 1000 }
+  g.s:on_talk("nt", { t = "nt", g = 0, m = 9, l = 7, x = 10, y = 11, f = 1, s = 1 }, ctx)
+  g.tick()
+  assert(g.s.busy[7], "not released on an old free")
+  g.free_since = { [0] = 1, [1] = 1 }
+  for _ = 1, npcs.FREE_GRACE * 2 do g.tick() end
+  assert(g.s.busy[7], "seat 2 is not known free")
+  g.free_since = { [2] = g.frame }
+  for _ = 1, npcs.FREE_GRACE + 2 do g.tick() end
+  assert(not g.s.busy[7], "seat 2 is free: released")
 end
 
 function T.crossed_talks_both_go_on()
@@ -606,6 +713,23 @@ function T.a_cfru_follower_slot_is_skipped_only_while_a_follow_is_in_progress()
   end)
   package.loaded["data.cfru"], package.loaded["lib.npcs"] = saved_data, saved_npcs
   assert(ok, err)
+end
+
+function T.a_loaded_game_shows_no_busy_notice_for_the_refusals_before_it()
+  local g = game(true)
+  g.tick()
+  g.box:set_u8("NPC_REFUSED_N", 1)
+  g.tick()
+  assert(g.refused == 1, "the refused talk is told once")
+  g.box:set_u32("MAGIC", 0) -- a reset + CONTINUE: the install clears the whole mailbox
+  F.game_boot(g.env, 0, 9, 10, 10, 1, 0)
+  g.box:clear()
+  g.s:healed() -- as Coop:_new_life does
+  g.tick()
+  assert(g.refused == 1, "no notice for a talk nobody tried: " .. g.refused)
+  g.box:set_u8("NPC_REFUSED_N", 1)
+  g.tick()
+  assert(g.refused == 2, "a refusal of this game is still told")
 end
 
 return T

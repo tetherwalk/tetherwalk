@@ -44,6 +44,9 @@ func overlay_prefs_logic() -> void:
 	o.load_from(c)
 	ok("overlay_clean_a_bad_cfg", o.value("style") == "pixel" and o.value("palette") == "rose" and o.value("opacity") == 100 and o.value("notice_secs") == 6
 		and o.value("show_band") == false and o.value("pos_hint") == "top" and o.custom.is_empty(), str(o.values))
+	c.set_value("overlay", "custom_invite", {"x": 0, "y": 1})
+	o.load_from(c)
+	ok("overlay_spot_with_whole_numbers", o.custom.get("invite", {}) == {"x": 0.0, "y": 1.0}, str(o.custom))
 	o.set_value("style", "modern")
 	o.set_value("size", "xlarge")
 	o.set_value("pos_notice", "bottom")
@@ -399,12 +402,37 @@ func w0_overlaps() -> void:
 		for j in range(i + 1, nboxes.size()):
 			if nboxes[i].intersects(nboxes[j]):
 				clash.append("%s x %s" % [nboxes[i], nboxes[j]])
+	ok("long_notice_clear_of_the_menu_handle_360_upright", nm.pad != null and not nm.notice.get_global_rect().intersects(nm.pad.handle_rect()), "%s x %s" % [nm.notice.get_global_rect(), nm.pad.handle_rect()])
 	ok("notice_boxes_do_not_overlap_xlarge_360_upright", nm.notice.visible and nm.invite_box.visible and clash.is_empty(), "%s %s" % [str(nboxes), "; ".join(clash)])
 	nm.core = null
 	nm.queue_free()
 	if narrow[0] != null:
 		narrow[0].queue_free()
 	await process_frame
+	# an ordinary notice on a phone upright stays in the strip under the picture, never over the Menu handle at the top (drawn or faded out)
+	for logical: Vector2 in [Vector2(360, 800), Vector2(360, 640), Vector2(412, 915)]:
+		var up := await overlay_game(logical)
+		var um = up[1]
+		um.status = {"in_room": true, "room": "ABC", "partner": true, "host": true}
+		um.overlay_prefs.set_value("notice_secs", 0)
+		var over := []
+		for words in ["The host accepted: Infinite Repel (On)", "Could not reach your partner. Try again later."]:
+			for invited in [false, true]:
+				um.status.invite = {"out": false, "text": "Rival invites you to a story chapter together"} if invited else null
+				um.invite_key = ""
+				um._panel_notice(words)
+				for _i in 3:
+					um._update_partner(false)
+					await process_frame
+				var at: Rect2 = um.notice.get_global_rect()
+				if not um.notice.visible or at.intersects(um.pad.handle_rect()) or um.notice.label.get_visible_line_count() < um.notice.label.get_line_count():
+					over.append("%s %s x %s" % [invited, at, um.pad.handle_rect()])
+		ok("notice_clear_of_the_menu_handle_%dx%d" % [logical.x, logical.y], over.is_empty(), "; ".join(over))
+		um.core = null
+		um.queue_free()
+		if up[0] != null:
+			up[0].queue_free()
+		await process_frame
 	# the performance reading, sideways: the keys float over the picture's corners
 	var made := await overlay_game(Vector2(960, 540))
 	var main = made[1]
@@ -481,6 +509,88 @@ func game_overlays_in_a_cutout() -> void:
 		await process_frame
 	SafeFrame.probe = []
 
+# Stands in for the Android plugin's text share (the real one cannot run here)
+class FakeTextShare:
+	extends RefCounted
+	var calls: Array = []
+	var answer := ""
+
+	func share_text(text: String) -> String:
+		calls.append(text)
+		return answer
+
+
+# "Share invite" next to each copy of an invitation: the room page's link and a virtual-network host's address and code
+func share_invite() -> void:
+	var made := await overlay_game(Vector2(360, 800))
+	var main = made[1]
+	var InviteLink := load("res://invite_link.gd")
+	var sha := "0123456789abcdef0123456789abcdef01234567"
+	var room_page := func() -> void:
+		main.status = {"partner": true, "in_room": true, "host": true, "room": "AB23CD"}
+		main.online_rooms = true
+		main.playing_local = false
+		main.selected_rom = sha
+		main.menu_page = "room"
+		main._fill_menu()
+	room_page.call()
+	ok("share_absent_without_the_plugin", button(main.menu_box, "Copy invite link") != null and button(main.menu_box, "Share invite") == null, menu_text(main))
+	UI.share_stand_in = RefCounted.new() # a plugin from before share_text
+	room_page.call()
+	ok("share_absent_with_a_plugin_that_cannot", button(main.menu_box, "Share invite") == null)
+	var fake := FakeTextShare.new()
+	UI.share_stand_in = fake
+	room_page.call()
+	var copy := button(main.menu_box, "Copy invite link")
+	var share := button(main.menu_box, "Share invite")
+	ok("share_sits_after_the_copy_button", copy != null and share != null and share.get_index() == copy.get_index() + 1, menu_text(main))
+	if share != null and copy != null:
+		ok("share_is_touch_sized_and_focusable", share.custom_minimum_size.y == copy.custom_minimum_size.y and share.focus_mode == copy.focus_mode)
+		UI.copied = ""
+		copy.pressed.emit()
+		var link := UI.copied
+		UI.copied = ""
+		share.pressed.emit()
+		ok("share_hands_over_what_copy_copies", link.contains("AB23CD") and fake.calls == [link], str(fake.calls))
+		ok("share_that_opens_copies_nothing", UI.copied == "" and share.text == "Share invite", share.text)
+		fake.answer = "no_activity"
+		share.pressed.emit()
+		ok("share_that_fails_copies_and_says_so", UI.copied == link and share.text == "Copied", share.text)
+		fake.answer = ""
+		fake.calls.clear()
+		UI.copied = ""
+		UiPrefs.set_value("hide_codes", true)
+		share.pressed.emit()
+		UiPrefs.set_value("hide_codes", false)
+		ok("share_with_codes_hidden_copies_and_opens_no_sheet", UI.copied == link and fake.calls.is_empty(), str(fake.calls))
+	var s := LocalGame.new()
+	s.net_file = "user://check_share_net.cfg"
+	s.host_only = true
+	s.reserve_room = func() -> String: return "AB23"
+	s.setup(func(): return "", func(_i): pass, "", null)
+	s._host.ifaces = func() -> Array: return [{"name": "wlan0", "addresses": ["192.168.0.27"]}, {"name": "tailscale0", "addresses": ["100.90.1.2"]}]
+	root.add_child(s)
+	await process_frame
+	await process_frame
+	s.find_child("host_networks", true, false).get_child(1).pressed.emit()
+	await process_frame
+	await process_frame
+	var host_copy: Button = s.find_child("host_copy", true, false)
+	var host_share: Button = s.find_child("host_share", true, false)
+	ok("host_page_offers_both", host_copy != null and host_share != null and host_share.get_index() == host_copy.get_index() + 1)
+	if host_share != null and host_copy != null:
+		fake.calls.clear()
+		fake.answer = ""
+		host_copy.pressed.emit()
+		host_share.pressed.emit()
+		ok("host_share_hands_over_what_copy_copies", UI.copied.contains("AB23") and fake.calls == [UI.copied], str(fake.calls))
+	UI.share_stand_in = null
+	s.queue_free()
+	DirAccess.remove_absolute("user://check_share_net.cfg")
+	main.local_info = {}
+	await process_frame
+
+
 func game_menu_sections() -> void:
 	var made := await overlay_game(Vector2(432, 960))
 	var main = made[1]
@@ -511,6 +621,40 @@ func game_menu_sections() -> void:
 	main._on_status(far)
 	main._fill_menu()
 	ok("menu_offers_go_to_partner_while_the_leash_is_stretched", button(main.menu_box, "Go to my partner") != null, menu_text(main))
+	main.saves_view = {"req": {"id": 1, "label": "slot:2"}}
+	main.status["host"] = true
+	main.menu_page = "requests"
+	main._fill_menu()
+	ok("save_request_says_what_accepting_undoes", menu_text(main).contains("What you did after it is undone."), menu_text(main))
+	main.saves_view = {}
+	main.extras_prefs.values["signals"] = true
+	main.status = {"partner": true, "in_room": true, "host": true, "room": "AB12"}
+	main.local_info = {"server": "192.168.1.2:7777", "ssid": "pair", "password": "secret12"}
+	main.menu_page = "room"
+	main._fill_menu()
+	ok("wifi_qr_says_what_it_is", menu_text(main).contains("only joins the Wi-Fi"), menu_text(main))
+	ok("signals_say_when_the_partner_sees_them", menu_text(main).contains("only with Quick signals on"), menu_text(main))
+	var copy := button(main.menu_box, "Copy code")
+	copy.pressed.emit()
+	ok("copy_code_says_copied", copy.text == "Copied", copy.text)
+	main.local_info = {}
+	main.playing_local = true
+	main.connect_started = 0
+	main.status = {}
+	ok("out_of_a_local_room_says_the_way_back", main.flow_ctl._status_text().contains("choose Continue"), main.flow_ctl._status_text())
+	while Time.get_ticks_msec() < main.CONNECT_PATIENCE_MS + 10: # counted since the start: earlier it would come out as "never"
+		await process_frame
+	main.connect_started = Time.get_ticks_msec() - main.CONNECT_PATIENCE_MS - 1
+	ok("a_local_room_not_entered_says_what_next", main.flow_ctl._status_text().contains("join again"), main.flow_ctl._status_text())
+	main.connect_started = 0
+	main.flow_ctl._ask_quit()
+	await process_frame
+	var asked := ChoiceDialog.current()
+	ok("quit_alone_asks_naming_what_is_lost", asked != null and dlg_text(asked).contains("not saved in the game") and main.core != null, str(open_dialogs().map(func(d): return d.name)))
+	ChoiceDialog.back()
+	await process_frame
+	ok("quit_alone_back_stays", ChoiceDialog.pending().is_empty() and main.core != null)
+	clear_dialogs()
 	main.core = null
 	main.queue_free()
 	if made[0] != null:
@@ -906,16 +1050,19 @@ func overlay_settings_and_editor() -> void:
 	var made := await overlay_game(Vector2(1280, 800)) # UI2e: a touch window the picture fits the sample boxes in (was the square test window)
 	var main = made[1]
 	main._open_game_settings()
+	main.game_settings.tabs.current_tab = 6 # a page that is not showing takes no focus
 	await process_frame
 	var page: Node = main.game_settings.tabs.get_child(6)
 	var opts := find_all(page, "OptionButton", [])
 	var cbs := find_all(page, "CheckBox", [])
 	var sliders := find_all(page, "HSlider", [])
-	ok("overlays_page", page.name == "Overlays" and opts.size() == 8 and cbs.size() == 5 and sliders.size() == 4 and button(page, "Place the overlays") != null
+	ok("overlays_page", page.name == "Overlays" and opts.size() == 8 and cbs.size() == 6 and sliders.size() == 4 and button(page, "Place the overlays") != null
 		and button(page, "Reset the overlay look and places") != null, "%d %d %d" % [opts.size(), cbs.size(), sliders.size()])
 	ok("overlays_page_has_a_preview_in_the_current_look", main.game_settings.sample.panel.get_theme_stylebox("panel") is StyleBoxTexture)
 	var texts: Array = find_all(page, "Label", []).map(func(l): return l.text)
 	ok("overlays_page_explains_a_zero", texts.any(func(t): return t.contains("stays while your partner")), str(texts))
+	var live: Variant = page.find_child("stream_live_note", true, false)
+	ok("streamer_panel_says_when_to_go_live", live is Label and live.text.contains("room code"), str(texts))
 	opts[0].select(1) # style: modern
 	opts[0].item_selected.emit(1)
 	var saved := ConfigFile.new()
@@ -927,6 +1074,7 @@ func overlay_settings_and_editor() -> void:
 	ok("overlay_slider_applies", main.overlay_prefs.value("opacity") == 55 and is_equal_approx(main.invite_box.modulate.a, 0.55))
 	cbs[0].toggled.emit(true) # the status band
 	ok("overlay_toggle_applies", main.overlay_prefs.value("show_band") == true)
+	button(page, "Reset the overlay look and places").grab_focus()
 	button(page, "Reset the overlay look and places").pressed.emit()
 	var ask := dlg_named("reset_overlays_dialog")
 	ok("overlay_reset_asks_first", ask != null and main.overlay_prefs.value("style") == "modern")
@@ -937,6 +1085,8 @@ func overlay_settings_and_editor() -> void:
 		and main.invite_box.get_theme_stylebox("panel") is StyleBoxTexture)
 	await process_frame
 	await process_frame
+	var on_now := page.get_viewport().gui_get_focus_owner() # the app runs in a view of its own here: the root never holds the focus
+	ok("overlay_reset_keeps_the_focus", on_now != null and on_now.name == "reset_overlays", str(on_now))
 	ok("overlay_reset_redraws_the_rows", find_all(main.game_settings.tabs.get_child(6), "HSlider", [])[0].value == 90)
 	# the editor: drag the invitation to the bottom-left corner of the picture, it keeps the spot and the option says so
 	main._close_game_settings()
@@ -957,6 +1107,18 @@ func overlay_settings_and_editor() -> void:
 	var after := ConfigFile.new()
 	after.load(main.config_path)
 	ok("overlay_editor_saves", after.get_value("overlay", "pos_invite", "") == "custom" and after.get_value("overlay", "custom_invite", {}).get("y", 0.0) > 0.98)
+	ed._ask_reset()
+	var tap := InputEventScreenTouch.new()
+	tap.pressed = true
+	tap.position = box.get_global_rect().get_center()
+	var slide := InputEventScreenDrag.new()
+	slide.position = pic.get_center()
+	var before := box.position
+	ed._input(tap)
+	ed._input(slide)
+	ok("overlay_editor_touch_on_the_question_moves_nothing", load("res://choice_dialog.gd").current() != null and box.position == before, "%s -> %s" % [before, box.position])
+	ed.release()
+	load("res://choice_dialog.gd").reset()
 	ed.reset()
 	ok("overlay_editor_reset", main.overlay_prefs.value("pos_invite") == "top" and main.overlay_prefs.custom.is_empty())
 	main._back(true) # Esc closes it
@@ -1073,6 +1235,7 @@ func _initialize() -> void:
 	await game_screen_per_class()
 	await game_overlays_in_a_cutout()
 	await game_menu_sections()
+	await share_invite()
 	await overlay_settings_and_editor()
 	await stream_panel_checks()
 	await boxes_layout_checks()

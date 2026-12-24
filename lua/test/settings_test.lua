@@ -371,4 +371,23 @@ function T.the_siblings_default_is_same_gender_and_mixed_is_a_valid_shared_value
   assert(rules.merge({ siblings = "mixed" }).siblings == "mixed" and rules.merge({ siblings = "x" }).siblings == "same")
 end
 
+-- The partner resets and starts a new game again: the boy/girl they confirmed in the intro they threw away no longer holds
+-- this game's choice. A Continue keeps it: that gender is the one in their save.
+function T.a_partner_new_intro_drops_the_gender_of_the_one_before()
+  local w = setup()
+  w.frames(10)
+  local function says(msg) w.b:send(msg); w.frames(3) end
+  says({ t = "ts", s = "pre" }); says({ t = "ts", s = "speech" }); says({ t = "ig", g = 1 })
+  assert(w.a.screen.gender_peer == 1)
+  says({ t = "ts", s = "named" }); says({ t = "ts", s = "game" })
+  says({ t = "ts", s = "pre" }); says({ t = "ts", s = "game" }) -- a reset and Continue
+  assert(w.a.screen.gender_peer == 1, "their save holds it")
+  says({ t = "ts", s = "pre" })
+  assert(w.a.screen.gender_peer == 1, "at the title: nothing new chosen yet")
+  says({ t = "ts", s = "speech" })
+  assert(w.a.screen.gender_peer == nil, "their new intro: they choose again")
+  says({ t = "ig", g = 0 }); says({ t = "ts", s = "named" })
+  assert(w.a.screen.gender_peer == 0)
+end
+
 return T

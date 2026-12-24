@@ -10,6 +10,7 @@ const UI := preload("res://ui.gd")
 const Lang := preload("res://lang.gd")
 const UIScale := preload("res://ui_scale.gd")
 const UITheme := preload("res://ui_theme.gd")
+const Gamepad := preload("res://gamepad.gd")
 const Catalog := preload("res://achievements_catalog.gd")
 const Store := preload("res://achievements_store.gd")
 const SavesScreen := preload("res://saves_screen.gd")
@@ -67,6 +68,12 @@ func show_family(f: String) -> void:
 func refresh() -> void:
 	if box == null:
 		return
+	var focus_back := Gamepad.keep_focus(box) # an unlock or a tab builds the page again
+	_fill()
+	focus_back.call()
+
+
+func _fill() -> void:
 	for c in box.get_children():
 		box.remove_child(c)
 		c.queue_free()
@@ -88,6 +95,9 @@ func refresh() -> void:
 	var head := UI.label(Lang.t("Unlocked %d of %d") % [got, ids.size()], "HeadingLabel")
 	head.name = "progress"
 	box.add_child(head)
+	var whose := UI.label("", "CaptionLabel")
+	whose.name = "counts_of"
+	box.add_child(whose)
 	if got == 0:
 		var none := UI.label(Lang.t("None unlocked yet: play to earn the first."), "CaptionLabel")
 		none.name = "ach_none"
@@ -108,10 +118,83 @@ func refresh() -> void:
 		grid.name = "grid_" + heading
 		grid.columns = columns
 		grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		for id: String in of_group:
+		# what a player can work towards first; the hidden ones still locked after it
+		var secret := func(id: String) -> bool: return Catalog.is_hidden(id) and not store.has(fam, id)
+		for id: String in of_group.filter(func(id: String) -> bool: return not secret.call(id)) + of_group.filter(secret):
 			grid.add_child(tile(id))
 		box.add_child(grid)
 	box.add_child(_backup_card())
+	show_counts()
+
+
+## The "31 of 50" and thin bar of the locked rows that count something, and whose game they are from
+func show_counts() -> void:
+	if box == null:
+		return
+	var p: Dictionary = store.progress.get(fam, {})
+	var shown := false
+	for id: String in Catalog.ids(fam):
+		var row := box.find_child("ach_" + id, true, false)
+		if row == null:
+			continue
+		var old := row.find_child("count", true, false)
+		var c := store.count_for(fam, id)
+		if Catalog.is_hidden(id) or Catalog.unavailable_why(fam, id) != "":
+			c = []
+		if c.is_empty():
+			if old != null:
+				old.free()
+			continue
+		shown = true
+		if old == null:
+			old = _count_box()
+			row.find_child("desc", true, false).get_parent().add_child(old)
+		var unit := 60 if Catalog.count_of(id)[0] == "pm" else 1 # minutes, shown as whole hours
+		var text := Lang.t("%d of %d").replace("%d", "%s") % [number(int(c[0]) / unit), number(int(c[1]) / unit)]
+		(old.get_node("value") as Label).text = text
+		var bar := old.get_node("bar") as ProgressBar
+		bar.max_value = c[1]
+		bar.value = c[0]
+		row.accessibility_description = "%s\n%s" % [(row.find_child("desc", true, false) as Label).text, text]
+	var whose := box.find_child("counts_of", true, false) as Label
+	if whose != null:
+		whose.visible = shown
+		whose.text = Lang.t("Counts from %s's game (ID %05d).") % [p.get("who", ""), p.get("tid", 0)] if shown else ""
+
+
+## A count with the thousands separator of the language: the one its own words for "Take 20,000 steps" use
+static func number(n: int) -> String:
+	var words := Lang.t("Long walk: Take 20,000 steps.")
+	var at := words.find("000")
+	var sep := words.substr(at - 1, 1) if at > 0 else ""
+	if sep.is_valid_int():
+		sep = ""
+	var digits := str(n)
+	var out := ""
+	while digits.length() > 3:
+		out = sep + digits.right(3) + out
+		digits = digits.left(-3)
+	return digits + out
+
+
+func _count_box() -> VBoxContainer:
+	var v := VBoxContainer.new()
+	v.name = "count"
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_theme_constant_override("separation", 2)
+	var l := UI.label("", "CaptionLabel", false)
+	l.name = "value"
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(l)
+	var bar := ProgressBar.new()
+	bar.name = "bar"
+	bar.theme_type_variation = "ThinBar"
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(200, 6) # its own width: a bar as wide as the column runs into the next one
+	bar.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.add_child(bar)
+	return v
 
 
 func _tracking_card() -> Control:
@@ -229,23 +312,8 @@ func _info(node_name: String, text: String) -> void:
 
 # The system's save dialog (on Android, the document picker): the path, or a content:// URI, goes to on_path
 func _native_save(file_name: String, on_path: Callable) -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.current_file = file_name
-	d.use_native_dialog = true
-	d.file_selected.connect(on_path)
-	add_child(d)
-	d.popup_centered_ratio(0.7)
+	UI.native_save(self, file_name, on_path)
 
 
 func _native_open(filter_text: String, on_path: Callable) -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	if not OS.has_feature("android"): # Android's picker filters by MIME type, and these files have none
-		d.filters = PackedStringArray([filter_text])
-	d.use_native_dialog = true
-	d.file_selected.connect(on_path)
-	add_child(d)
-	d.popup_centered_ratio(0.7)
+	UI.native_open(self, filter_text, on_path)

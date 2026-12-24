@@ -14,6 +14,7 @@ const measured = (t, what, ms) => { times.push([t.name, what, ms]); t.diagnostic
 
 let relay;
 let bystander;
+const open = new Set(); // rooms no test has closed yet: one that fails never gets to it, and its lines would keep the run waiting
 
 // Another room of the same relay, playing all along over a good line
 async function startBystander(port) {
@@ -40,13 +41,14 @@ before(async () => {
 });
 
 after(async () => {
+  for (const r of open) await r.close();
   bystander?.stop();
   await relay?.stop();
   console.log(`\nTime to be back in the room (${RELAY} relay)\n${times.map(([c, w, ms]) => `  ${String(ms).padStart(6)} ms  ${c}: ${w}`).join('\n')}`);
 });
 
 // Waits until everything `from` has sent so far is in `to`, then checks: once each, in order, none thrown away
-async function delivered(from, to, ms = 15_000) {
+async function delivered(from, to, ms = 30_000) {
   const n = from.sent.length;
   for (const end = Date.now() + ms; to.applied.length < n && !to.overtaken.length && Date.now() < end;) await wait(20);
   await wait(50);
@@ -64,13 +66,15 @@ async function room(hostLine = {}, guestLine = hostLine, port = relay.port) {
   const told = host.next((m) => m.t === 'peer_joined');
   assert.equal((await guest.join(lines[1].port, host.room)).t, 'joined');
   await told;
-  return {
+  const r = {
     host, guest,
     hostNet: lines[0], guestNet: lines[1],
     hostLink: () => lines[0].links.at(-1),
     guestLink: () => lines[1].links.at(-1),
-    async close() { host.drop(); guest.drop(); await Promise.all(lines.map((l) => l.close())); },
+    async close() { open.delete(r); host.drop(); guest.drop(); await Promise.all(lines.map((l) => l.close())); },
   };
+  open.add(r);
+  return r;
 }
 
 async function sendBoth(r, count, gapMs) {
@@ -246,7 +250,11 @@ test('half-open: the seat secret takes the seat back at once, and only its owner
 
 test('half-open, without the secret: the named seat yields after 4 s of silence', async (t) => {
   const r = await room({ latencyMs: 50 });
+  // the 4 s count from the last thing the relay heard of the guest, which is not before this ping
   const t0 = Date.now();
+  const pong = r.guest.next((m) => m.t === 'pong', 30_000, 'pong');
+  r.guest.say({ t: 'ping' });
+  await pong;
   r.guestLink().halfOpen();
   r.host.give(5);
   r.guest.drop();
@@ -254,7 +262,7 @@ test('half-open, without the secret: the named seat yields after 4 s of silence'
   let refused = 0;
   for (;;) {
     m = await r.guest.join(r.guestNet.port, r.host.room, { seat: 1 });
-    if (m.t === 'joined' || Date.now() - t0 > 10_000) break;
+    if (m.t === 'joined' || Date.now() - t0 > 30_000) break;
     assert.equal(m.code, 'room_full');
     refused++;
     await wait(250);
@@ -324,7 +332,7 @@ test('deliveries sent while the other is coming back are not lost', async (t) =>
   } finally { clearInterval(timer); }
   await wait(400);
   t.diagnostic(`${r.guest.overtaken.length} of ${r.host.sent.length} lost: ${r.guest.overtaken.slice(0, 8)}`);
-  try { await delivered(r.host, r.guest, 2000); } finally { await r.close(); }
+  try { await delivered(r.host, r.guest); } finally { await r.close(); }
 });
 
 test('a delivery on the way up when the sender\'s line is reset is not lost', async () => {
@@ -335,7 +343,7 @@ test('a delivery on the way up when the sender\'s line is reset is not lost', as
   await closed;
   await r.host.comeBack(r.hostNet.port);
   await wait(500);
-  try { await delivered(r.host, r.guest, 1000); } finally { await r.close(); }
+  try { await delivered(r.host, r.guest); } finally { await r.close(); }
 });
 
 // ---- voice ----
@@ -348,9 +356,17 @@ test('voice over a bad UDP path: the forwarder adds and loses nothing; a new add
   const udp = await createBadUdp({ port: voice.port, seed: SEED, loss: 0.08, dup: 0.04, reorder: 0.05, delayMs: 60, jitterMs: 40 });
   const host = new Player('host');
   const guest = new Player('guest');
+  const socks = [];
+  t.after(async () => {
+    for (const s of socks) s.close();
+    udp.close();
+    host.drop();
+    guest.drop();
+    await new Promise((r) => server.close(r));
+    await voice.stop();
+  });
   await host.create(server.address().port);
   await guest.join(server.address().port, host.room);
-  const socks = [];
   const speak = async (player) => {
     const answer = player.next((m) => m.t === 'voice' && m.token);
     player.say({ t: 'voice' });
@@ -362,7 +378,7 @@ test('voice over a bad UDP path: the forwarder adds and loses nothing; a new add
     u.on('message', (b) => { if (b[1] === 0x82) ack = true; else got.push(b.readUInt16BE(3)); });
     await new Promise((r) => u.bind(0, '127.0.0.1', r));
     const packet = (type, seq) => { const b = Buffer.alloc(100); b[0] = 1; b[1] = type; b.write(token, 2, 'hex'); b.writeUInt16BE(seq, 18); return b; };
-    for (let i = 0; !ack && i < 20; i++) { u.send(packet(2, 0), udp.port, '127.0.0.1'); await wait(250); } // the hello may be lost too
+    for (let i = 0; !ack && i < 120; i++) { u.send(packet(2, 0), udp.port, '127.0.0.1'); await wait(250); } // the hello may be lost too
     assert.ok(ack, 'hello answered');
     return { u, got, packet, token };
   };
@@ -372,28 +388,25 @@ test('voice over a bad UDP path: the forwarder adds and loses nothing; a new add
   const s0 = { ...udp.stats };
   const rx0 = voice.stats.dropRate;
   for (let i = 1; i <= 150; i++) { a.u.send(a.packet(1, i), udp.port, '127.0.0.1'); await wait(20); }
-  await wait(500);
   const d = (k) => udp.stats[k] - s0[k];
+  const expected = () => 150 - d('lostUp') + d('dupUp') - d('lostDown') + d('dupDown');
+  // the facts, not a time: all 150 have gone up, everything sent down has been sent, and what survived is in
+  for (const end = Date.now() + 30_000; Date.now() < end && !(d('up') >= 150 && d('down') >= 150 - d('lostUp') + d('dupUp') && b.got.length >= expected());) await wait(20);
+  await wait(500); // and nothing more than that comes
   const late = b.got.filter((s, i) => i && s < b.got[i - 1]).length;
   t.diagnostic(`sent 150, lost on the way up ${d('lostUp')} and down ${d('lostDown')}, doubled ${d('dupUp')}+${d('dupDown')}, out of order ${late}, heard ${new Set(b.got).size}`);
   assert.equal(voice.stats.dropRate, rx0);
-  assert.equal(b.got.length, 150 - d('lostUp') + d('dupUp') - d('lostDown') + d('dupDown'));
+  assert.equal(b.got.length, expected());
   // the same token from another port is not taken: the client asks again
   const moved = dgram.createSocket('udp4');
   socks.push(moved);
   await new Promise((r) => moved.bind(0, '127.0.0.1', r));
   const drops = voice.stats.dropAddr;
   moved.send(a.packet(1, 999), voice.port, '127.0.0.1');
-  await wait(100);
+  for (let i = 0; i < 3000 && voice.stats.dropAddr === drops; i++) await wait(10);
   assert.equal(voice.stats.dropAddr, drops + 1);
   const t0 = Date.now();
   const again = await speak(host);
   measured(t, 'new voice token and hello on the new address', Date.now() - t0);
   assert.notEqual(again.token, a.token);
-  for (const s of socks) s.close();
-  udp.close();
-  host.drop();
-  guest.drop();
-  await new Promise((r) => server.close(r));
-  await voice.stop();
 });

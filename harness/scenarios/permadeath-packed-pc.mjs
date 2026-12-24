@@ -5,34 +5,12 @@
 // with two Pokémon, the first one's HP written to 0 and later to its maximum (the heal).
 import { Duo } from '../lib/duo.mjs';
 import { givePokemon, MON, PLAYER_PARTY } from '../lib/game.mjs';
-import { PLACE, SPECIES, FAMILY } from '../lib/addr.mjs';
+import { PLACE } from '../lib/addr.mjs';
 import { strong, GROWL, TACKLE } from './pair-battle-switches.mjs';
+import { rule, state, fmt, SP } from './soul-link-pair-catch.mjs';
 
 export const title = 'permadeath on a packed PC: the fallen Pokémon stays in the party at 0 HP, also after a heal, and the PC is not touched';
 export const unlocked = true;
-
-const SP = FAMILY === 'frlg' ? [1, 4, 7] : [SPECIES.TREECKO, SPECIES.TORCHIC, SPECIES.MUDKIP];
-
-// the host's change of a rule, accepted by the partner when asked, until both games hold it
-async function rule(d, k, v) {
-  await d.A.lua(`coop.client:set_rule("${k}", ${v}) return "ok"`);
-  const got = await d.until(async () => {
-    await d.B.lua('local r = coop.client.reqs[1] if r then coop.client:answer_request(r.id, true) end return "ok"');
-    for (const e of [d.A, d.B]) if ((await e.lua(`return tostring(coop.client:_rules().${k})`)) !== String(v)) return false;
-    return true;
-  }, { max: 900 });
-  if (got < 0) throw new Error(`rule ${k} = ${v} does not reach both games`);
-}
-// per party slot: species, met section, fallen mark, HP
-const state = async (e) => JSON.parse(await e.lua(`local c = coop.client.challenge
-  local mon = require("lib.mon")
-  local out = {}
-  for _, p in ipairs(c:_party() or {}) do
-    local raw = c.mem.readRange(p.a, require("lib.pair").MON_BYTES)
-    out[#out + 1] = { sp = mon.species(raw), met = mon.met_area(raw), marked = p.marked and true or false, hp = p.hp }
-  end
-  return require("lib.json").encode({ party = out })`)).party;
-const fmt = (p) => p.map((m) => `${m.sp}@${m.met}${m.marked ? ' marked' : ''} hp${m.hp}`).join(', ');
 
 // a sum over every box of the pointer table, and over what the vanilla layout would have covered from gPokemonStoragePtr
 const sums = (e) => e.lua(`local m, M = coop.client.challenge.mem, require("lib.challenge")

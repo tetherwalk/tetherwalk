@@ -50,6 +50,7 @@ export async function champions(d) {
 // Runs one duel that something already started (the API or the invitation): first turn, the end, the result and the restore.
 // want = { format: 1|2, a: outcome in A, b: outcome in B, label }; before = { A: snap, B: snap }
 export async function duelRuns(t, d, want, before) {
+  const stood = await Promise.all([pos(d.A), pos(d.B)]); // read before the transition starts
   const left = await d.until(async () => !(await inOverworld(d.A)) && !(await inOverworld(d.B)), { max: 600 });
   t.check(`${want.label}: both games enter the battle`, left >= 0, `A ${posStr(await pos(d.A))}, B ${posStr(await pos(d.B))}`);
   const atSelect = async () => ((await d.A.r32(MAIN_FUNC)) & ~1) === TURN_SELECT;
@@ -99,6 +100,8 @@ export async function duelRuns(t, d, want, before) {
       `count ${s0.n}->${s1.n}, money ${s0.money}->${s1.money}, party ${s1.party === s0.party ? 'same' : 'differs'}, bag ${s1.bag === s0.bag ? 'same' : 'differs'}`);
   }
   const pa = await pos(d.A), pb = await pos(d.B);
+  t.check(`${want.label}: each one is back on its own tile (townspeople walking during the transition do not move a player)`,
+    [pa, pb].every((q, i) => q?.x === stood[i].x && q?.y === stood[i].y), `before ${stood.map(posStr).join(', ')}; after ${posStr(pa)}, ${posStr(pb)}`);
   t.check(`${want.label}: nobody blacks out (both still in their home town, the world running)`,
     pa?.group === PLACE.home.group && pa?.map === PLACE.home.map && pb?.group === PLACE.home.group && pb?.map === PLACE.home.map, `A ${posStr(pa)}, B ${posStr(pb)}`);
   const vl = async (e) => e.lua('local b = coop.client.box; return string.format("%d %d %d %d %d", b:u8("VL_ACTIVE"), b:u8("PB_DUEL"), b:u32("VL_SENT"), b:u32("VL_RECV"), b:u8("VL_OVERFLOW"))');

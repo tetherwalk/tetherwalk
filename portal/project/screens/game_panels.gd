@@ -8,7 +8,9 @@
 extends RefCounted
 
 const AchScreen := preload("res://achievements_screen.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
 const Lang := preload("res://lang.gd")
+const UiPrefs := preload("res://ui_prefs.gd")
 const RouteGuideData := preload("res://route_guide_data.gd")
 const NoticeFilter := preload("res://notice_filter.gd")
 const Portal := preload("res://portal.gd")
@@ -17,8 +19,10 @@ const RomLibrary := preload("res://rom_library.gd")
 const RouteGuide := preload("res://route_guide.gd")
 const SavesScreen := preload("res://saves_screen.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
+const SetupAssistant := preload("res://setup.gd")
 const SlotStore := preload("res://slot_store.gd")
 const TouchPad := preload("res://touch_pad.gd")
+const Tutorial := preload("res://tutorial.gd")
 const UITheme := preload("res://ui_theme.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
@@ -106,7 +110,17 @@ func _close_game_settings() -> void:
 
 # ---- the joint checkpoints ------------------------------------------------------------------
 
+# A dialog's "Saves" button can ask for it with a panel already up: that panel goes, and a second Saves screen is never built over the first
 func _open_saves() -> void:
+	if shell.core == null:
+		return # a dialog that outlived its game has nothing to open
+	_close_achievements()
+	_close_game_settings()
+	_close_guide()
+	if shell.saves_screen != null:
+		shell.menu.hide()
+		shell.gamepad.focus(shell.saves_screen)
+		return
 	_leaving_menu(Lang.t("Saves"))
 	shell.saves_screen = SavesScreen.new()
 	var played = int(shell.cfg.get_value("portal", "last_slot", RomLibrary.SLOT_TOGETHER))
@@ -136,6 +150,8 @@ func _open_achievements() -> void:
 	if shell.ach_screen != null:
 		return
 	_leaving_menu(Lang.t("Achievements"))
+	if shell.game_settings != null:
+		shell.game_settings.set_process_input(false) # covered: its B and shoulder buttons must not act under this screen
 	shell.ach_screen = AchScreen.new()
 	shell.ach_screen.setup(shell.ach_store, str(shell.dict_of(shell.dict_of(shell.status.get("x")).get("ach")).get("fam", "")), shell.ach_on)
 	shell.ach_screen.closed.connect(func():
@@ -154,8 +170,12 @@ func _close_achievements() -> void:
 	if shell.ach_screen != null:
 		shell.ach_screen.queue_free()
 		shell.ach_screen = null
+		if shell.game_settings != null:
+			shell.game_settings.set_process_input(true)
 		if shell.saves_screen != null:
 			shell.gamepad.focus(shell.saves_screen)
+
+const ACH_ONE_BY_ONE := 3 # more unlocks than this in one status line are told in a single notice
 
 # The unlocks the status line carries (x.ach) go into the store, once each; a new one is told in a notice and the screens look again
 func _ach_status(st: Dictionary) -> void:
@@ -165,10 +185,21 @@ func _ach_status(st: Dictionary) -> void:
 	shell.ach_was_reconnecting = reconnecting
 	if not shell.ach_on:
 		return
-	var fresh = shell.ach_store.take_view(shell.dict_of(st.get("x")).get("ach"), int(Time.get_unix_time_from_system()))
-	if fresh.is_empty():
+	var view: Variant = shell.dict_of(st.get("x")).get("ach")
+	var fresh = shell.ach_store.take_view(view, int(Time.get_unix_time_from_system()))
+	var counted: bool = shell.ach_store.take_progress(view)
+	if fresh.is_empty() and not counted:
 		return
 	shell.ach_store.save()
+	if fresh.is_empty(): # only the counts moved: the rows are touched in place (the page keeps its focus and scroll)
+		if shell.ach_screen != null:
+			shell.ach_screen.show_counts()
+		return
+	if fresh.size() > ACH_ONE_BY_ONE: # an advanced save met for the first time: one notice, not dozens that hide each other
+		if UiPrefs.achievement_toasts():
+			_notice(Lang.t("Achievements unlocked: %d") % fresh.size())
+		_ach_changed()
+		return
 	for e: Dictionary in fresh:
 		shell.flow_ctl._on_event({"code": "achievement", "id": e.id, "assisted": e.get("as", false) == true})
 	_ach_changed()
@@ -212,9 +243,29 @@ func _answer_save(accept: bool) -> void:
 func _push_honor() -> void:
 	if shell.core != null:
 		shell.core.run_lua(Portal.honor_call(Profiles.honor_of(shell.settings.preset)))
+		_push_preset(true)
+
+var _preset_sent := "" # what the client in play was last told
+
+# The named challenge in force goes to the client, which records it until the first battle. A guest's shared values are the host's
+# (they arrive by status line), so this runs often and sends only a value that changed; `fresh`: a new client knows nothing yet.
+func _push_preset(fresh := false) -> void:
+	if shell.core == null:
+		return
+	var view: Dictionary = shell.settings_view
+	var shown := func(e: Dictionary) -> Variant:
+		var host: Variant = view.get("shared")
+		if view.get("guest") == true and e.get("shared", false) and host is Dictionary and host.has(e.id):
+			return host[e.id]
+		return shell.settings.values.get(e.id, e.default)
+	var held := Profiles.held_preset(shell.settings, shell.settings.preset, shown)
+	if fresh or held != _preset_sent:
+		_preset_sent = held
+		shell.core.run_lua(Portal.preset_call(held))
 
 # A guest changed a shared setting: it goes to the host as a request and shows as pending
 func _ask_host(id: String, v: Variant) -> void:
+	v = shell.settings.level_gets(id, v) # as for_client: a limited opponent level goes out as the level the game plays
 	shell.core.run_lua("coop.client:request_rule(%s, %s)" % [Portal.to_lua(id), Portal.to_lua(v)])
 
 # The host (or a player alone) changed a setting inside the game: a shared one goes to the rules now, and so does a personal rule
@@ -223,9 +274,10 @@ func _ask_host(id: String, v: Variant) -> void:
 func _apply_change(id: String, v: Variant) -> void:
 	var e: Dictionary = shell.settings.entry(id) if id != "" else {}
 	if id != "" and (shell.settings.is_shared(id) or (e.get("group", "") == "rules" and e.get("live", false))):
-		shell.core.run_lua("coop.client:set_rule(%s, %s)" % [Portal.to_lua(id), Portal.to_lua(v)])
+		shell.core.run_lua("coop.client:set_rule(%s, %s)" % [Portal.to_lua(id), Portal.to_lua(shell.settings.level_gets(id, v))])
 	else:
 		shell.core.run_lua(Portal.options_call(shell.settings.for_client().options))
+	_push_preset() # after the change itself: a locked rule must still find the preset to mark it broken
 
 func _notice(text: String) -> void:
 	var shown := NoticeFilter.clean(text) # one filter for both places a notice can be drawn: the game's box and the panel
@@ -248,6 +300,8 @@ func _send_textbox() -> void:
 		shell.textbox_sent = on
 		shell.core.run_lua("coop.textbox(%s)" % ("true" if on else "false"))
 
+const HELD_MAX := 6 # notices waiting behind one that is under a panel; the oldest goes first
+
 # The notice panel over the game
 func _panel_notice(text: String) -> void:
 	var shown := NoticeFilter.clean(text) # the bubble's own setter cleans too; this one keeps an empty or refused text from opening it
@@ -255,15 +309,72 @@ func _panel_notice(text: String) -> void:
 		if text.strip_edges() != "":
 			print("[notice refused] " + text.substr(0, 300))
 		return
+	if not shell.notice_held.is_empty() or (shell.notice_unseen and shell.notice.visible):
+		# nobody has seen what is on the bubble: this one waits its turn instead of taking its place
+		if shown != NoticeFilter.clean(shell.notice.text) and not shell.notice_held.has(shown):
+			shell.notice_held.append(shown)
+			if shell.notice_held.size() > HELD_MAX:
+				shell.notice_held.pop_front()
+		return
+	_show_notice(shown)
+
+func _show_notice(shown: String) -> void:
 	shell.notice.text = shown
 	shell.notice.show()
+	shell.notice_unseen = _panel_over()
 	var secs: int = shell.overlay_prefs.value("notice_secs")
 	shell.notice_until = Time.get_ticks_msec() + secs * 1000 if secs > 0 else -1
+
+# A page that is drawn over the notices
+func _panel_over() -> bool:
+	return shell.game_settings != null or shell.saves_screen != null or shell.ach_screen != null or shell.route_guide != null or shell.shortcuts_page != null
+
+const KEYS_TOLD := "keys_told" # [portal]: the keys were said once on this device
+const KEYS_WAIT_MS := 4000 # after the game's first picture, so the notices of a start come first
+const KEYS_MS := 14000 # a list of keys is looked at while trying them, longer than a notice is read
+var keys_at := 0 # msec at which the keys are said; 0: not this game
+
+# The keys are shown by the setup. An invitation closes it, so the friend who comes in by one never sees them: the first game on a PC says
+# them once, also after a skip. On a phone the buttons are on the screen, so it says how the menu opens instead: its handle fades (a TV has no screen to tap).
+# Not with a controller connected, which has its own way to the menu.
+func keys_due(mobile := OS.has_feature("mobile")) -> bool:
+	return (not mobile or (shell.touch and shell.touch_prefs.value("menu_double_tap"))) and not shell.gamepad.present() and SetupAssistant.state(shell.cfg) != SetupAssistant.DONE \
+		and not is_same(shell.cfg.get_value("portal", KEYS_TOLD, false), true)
+
+func _tell_keys(mobile := OS.has_feature("mobile")) -> void:
+	keys_at = 0
+	if not keys_due(mobile):
+		return
+	shell.cfg.set_value("portal", KEYS_TOLD, true)
+	shell.roms_ctl._save_cfg()
+	var text := Lang.t("Double tap on the game picture opens the menu") + "." if mobile else Tutorial.key_line(shell.gamepad.key_masks(), true)
+	_show_notice(NoticeFilter.clean(text))
+	if not mobile and shell.notice_until > 0:
+		shell.notice_until = maxi(shell.notice_until, Time.get_ticks_msec() + KEYS_MS)
+
+# Every frame: a notice does not run out under a panel, its time starts when the panel closes
+func _tick_notice() -> void:
+	var over := _panel_over()
+	if keys_at > 0 and not over and shell.notice.text == "" and not shell.menu.visible and Time.get_ticks_msec() >= keys_at \
+			and ChoiceDialog.current(shell) == null: # said once: not under a question
+		_tell_keys()
+	if not over:
+		shell.notice_unseen = false
+	if shell.notice.text == "" or shell.notice_until < 0:
+		return
+	if over:
+		var secs: int = shell.overlay_prefs.value("notice_secs")
+		shell.notice_until = maxi(shell.notice_until, Time.get_ticks_msec() + secs * 1000)
+	elif Time.get_ticks_msec() > shell.notice_until:
+		_dismiss_notice()
 
 # A tap on a notice puts it away (the way out of one that "stays until tapped"); opening the menu does the same for it
 func _dismiss_notice() -> void:
 	shell.notice.text = ""
 	shell.notice.hide()
+	shell.notice_unseen = false
+	if not shell.notice_held.is_empty():
+		_show_notice(shell.notice_held.pop_front())
 
 # Beside the top row of a keyboard screen; on a touch screen in the picture's top-left corner; always inside the safe frame
 func _place_perf() -> void:

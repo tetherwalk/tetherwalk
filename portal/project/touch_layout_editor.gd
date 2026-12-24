@@ -14,8 +14,45 @@ const Lang := preload("res://lang.gd")
 const UITheme := preload("res://ui_theme.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const GameLayout := preload("res://game_layout.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
 
 const STEP := 0.1 # one press of - / +
+
+
+## For an editor laid over a settings screen: the pad and the keys are the editor's. The focus starts on Done and does not wander
+## to the covered screen (where A would open a second editor), and the pad's Back closes the editor, not what is under it.
+## Only the editor opened last holds the focus: two that both took it back would do it to each other for ever, within one frame,
+## until the app closed.
+static var _open: Array = [] # weak references, the last one on top
+
+static func keep_pad(editor: Control) -> void:
+	_open = _open.filter(func(r: WeakRef) -> bool: return r.get_ref() != null)
+	_open.append(weakref(editor))
+	var done: Button = editor.find_child("done", true, false)
+	done.grab_focus.call_deferred()
+	var vp := editor.get_viewport()
+	var held := vp.gui_get_focus_owner()
+	var back: WeakRef = weakref(held) if held != null else null # the button that opened the editor gets the focus again
+	var guard := func(c: Control) -> void:
+		if not editor.is_ancestor_of(c) and ChoiceDialog.current(editor) == null and _open.back().get_ref() == editor:
+			done.grab_focus.call_deferred()
+	vp.gui_focus_changed.connect(guard)
+	editor.tree_exiting.connect(func():
+		vp.gui_focus_changed.disconnect(guard)
+		_open = _open.filter(func(r: WeakRef) -> bool: return r.get_ref() != null and r.get_ref() != editor)
+		var b: Control = back.get_ref() if back != null else null
+		if b != null and b.is_visible_in_tree():
+			b.grab_focus.call_deferred())
+
+
+## Whether `event` is a pad button the editor keeps for itself: Back closes it, the shoulders turn no page underneath
+static func pad_input(editor: Control, event: InputEvent) -> bool:
+	if not event is InputEventJoypadButton or not event.pressed or ChoiceDialog.current(editor) != null:
+		return false
+	if event.is_action("ui_cancel"):
+		editor.closed.emit()
+		return true
+	return event.button_index == JOY_BUTTON_LEFT_SHOULDER or event.button_index == JOY_BUTTON_RIGHT_SHOULDER
 
 var prefs: TouchPrefs
 var cfg: ConfigFile
@@ -92,6 +129,7 @@ func _ready() -> void:
 	pad.laid_out.connect(_refresh)
 	pad.apply()
 	_place_panel_later()
+	keep_pad(self)
 
 
 func _place_panel_later() -> void:
@@ -150,6 +188,13 @@ func _refresh() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	var vp := get_viewport() # closing frees the editor
+	if pad_input(self, event):
+		vp.set_input_as_handled()
+		return
+	if ChoiceDialog.current(self) != null: # a touch on a question never moves a control underneath
+		release()
+		return
 	var p := Vector2.ZERO
 	if event is InputEventScreenTouch:
 		p = event.position

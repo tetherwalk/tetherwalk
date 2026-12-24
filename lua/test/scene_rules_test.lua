@@ -57,14 +57,6 @@ function T.the_talk_after_a_battle_is_shared_while_an_evolution_waits()
   assert(not sa.together, "the evolution itself is this game's")
 end
 
--- The partner drops while this player's answer waits for theirs: the answer is not lost with what was the partner's
-function T.a_press_given_before_the_partner_dropped_is_kept()
-  local sa, _, a = pair()
-  sa.mine = { key = "k", r = 0, n = 0 }
-  a:_handle({ t = "peer_left" })
-  assert(sa.mine and sa.mine.key == "k", "the player's own press survives the drop (screen.lua _both lets it through)")
-end
-
 -- The script's text goes on as soon as the game is back on the field, while the pair still waits for the partner's party, heals
 -- or hands over a catch
 function T.the_talk_right_after_a_battle_is_shared_while_the_pair_settles()
@@ -117,6 +109,32 @@ function T.a_box_passed_while_the_partner_was_away_ends_the_sharing()
   running, wait = false, nil; a:_scene_tick(); a:_scene_tick()
   running = true; a:_scene_tick()
   assert(sa.together, "the next script is shared again")
+end
+
+-- The partner drops while this player's answer waits for theirs: the answer is not lost with what was the partner's
+function T.a_press_given_before_the_partner_dropped_is_kept()
+  local sa, _, a = pair()
+  sa.mine = { key = "k", r = 0, n = 0 }
+  a:_handle({ t = "peer_left" })
+  assert(sa.mine and sa.mine.key == "k", "the player's own press survives the drop (screen.lua _both lets it through)")
+end
+
+-- Inside one client entry a rules table is walked once (lib/rules.lua enter); a write is still seen: outside an entry at once,
+-- inside one after touch()
+function T.a_rule_written_in_place_is_seen()
+  local rules = require("lib.rules")
+  local t = { dialogue = "either" }
+  assert(rules.view(t).dialogue == "either")
+  t.dialogue = "both"
+  assert(rules.view(t).dialogue == "both", "outside an entry every call compares")
+  rules.enter()
+  assert(rules.view(t).dialogue == "both")
+  t.dialogue = "either"; rules.touch()
+  assert(rules.view(t).dialogue == "either", "touch() inside an entry")
+  t.dialogue = "both"
+  rules.enter()
+  assert(rules.view(t).dialogue == "both", "the next entry compares again")
+  rules.leave()
 end
 
 return T

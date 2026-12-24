@@ -3,7 +3,8 @@
 // partner-follower-drawn: the partner's follower is drawn on this side. B's game
 // has a CFRU follower out (gFollowerState: in progress + its object slot); the pos message carries its graphics id (`f`) and A's stub
 // spawns a second ghost object (local id 0xF3) one tile behind B's ghost along the way B faces. In A's live game:
-//   (1) B follows: A holds an object of local id 0xF3 with the follower's graphics id;
+//   (0) B has just arrived on this map: no follower is drawn before the first step, as the game keeps B's own hidden until then;
+//   (1) B steps: A holds an object of local id 0xF3 with the follower's graphics id;
 //   (2) it stands one tile behind B's ghost (opposite the way B faces);
 //   (3) B walks and turns: it keeps one tile behind, along B's new way;
 //   (4) B puts the follower away: the object is gone;
@@ -50,7 +51,7 @@ export default async function (t, states) {
   try {
     await d.connect();
     await d.step(60);
-    await warpVia(d.B, GROUP, MAP, NX + 1, NY, { adv: (n) => d.step(n) });
+    await warpVia(d.B, GROUP, MAP, NX + 1, NY - 1, { adv: (n) => d.step(n) });
     await warpVia(d.A, GROUP, MAP, NX - 3, NY + 3, { adv: (n) => d.step(n) });
     for (const e of [d.A, d.B]) await setVar(e, REPEL_VAR, 250);
     await d.step(WAIT);
@@ -62,8 +63,10 @@ export default async function (t, states) {
     await d.B.w8(base + 5, FOLLOWER_GFX); await d.B.w8(base + 0x23, 0);
     await follow(d.B, true, slot);
     await d.step(WAIT);
+    t.check('(0) B has not stepped on this map: no follower is drawn yet', !find(await objects(d.A), 0xF3));
+    await walk(d.B, 'DOWN', 1); await d.step(WAIT);
     let os = await objects(d.A), f = find(os, 0xF3), g = find(os, 0xF1);
-    t.check('(1) B follows: A holds the follower object with its graphics id', !!f && f.gfx === FOLLOWER_GFX, f ? `gfx ${f.gfx}` : 'no object');
+    t.check('(1) B stepped: A holds the follower object with its graphics id', !!f && f.gfx === FOLLOWER_GFX, f ? `gfx ${f.gfx}` : 'no object');
     const bd = async () => find(await objects(d.B), 0xFF)?.dir ?? 1;
     const behind = async (label) => {
       const os2 = await objects(d.A), f2 = find(os2, 0xF3), g2 = find(os2, 0xF1), dir = await bd();

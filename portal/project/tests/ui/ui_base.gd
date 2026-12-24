@@ -624,6 +624,10 @@ func perf_screen() -> void:
 	ok("perf_text", p.text().contains("Speed 100%") and p.text().contains("12.5 ms worst") and p.text().contains("Audio buffer 62%") and p.text().contains("ran dry 1") and p.text().contains("round trip -"), p.text())
 	p.rtt = 3
 	ok("perf_rtt", p.text().contains("3 frames (50 ms)"), p.text())
+	var was := Lang.code
+	Lang.set_code("es")
+	ok("perf_rtt_translated", p.text().contains("3 fotogramas (50 ms)"), p.text())
+	Lang.set_code(was)
 	for i in 30:
 		p.add_frame(30.0)
 	p.roll(3000, 10.0, 30)

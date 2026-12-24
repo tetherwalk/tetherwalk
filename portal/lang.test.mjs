@@ -3,6 +3,7 @@
 // Tests of the portal's string tables: the checker itself (negative controls: it must catch each kind of mistake) and
 // the shipped tables (which fail until every language is complete). Run by `node --test portal/*.test.mjs` (check.sh).
 import { test } from 'node:test';
+import { readFileSync, readdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { scan, readTable, problems, placeholders, CODES } from './lang.mjs';
 
@@ -150,4 +151,26 @@ test('no notice body repeats its title (D1-D50, English)', () => {
   const pairs = noticePairs();
   assert.ok(pairs.length >= 35, String(pairs.length));
   assert.deepEqual(pairs.filter((p) => repeats(p.title, p.body)).map((p) => p.id), []);
+});
+
+// Not everyone taps: a pad or a keyboard presses the same buttons. Only the texts about touch itself may say "tap".
+const TOUCH_ONLY = new Set(['Double tap on the game picture', 'Double tap on the game picture opens the menu',
+  'Touch: double-tap the game picture, or tap the small Menu handle at the top. The Android back button or gesture opens it too.']);
+const saysTap = (s) => /\btap(s|ped|ping)?\b/i.test(s) && !TOUCH_ONLY.has(s);
+test('tap checker: refuses "tap" in a new text and keeps the touch ones', () => {
+  assert.equal(saysTap('Tap Continue.'), true);
+  assert.equal(saysTap('It stays until tapped.'), true);
+  assert.equal(saysTap('Double tap on the game picture'), false);
+  assert.equal(saysTap('The tape is on the table.'), false);
+});
+test('no text says "tap" unless it is about touch', () => {
+  assert.deepEqual(scan().map((k) => k.key).filter(saysTap), []);
+});
+
+// Every Copy button says "Copied": the clipboard is written in one place (ui.gd copies), plus the chat app's invitation.
+test('the clipboard is written only by the Copy helper', () => {
+  const root = new URL('./project/', import.meta.url);
+  const gd = ['', 'screens/', 'settings/', 'local/'].flatMap((d) => readdirSync(new URL(d, root)).filter((f) => f.endsWith('.gd')).map((f) => d + f));
+  const writers = gd.filter((f) => readFileSync(new URL(f, root), 'utf8').includes('clipboard_set('));
+  assert.deepEqual(writers.sort(), ['ui.gd', 'voice_fallback.gd']);
 });

@@ -45,6 +45,7 @@ var backups_dir := "user://save_backups" # save safety: rotating copies of each 
 var backup_keep := 5 # how many copies (and how many removed games) are kept per slot; the oldest go first
 var checkpoints_dir := "user://checkpoints" # the joint checkpoints, one folder per ROM
 var validator: Callable = check_emerald # tests swap it; the real one needs the real ROM
+var repair_list: Array = [] # the dumps a file of another length is completed or cut to (game_file.gd); empty: offered()
 
 
 ## The dumps the portal offers: SUPPORTED without what the public release hides (beta_scope.gd; every record stays in SUPPORTED, in the bench and
@@ -86,7 +87,8 @@ static func not_supported(list: Array = []) -> String:
 static func sha1_of(data: PackedByteArray) -> String:
 	var ctx := HashingContext.new()
 	ctx.start(HashingContext.HASH_SHA1)
-	ctx.update(data)
+	if not data.is_empty(): # the engine refuses an empty update; the hash of nothing is what finish() gives
+		ctx.update(data)
 	return ctx.finish().hex_encode()
 
 
@@ -127,12 +129,20 @@ func _is_modified(sha1: String) -> bool:
 		and FileAccess.file_exists(mods_root().path_join(sha1 + ".cfg"))
 
 
-## The clean game's record id of a modified game that may be played together, "" for everything else
+## The clean game's record id of a modified game that may be played together, "" for everything else: the check accepts it, or it may
+# only be tried and the player said yes (modified_library.gd)
 func modified_record(sha1: String) -> String:
 	if not _is_modified(sha1):
 		return ""
 	var v := ModCheck.stored(mods_root().path_join(sha1 + ".cfg"))
-	return str(v.record) if not v.is_empty() and v.level == "A" and ModCheck.RECORDS.has(v.record) else ""
+	if v.is_empty() or not ModCheck.RECORDS.has(v.record) or not (v.level == "A" or (v.level == "B" and trial_accepted(sha1))):
+		return ""
+	return str(v.record)
+
+
+func trial_accepted(sha1: String) -> bool:
+	var cfg := ConfigFile.new()
+	return cfg.load(mods_root().path_join(sha1 + ".cfg")) == OK and cfg.get_value("coop", "trial", false) == true
 
 
 # A modified game keeps its saves in a folder of its own, alone or together, so they never meet a known game's
@@ -232,16 +242,24 @@ func has_cover(sha1: String) -> bool:
 
 
 ## Copies the picked file (a plain path, or an Android content:// URI) into the library. Returns {"sha1", "new"} or {"error"}.
-## Reads at most SIZE + 1 bytes, so a huge file picked by mistake is refused without being loaded.
+## Reads at most game_file.gd's MAX_BYTES, so a huge file picked by mistake is refused without being loaded.
 func import_file(path: String) -> Dictionary:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		return {"error": Lang.t("Could not read that file."), "reason": "unreadable"}
 	var data := f.get_buffer(SIZE + 1)
+	var game := load("res://game_file.gd") # loaded here: it preloads this script
+	if data.size() > SIZE and f.get_length() <= game.MAX_BYTES + game.COPIER:
+		data.append_array(f.get_buffer(game.MAX_BYTES + game.COPIER - data.size()))
 	f.close()
 	if data.is_empty():
 		return {"error": Lang.t("Could not read that file."), "reason": "unreadable"}
 	var bad: String = validator.call(data)
+	if bad != "": # the right game with another length: the exact dump goes into the library, the player's file stays as it is
+		var whole: PackedByteArray = game.unpad(data, repair_list if not repair_list.is_empty() else offered())
+		if not whole.is_empty() and validator.call(whole) == "":
+			data = whole
+			bad = ""
 	if bad != "":
 		return {"error": bad, "reason": "unsupported"} # not a ROM the app plays
 	var sha1 := sha1_of(data)
@@ -250,7 +268,7 @@ func import_file(path: String) -> Dictionary:
 		DirAccess.make_dir_recursive_absolute(dir)
 		# atomic: a copy cut short by a crash would otherwise stay as a broken ROM that is never copied again (it "exists")
 		if preload("res://portal.gd").write_atomic(rom_path(sha1), data) != OK:
-			return {"error": Lang.t("Could not save the ROM inside the app."), "reason": "save_failed"}
+			return {"error": Lang.t("Could not save the ROM inside the app. Free some space and try again."), "reason": "save_failed"}
 	return {"sha1": sha1, "new": fresh}
 
 
@@ -315,7 +333,7 @@ func forget(cfg: ConfigFile, sha1: String) -> void:
 ## Is there anything of a game in this slot (a saved game in the battery save, or any checkpoint file)? A new game with joint
 ## checkpoints and no in-game save yet counts: a rejoin would load them.
 func slot_has_game(sha1: String, slot: int) -> bool:
-	if save_info(sha1, slot).saved:
+	if save_info(sha1, slot).saved or save_busy(sha1, slot): # a save that cannot be read now is not a free place
 		return true
 	var cp := checkpoints_path(sha1, slot)
 	return DirAccess.dir_exists_absolute(cp) and (not DirAccess.get_files_at(cp).is_empty() or not DirAccess.get_directories_at(cp).is_empty())
@@ -362,6 +380,8 @@ static func _worth_keeping(data: PackedByteArray) -> bool:
 func backup_save(sha1: String, slot: int, prune := true) -> String:
 	if sha1.length() != 40 or not sha1.is_valid_hex_number() or not slot_ok(slot):
 		return "bad_request"
+	if _unreadable(save_path(sha1, slot)): # it would pass for "nothing to keep", and the caller overwrites it
+		return "cannot_write"
 	var data := FileAccess.get_file_as_bytes(save_path(sha1, slot))
 	if not _worth_keeping(data):
 		return ""
@@ -409,7 +429,7 @@ func list_backups(sha1: String, slot: int) -> Array:
 ## New game or Delete counts: the file was wiped under a game that was never put away.
 func damaged_save_offer(sha1: String, slot: int) -> String:
 	var save := save_path(sha1, slot)
-	if not FileAccess.file_exists(save):
+	if not FileAccess.file_exists(save) or _unreadable(save): # cannot be read now: not damaged (save_busy)
 		return ""
 	var data := FileAccess.get_file_as_bytes(save)
 	var peek := preload("res://save_peek.gd")
@@ -445,7 +465,7 @@ func restore_backup(sha1: String, slot: int, name: String, commit := Callable())
 			return why
 	DirAccess.make_dir_recursive_absolute(saves_dir)
 	var staged := save + RESTORING
-	if preload("res://portal.gd").write_atomic(staged, data) != OK or not _swap_in([[staged, save]], commit):
+	if preload("res://portal.gd").write_atomic(staged, data) != OK or not _swap_in(_with_record([[staged, save]], sha1, commit), commit):
 		DirAccess.remove_absolute(staged)
 		return "cannot_write"
 	_prune_names(slot_backups_dir(sha1, slot), ".sav", false)
@@ -514,7 +534,7 @@ func restore_deleted(sha1: String, slot: int, name: String, commit := Callable()
 		if not _trash_game(sha1, slot, false):
 			why = "cannot_write"
 		kept = _last_trash
-	if why == "" and not _swap_in(moves, commit):
+	if why == "" and not _swap_in(_with_record(moves, sha1, commit), commit):
 		why = "cannot_write"
 	if FileAccess.file_exists(staged_save):
 		DirAccess.remove_absolute(staged_save)
@@ -547,7 +567,7 @@ func import_save(sha1: String, slot: int, data: PackedByteArray, commit := Calla
 	_last_trash = ""
 	var why := "" if _trash_game(sha1, slot, false) else "cannot_keep"
 	var kept := _last_trash
-	if why == "" and not _swap_in([[staged, save], ["", checkpoints_path(sha1, slot)]], commit):
+	if why == "" and not _swap_in(_with_record([[staged, save], ["", checkpoints_path(sha1, slot)]], sha1, commit), commit):
 		why = "cannot_write"
 	if why != "":
 		DirAccess.remove_absolute(staged)
@@ -564,41 +584,121 @@ const REPLACED := ".replaced"
 var _last_trash := "" # the folder the last _trash_game made
 
 
+const JOURNAL := ".swap" # beside the save while _swap_in works: what finish_swaps() needs to undo a swap the app did not live to end
+
+
 # Each move [from, to]: what is at `to` (a file or a folder) is set aside and `from` takes its place ("" = `to` ends up empty). Renames
-# only, so all of it is undone when one of them, or `commit`, fails; what was set aside is removed only at the end.
+# only, so all of it is undone when one of them, or `commit`, fails; what was set aside is removed only at the end. A journal written
+# first says what was going to move, so a kill in the middle is undone at the next start. The first move is always the slot's save. A move
+# with a third element is a file `commit` rewrites in place: a copy of it is set aside and `to` stays where it is.
 func _swap_in(moves: Array, commit: Callable) -> bool:
-	var done: Array = []
+	var journal := str(moves[0][1]) + JOURNAL
+	var plan: Array = moves.map(func(m): return {"from": str(m[0]), "to": str(m[1]), "had": _exists(str(m[1])), "keep": m.size() > 2})
+	for m: Dictionary in plan: # an older leftover would be taken for what this swap sets aside
+		_remove_path(m.to + REPLACED)
+	if preload("res://portal.gd").write_atomic(journal, JSON.stringify(plan).to_utf8_buffer()) != OK:
+		DirAccess.remove_absolute(journal)
+		return false
 	var good := true
-	for m: Array in moves:
-		var from := str(m[0])
-		var to := str(m[1])
-		var aside := to + REPLACED
-		var had := FileAccess.file_exists(to) or DirAccess.dir_exists_absolute(to)
-		if had:
-			_remove_path(aside)
-			if DirAccess.rename_absolute(to, aside) != OK:
-				good = false
-				break
-		done.append([from, to, aside, had, false])
-		if from != "":
-			if DirAccess.rename_absolute(from, to) != OK:
-				good = false
-				break
-			done[-1][4] = true
+	for m: Dictionary in plan:
+		if (m.had and _set_aside(m) != OK) or (m.from != "" and _move(m.from, m.to) != OK):
+			good = false
+			break
 	if good and commit.is_valid():
 		good = commit.call() == true
 	if good:
-		for d: Array in done:
-			if d[3]:
-				_remove_path(d[2])
+		DirAccess.remove_absolute(journal) # from here on the new game is the slot's
+		for m: Dictionary in plan:
+			_remove_path(m.to + REPLACED)
 		return true
-	done.reverse()
-	for d: Array in done:
-		if d[4]:
-			DirAccess.rename_absolute(d[1], d[0])
-		if d[3]:
-			DirAccess.rename_absolute(d[2], d[1])
+	if _undo_swap(plan):
+		DirAccess.remove_absolute(journal)
 	return false
+
+
+func _move(from: String, to: String) -> int: # the test looks at the files before each one
+	return DirAccess.rename_absolute(from, to)
+
+
+func _set_aside(m: Dictionary) -> int:
+	if m.keep:
+		return preload("res://portal.gd").write_atomic(m.to + REPLACED, FileAccess.get_file_as_bytes(m.to))
+	return _move(m.to, m.to + REPLACED)
+
+
+# The slot records' file (slot_store.gd), which the caller's `commit` rewrites: undone with the game it describes
+func _with_record(moves: Array, sha1: String, commit: Callable) -> Array:
+	return moves + [["", saves_dir.path_join(sha1 + ".slots.json"), true]] if commit.is_valid() else moves
+
+
+# Puts every `to` back as it was before the swap, whatever point it reached; done twice it changes nothing more. What a swap brings in is
+# always a copy (of a kept save, the trash or the player's file), so removing it loses nothing.
+func _undo_swap(plan: Array) -> bool:
+	var good := true
+	for i in range(plan.size() - 1, -1, -1):
+		var m: Dictionary = plan[i]
+		var aside: String = m.to + REPLACED
+		if m.had and _exists(aside):
+			_remove_path(m.to)
+			good = _move(aside, m.to) == OK and good
+		elif not m.had and (m.get("keep", false) or (m.from != "" and not _exists(m.from))):
+			_remove_path(m.to)
+	return good
+
+
+## At the start of the app: a swap the app was closed in the middle of (a kill, a flat battery) is undone, so the slot holds the game it
+## had. Without it the slot looked empty, or held one game's save with another's checkpoints. How many slots were put right.
+func finish_swaps() -> int:
+	var fixed := 0
+	var dirs := [str(saves_dir)]
+	var mods := str(saves_dir).path_join("modified")
+	if DirAccess.dir_exists_absolute(mods):
+		for d in DirAccess.get_directories_at(mods):
+			dirs.append(mods.path_join(d))
+	for dir: String in dirs:
+		if not DirAccess.dir_exists_absolute(dir):
+			continue
+		for name in DirAccess.get_files_at(dir):
+			var path := dir.path_join(name)
+			if name.ends_with(".sav" + JOURNAL):
+				if _unreadable(path): # the only note of what moved: kept for a start that can read it
+					continue
+				var plan := _read_journal(path)
+				# saved after the swap began: an undo that failed, and the player went on. The older game is in the trash, this one nowhere else
+				if not plan.is_empty() and FileAccess.get_modified_time(plan[0].to) > FileAccess.get_modified_time(path) + 1:
+					DirAccess.remove_absolute(path)
+					continue
+				if plan.is_empty() or _undo_swap(plan):
+					for m: Dictionary in plan:
+						if m.from != "":
+							_remove_path(m.from)
+					DirAccess.remove_absolute(path)
+					fixed += 1 if not plan.is_empty() else 0
+			elif name.ends_with(".sav" + REPLACED): # a version without the journal, closed between the save's two renames
+				var save := path.trim_suffix(REPLACED)
+				if not _exists(save + JOURNAL) and not _exists(save) and _exists(save + RESTORING) and _move(path, save) == OK:
+					DirAccess.remove_absolute(save + RESTORING)
+					fixed += 1
+	return fixed
+
+
+# The plan _swap_in wrote, [] when it does not read (written whole before the first rename: then nothing had moved) or names a path that is
+# not this library's
+func _read_journal(path: String) -> Array:
+	var json := JSON.new()
+	if json.parse(FileAccess.get_file_as_string(path)) != OK or not json.data is Array:
+		return []
+	var ours := func(p: String) -> bool: return not p.contains("..") and (p.begins_with(str(saves_dir) + "/") or p.begins_with(str(checkpoints_dir) + "/"))
+	for m in json.data:
+		if not (m is Dictionary and m.get("from") is String and m.get("to") is String and m.get("had") is bool):
+			return []
+		if not ours.call(m.to) or (m.from != "" and not (ours.call(m.from) and m.from.ends_with(RESTORING))):
+			return []
+	return json.data
+
+
+static func _exists(path: String) -> bool:
+	return FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path)
 
 
 static func _remove_path(path: String) -> void:
@@ -606,6 +706,15 @@ static func _remove_path(path: String) -> void:
 		_remove_tree(path)
 	elif FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
+
+
+static func _unreadable(path: String) -> bool:
+	return FileAccess.file_exists(path) and FileAccess.open(path, FileAccess.READ) == null
+
+
+## The slot has a save this app cannot open now (another program holds it, or its permissions changed): no game starts on it
+func save_busy(sha1: String, slot: int) -> bool:
+	return _unreadable(save_path(sha1, slot))
 
 
 static func _has_content(dir: String) -> bool:
@@ -624,6 +733,8 @@ static func _json_dictionary(path: String) -> Dictionary:
 func _trash_game(sha1: String, slot: int, prune := true) -> bool:
 	var save := save_path(sha1, slot)
 	var cp := checkpoints_path(sha1, slot)
+	if _unreadable(save): # not empty, just not readable now: nothing is removed without its copy
+		return false
 	var has_save := _worth_keeping(FileAccess.get_file_as_bytes(save))
 	var has_cp := DirAccess.dir_exists_absolute(cp) and (not DirAccess.get_files_at(cp).is_empty() or not DirAccess.get_directories_at(cp).is_empty())
 	if not has_save and not has_cp:
@@ -675,6 +786,8 @@ func _spare_last_whole(dir: String, names: Array) -> void:
 
 # Keeps the newest `backup_keep` files ending in `ext` (or, with `folders`, the folders named deleted-*) of `dir`; names sort by time
 func _prune_names(dir: String, ext: String, folders: bool) -> void:
+	if not DirAccess.dir_exists_absolute(dir):
+		return
 	var names: Array = []
 	if folders:
 		for d in DirAccess.get_directories_at(dir):
@@ -697,6 +810,8 @@ func _prune_names(dir: String, ext: String, folders: bool) -> void:
 
 # Removes a folder and everything in it ("true" when it is gone)
 static func _remove_tree(path: String) -> bool:
+	if not DirAccess.dir_exists_absolute(path) and not FileAccess.file_exists(path):
+		return true
 	for d in DirAccess.get_directories_at(path):
 		_remove_tree(path.path_join(d))
 	for f in DirAccess.get_files_at(path):

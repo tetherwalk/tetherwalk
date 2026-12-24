@@ -5,6 +5,7 @@ extends SceneTree
 const BetaScope := preload("res://beta_scope.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const SlotStore := preload("res://slot_store.gd")
+const Seats := preload("res://seats.gd")
 const NewGame := preload("res://new_game.gd")
 const UITheme := preload("res://ui_theme.gd")
 const Settings := preload("res://settings.gd")
@@ -135,6 +136,34 @@ func _initialize() -> void:
 	ok("rules_line_custom", (ng.find_child("ng_rules", true, false) as Label).text == "Rules: Custom", (ng.find_child("ng_rules", true, false) as Label).text)
 	ng.request_back()
 	ok("back_discards_unplayed_slot", not st.exists(SHA_A, 3, cfg))
+	_drop(ng)
+
+	# Back from the naming step: the file only Create made goes again, so the other way can still be chosen
+	fired.clear()
+	ng = _wizard(st, cfg, settings, [games[0]], prep)
+	ng.find_child("ng_kind_together", true, false).pressed.emit()
+	ng.find_child("ng_create", true, false).pressed.emit()
+	var made_slot: int = ng.slot
+	ng.request_back()
+	await process_frame
+	ng.find_child("ng_kind_alone", true, false).pressed.emit()
+	ok("back_from_names_lets_the_way_change", ng.kind == "alone" and ng.slot == 0 and not st.exists(SHA_A, made_slot, cfg), "kind=%s slot=%d" % [ng.kind, ng.slot])
+	_drop(ng)
+
+	# a disk that refuses the names' write: the step stays and says so, the game does not start nameless
+	fired.clear()
+	ng = _wizard(st, cfg, settings, [games[0]], prep)
+	ng.find_child("ng_kind_together", true, false).pressed.emit()
+	ng.find_child("ng_create", true, false).pressed.emit()
+	var blocker: String = st.sidecar_path(SHA_A) + Seats.tmp_suffix() # a folder where the temporary file goes: the write fails
+	DirAccess.make_dir_recursive_absolute(blocker)
+	ng._names.done.emit("Our game", "Ana")
+	var said: Label = ng._names.hint
+	ok("names_not_written_is_said", fired.is_empty() and said.text == "The change could not be saved on this device.", "fired=%s hint=%s" % [fired, said.text])
+	DirAccess.remove_absolute(blocker)
+	ng._names.done.emit("Our game", "Ana")
+	ok("names_written_on_retry", fired.size() == 1 and str(st.get_slot(SHA_A, ng.slot, cfg).get("partner", "")) == "Ana", str(fired))
+	st.delete(SHA_A, ng.slot, cfg)
 	_drop(ng)
 
 	# all six full: the replace prompt first, nothing is created

@@ -28,6 +28,7 @@ func _init(screen) -> void:
 # How the last session ended, and the report to copy when the app closed by itself (nothing is sent anywhere).
 func _fill_about(box: VBoxContainer) -> void:
 	scr.about_box = box
+	box.add_theme_constant_override("separation", 8) # the page holds many short rows and fits a 1440p window whole
 	# the Pokélink credit shares the first note's label, and the Radical Red credit shares the affiliation note's: a label of their own
 	# each pushes the page past a 1440p window (tests/ui/check_ui_scale_languages.gd desktop_*_no_scroll). The version has its own
 	# label, at the end of the row of buttons, where it costs no line
@@ -39,7 +40,7 @@ func _fill_about(box: VBoxContainer) -> void:
 	box.add_child(rr)
 	var beta = UI.button(Lang.t("Show the alpha notice"), func(): BetaNotice.open(scr, func(): scr.send_report()) if BetaScope.report_bundle_offered() else BetaNotice.open(scr)) # the first launch's notice again; its backup button opens the report's own prompt
 	beta.name = "about_beta_notice"
-	var tut = UI.button(Lang.t("Show the tutorial again"), func(): scr.tutorial_requested.emit())
+	var tut = UI.button(Lang.t("Help"), func(): scr.tutorial_requested.emit())
 	# one wrapping row for these buttons: a row of their own each pushes this page past a 1440p window (tests/ui/check_ui_scale_languages.gd desktop_*_no_scroll)
 	var row := HFlowContainer.new() # wraps on a narrow phone
 	row.add_theme_constant_override("h_separation", 8)
@@ -74,7 +75,7 @@ func _fill_about(box: VBoxContainer) -> void:
 	version.name = "about_version"
 	version.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(version)
-	var privacy = scr._rows._note(Lang.t("Privacy: the room server sees the room code, your IP address and the game messages passing through it. It stores nothing on disk, and its log only says that a room was created, closed or expired. Messages wait in its memory until the room closes, or expires 24 hours after both players leave.") + " " + Lang.t("The portal keeps your data on this device; reports are sent only when you press Send."))
+	var privacy = scr._rows._note(Lang.t("Privacy: the room server sees the room code, your IP address and the game messages passing through it. It stores nothing on disk, and its log only says that a room was created, closed or expired. Messages wait in its memory until the room closes, or expires 24 hours after both players leave.") + " " + Lang.t("The app keeps your data on this device; reports are sent only when you press Send."))
 	privacy.name = "about_privacy"
 	box.add_child(privacy) # what is stored, before the buttons that send or check something
 	box.add_child(row)
@@ -92,12 +93,12 @@ func _fill_about(box: VBoxContainer) -> void:
 	text.custom_minimum_size.y = 260
 	text.hide()
 	UI.speak(text, Lang.t("Copy the report"))
-	var copy := UI.button(Lang.t("Copy the report"), func(): DisplayServer.clipboard_set(text.text))
+	var copy := UI.copies(UI.button(Lang.t("Copy the report"), func(): pass), func(): return text.text)
 	copy.name = "report_copy"
 	copy.hide()
 	var public_note = scr._rows._note(Lang.t("The public report holds no saves, no ROM, no names and no addresses. Read it, then paste it into a bug report."))
 	public_note.hide()
-	var open_bug = UI.button(Lang.t("Open the bug form"), func(): ReportLink.open_bug(scr.cfg))
+	var open_bug = UI.button(Lang.t("Open the bug form"), func(): ReportLink.open_bug(scr.cfg, ReportLink.current_values(str(scr._bundle().rom_record().id))))
 	open_bug.name = "report_open_bug"
 	open_bug.hide()
 	var crash_row := HFlowContainer.new() # one row for the two buttons: a second row would push the page past a 1440p window
@@ -266,14 +267,7 @@ func _native_save(file_name: String, on_path: Callable) -> void:
 				scr._later(on_path.bind(paths[0])) # the system's dialog answers with no seat set
 		if DisplayServer.file_dialog_show(Lang.t("Save the report"), start, file_name, false, DisplayServer.FILE_DIALOG_MODE_SAVE_FILE, filters, chosen) == OK:
 			return
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.current_file = file_name
-	d.use_native_dialog = true
-	d.file_selected.connect(on_path)
-	scr.add_child(d)
-	d.popup_centered_ratio(0.7)
+	UI.native_save(scr, file_name, on_path)
 
 
 func _native_open(filter_text: String, on_path: Callable) -> void:
@@ -362,6 +356,7 @@ func _undo_restore() -> void:
 	var before := Lang.code
 	var r = scr._bundle().undo_last()
 	if r.has("error"):
+		scr.restored.emit(r.get("cfg", false)) # the settings may be back on disk: the ones in memory would be written over them
 		_refill_about() # part of it may have gone back; the backup stays, so Undo is still there
 		_info("restore_error_dialog", Lang.t("Undo the last restore"), r.error)
 		return
@@ -384,12 +379,15 @@ func import_sav() -> void:
 # The file is checked, then the player says which game it goes to (it is not obvious: all are saves of this game), then the confirmation
 # names its kind. slot 0 = ask. Any of the six places takes either kind: the player picks a game that exists (its record has the kind) or a new
 # one of a kind, which takes the first free place (`kind` then names it, and the plan records it in that slot's record).
-func sav_from(path: String, slot := 0, kind := "") -> void:
+func sav_from(path: String, slot := 0, kind := "", anyway := false) -> void:
 	var b: ReportBundle = scr._bundle()
 	var p := b.plan_sav(path, maxi(slot, 1), kind)
 	if p.has("error"):
 		CrashLog.note("settings", "sav refused: " + str(p.get("raw", "")))
 		_info("sav_refused_dialog", Lang.t("Import a save (.sav)"), p.error)
+		return
+	if p.other_game != "" and not anyway: # before the question of which save file
+		SlotScreen.ask_other_game(p, "sav_other_dialog", scr, import_sav, scr.sav_from.bind(path, slot, kind, true))
 		return
 	if slot == 0:
 		_ask_sav_slot(path, b)
@@ -398,6 +396,7 @@ func sav_from(path: String, slot := 0, kind := "") -> void:
 	var lines: Array = [(Lang.t("Alone: the save of %s.") if alone else Lang.t("Together: the save of %s.")) % p.name]
 	if p.had_save:
 		lines.append(Lang.t("The current one is kept in a copy, so you can undo it."))
+	lines.append_array(ReportBundle.file_lines(p))
 	lines.append("")
 	if not alone:
 		lines.append(Lang.t("If you play with a partner, your partner must import their save too, or the two stories will not match."))
@@ -419,7 +418,7 @@ func _ask_sav_slot(path: String, b: ReportBundle) -> void:
 	for r: Dictionary in rows:
 		if r.configured:
 			var n := int(r.slot)
-			var a = {"text": SlotScreen.title_of(n, str(r.kind)), "name": "slot%d" % n, "on": scr.sav_from.bind(path, n)}
+			var a = {"text": SlotScreen.title_of(n, str(r.kind)), "name": "slot%d" % n, "on": scr.sav_from.bind(path, n, "", true)}
 			if n == pre:
 				a["kind"] = "primary"
 			actions.append(a)
@@ -427,7 +426,7 @@ func _ask_sav_slot(path: String, b: ReportBundle) -> void:
 		var free := b.free_slot(k)
 		if free > 0:
 			var label := Lang.t("New game %d · Alone") if k == SlotStore.KIND_ALONE else Lang.t("New game %d · Together")
-			var a = {"text": label % free, "name": "new_" + k, "on": scr.sav_from.bind(path, free, k)}
+			var a = {"text": label % free, "name": "new_" + k, "on": scr.sav_from.bind(path, free, k, true)}
 			if actions.is_empty() and k == SlotStore.KIND_TOGETHER:
 				a["kind"] = "primary"
 			actions.append(a)

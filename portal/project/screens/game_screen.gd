@@ -20,6 +20,7 @@ const PictureFilter := preload("res://picture_filter.gd")
 const Portal := preload("res://portal.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const Seats := preload("res://seats.gd")
+const SoundPrefs := preload("res://sound_prefs.gd")
 const StreamPanel := preload("res://stream_panel.gd")
 const TouchPad := preload("res://touch_pad.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
@@ -64,6 +65,8 @@ func _game_screen() -> void:
 	# the client's notices (partner connected, errors...) on top of the game
 	shell.notice = OverlayNotice.new() # placed and styled with the other overlays (_update_partner, _restyle_overlays)
 	shell.notice.dismissed.connect(shell.panels_ctl._dismiss_notice)
+	shell.notice_held.clear() # a game that ended leaves nothing waiting
+	shell.notice_unseen = false
 	shell.game.add_child(shell.notice)
 	shell.wait_dots = Label.new()
 	shell.wait_dots.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -111,6 +114,9 @@ func _game_screen() -> void:
 	shell.menu.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	shell.menu.grow_vertical = Control.GROW_DIRECTION_BOTH
 	shell.menu.hide()
+	shell.menu.visibility_changed.connect(func(): # the band agrees with the Menu while it is open, and goes back after
+		if is_instance_valid(shell.hud) and is_instance_valid(shell.menu):
+			shell.hud.text = shell.flow_ctl._band_text())
 	UI.on_class(shell.menu, func(_cls): shell.menu_ctl._place_menu()) # a phone turned over: the panel takes the other class's place
 	shell.menu_scroll = ScrollContainer.new() # a landscape phone is only 480 high: the menu scrolls instead of running off the screen
 	shell.menu_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -195,11 +201,10 @@ func _game_screen() -> void:
 	else:
 		shell._audio_stream = gen
 	shell.game.add_child(player)
-	player.play()
+	shell.playback = SoundPrefs.play_generated(player)
 	player.stream_paused = shell.app_paused
 	shell.audio_player = player
 	_apply_audio_gate()
-	shell.playback = player.get_stream_playback()
 	shell.audio_capacity = maxi(shell.playback.get_frames_available(), 1)
 	shell.last_queued = -1
 	shell.audio_alive_ms = Time.get_ticks_msec()
@@ -209,7 +214,7 @@ func _game_screen() -> void:
 
 func _pad_screen() -> Control:
 	if shell.core != null: # in a game: only a panel over it (the game's own picture takes no focus)
-		for c in [shell.shortcuts_page, shell.help_screen, shell.layout_editor, shell.overlay_editor, shell.game_settings, shell.ach_screen, shell.saves_screen, shell.route_guide, shell.menu]:
+		for c in [shell.shortcuts_page, shell.help_screen, shell.layout_editor, shell.overlay_editor, shell.ach_screen, shell.game_settings, shell.saves_screen, shell.route_guide, shell.menu]:
 			if c != null and is_instance_valid(c) and c.is_visible_in_tree():
 				return c
 		return null

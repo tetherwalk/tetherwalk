@@ -28,7 +28,8 @@ async function relay(t, opts) {
     sock.on('error', () => {});
     sock.on('close', () => { closed = true; });
     const say = (m) => sock.write(`${JSON.stringify(m)}\n`);
-    const next = async () => { for (let i = 0; i < 200 && !got.length; i++) await wait(10); return got.shift(); };
+    // generous on purpose: a loaded machine can take seconds, and an answer that comes ends the wait at once
+    const next = async () => { for (let i = 0; i < 3000 && !got.length; i++) await wait(10); return got.shift(); };
     return { sock, say, next, got, closed: () => closed, ask: (m) => { say(m); return next(); } };
   };
   return { ...r, port, dial, lines };
@@ -46,6 +47,7 @@ test('room codes: the length is a setting, and no log line carries one', async (
 });
 
 test('code guessing: each lockout is longer than the one before', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() }); // the relay's clock is the test's: a busy machine moves nothing
   const r = await relay(t, { badJoinsMax: 2, badJoinsWindowMs: 200 });
   const host = r.dial();
   const { room } = await host.ask({ t: 'create' });
@@ -55,11 +57,11 @@ test('code guessing: each lockout is longer than the one before', async (t) => {
     assert.equal((await g.ask({ t: 'join', room: 'ZZZZ' })).code, 'too_many_attempts');
   };
   await lock();
-  await wait(260);
+  t.mock.timers.tick(260);
   await lock();
-  await wait(260); // the first lockout's length: the second one is twice as long
+  t.mock.timers.tick(260); // the first lockout's length: the second one is twice as long
   assert.equal((await g.ask({ t: 'join', room })).code, 'too_many_attempts');
-  await wait(220);
+  t.mock.timers.tick(220);
   assert.equal((await g.ask({ t: 'join', room })).t, 'joined');
 });
 
@@ -148,13 +150,27 @@ test('a full server: the room abandoned the longest makes way, a recent one or o
 });
 
 test('half-open: a player from whom nothing arrives is dropped even while the partner keeps talking', async (t) => {
-  const r = await relay(t, { muteMs: 250, idleMs: 200 });
+  // The relay's clock and sweeps are the test's. The socket's own idle timer stays on the machine's clock, so it is set far off:
+  // only the rule about a silent sender can close anybody here.
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  const r = await relay(t, { muteMs: 250, idleMs: 60_000 });
   const host = r.dial();
   const { room } = await host.ask({ t: 'create' });
   const dead = r.dial();
   await dead.ask({ t: 'join', room });
-  for (let i = 0; i < 12; i++) { host.say({ t: 'pos', x: i }); await wait(50); }
+  // the relay has read everything the host said once the pong is back
+  const heard = async () => {
+    host.say({ t: 'ping' });
+    for (let i = 0; i < 3000 && !host.got.some((m) => m.t === 'pong'); i++) await wait(10);
+    const at = host.got.findIndex((m) => m.t === 'pong');
+    assert.ok(at >= 0, 'the host is still answered');
+    host.got.splice(at, 1);
+  };
+  for (let i = 0; i < 12; i++) { host.say({ t: 'pos', x: i }); await heard(); t.mock.timers.tick(50); }
+  for (let i = 0; i < 3000 && !dead.closed(); i++) await wait(10);
   assert.ok(dead.closed(), 'the silent one is closed');
+  assert.ok(dead.got.some((m) => m.t === 'pos'), 'while things were being sent to it');
+  await heard();
   assert.ok(!host.closed());
   assert.ok(host.got.some((m) => m.t === 'peer_left'));
 });

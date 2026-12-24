@@ -22,6 +22,7 @@ const UiPrefs := preload("res://ui_prefs.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const PhoneControl := preload("res://phone_control.gd")
 const Seats := preload("res://seats.gd")
+const PadKeyboard := preload("res://pad_keyboard.gd")
 
 const SECTION := "gamepad"
 const KEY_SECTION := "keyboard" # [keyboard] map: GBA key -> "k:<physical keycode>"
@@ -148,6 +149,7 @@ func _ready() -> void:
 	permissive_android()
 	sync_ui_buttons()
 	Input.joy_connection_changed.connect(_on_connection)
+	get_tree().node_added.connect(_on_node_added)
 	for d in Input.get_connected_joypads():
 		if _takes(d):
 			add_device(d, Input.get_joy_name(d), Input.get_joy_guid(d), false)
@@ -160,6 +162,19 @@ func _takes(device: int) -> bool:
 func _exit_tree() -> void:
 	_scopes.erase(get_instance_id())
 	_pairs.erase(get_instance_id())
+
+
+# The app's own file window (where the system has none to offer) closes on Esc only (ui_close_dialog), and it is a window of its own, so
+# no screen sees its pad events: B (ui_cancel) cancels it here, for every place that opens one.
+func _on_node_added(n: Node) -> void:
+	if not n is FileDialog:
+		return
+	var d := n as FileDialog
+	d.window_input.connect(func(e: InputEvent):
+		if e is InputEventJoypadButton and e.is_action_pressed("ui_cancel") and d.visible and listens_to(e.device):
+			d.set_input_as_handled()
+			d.hide()
+			d.canceled.emit())
 
 
 ## The menus are moved by Godot's ui_* actions. A build is meant to have the pad's buttons and stick in them already; where it does not
@@ -207,7 +222,7 @@ static func apply_ui_buttons(map: Dictionary) -> void:
 ## last or the set of controllers changes. Only a node in the tree touches the global InputMap (the checks make loose ones).
 func sync_ui_buttons() -> void:
 	if is_inside_tree():
-		apply_ui_buttons(bindings_for(active_guid()) if present() else default_map(values.layout))
+		apply_ui_buttons(bindings_for(active_guid()) if attached() else default_map(values.layout))
 		# the InputMap is the process's: with several instances its ui_* pad events answer to the union of what each one listens to
 		_scopes[get_instance_id()] = {"only": ui_devices(), "filtered": not (listen_all and _elsewhere.is_empty())}
 		var only := []
@@ -220,7 +235,7 @@ func sync_ui_buttons() -> void:
 					only.append(d)
 		scope_ui_events(only, filtered, _ui_templates)
 		if pair_by_device:
-			var map := bindings_for(active_guid()) if present() else default_map(values.layout)
+			var map := bindings_for(active_guid()) if attached() else default_map(values.layout)
 			_pairs[get_instance_id()] = {"devices": devices.keys(), "accept": map["A"] if MENUS_FOLLOW_GBA else "b:0",
 				"cancel": map["B"] if MENUS_FOLLOW_GBA else "b:1"}
 		else:
@@ -602,7 +617,11 @@ func reset_hold_key() -> void:
 
 
 func reset_speed_key() -> void:
+	var before := speed_keycode()
 	speed_key = SPEED_KEY_DEFAULT
+	for a in keys: # a game key put on Tab meanwhile takes the key Speed leaves: one key, one job
+		if keys[a] == speed_keycode():
+			keys[a] = before
 	if speed_keycode() == hold_keycode():
 		hold_key = ""
 	key_target = ""
@@ -696,6 +715,10 @@ func set_game_key(action: String, code: int) -> bool:
 
 func reset_keys() -> void:
 	keys.clear()
+	if is_game_key(speed_keycode()): # the game's keys come first, as in load_from: one key, one job
+		speed_key = SPEED_KEY_DEFAULT
+	if hold_key != "" and not hold_key_ok(hold_keycode()):
+		hold_key = ""
 	key_target = ""
 	persist()
 	changed.emit()
@@ -720,6 +743,8 @@ func add_device(device: int, dev_name: String, guid: String, announce := true, v
 	# joystick SDL cannot map is "not in the system's list"
 	devices[device] = {"name": shown, "guid": guid, "known": Input.is_joy_known(device) or is_android(),
 		"family": family_of(vendor if vendor >= 0 else _vendor_of(device), dev_name), "serial": serial if serial != "" else _serial_of(device)}
+	if maybe_none(device):
+		devices[device].silent = true
 	if announce:
 		_say(Lang.t("Controller connected: %s") % devices[device].name)
 	sync_ui_buttons()
@@ -748,17 +773,43 @@ func _on_connection(device: int, connected: bool) -> void:
 		remove_device(device)
 
 
+## A controller somebody can play with is connected
 func present() -> bool:
+	for d in devices:
+		if not devices[d].get("silent", false):
+			return true
+	return false
+
+
+## The system names one, played with or not: what Settings lists
+func attached() -> bool:
 	return not devices.is_empty()
+
+
+static func maybe_none(device: int) -> bool:
+	return not is_android() and Input.get_connected_joypads().has(device) and not Input.is_joy_known(device)
+
+
+## The input of a device that answers for it: a button, or a stick well off its centre
+static func speaks(e: InputEvent) -> bool:
+	return (e is InputEventJoypadButton and e.pressed) or (e is InputEventJoypadMotion and absf(e.axis_value) >= 0.6)
+
+
+func _wake(e: InputEvent) -> void:
+	if speaks(e) and devices[e.device].get("silent", false):
+		devices[e.device].erase("silent")
+		sync_ui_buttons()
+		changed.emit()
 
 
 ## The controller the assignments on screen belong to: the one used last, else the first (of those this window listens to, if any)
 func active_device() -> int:
 	if devices.has(last_device) and listens_to(last_device):
 		return last_device
-	for d in devices:
-		if listens_to(d):
-			return d
+	for quiet in [false, true]:
+		for d in devices:
+			if listens_to(d) and devices[d].get("silent", false) == quiet:
+				return d
 	return devices.keys()[0] if not devices.is_empty() else -1
 
 
@@ -893,15 +944,15 @@ func ui_devices() -> Array:
 
 
 func active_guid() -> String:
-	return devices[active_device()].guid if present() else ""
+	return devices[active_device()].guid if attached() else ""
 
 
 func active_name() -> String:
-	return devices[active_device()].name if present() else ""
+	return devices[active_device()].name if attached() else ""
 
 
 func active_family() -> String:
-	return devices[active_device()].get("family", "") if present() else ""
+	return devices[active_device()].get("family", "") if attached() else ""
 
 
 func hides_touch() -> bool:
@@ -924,6 +975,7 @@ func handle(event: InputEvent) -> bool:
 	if event is InputEventJoypadButton:
 		var dev: int = event.device
 		_seen(dev)
+		_wake(event)
 		if event.pressed:
 			_note_input(Lang.t("Button %s") % event.button_index, dev)
 		if not listens_to(dev):
@@ -940,6 +992,8 @@ func handle(event: InputEvent) -> bool:
 					_pulse(a)
 			in_use = true
 			_use(dev)
+			if _type_by_pad(event):
+				return true
 		if not _down.has(dev):
 			_down[dev] = {}
 		if event.pressed:
@@ -949,6 +1003,7 @@ func handle(event: InputEvent) -> bool:
 	elif event is InputEventJoypadMotion:
 		var dev: int = event.device
 		_seen(dev)
+		_wake(event)
 		if absf(event.axis_value) >= _axis_on():
 			_note_input(Lang.t("Axis %s") % ("%d %s" % [event.axis, "+" if event.axis_value > 0.0 else "-"]), dev)
 		if not listens_to(dev):
@@ -978,6 +1033,17 @@ func handle(event: InputEvent) -> bool:
 		return false
 	_recompute()
 	return listening != ""
+
+
+# "Yes" on a text field opens the app's keyboard (pad_keyboard.gd): a pad has nothing else to type with
+func _type_by_pad(event: InputEvent) -> bool:
+	if not is_inside_tree() or not event.is_action_pressed("ui_accept") or get_tree().get_first_node_in_group(PadKeyboard.GROUP) != null:
+		return false
+	var f := get_viewport().gui_get_focus_owner()
+	if f == null or not PadKeyboard.is_field(f):
+		return false
+	PadKeyboard.open(f)
+	return true
 
 
 # The controller used last (the menus follow its A / B)
@@ -1296,6 +1362,60 @@ static func focus_key(root: Control) -> String:
 	if f == null or not root.is_ancestor_of(f):
 		return ""
 	return String(f.name) if not String(f.name).begins_with("@") else (f.text if f is Button else "")
+
+
+## Before the buttons inside `root` are built again: the Callable returned (call it after) puts the focus back on the button of the
+## same name, else on the one now at the same place, and keeps the page where it was scrolled. Without it the control with the focus
+## is freed and the next frame starts again from the top.
+static func keep_focus(root: Control) -> Callable:
+	var f: Control = root.get_viewport().gui_get_focus_owner() if root.is_inside_tree() else null
+	if f == null or not root.is_ancestor_of(f):
+		return func(): pass
+	var key := focus_key(root)
+	var at := _buttons(root, []).find(f)
+	var ring := f.has_focus(true)
+	var scroll: ScrollContainer = null
+	var n := root.get_parent()
+	while n != null and scroll == null:
+		scroll = n as ScrollContainer
+		n = n.get_parent()
+	var pos := 0
+	if scroll != null: # built again before the last one was put back: the place to keep is the one from before both
+		pos = scroll.get_meta("keep_pos", scroll.scroll_vertical)
+		scroll.set_meta("keep_pos", pos)
+	return func():
+		var all := _buttons(root, [])
+		if all.is_empty():
+			return
+		var next: BaseButton = all[clampi(at, 0, all.size() - 1)]
+		var off := all.size() # several buttons may read the same ("Load"): the one nearest the old place
+		for i in all.size():
+			var b: BaseButton = all[i]
+			if key != "" and absi(i - at) < off and (String(b.name) == key or (b is Button and b.text == key)):
+				next = b
+				off = absi(i - at)
+		next.grab_focus(not ring)
+		if scroll != null:
+			var tree := scroll.get_tree()
+			(func():
+				var last := NAN
+				var still := 0
+				for i in 20: # wrapped labels get their height some frames later: a row's place is wrong until it stops moving
+					await tree.process_frame
+					if not is_instance_valid(scroll) or not is_instance_valid(next):
+						return
+					var y := next.global_position.y - scroll.global_position.y + scroll.scroll_vertical
+					still = still + 1 if y == last else 0
+					last = y
+					if still == 3:
+						break
+				if is_instance_valid(scroll) and is_instance_valid(next):
+					scroll.remove_meta("keep_pos")
+					scroll.scroll_vertical = pos
+					if ring:
+						await tree.process_frame # the rows move with the scroll only now
+						if is_instance_valid(scroll) and is_instance_valid(next):
+							scroll.ensure_control_visible(next)).call()
 
 
 ## Puts the focus on the control `keep` names inside root, else on its first button. Only while a controller is connected (a mouse or a

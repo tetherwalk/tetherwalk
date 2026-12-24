@@ -39,6 +39,41 @@ end
 
 local function var(env) return function(idx) return env.mem.read16(SB1 + 0x139C + idx * 2) end end
 
+-- A lift: its dynamic door leads back where dynamicWarp says, and that map has a door into it. The house's mat is one once it is
+-- made dynamic and dynamicWarp names Littleroot, whose door leads into the house; a dynamicWarp naming another map is none
+-- (the moving truck)
+function T.a_lift_is_a_dynamic_door_back_to_a_map_that_leads_in()
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 5, 9, 2, 0); F.world(env); maps(env)
+  local m, b = env.mem, SB1 + follow.SB1_DYNAMIC
+  m.write8(b, 0); m.write8(b + 1, 9)
+  assert(not follow.is_lift(m, 1, 0, SB1), "a fixed mat: no lift")
+  m.write8(0x08F14220 + 6, follow.DYNAMIC); m.write8(0x08F14220 + 7, follow.DYNAMIC)
+  assert(follow.is_lift(m, 1, 0, SB1), "a dynamic mat back to the map with the door in")
+  m.write8(b + 1, 10)
+  assert(not follow.is_lift(m, 1, 0, SB1), "dynamicWarp names a map with no door into this one")
+end
+
+-- The partner's pick ("lf") is written only when it names a floor of this very car: any other map, a map that does not exist or
+-- a pick for another car leaves dynamicWarp as it is
+function T.a_picked_floor_is_taken_only_when_it_has_a_door_into_this_car()
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 5, 9, 2, 0); F.world(env); maps(env)
+  local m, b = env.mem, SB1 + follow.SB1_DYNAMIC
+  m.write8(0x08F14220 + 6, follow.DYNAMIC); m.write8(0x08F14220 + 7, follow.DYNAMIC)
+  require("lib.coop")
+  local here = { env = { mem = m, log = function() end }, at_map = { g = 1, m = 0 }, save = { sb1 = function() return SB1 end } }
+  local function pick(m0, dg, dm)
+    for i = 0, 7 do m.write8(b + i, 7) end
+    require("lib.coop.common").Coop._on_lift(here, { t = "lf", g0 = 1, m0 = m0, dw = { dg, dm, 255, 0, 2, 0, 1, 0 } })
+    return m.read8(b) == dg and m.read8(b + 1) == dm and m.read8(b + 4) == 2
+  end
+  assert(pick(0, 0, 9), "a floor of this car")
+  assert(not pick(1, 0, 9), "another car's pick")
+  assert(not pick(0, 0, 10), "a map with no door into this car")
+  assert(not pick(0, 255, 255), "a map that does not exist")
+end
+
 function T.on_frame_takes_the_first_match_and_only_story_vars()
   local env = F.rom_env()
   F.game_boot(env, 0, 9, 5, 9, 2, 0); F.world(env); maps(env)
@@ -479,6 +514,169 @@ function T.in_map_is_the_layouts_own_size()
   assert(follow.map_size(m, h) == nil and not follow.in_map(m, h, 1, 1), "unreadable: nothing is in the map")
   m.write32(h, 0x08F11240); m.write32(0x08F11240, 0)
   assert(follow.map_size(m, h) == nil, "an empty layout is no layout")
+end
+
+-- ---- the way back through a door (the leash wait) ----------------------------------------------
+-- The door (5,8) as an ordinary two-way door (behaviour `b`, arriving on the house's warp 0), no story in the house, leash on
+local function leash_pair(b)
+  local w = pair(6, 9)
+  for _, env in ipairs({ w.envA, w.envB }) do
+    local m, h = env.mem, follow.header(env.mem, 0, 9)
+    local grid, lay, prim, sec = 0x02030000, 0x08F15000, 0x08F15100, 0x08F15200
+    floor(env)
+    m.write32(h, lay); m.write32(lay + 0x10, prim); m.write32(lay + 0x14, sec)
+    m.write32(prim + 0x10, 0x08F15300); m.write32(sec + 0x10, 0x08F15400)
+    m.write16(0x08F15300 + 0x12 * 2, b or 0x69)
+    m.write16(grid + ((8 + 7) * 20 + 5 + 7) * 2, 0x12)
+    m.write8(0x08F14020 + 5, 0) -- the door arrives on the house's warp 0, the mat back to Littleroot
+    F.set_var(env, INTRO, 0)
+  end
+  w.a.pair.rules, w.b.pair.rules = { leash_tiles = 3 }, { leash_tiles = 3 }
+  w.frames(4)
+  function w.keys(n) -- the game reads its keys once a frame
+    for _ = 1, n do w.a:on_keys_read(); w.frames(1) end
+  end
+  return w
+end
+
+-- A takes the door and is held in the house; B is busy (a menu) unless b_free
+local function through(w)
+  w.envB.mem.write8(LOCK, 1)
+  w.envA.mem.write8(LOCK, 1); w.frames(1)
+  F.place_player(w.envA, 0, 9, 5, 8, 2); w.frames(3)
+  arrive(w.envA, 1, 0, 8, 8); w.frames(2)
+  w.envA.mem.write8(LOCK, 0); w.frames(3)
+  assert(w.a.wait and w.a.wait.locked, "A waits, held")
+end
+
+local function hold_b(w) w.envA.held = 0; w.keys(2); w.envA.held = 2; w.keys(60); w.envA.held = 0; w.keys(3) end
+local function told(env, key)
+  local text = string.format(require("lib.strings").get(key), "Player 2")
+  for _, t in ipairs(env.notices) do if t == text then return true end end
+  return false
+end
+
+function T.holding_b_goes_back_through_the_door_and_frees_both()
+  local w = leash_pair()
+  through(w)
+  assert(told(w.envA, "note.wait_through_back"), "the notice says B")
+  w.envA.held = 2; w.keys(20); w.envA.held = 0; w.keys(3)
+  assert(w.a.wait and w.envA.scenes == nil, "a tap does nothing")
+  hold_b(w)
+  assert(w.a.wait == nil and w.envA.scenes == 1 and w.b.follow_in == nil, "A goes back, B no longer follows")
+  local base = mailbox.ADDR + mailbox.OFF.FOLLOW
+  assert(w.envA.mem.readRange(base, 9) == follow.warp_script({ g = 0, m = 9, w = 0xFF, x = 5, y = 9 }), "to the tile before the door")
+  arrive(w.envA, 0, 9, 5, 9); w.frames(3)
+  w.envA.mem.write8(LOCK, 0); w.envB.mem.write8(LOCK, 0); w.frames(10)
+  assert(not (w.a.wait or w.a.follow or w.a.follow_in) and w.envA.mem.read8(LOCK) == 0, "A free")
+  assert(not (w.b.wait or w.b.follow or w.b.follow_in or w.b.sb_gave) and w.envB.scenes == nil, "B free, on the same side")
+end
+
+function T.b_already_held_at_the_crossing_does_nothing()
+  local w = leash_pair()
+  w.envA.held = 2
+  through(w)
+  w.keys(200)
+  assert(w.a.wait and w.envA.scenes == nil and w.b.follow_in, "B was never released")
+  w.envA.held = 0; w.keys(2)
+  hold_b(w)
+  assert(w.a.wait == nil and w.envA.scenes == 1, "a new press counts")
+end
+
+function T.a_partner_already_on_the_way_is_waited_for()
+  local w = leash_pair()
+  through(w)
+  w.envB.mem.write8(LOCK, 0); w.frames(3) -- B sets out before A asks
+  assert(w.envB.scenes == 1 and w.b.follow)
+  hold_b(w)
+  assert(w.a.wait and w.envA.scenes == nil and w.a.follow_in == nil, "A stays: B is coming")
+  arrive(w.envB, 1, 0, 8, 8); w.frames(3); w.envB.mem.write8(LOCK, 0); w.frames(4)
+  assert(w.a.wait == nil and w.envA.mem.read8(LOCK) == 0 and not w.b.wait, "both in the house, free")
+end
+
+-- The other order: B agreed, then walks into the door itself before A is seen back: A goes back and follows B in again
+function T.a_partner_who_agreed_and_takes_the_door_at_once_takes_the_other_along()
+  local w = leash_pair()
+  through(w)
+  hold_b(w)
+  assert(w.envA.scenes == 1 and w.b.sb_gave)
+  w.envB.mem.write8(LOCK, 0); F.place_player(w.envB, 0, 9, 5, 9, 2); w.frames(2)
+  w.envB.mem.write8(LOCK, 1); w.frames(1); F.place_player(w.envB, 0, 9, 5, 8, 2); w.frames(3)
+  assert(w.b.lead and w.a.follow_in, "B's crossing takes A, still on the way back")
+  arrive(w.envB, 1, 0, 8, 8); w.frames(2); w.envB.mem.write8(LOCK, 0)
+  arrive(w.envA, 0, 9, 5, 9); w.frames(3); w.envA.mem.write8(LOCK, 0); w.frames(4)
+  assert(w.envA.scenes == 2, "A follows B")
+  arrive(w.envA, 1, 0, 8, 8); w.frames(3); w.envA.mem.write8(LOCK, 0); w.frames(5)
+  assert(not (w.a.wait or w.a.follow or w.b.wait or w.b.follow), "both in the house")
+  assert(w.envA.mem.read8(LOCK) == 0 and w.envB.mem.read8(LOCK) == 0, "both free")
+end
+
+-- B is already going in on their own (on the door tile, the field's warp running) when A asks: agreeing would swap the two
+function T.a_partner_on_the_door_itself_does_not_send_the_other_out()
+  local w = leash_pair()
+  through(w)
+  w.envB.mem.write8(LOCK, 0); F.place_player(w.envB, 0, 9, 5, 9, 2); w.envB.mem.write8(LOCK, 1); w.frames(2)
+  F.place_player(w.envB, 0, 9, 5, 8, 2); w.frames(3)
+  hold_b(w)
+  assert(w.a.wait and w.envA.scenes == nil and w.a.follow_in == nil and not w.b.sb_gave, "A stays: B is coming in")
+  arrive(w.envB, 1, 0, 8, 8); w.frames(3); w.envB.mem.write8(LOCK, 0); w.frames(4)
+  assert(w.a.wait == nil and w.envA.mem.read8(LOCK) == 0, "both in the house, free")
+end
+
+-- "They are coming back" is forgotten once it cannot be true: a save loaded here, or the partner seen on a third map
+function T.a_return_that_never_happens_is_forgotten()
+  local w = leash_pair()
+  through(w)
+  hold_b(w)
+  assert(w.b.sb_gave)
+  w.b:_cp_forget()
+  assert(not w.b.sb_gave, "forgotten with the loaded save")
+  w = leash_pair()
+  through(w)
+  hold_b(w)
+  w.frames(3)
+  assert(w.b.sb_gave, "kept while the partner still is behind the door")
+  arrive(w.envA, 1, 1, 4, 4); w.frames(4)
+  assert(not w.b.sb_gave, "forgotten: the partner went somewhere else")
+end
+
+local function nothing_to_hold(w, why)
+  assert(told(w.envA, "note.wait_through") and not told(w.envA, "note.wait_through_back"), why .. ": the plain notice")
+  hold_b(w)
+  assert(w.a.wait and w.a.wait.locked and w.envA.scenes == nil and w.b.follow_in, why .. ": B does nothing")
+end
+
+function T.a_partner_of_another_build_is_waited_for_as_before()
+  local w = leash_pair()
+  w.a.peer_bad = "build"
+  through(w)
+  nothing_to_hold(w, "another build")
+end
+
+function T.no_way_back_from_a_one_way_crossing_or_the_safari()
+  local w = leash_pair(0x66) -- a cracked floor: a hole
+  through(w)
+  nothing_to_hold(w, "a hole")
+  w = leash_pair()
+  w.envA.mem.write8(0x08F14020 + 5, 1) -- arrives on a warp that does not lead back
+  through(w)
+  nothing_to_hold(w, "no door back")
+  w = leash_pair()
+  F.set_flag(w.envA, 0x88C)
+  through(w)
+  nothing_to_hold(w, "the Safari Zone")
+end
+
+function T.a_story_wait_ignores_b()
+  local w = leash_pair()
+  F.set_var(w.envA, INTRO, 3); F.set_var(w.envB, INTRO, 3); w.frames(2)
+  w.envB.mem.write8(LOCK, 1)
+  w.envA.mem.write8(LOCK, 1); w.frames(1)
+  F.place_player(w.envA, 0, 9, 5, 8, 2); w.frames(3)
+  w.envB.mem.write8(LOCK, 1)
+  arrive(w.envA, 1, 0, 8, 8); w.frames(2); w.envA.mem.write8(LOCK, 0); w.frames(3)
+  assert(w.a.wait and w.a.wait.locked and not w.a.wait.lh, "a story wait")
+  nothing_to_hold(w, "story")
 end
 
 return T

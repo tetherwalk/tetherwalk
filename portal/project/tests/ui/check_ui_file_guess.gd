@@ -12,6 +12,7 @@ func _initialize() -> void:
 		return
 	await process_frame
 	kinds()
+	names()
 	await notice()
 	finish_run()
 
@@ -35,12 +36,32 @@ func kinds() -> void:
 	for p in ["PATCH", "UPS1", "BPS1"]:
 		ok("patch_%s" % p, Guess.kind((p + "....").to_ascii_buffer()) == "patch")
 	ok("save", Guess.kind(save) == "save")
-	ok("language", Guess.kind(cartridge("BPGJ")) == "language")
+	ok("japanese", Guess.kind(cartridge("BPGJ")) == "japanese")
+	ok("changed", Guess.kind(cartridge("BPGE")) == "changed")
+	ok("language", Guess.kind(cartridge("BPGK")) == "language")
 	ok("other_game", Guess.kind(cartridge("AXVE")) == "other_game")
+	# cut right after the header's fixed byte: there is no revision byte to read
+	ok("cut_short", Guess.kind(cartridge("BPEE").slice(0, 0xB4)) == "")
 	ok("nothing_known", Guess.kind("hello there".to_ascii_buffer()) == "" and Guess.kind(PackedByteArray()) == "")
 	ok("no_file", Guess.of_file("user://not_here.gba") == "")
-	for k in ["archive", "patch", "save", "language", "other_game"]:
+	for k in ["archive", "patch", "save", "japanese", "revision", "changed", "language", "other_game"]:
 		ok("sentence_%s" % k, Guess.sentence(k) != "")
+
+
+# A game is named as it was sold in the player's language, never in English inside a sentence of another one
+func names() -> void:
+	const Lang := preload("res://lang.gd")
+	const JoinGame := preload("res://join_game.gd")
+	const RomHacks := preload("res://hack_library.gd")
+	for t in [["es", "Pokémon Verde Hoja", "Pokémon Rojo Fuego"], ["de", "Pokémon Blattgrün", "Pokémon Feuerrot"], ["en", "Pokémon LeafGreen", "Pokémon FireRed"]]:
+		Lang.set_code(t[0])
+		var said := Guess.sentence("changed", Guess.game_name("BPGE"))
+		ok("name_in_a_sentence_%s" % t[0], said.contains(t[1]), said)
+		var steps := "\n".join(PackedStringArray(JoinGame.missing_steps("rr41")))
+		ok("name_of_the_missing_original_%s" % t[0], steps.contains(t[2]), steps)
+		var lib: RefCounted = RomHacks.new()
+		ok("name_label_agrees_%s" % t[0], steps.contains(lib.base_label("41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc")), steps)
+	Lang.set_code("en")
 
 
 func says(text: String) -> bool:
@@ -56,7 +77,7 @@ func notice() -> void:
 	root.add_child(main)
 	await process_frame
 	clear_dialogs()
-	for t in [["user://guess.gba", PackedByteArray([0x50, 0x4B, 3, 4, 0, 0]), Guess.sentence("archive")],
+	for t in [["user://guess.gba", PackedByteArray([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]), Guess.sentence("archive")],
 			["user://guess2.gba", "hello there".to_ascii_buffer(), "It needs Pokémon Emerald, FireRed or LeafGreen, from your own cartridge."]]:
 		var f := FileAccess.open(t[0], FileAccess.WRITE)
 		f.store_buffer(t[1])

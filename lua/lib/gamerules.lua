@@ -109,7 +109,7 @@ function G:_bikes(on, frame)
     y = 0, obj = 1, gfx = 1, what = "bike" })
 end
 
--- the held items as they were before the last battle come back on the Pokémon (by personality) that ended it with none.
+-- the held items as they were before the last battle come back on the Pokémon (by mon.ident) that ended it with none.
 -- Only a battle counts: an item taken in the party menu stays taken.
 local held_of = mon_lib.item
 function G:_held(on, free)
@@ -124,15 +124,21 @@ function G:_held(on, free)
     local a = A.gPlayerParty + i * MON
     local mon = m.readRange(a, MON)
     local pid, otid = string.unpack("<I4I4", mon)
-    local want = self.battled and self.held and self.held[pid]
+    local want = self.battled and self.held and self.held[mon_lib.ident(mon)]
     if want and want ~= 0 and held_of(mon) == 0 then
       local s = mon_lib.pack(mon, pid, otid, mon_lib.with_item(mon_lib.subs(mon), want))
       for k = 0, MON - 4, 4 do m.write32(a + k, (string.unpack("<I4", s, k + 1))) end
       mon = s
     end
-    now[pid] = held_of(mon)
+    now[mon_lib.ident(mon)] = held_of(mon)
   end
   self.held, self.battled = now, false
+end
+
+--- A game was loaded (or started): what was seen of the party belongs to the game before it (an item given back now could be
+--- one the loaded save has in the bag)
+function G:reset()
+  self.held, self.battled, self.ref = nil, false, nil
 end
 
 --- A battle is seen from outside _tune too: the stub's hook is not in gMain during one, so tick (inside _tune) never runs then.

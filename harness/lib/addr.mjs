@@ -328,8 +328,15 @@ const EMERALD_PLACE = {
       repel: false,
     },
     // shared-gift-pokemon's gift Pokemon: a Poke Ball object (`lid`, its hide flag) that a story script gives; A at `a` faces it with `face`
-    giftMon: { name: 'Beldum', species: 398, dex: 374, where: "Steven's house", group: 14, map: 7, a: [3, 3], b: [2, 5], face: 'RIGHT',
-      flag: 0x3C8, lid: 2 },
+    // the one-time gifts given by an NPC (late-gift-pokemon, shared-gift-pokemon, beside the giftMon Ball): npc = the object's
+    // local id on that map, `a` = the tile the taker stands on facing `face`, `b` = where the other player stands meanwhile
+    // (reached on foot from there once A stands at `away`), `c` = the third player's (trio-gift-drop; by default the tile right of `b`)
+    onceGifts: [
+      { key: 'castform', name: 'Castform', species: 385, where: 'the Weather Institute 2F', group: 32, map: 1, a: [5, 6], b: [6, 6], away: [5, 7], face: 'LEFT', done: 0x97, set: [0x37A, 0x3E0], vars: [[0xB3, 1]] },
+      { key: 'egg', name: 'Lavaridge Egg', species: 360, egg: true, where: 'Lavaridge Town', group: 0, map: 12, a: [4, 8], b: [4, 9], away: [3, 8], face: 'UP', done: 0x10A },
+    ],
+    giftMon: { name: 'Beldum', away: [4, 2], species: 398, dex: 374, where: "Steven's house", group: 14, map: 7, a: [3, 3], b: [2, 5], face: 'RIGHT',
+      flag: 0x3C8, lid: 2, done: 0x12A },
     // legendaries-rule's one-of-a-kind legendary: object `lid` at the place, the flag that closes it (beaten or caught); A at `a` faces it
     // with `aFace`, B at `b` with `bFace`
     legendary: { name: 'Regirock', where: 'the Desert Ruins', group: 24, map: 6, a: [8, 8], b: [9, 7], aFace: 'UP', bFace: 'LEFT', flag: 0x1BB, lid: 1 },
@@ -357,7 +364,8 @@ const PLACES = {
     // Youngster Ben on Route 3 (3:21) at (17,4), facing south, sight 2 (TRAINER_YOUNGSTER_BEN = 89). Approached from the west:
     // from the east the walk crosses Lass Janice's column (19,9; range 5), and the stub's warning is row/column only (coop.c)
     trainer: { group: 3, map: 21, x: 14, y: 5, flag: 0x500 + 89, name: 'Ben', prize: 176, sight: [['RIGHT', 3]], stopX: 17, arrive: [17, 5],
-      talk: [['UP', 1], ['RIGHT', 2]] },
+      // aside: how B and then C leave his row. Never DOWN: (13,6) is in front of Bug Catcher Greg, at (12,6) looking right, range 3
+      talk: [['UP', 1], ['RIGHT', 2]], aside: { B: ['UP', 'LEFT'], C: ['UP'] } },
     // Oak's trigger at Pallet Town's north exit, (12,1) with VAR_MAP_SCENE_PALLET_TOWN_OAK 0 (a new game's value)
     scene: { tile: [12, 1], var: null, path: [['RIGHT', 6], ['UP', 6]], near: [['RIGHT', 6], ['UP', 3]] },
     storyFlag: 0x258, // FLAG_BEAT_RIVAL_IN_OAKS_LAB
@@ -417,8 +425,13 @@ const PLACES = {
     },
     // shared-gift-pokemon: the Eevee Poke Ball on the Celadon Condominiums roof (10:11, object 2 at (7,3), FLAG_HIDE_EEVEE_BALL 0x57): a story
     // script (onetime.lua type 2) that gives it without a yes/no, then asks for the nickname
-    giftMon: { name: 'Eevee', species: 133, dex: 133, where: 'the Celadon Condominiums roof', group: 10, map: 11, a: [6, 3], b: [6, 5],
-      face: 'RIGHT', flag: 0x57, lid: 2 },
+    onceGifts: [
+      { key: 'lapras', name: 'Lapras', species: 131, where: 'Silph Co. 7F', group: 1, map: 53, a: [1, 7], b: [2, 8], away: [1, 8], face: 'LEFT', done: 0x246 },
+      { key: 'magikarp', name: 'Magikarp (sold)', species: 129, price: 500, where: 'the Route 4 Pokemon Center', group: 16, map: 0, a: [1, 4], b: [3, 4], away: [1, 5], face: 'UP', done: 0x249 },
+      { key: 'togepi', name: "Togepi Egg", species: 175, egg: true, friendship: 255, where: 'Five Island Water Labyrinth', group: 3, map: 55, a: [14, 12], b: [13, 12], c: [14, 13], away: [15, 12], face: 'UP', done: 0x2DA },
+    ],
+    giftMon: { name: 'Eevee', away: [5, 3], species: 133, dex: 133, where: 'the Celadon Condominiums roof', group: 10, map: 11, a: [6, 3], b: [6, 5],
+      face: 'RIGHT', flag: 0x57, lid: 2, done: 0x263 },
     // legendaries-rule: Zapdos in the Power Plant (1:95, object 6 at (5,11); FLAG_FOUGHT_ZAPDOS 0x2BF, set when beaten or caught)
     legendary: { name: 'Zapdos', where: 'the Power Plant', group: 1, map: 95, a: [5, 12], b: [4, 11], aFace: 'UP', bFace: 'RIGHT', flag: 0x2BF, lid: 6 },
     // trades: Vermilion City's Fishing Guru house (9:0), on the free row above him
@@ -466,6 +479,7 @@ PLACES.bpge = PLACES.bpre; // LeafGreen shares FireRed's maps, ids and coordinat
 // Pokémon Radical Red 4.1 (rr41, bench-only unlock): FireRed's maps (the scripted new game ends in
 // the player's house 4:1, the stairs and Pallet Town are FireRed's); the rest of FireRed's places stand until a scenario shows one differs
 PLACES.rr41 = { ...PLACES.bpre,
+  onceGifts: undefined, // its own NPCs, not played
   // CFRU keeps flags 0x900..0x18FF in their own EWRAM array (its GetFlagPointer: byte n>>3 of the array for flag 0x900 + n), not in
   // SaveBlock1: the mode, randomizer and cheat flags live there. cheatFlags: the cheat menu's
   extFlags: 0x0203B174, extVars: 0x0203B374, cheatFlags: [0x1040, 0x109D, 0x10D5, 0x1056, 0x103F],
@@ -491,7 +505,8 @@ PLACES.rr41 = { ...PLACES.bpre,
   gymWhy: "Radical Red's Brock has 4 Pokémon (gTrainers row 414), so by the pairing rule he battles alone with his full party (pairs.lua kind 4) and the first gym has no pair: leader-alone-vs-pair runs that battle",
   // the bag: CFRU's five pockets are EWRAM arrays reached through K.BAG_PTR (lib/game.mjs bagAt); the
   // battle bag keeps FireRed's pocket order (balls third) and gBagMenuState.pocket (a u16 at +6)
-  bag: { pockets: POCKETS, balls: 'balls', ballsUi: 2, ballsUiAt: () => A.gBagMenuState + 6 },
+  // otherBall: a Ball whose id is past the first twelve (Quick Ball, read in the hack's item table)
+  bag: { pockets: POCKETS, balls: 'balls', ballsUi: 2, ballsUiAt: () => A.gBagMenuState + 6, otherBall: 242 },
   // the wild pair: Route 1's grass as on FireRed, Radical Red's own species (national numbers up to its forms)
   // (every internal species below SPECIES_COUNT 1376: Route 1 also rolls Smoliv, internal 1324, national 928; wild-pair-battle (2) read it as
   // outside the range, `seen -1`)

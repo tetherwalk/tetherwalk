@@ -5,6 +5,7 @@
 extends RefCounted
 
 const CrashLog := preload("res://crash_log.gd")
+const FailSteps := preload("res://fail_steps.gd")
 const InviteLink := preload("res://invite_link.gd")
 const JoinGame := preload("res://join_game.gd")
 const Lang := preload("res://lang.gd")
@@ -39,29 +40,62 @@ func _build_waiting(parent: VBoxContainer) -> void:
 	scr.wait_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	scr.wait_note.accessibility_live = AccessibilityServer.LIVE_POLITE
 	inner.add_child(scr.wait_note)
-	scr.join_game = UI.button(Lang.t("Join game"), scr._enter, "primary")
+	scr.fail = FailSteps.new() # after a failure the note gives way to numbered steps
+	scr.fail.name = "fail_steps"
+	scr.fail.note = scr.wait_note
+	scr.fail.title = scr.wait_title
+	scr.fail.page = scr
+	scr.fail.body = scr.safe_frame
+	scr.fail.hide()
+	inner.add_child(scr.fail)
+	scr.wait_buttons = GridContainer.new() # two columns where the view is short (local_game.gd _fit_width)
+	scr.wait_buttons.name = "wait_buttons"
+	scr.wait_buttons.add_theme_constant_override("h_separation", 12)
+	scr.wait_buttons.add_theme_constant_override("v_separation", 12)
+	inner.add_child(scr.wait_buttons)
+	scr.join_game = UI.button(Lang.t("Join game"), scr._press_join, "primary")
 	scr.join_game.custom_minimum_size.y = 88
 	UITheme.sized(scr.join_game, 28)
 	scr.join_game.hide()
-	inner.add_child(scr.join_game)
+	_add_button(scr.join_game)
 	scr.look_again = UI.button(Lang.t("Look again"), scr._look_again, "primary")
 	scr.look_again.hide()
-	inner.add_child(scr.look_again)
+	_add_button(scr.look_again)
+	scr.homes_hint = scr._two_homes_button("homes_wait")
+	scr.homes_hint.hide()
+	_add_button(scr.homes_hint)
+	scr.wait_help = UI.button(Lang.t("Help"), func():
+		if scr.still_looking: # the player left the card for Help: no join behind its back
+			scr._stop_finding()
+		scr.open_help.call(Callable()))
+	scr.wait_help.name = "wait_help"
+	scr.wait_help.hide()
+	_add_button(scr.wait_help)
 	scr.scan_button = UI.button(Lang.t("Scan the code"), scr._scan, "primary")
 	scr.scan_button.name = "continue_scan"
 	scr.scan_button.hide()
-	inner.add_child(scr.scan_button)
+	_add_button(scr.scan_button)
 	scr.code_button = UI.button(Lang.t("Type a code instead"), scr._cont._type_code)
 	scr.code_button.name = "continue_code"
 	scr.code_button.hide()
-	inner.add_child(scr.code_button)
+	_add_button(scr.code_button)
 	var cancel = UI.button(Lang.t("Cancel"), scr._cont._wait_cancel)
 	cancel.name = "wait_cancel"
-	inner.add_child(cancel)
+	_add_button(cancel)
+	_add_button(scr.cover.button())
 	scr.wait_host = scr._label("", "DimLabel")
 	scr.wait_host.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	scr.wait_host.accessibility_live = AccessibilityServer.LIVE_POLITE
 	inner.add_child(scr.wait_host)
+	scr.fail.tail = scr.wait_host
+
+
+func _add_button(b: Control) -> void:
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if b is Button:
+		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	scr.wait_buttons.add_child(b)
+	b.visibility_changed.connect(scr.fit_wait_buttons)
 
 
 # Rejoins the last game through the one way every route takes: the host is looked up by the game's pair id (its beacon answers with the room's
@@ -100,6 +134,8 @@ func _build_join_only() -> void:
 	row.add_child(join)
 	scr.code_row = row
 	scr.code_box.add_child(UI.centred(row, scr.TEXT_MAX))
+	scr.cover.secret(scr.room_edit)
+	scr.code_box.add_child(UI.centred(scr.cover.button(), scr.TEXT_MAX))
 	if scr.hotspot:
 		scr.code_box.add_child(UI.centred(UI.button(Lang.t("Scan the QR"), scr._scan), scr.TEXT_MAX))
 	scr.code_box.add_child(UI.centred(UI.label(Lang.t("On the same home Wi-Fi, the code is enough. If the other phone made a hotspot, scan its QR: the code alone cannot find it."), "DimLabel"), scr.TEXT_MAX))
@@ -127,6 +163,7 @@ func _build_far() -> void:
 	scr.far_edit.text_submitted.connect(func(_t): scr._join_typed())
 	scr.far_edit.text_changed.connect(func(t: String): scr._take_pasted(t)) # the whole link, pasted where the address goes
 	box.add_child(UI.centred(scr.far_edit, scr.TEXT_MAX))
+	scr.cover.secret(scr.far_edit)
 	var last := Portal.parse_server(scr.server_edit.text)
 	box.visible = not last.has("error") and Portal.is_virtual_ipv4(str(last.host))
 	if box.visible:
@@ -135,3 +172,4 @@ func _build_far() -> void:
 	fold.name = "far_fold"
 	scr.code_box.add_child(UI.centred(fold, scr.TEXT_MAX))
 	scr.code_box.add_child(box)
+	scr.code_box.add_child(UI.centred(scr._two_homes_button("homes_join_page"), scr.TEXT_MAX))

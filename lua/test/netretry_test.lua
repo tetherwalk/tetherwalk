@@ -40,6 +40,14 @@ local function setup()
       c:on_frame(); F.stub_frame(env)
     end
   end
+  --- a clock that goes with w.seconds: `speed` times as many frames go by in each (fast-forward)
+  function w.clocked(speed)
+    local now = 1000
+    env.time = function() return now end
+    function w.seconds(n)
+      for _ = 1, n do w.frames(60 * (speed or 1)); now = now + 1 end
+    end
+  end
   function w.host()
     assert(c:host("127.0.0.1"))
     w.frames(2)
@@ -92,8 +100,27 @@ local function events(w)
   w.env.event = function(e) w.events[#w.events + 1] = e end
 end
 
+-- the portal goes back by the pair key to the room the event names: a return that is refused names it too, not only a first join
+function T.a_room_that_is_gone_is_named_on_a_return()
+  local w = setup(); events(w); w.host()
+  local room = w.c.room
+  w.drop()
+  w.refuse = "no_such_room"
+  assert(w.until_connect(Coop.RECONNECT_EVERY + 5))
+  w.frames(3)
+  local said
+  for _, e in ipairs(w.events) do if e.code == "no_room" then said = e.room end end
+  assert(room and said == room, "the room is named: " .. tostring(said) .. " for " .. tostring(room))
+end
+
+local function times(list, what)
+  local n = 0
+  for _, v in ipairs(list) do if v == what then n = n + 1 end end
+  return n
+end
+
 function T.a_refusal_that_will_not_change_stops_the_retries()
-  for _, code in ipairs({ "no_such_room", "room_full", "update_required", "queue_full" }) do
+  for _, code in ipairs({ "no_such_room", "update_required", "queue_full" }) do
     local w = setup(); w.host(); w.drop()
     w.refuse = code
     assert(w.until_connect(Coop.RECONNECT_EVERY + 5), code)
@@ -106,6 +133,49 @@ function T.a_refusal_that_will_not_change_stops_the_retries()
   w.c.sock.inbox[1] = json.encode({ t = "error", code = "queue_full" }) .. "\n"
   w.frames(3)
   assert(not w.c.in_room and w.c.reconnect_at == nil and not w.until_connect(3000), "queue_full in the room: stops")
+end
+
+-- Closed and opened again at once: the relay still holds the seat of the game that went (a Local game's gives it back after 10 s
+-- of silence), so the first answer is "room full" and it stops being true a moment later
+function T.a_seat_not_given_back_yet_is_asked_for_again()
+  for _, how in ipairs({ "join", "return" }) do
+    local w = setup(); w.clocked()
+    if how == "return" then w.host(); w.drop() else w.relay.handle(w.relay.socket(), { t = "create" }) end
+    events(w)
+    w.refuse = "room_full"
+    if how == "join" then assert(w.c:join("R001", "127.0.0.1")) else assert(w.until_connect(Coop.RECONNECT_EVERY + 5)) end
+    local asked
+    for s = 1, 40 do
+      if s == 11 then w.refuse = nil end
+      w.seconds(1)
+      if w.c.in_room then asked = s; break end
+    end
+    assert(asked and asked <= 14, how .. ": in by itself, " .. tostring(asked) .. " s after the refusal")
+    assert(#w.events == 0, how .. ": nothing was wrong, so no notice")
+    assert(times(w.notes, require("lib.strings").get("note.join_retry")) == 1, how .. ": told once that it is being tried")
+  end
+end
+
+-- and a room that is really full says so, once, after a wait that does not come near the relay's limit of wrong codes (20 a minute)
+function T.a_room_that_stays_full_says_so_and_stops()
+  for _, speed in ipairs({ 1, 4 }) do -- fast-forward does not ask faster
+    local w = setup(); w.clocked(speed); events(w)
+    w.refuse = "room_full"
+    assert(w.c:join("R001", "127.0.0.1"))
+    local told
+    for s = 1, 25 do
+      w.seconds(1)
+      if not told and #w.events > 0 then told = s end
+    end
+    assert(#w.events == 1 and w.events[1].code == "room_full", "one notice, got " .. #w.events)
+    assert(told > 10 and told <= 20, "after " .. tostring(told) .. " s")
+    assert(w.count("join") <= 6, w.count("join") .. " tries")
+    assert(w.c.link == nil and w.c.joining == nil and w.c.reconnect_at == nil and not w.until_connect(1000), "stops")
+    w.refuse = nil -- a try by hand starts over
+    w.relay.handle(w.relay.socket(), { t = "create" })
+    assert(w.c:join("R001", "127.0.0.1")); w.frames(3)
+    assert(w.c.in_room)
+  end
 end
 
 function T.a_not_now_refusal_is_asked_again_slowly()
@@ -133,18 +203,19 @@ function T.every_refusal_a_player_can_meet_has_its_own_text()
   local seen = {}
   for _, code in ipairs({ "no_such_room", "room_full", "update_required", "queue_full", "server_busy", "maintenance",
     "too_many_attempts", "too_many_connections", "too_many_rooms", "room_idle", "rate_limited" }) do
-    local w = setup()
+    local w = setup(); w.clocked()
     w.refuse = code
+    local wait = code == "room_full" and 20 or 1 -- told once it stays full
     assert(w.c:join("R001", "127.0.0.1"))
-    w.frames(3)
+    w.seconds(wait)
     local text = w.notes[#w.notes]
     assert(text and text ~= require("lib.strings").get("note.server_error"), code .. " has no text of its own")
     assert(not seen[text], code .. " shares its text")
     seen[text] = true
-    local p = setup(); events(p)
+    local p = setup(); p.clocked(); events(p)
     p.refuse = code
     p.c:join("R001", "127.0.0.1")
-    p.frames(3)
+    p.seconds(wait)
     assert(#p.events == 1, code .. ": one event, got " .. #p.events)
   end
 end
@@ -155,15 +226,15 @@ local function intervals(w, n)
   return list
 end
 
--- 5, 10, 20, 40, then 60 s, each with some spread downwards: the first is never slower than the fixed 5 s it replaces
-function T.the_waits_double_up_to_a_minute_with_some_spread()
+-- 5, 10, then 20 s, each with some spread downwards: the first is never slower than the fixed 5 s it replaces
+function T.the_waits_double_up_to_twenty_seconds_with_some_spread()
   local first, different = nil, false
   for _ = 1, 4 do
     local w = setup(); w.host()
     w.unreachable = true
     w.drop()
     local got = intervals(w, 6)
-    for i, seconds in ipairs({ 5, 10, 20, 40, 60, 60 }) do
+    for i, seconds in ipairs({ 5, 10, 20, 20, 20, 20 }) do
       local d = seconds * 60
       assert(got[i] and got[i] <= d and got[i] >= d * 3 // 4, "retry " .. i .. ": " .. tostring(got[i]))
     end
@@ -172,6 +243,32 @@ function T.the_waits_double_up_to_a_minute_with_some_spread()
     first = first or key
   end
   assert(different, "the same waits for everybody")
+end
+
+-- Two of three turned their games off and on while the third had no network: when it came back, that game was still in a wait of up to
+-- a minute, and the other two stood there. However long the cut, everybody is back within 20 s of its end
+function T.a_long_cut_does_not_leave_a_long_wait_behind_it()
+  for _, cut in ipairs({ 40, 80, 150 }) do
+    local w = setup(); w.host()
+    w.unreachable = true; w.drop()
+    w.frames(cut * 60)
+    w.unreachable = false
+    local after = w.until_connect(5000)
+    assert(after and after <= 1200, "a cut of " .. cut .. " s, and back " .. tostring(after) .. " frames after it")
+    w.frames(3)
+    assert(w.c.in_room)
+  end
+end
+
+-- a server that answers "not now" is full or closed for repairs: that one is left alone for longer
+function T.a_not_now_refusal_keeps_the_long_waits()
+  local w = setup(); w.host(); w.drop()
+  w.refuse = "server_busy"
+  assert(w.until_connect(Coop.RECONNECT_EVERY + 5)); w.frames(3)
+  for i, seconds in ipairs({ 40, 40, 40, 60, 60 }) do
+    local got = w.until_connect(5000); w.frames(3)
+    assert(got and got + 3 >= seconds * 45 and got <= seconds * 60, "wait " .. i .. ": " .. tostring(got))
+  end
 end
 
 function T.a_success_or_a_try_by_hand_starts_the_waits_again()
@@ -202,12 +299,6 @@ function T.the_spread_leaves_the_random_generator_alone()
   w.unreachable = true; w.drop()
   intervals(w, 3)
   assert(math.random(1, 1000000) == want)
-end
-
-local function times(list, what)
-  local n = 0
-  for _, v in ipairs(list) do if v == what then n = n + 1 end end
-  return n
 end
 
 -- a return that is refused is asked again and again: the player hears of it once, and again only after something changed
@@ -294,6 +385,34 @@ function T.a_partner_who_left_is_not_said_to_be_waited_for()
   w.c.partner_present = true
   w.c:_handle({ t = "peer_left" })
   assert(w.notes[#w.notes] == get("note.partner_gone"))
+end
+
+-- An older relay does not know "pairkey" and forwards it like any game message: a partner could hand over a key of its own
+local function key_from_partner(ga)
+  local w = setup()
+  w.relay.ga = ga
+  local got = {}
+  w.env.pair = function(e) if e.code == "pair_key" then got[#got + 1] = e.k end end
+  w.c:pair_have("")
+  w.host()
+  local p = w.relay.socket()
+  p:connect("127.0.0.1", 7777)
+  p:send(json.encode({ t = "join", room = w.c.room, v = Coop.PROTO, ga = true }) .. "\n")
+  w.frames(3)
+  assert(w.c.partner_present, "the partner is in")
+  local asked = 0
+  for _, m in ipairs(w.sent) do if m.t == "pairkey" then asked = asked + 1 end end
+  w.c:_handle({ t = "pairkey", k = ("ab"):rep(32) })
+  w.c:_handle({ t = "pairkey", wait = 1 })
+  return got, asked, w.c.pk_at
+end
+
+function T.a_pair_key_is_only_taken_from_a_relay_that_keeps_them()
+  local got, asked, at = key_from_partner(false)
+  assert(#got == 0, "an older relay forwarded the partner's own key and it was taken")
+  assert(asked == 0 and at == nil, "nothing is asked of a relay that would only forward it")
+  got, asked, at = key_from_partner(true)
+  assert(#got == 1 and asked == 1 and at, "the relay's own answer is taken")
 end
 
 return T

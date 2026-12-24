@@ -49,7 +49,8 @@ never leaves that network. What can reach the internet from a build is not part 
 Nothing happens until you press one, and what follows is handled by that site or app.
 
 - **Open the bug form** and the translation report open this repository's issue forms on GitHub in your browser. The translation link
-  carries the app's language and the name of the screen.
+  carries the app's language and the name of the screen. The bug form link carries, where the app knows them, the app's version, your
+  system and its version, the kind of PC, the game picked and the game's language, so the form opens with them filled in.
 - **Talk on WhatsApp** opens a `wa.me` link holding a short message with your room code; you choose who receives it.
 - **Talk on Discord** copies that message to your clipboard and opens Discord.
 
@@ -94,7 +95,8 @@ anyone who has the room code can join the room, so share a code only with people
 
 The only report in Settings, About is the public report, a text the app builds on your device; the app sends it nowhere by itself, and you choose whether to post it.
 This version has no export of your saves. The **Open the bug form** button opens this
-repository's GitHub issue form in your browser; the app posts nothing itself. The public report text it helps you paste has file paths,
+repository's GitHub issue form in your browser, with the values named above already in it for you to check or change; the app posts nothing
+itself. The public report text it helps you paste has file paths,
 user and player names, addresses, room codes, links and tokens removed (best effort) and carries no save file, no ROM and no checkpoint.
 What you post on GitHub is public and handled by GitHub under its own privacy statement, so leave out anything personal.
 

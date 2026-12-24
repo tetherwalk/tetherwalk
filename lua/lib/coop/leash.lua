@@ -17,6 +17,52 @@ local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int, FACE = C.say, C.M, C.Coop, C.int, C.FACE
 
+-- ---- lifts -----------------------------------------------------------------------------------
+-- The floor picked in a lift is the picker's own SaveBlock1.dynamicWarp: without it the partner in the same car would walk out on
+-- the floor it came from (and, on the leash, take the picker back there). Every change in a lift goes to the others ("lf"), the
+-- leash on or off.
+
+local function dynamic_warp(mem, sb1)
+  local t = {}
+  for i = 1, 8 do t[i] = mem.read8(sb1 + follow.SB1_DYNAMIC + i - 1) end
+  return t
+end
+
+--- Every frame in the overworld. self.lift: nil not looked at yet on this map, false no lift, else the last dynamicWarp seen
+---@param pos table this player's position
+---@param lock integer sLockFieldControls (the map is looked at once its controls are free: it has loaded)
+function Coop:_lift_tick(pos, lock)
+  if self.lift == false or (self.lift == nil and lock ~= 0) then return end
+  local mem, sb1 = self.env.mem, self.save:sb1()
+  if not sb1 then return end
+  if self.lift == nil then
+    self.lift = follow.is_lift(mem, pos.group, pos.map, sb1) and dynamic_warp(mem, sb1)
+    return
+  end
+  local now = dynamic_warp(mem, sb1)
+  for i = 1, 8 do
+    if now[i] ~= self.lift[i] then
+      self.lift = now
+      self:send({ t = "lf", g0 = pos.group, m0 = pos.map, dw = now })
+      return
+    end
+  end
+end
+
+--- Another player picked a floor: taken when this game stands in that same car
+function Coop:_on_lift(msg)
+  local here, sb1 = self.at_map, self.save:sb1()
+  local dw = msg.dw
+  if not sb1 or not here or here.g ~= msg.g0 or here.m ~= msg.m0 or type(dw) ~= "table" or #dw ~= 8 then return end
+  for i = 1, 8 do
+    if math.type(dw[i]) ~= "integer" or dw[i] < 0 or dw[i] > 255 then return end
+  end
+  if not follow.is_lift(self.env.mem, here.g, here.m, sb1, dw[1], dw[2]) then return end -- only a floor with a door into this car
+  for i = 1, 8 do self.env.mem.write8(sb1 + follow.SB1_DYNAMIC + i - 1, dw[i]) end
+  if self.lift then self.lift = dynamic_warp(self.env.mem, sb1) end -- taken, not picked: nothing to send back
+  self.env.log("lift: the partner picked a floor")
+end
+
 -- ---- story follow ----------------------------------------------------------------------------
 -- A story warp: a warp whose arrival starts a story scene or changes the story (lib/follow.lua, story_warp). Together in "auto"
 -- it can be crossed only with the partner on the screen; in "ask" only after the partner's Go. The crossing ("sf") takes the
@@ -264,9 +310,15 @@ function Coop:_follow_tick(pos)
   local here = self.at_map
   if not here or here.g ~= pos.group or here.m ~= pos.map then
     self.at_map, self.calm, self.loaded_at = { g = pos.group, m = pos.map }, { x = pos.x, y = pos.y }, nil
+    self.lift = nil
     if here then self:_arrive(pos, here) end
   end
+  self:_lift_tick(pos, lock)
   if not self.loaded_at and lock == 0 and status == 2 then self.loaded_at = self.frame end -- the fade-in ended here
+  self:_back_track(pos, lock, status)
+  local s, r = self.sb_gave, self.remote
+  -- back, or gone somewhere else: either way not behind that door any more
+  if s and r and (r.group ~= s.g or r.map ~= s.m) then self.sb_gave = nil end
   self:_wait_tick(pos, lock, status)
   self:_leash_track(pos) -- after the arrival, which still needs who the leash measured on the map left
   -- this player crossed a story warp: the controls went to the field's warp (locked, no script) on a new tile (a door), at the
@@ -323,6 +375,35 @@ function Coop:_follow_tick(pos)
   end
 end
 
+--- The notice of a stop by the together rule. A missing partner whose place has a name other than this player's is named with it
+--- (`at`: "%s is in %s: ..."), so the player knows where to go; a trio names the first such missing seat. Otherwise (same place,
+--- unknown name, partner not here) it is `plain`, whose text may name the partner.
+---@param pos table the player's position
+---@param plain string string key of the notice without a place
+---@param at string string key of the notice with the partner's name and place
+---@param seat integer? a trio: the seat it is about
+---@return string text
+function Coop:_apart_notice(pos, plain, at, seat)
+  local mine = self.geo:zone(pos, self.geo:anchor(pos, self.save:sb1()))
+  local function where(r, name)
+    local zone = r and self.geo:zone(r, r.anchor) or ""
+    if zone ~= "" and zone ~= mine then return say(at, name, zone) end
+  end
+  local text
+  if seat then -- a trio: about that seat
+    local name = say("note.player", seat + 1)
+    return where(self.peers[seat].remote, name) or say(plain, name)
+  elseif self.trio then
+    for _, s in ipairs(not self.peer_silent and self.gate_miss or {}) do
+      local p = self.peers[s]
+      text = text or (p.present and where(p.remote, say("note.player", s + 1)) or nil)
+    end
+  elseif self:_partner_ok() then
+    text = where(self.remote, self:_partner_name())
+  end
+  return text or say(plain, self:_partner_name())
+end
+
 -- The player pressed into a held story warp (why: "ask", "screen", or nil when not together)
 function Coop:_moment_hit(pos, p, why)
   self:_invite_send(pos, p, why == "ask")
@@ -334,7 +415,7 @@ function Coop:_moment_hit(pos, p, why)
   elseif why == "screen" then
     self:notify(say("note.wait_screen", who))
   else
-    self:notify(say("note.together_on"))
+    self:notify(self:_apart_notice(pos, "note.together_on", "note.together_at"))
   end
 end
 
@@ -355,6 +436,12 @@ end
 -- The others a map change of this player's to g:m takes along: the ones the leash measured on the map left (not an anchor: one
 -- already behind another door stays there), and not one already on g:m. A duo: { 0 } or {}; a trio: their seats.
 function Coop:_leash_pulled(g, m)
+  local s = self.sb_gave
+  -- a partner this game told to come back, not seen back yet: a crossing to where they waited takes them along again
+  if s and not self.trio and s.g == g and s.m == m and #self:_leash_list() > 0 then
+    self.sb_gave = nil
+    return { 0 }
+  end
   local out = {}
   for _, e in ipairs(self:_leash_list()) do
     local k, r = e[1], e[2]
@@ -391,6 +478,89 @@ function Coop:_leash_send(g0, m0, d, seats, fx, fy, fd)
   return set
 end
 
+-- ---- the way back through a door ----------------------------------------------------------------
+-- The one waiting on the far side of a leash crossing may hold B to go back (a duo of one build, an ordinary door or stairs).
+-- It asks ("sb"): the partner's game, the only one that knows whether it has already started to follow, drops the crossing it
+-- still holds and agrees ("sb_a"), or says no and arrives. Only an agreed return warps.
+
+-- Metatile behaviours (pret metatile_behaviors.h) of an ordinary door or stairs: non-animated door / cave mouth, ladder, the four
+-- arrow mats, animated door, the escalators, and 0x6C-0x6F (Emerald water door and deep warps, FireRed's stair warps). Left
+-- out on purpose: cracked floor holes and fall warps (0x66), warp pads (0x67), gym warps.
+local ORDINARY = {}
+for _, b in ipairs({ 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F }) do ORDINARY[b] = true end
+-- FLAG_SYS_SAFARI_MODE (pret flags.h), told apart by the game's Hall of Fame flag: Emerald's, else FireRed/LeafGreen's
+local SAFARI = require("data.flags").named.FLAG_SYS_GAME_CLEAR == 0x0864 and 0x088C or 0x0800
+
+-- The last tile this player stood on with free controls that is no warp: where a way back through a door ends (never on the door)
+function Coop:_back_track(pos, lock, status)
+  if lock ~= 0 or status ~= 2 then return end
+  local s = self.stood
+  if s and s.g == pos.group and s.m == pos.map and s.x == pos.x and s.y == pos.y then return end
+  local sb1, h = self.save:sb1(), follow.header(self.env.mem, pos.group, pos.map)
+  if sb1 and h and not follow.warp_at(self.env.mem, h, pos.x, pos.y, sb1) then
+    self.stood = { g = pos.group, m = pos.map, x = pos.x, y = pos.y }
+  end
+end
+
+-- The way back of the crossing by the warp under pos to d, or nil: from an ordinary door or stairs (not a lift), next to the tile
+-- this player walked in from. A trio: not offered (it would take every other seat's agreement).
+function Coop:_back_of(pos, h, d)
+  local s = self.stood
+  if self.trio or self.lift or not s or s.g ~= pos.group or s.m ~= pos.map
+    or math.abs(s.x - pos.x) + math.abs(s.y - pos.y) ~= 1
+    or not ORDINARY[follow.behavior(self.env.mem, h, pos.x, pos.y) or 0] then return nil end
+  return { g = s.g, m = s.m, x = s.x, y = s.y, w = d.w }
+end
+
+-- Asked once, when the wait takes the controls: is the warp arrived by two-way, and is this player still beside it (no walk-in
+-- script took them on)? The partner's game must be this same build (an older one does not know "sb"); no lift, no Safari.
+function Coop:_back_offered(w, pos)
+  local b = w.back
+  if not b or self.trio or not self.peer_hi or self.peer_bad then return false end
+  local mem, sb1 = self.env.mem, self.save:sb1()
+  local h = sb1 and follow.header(mem, pos.group, pos.map)
+  local there = h and follow.warp_by_id(mem, h, b.w)
+  return there ~= nil and there.g == b.g and there.m == b.m and math.abs(there.x - pos.x) + math.abs(there.y - pos.y) <= 1
+    and not follow.is_lift(mem, pos.group, pos.map, sb1) and self.save:flag(SAFARI) ~= 1
+end
+
+--- The partner waits on the far side and asks to come back: agreed only while this game has not set out after them
+---@param msg table "sb": g0/m0 the map they left, g/m the one they wait on
+function Coop:_on_back(msg)
+  local g0, m0, g, m = int(msg.g0), int(msg.m0), int(msg.g), int(msg.m)
+  if not (g0 and m0 and g and m) then return end
+  local fi, pos = self.follow_in, self.save:sb1() and self.save:position()
+  -- on the door tile already, the field's warp running: going back now would swap the two
+  local ok = not self.trio and pos and pos.group == g0 and pos.map == m0
+    and not (self.crossed and self.env.mem.read8(A.sLockFieldControls) ~= 0)
+    and not (self.follow or self.lead or self.wait or (fi and (fi.go or not fi.lh or fi.g ~= g or fi.m ~= m))) or false
+  if ok then
+    self.follow_in = nil
+    self.sb_gave = { g0 = g0, m0 = m0, g = g, m = m } -- until they are seen back: a crossing of this game's takes them along
+    self.env.log("leash: the partner comes back, not following")
+  end
+  self:send({ t = "sb_a", ok = ok, g = g, m = m })
+end
+
+--- The partner's answer to this game's "sb": agreed, the wait ends and this game warps to the tile it walked in from
+---@param msg table "sb_a": ok, g/m the map this game waits on
+function Coop:_on_back_answer(msg)
+  local w = self.wait
+  if not (w and w.asked and w.back and int(msg.g) == w.g and int(msg.m) == w.m) then return end
+  w.asked = nil
+  if msg.ok ~= true then
+    self.env.log("leash: the partner is already on the way, waiting")
+    return
+  end
+  local r, sb1 = self.remote, self.save:sb1()
+  if not sb1 or (r and r.group == w.g and r.map == w.m) then return end
+  local dw, ew = self:_warp_bytes(sb1)
+  local b = w.back
+  self.wait = nil
+  self.follow_in = { g0 = w.g, m0 = w.m, g = b.g, m = b.m, w = 0xFF, x = b.x, y = b.y, dw = dw, ew = ew, lh = true, go = true }
+  self.env.log(string.format("leash: going back to %d:%d (%d,%d)", b.g, b.m, b.x, b.y))
+end
+
 -- This player stepped on a warp tile (the controls locked at the end of the step; _follow_tick, after the story follow passed it)
 function Coop:_leash_cross(pos, h, arrow, moved)
   local sb1 = self.save:sb1()
@@ -403,7 +573,7 @@ function Coop:_leash_cross(pos, h, arrow, moved)
   local seats = self:_leash_pulled(d.g, d.m)
   if #seats == 0 or not self:_leash_over(self.follow_in) then return end
   local set = self:_leash_send(pos.group, pos.map, d, seats, pos.x, pos.y, pos.dir)
-  self.lead = { g = d.g, m = d.m, lh = true, seats = set }
+  self.lead = { g = d.g, m = d.m, lh = true, seats = set, back = self:_back_of(pos, h, d) }
 end
 
 -- This game arrived on a map with no crossing of its own and no shared scene: the others the leash measured come to the arrival
@@ -480,7 +650,7 @@ function Coop:_arrive(pos, prev)
   -- a leash crossing is an ordinary door, in free mode too: no story continuation, no "door" autosave
   if (f and f.lh) or (l and l.lh) then
     if l and l.lh and l.g == pos.group and l.m == pos.map and self:_partner_ok() then
-      self.wait = { g = pos.group, m = pos.map, locked = false, seats = l.seats, lh = true }
+      self.wait = { g = pos.group, m = pos.map, locked = false, seats = l.seats, lh = true, back = l.back }
       self.env.log("leash: arrived first, waiting for the partner")
     end
     return
@@ -510,13 +680,22 @@ function Coop:_wait_tick(pos, lock, status)
     if w.locked then self.env.log(w.lh and "leash: the partner arrived" or "story follow: the partner arrived") end
     return
   end
+  if w.back_asked then -- B held (Coop:on_keys_read); released and held again, it asks again (a lost message)
+    w.back_asked, w.b_at = nil, nil
+    if self:_partner_ok() then
+      w.asked = true
+      self:send({ t = "sb", g0 = w.back.g, m0 = w.back.m, g = w.g, m = w.m })
+    end
+  end
   if w.locked and again.due(w.again, self.frame) and self:_partner_ok() then self:notify(w.text) end
   if not w.locked and lock == 0 and status == 2 then
     w.locked = true
     local left = {}
     for s in pairs(w.seats or {}) do left[#left + 1] = s end
     table.sort(left)
-    w.text = say("note.wait_through", w.seats and self:_trio_names(left) or self:_partner_name())
+    w.offer = self:_back_offered(w, pos)
+    w.text = say(w.offer and "note.wait_through_back" or "note.wait_through",
+      w.seats and self:_trio_names(left) or self:_partner_name())
     w.again = again.new(self.frame, again.FIRST, again.EVERY)
     self:notify(w.text)
   end
@@ -613,8 +792,10 @@ end
 function Coop:_follow_start(pos)
   local d = self.follow_in
   if not d then return nil end
-  if pos.group == d.g and pos.map == d.m and not d.go then -- both crossed at once: already there
-    self.follow_in = nil
+  if pos.group == d.g and pos.map == d.m and not d.go then
+    -- on the way back out of this map (_on_back_answer), its warp not taken yet: it follows once there
+    local f = self.follow
+    if not (f and (f.g ~= d.g or f.m ~= d.m)) then self.follow_in = nil end -- else both crossed at once: already there
     return nil
   end
   -- a leash crossing is followed in free mode too, and from another map by the warp alone (no walk)

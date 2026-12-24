@@ -21,7 +21,7 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "alerts", "kind": "choice", "default": "off", "label": "Alerts when your partner arrives at a story moment or invites you, disconnects, reconnects or has a Pokémon faint",
 		"values": [["off", "Off"], ["sound", "A short sound"], ["vibration", "Vibration (Android)"], ["both", "Sound and vibration"]]},
 	{"id": "fast_forward", "kind": "choice", "default": 1, "heading": "Speed", "label": "Fast-forward for this player only. It slows back to normal by itself in a shared scene, a pair battle, or when your partner waits for you. While you can see each other, both play at the slower speed",
-		"values": [[1, "Off"], [2, "x2"], [3, "x3"], [4, "x4"]]},
+		"values": [[1, "Off"], [2, "x2"], [3, "x3"], [4, "x4"], [8, "x8"]]},
 ]
 
 # The quick signals, in the order of lua/lib/hud.lua SIGNALS (a check compares the two)
@@ -93,4 +93,6 @@ static func _clean(e: Dictionary, v: Variant) -> Variant:
 	for pair in e.values:
 		if is_same(pair[0], v): # a hand-edited or damaged cfg may hold any type
 			return v
+		if v is float and pair[0] is int and float(pair[0]) == v: # a shared settings code is JSON: every number comes back a float
+			return pair[0]
 	return e.default

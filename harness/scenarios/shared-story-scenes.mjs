@@ -19,7 +19,7 @@ import { A, pos, posStr, setVar, varGet, warpVia, bagCount } from '../lib/game.m
 import { VAR_LITTLEROOT_TOWN_STATE } from '../lib/boot.mjs';
 import { bothAt } from './shared-hm-tm-key-items.mjs';
 import { sym, hex8, K, PLACE } from '../lib/addr.mjs';
-import { msgRe } from '../lib/msg.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const title = 'shared scenes: a one-time scene starts in both games and both see the same boxes';
 
@@ -133,8 +133,8 @@ export default async function (t, states) {
     let bScript = false;
     for (let i = 0; i < 10; i++) { if ((await d.B.r8(STATUS)) !== 2) bScript = true; await d.step(6); }
     t.check('with B far away the scene does not start in A (notice) and B\'s game is not asked',
-      (await pos(d.A)).x === BACK[0] && (await pos(d.A)).y === BACK[1] && (await idle(d.A)) && d.A.hasLog(msgRe('note.together_on'), fromA)
-      && !bScript && (await seq(d.B)) === sB0, `A ${posStr(await pos(d.A))} (idle ${await idle(d.A)}, notice ${d.A.hasLog(msgRe('note.together_on'), fromA)}), B script seen ${bScript}, B scenes ${sB0} -> ${await seq(d.B)}`);
+      (await pos(d.A)).x === BACK[0] && (await pos(d.A)).y === BACK[1] && (await idle(d.A)) && d.A.hasLog(msgAny(['note.together_on', 'note.together_at']), fromA)
+      && !bScript && (await seq(d.B)) === sB0, `A ${posStr(await pos(d.A))} (idle ${await idle(d.A)}, notice ${d.A.hasLog(msgAny(['note.together_on', 'note.together_at']), fromA)}), B script seen ${bScript}, B scenes ${sB0} -> ${await seq(d.B)}`);
   } finally { await d.close(); }
 
   // ---- (3) a talk with a gift: the Cutter, B in the same house

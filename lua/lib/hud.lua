@@ -10,23 +10,34 @@ local M = {}
 
 M.SIGNALS = { "Come here", "Wait", "Let's go", "Look!", "Thanks" } -- the fixed set of quick signals (index = the "qs" message's k)
 M.GAME_CLEAR = require("data.flags").named.FLAG_SYS_GAME_CLEAR
-M.LEADERS = { "Roxanne in Rustboro", "Brawly in Dewford", "Wattson in Mauville", "Flannery in Lavaridge", "Norman in Petalburg",
-  "Winona in Fortree", "Tate and Liza in Mossdeep", "Juan in Sootopolis" }
+-- The map section of the city of Gym 1..8, by the game's badges (K.BADGE_SET: 0 Hoenn, 1 Kanto): the ROM has its name, in its language
+M.GYM_SECTIONS = { [0] = { 10, 2, 9, 3, 7, 11, 13, 14 }, [1] = { 90, 91, 93, 94, 95, 98, 96, 89 } }
 
 --- Story progress: 5 for the first Pokémon, 10 per Gym badge, 15 for the Champion's victory (FLAG_SYS_GAME_CLEAR): 0..100.
---- The next milestone is the text of the first step not done yet. Returns percent, milestone (nil without a loaded game).
+--- The next milestone is the text of the first step not done yet, in English around the names of the ROM (the portal translates it:
+--- extras_overlay.gd `milestone`). Returns percent, milestone (nil without a loaded game).
 ---@param save table lib/save.lua object
+---@param names? table lib/obs.lua object: the names of the Gym Leader and of the city, read from the ROM
 ---@return integer percent
 ---@return string? milestone
-function M.progress(save)
+function M.progress(save, names)
   local first, clear = save:flag(K.FLAG_SYS_POKEMON_GET), save:flag(M.GAME_CLEAR)
   if first == nil or clear == nil then return nil end
-  local badges = 0
-  for i = 0, 7 do badges = badges + (save:flag(K.BADGE1_FLAG + i) or 0) end
+  -- n: the first badge missing. A Gym may be skipped for a while (Brawly, Erika, Koga): the count says how far, not which is next.
+  local badges, n = 0, nil
+  for i = 0, 7 do
+    local won = save:flag(K.BADGE1_FLAG + i) or 0
+    badges = badges + won
+    if won == 0 then n = n or i + 1 end
+  end
   local pct = 5 * first + 10 * badges + 15 * clear
   local ms
   if first == 0 then ms = "Choose a starter"
-  elseif badges < 8 then ms = "Badge " .. (badges + 1) .. ": " .. M.LEADERS[badges + 1]
+  elseif n then
+    local who = names and names:leader_name(n)
+    local at = names and M.GYM_SECTIONS[K.BADGE_SET]
+    local city = at and names:area_name(at[n]) or ""
+    ms = "Badge " .. n .. (who and ": " .. who .. (city ~= "" and " in " .. city or "") or "")
   elseif clear == 0 then ms = "The Elite Four"
   else ms = "The story is done" end
   return pct, ms
@@ -49,9 +60,9 @@ function M.party(mem)
   return #out > 0 and out or nil
 end
 
---- How many party Pokémon were up at the last look and are down now. prev is { [personality] = hp }, updated here.
+--- How many party Pokémon were up at the last look and are down now. prev is { [mon.ident] = hp }, updated here.
 ---@param mem table memory reader
----@param prev table<integer,integer> hp by personality
+---@param prev table<string,integer> hp by identity
 ---@return integer fell
 function M.faints(mem, prev)
   local n, fell = mem.read8(A.gPlayerPartyCount), 0
@@ -60,9 +71,9 @@ function M.faints(mem, prev)
   for i = 0, n - 1 do
     local a = A.gPlayerParty + i * mon.BYTES
     if mon.has_at(mem, a) and not mon.egg_at(mem, a) then
-      local pid, hp = mem.read32(a), mem.read16(a + mon.HP)
-      now[pid] = hp
-      if prev[pid] and prev[pid] > 0 and hp == 0 then fell = fell + 1 end
+      local id, hp = mon.ident_at(mem, a), mem.read16(a + mon.HP)
+      now[id] = hp
+      if prev[id] and prev[id] > 0 and hp == 0 then fell = fell + 1 end
     end
   end
   for k in pairs(prev) do prev[k] = nil end

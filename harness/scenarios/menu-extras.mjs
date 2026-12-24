@@ -16,7 +16,7 @@
 // written by hand, B's HP written in the field, and the save's "under way" mark set and cleared by hand in (6).
 export const unlocked = true;
 import { Duo } from '../lib/duo.mjs';
-import { K } from '../lib/addr.mjs';
+import { K, REC } from '../lib/addr.mjs';
 import { A, MON, givePokemon, PLAYER_PARTY } from '../lib/game.mjs';
 import { strong, GROWL, TACKLE } from './pair-battle-switches.mjs';
 
@@ -84,6 +84,11 @@ export default async function (t, states) {
     const [pA, pB] = [await prog(d.A), await prog(d.B)];
     t.check('(3) the progress matches in both: A 15 (first Pokémon + badge), B 5 (first Pokémon), each sees the other\'s percent and next milestone',
       match >= 0 && pA.split('|')[1].startsWith('Badge 2') && pB.split('|')[3] === pA.split('|')[1] && pA.split('|')[3] === pB.split('|')[1], `A ${pA}; B ${pB}`);
+
+    const named = { bpee: 'Brawly in Dewford Town', bpre: 'Misty in Cerulean City', bpge: 'Misty in Cerulean City', rr41: 'Misty in Cerulean City' }[REC.id];
+    const step = pA.split('|')[1];
+    t.check('(3b) the next milestone names the leader and the city of this game, read from the ROM',
+      named ? step === `Badge 2: ${named}` : /^Badge 2: \S.* in \S/.test(step), step);
 
     // (4) quick signals
     const sent1 = await d.A.lua('return tostring((coop.signal(5)))');

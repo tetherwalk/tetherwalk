@@ -8,6 +8,7 @@
 --     sent `bs`; Watch sets self.watching (a seat) and the status line's `watch` feeds the portal's panel; `coop.watch_stop()` closes it.
 local watch = require("lib.watch")
 local peers = require("lib.peers")
+local strings = require("lib.strings")
 local A = require("data.symbols").addr
 local K = require("data.symbols").const
 
@@ -48,7 +49,7 @@ return function(Coop, D)
     local o = mem.read8(A.gBattleOutcome)
     if o == 0 then self.bs_o0 = true -- only an outcome set after the engine cleared it counts: the last battle's is not this one's
     elseif self.bs_o0 then self.bs_outcome = o end
-    local msg = watch.message(watch.leads(mem, A, K), self.bs_log, self.bs_outcome)
+    local msg = watch.message(watch.leads(mem, A, K, self.pair:joined()), self.bs_log, self.bs_outcome)
     if watch.same(msg, sent) or (self.bs_at and self.frame - self.bs_at < watch.MIN_GAP) then return end
     self.bs_sent, self.bs_at = msg, self.frame
     self:send(msg)
@@ -92,7 +93,9 @@ return function(Coop, D)
     if seat and not (self.in_room and self.partner_present) then self.watching = nil; seat = nil end -- they left: the panel goes
     if not seat then return nil end
     local live = self.bz_peer and self.bz_peer[seat] == "battle"
-    return watch.view(self:_partner_name(), self.bs_peer and self.bs_peer[seat], live == true)
+    -- a trio: the watched seat's number (the exchange's ally, and _partner_name with it, may change meanwhile)
+    local who = self.trio and string.format(strings.get("note.player"), seat + 1) or self:_partner_name()
+    return watch.view(who, self.bs_peer and self.bs_peer[seat], live == true)
   end
 
   --- The status key: it moves with the view.

@@ -292,7 +292,8 @@ end
 
 -- Partner bubbles: a press of A on a partner who is busy answers with what they are doing and sends no request
 function T.a_busy_partner_is_answered_with_what_it_does()
-  for kind, text in pairs({ battle = "Player 2 is in a battle.", talk = "Player 2 is talking.", busy = "Player 2 is busy." }) do
+  for kind, text in pairs({ battle = "Player 2 is in a battle.", talk = "Player 2 is talking,\nshopping or at a PC.", busy = "Player 2 is in a menu.",
+    away = "Player 2 is away\nfor a moment." }) do
     local a = side({ MINE, THEIRS2 }, { busy = kind, answers = { [TR.MENU] = { 0 }, [TR.PARTY_MENU] = { 0 } } })
     local b = side({ SHINY, THEIRS2 }, {})
     talk(a)
@@ -371,6 +372,29 @@ function T.lost_commit_is_redone_on_reconcile()
   run(a, b, trade.RECONCILE_EVERY + 60)
   assert(party(b)[1]:sub(1, 8) == MINE:sub(1, 8), "redone after tz -> tc")
   assert(next(b.t.doubts) == nil and next(a.t.committed) == nil)
+end
+
+-- The Pokémon to give is Ninjask or its Shedinja, which share the first 8 bytes: made again, or given again, the right one goes
+function T.a_trade_made_again_takes_ninjask_or_its_shedinja()
+  for _, first in ipairs({ 302, 303 }) do
+    for at = 0, 1 do
+      local list = { mon(0x0BADF00D, 0x00010002, first, 0, 20), mon(0x0BADF00D, 0x00010002, 605 - first, 0, 20), THEIRS2 }
+      local a = side({ SHINY, THEIRS2 }, { answers = { [TR.MENU] = { 0 }, [TR.PARTY_MENU] = { 0 }, [TR.ASK] = { 1 } } })
+      local b = side(list, { answers = { [TR.ASK] = { 1 }, [TR.PARTY_MENU] = { at } } })
+      talk(a)
+      local cut = true
+      run(a, b, 2 * trade.REPLY_TIMEOUT + 60, function(msg) return cut and msg.t == "tc" end)
+      assert(next(b.t.doubts) and pair.same_mon(party(a)[1], list[at + 1]), "the initiator has the one picked")
+      cut = false
+      run(a, b, trade.RECONCILE_EVERY + 60)
+      assert(pair.same_mon(party(b)[at + 1], SHINY) and party(b)[2 - at] == list[2 - at], first .. " first, " .. at .. ": the other one went")
+    end
+  end
+end
+function T.owning_ninjask_is_not_owning_its_shedinja()
+  local ninjask, shedinja = mon(0x0BADF00D, 0x00010002, 302, 0, 20), mon(0x0BADF00D, 0x00010002, 303, 0, 20)
+  local a = side({ ninjask, THEIRS2 }, {})
+  assert(a.t:_owns(ninjask) and not a.t:_owns(shedinja))
 end
 
 -- I's game stands still (a phone put away) after "tp": P votes, gives up and asks "tz"; the vote and the question reach I
@@ -588,6 +612,19 @@ function T.reunite_cancelled_or_partner_not_able()
   a.rv.f = "zz"
   talk(a); run(a, b, 60)
   assert(ended(a) and ended(b) and not b.adopted and b.t.last.result == "invalid")
+end
+
+-- A Pokémon received and then given away: a checkpoint of before both does not have it either, and one of between them does
+function T.a_checkpoint_before_a_pokemon_came_and_went()
+  local first, passed, other = mon(0x1111, 0x22, 5), mon(0x3333, 0x44, 6), mon(0x5555, 0x66, 7)
+  for _, c in ipairs({ { { first, other }, false, false }, { { passed, other }, true, false }, { { other }, true, true } }) do
+    local a = side(c[1])
+    a.t.peer.trio = function() return true end
+    a.t.made["came"] = { d = { kind = "mon", mon = passed, mine = first }, n = 2, at = 1, saved = 3 }
+    a.t.made["went"] = { d = { kind = "mon", gives = true, mine = passed }, n = 3, at = 2, saved = 4 }
+    a.t:went_back(2)
+    assert((a.t.made["came"] ~= nil) == c[2] and (a.t.made["went"] ~= nil) == c[3], #c[1] .. " " .. tostring(c[2]) .. " " .. tostring(c[3]))
+  end
 end
 
 return T

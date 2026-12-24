@@ -188,14 +188,48 @@ func run(a: Dictionary) -> void:
 		ok("virtual_pad_counted", ps.actions_sent >= 4, str(ps.actions_sent))
 	probe.queue_free()
 
+	# a key held in the game is not a new press for a panel that opens under it (its release would press the focused button)
+	var fake := GDScript.new()
+	fake.source_code = "extends Node\nvar core: Variant = 1\nvar panel_covered := false\nfunc seat_no():\n\treturn 2\nfunc _as_seat():\n\tpass\n"
+	fake.reload()
+	var stub := Node.new()
+	stub.set_script(fake)
+	root.add_child(stub)
+	var held: Node = load("res://phone_seat.gd").new()
+	held.main = stub
+	held.set_process(false)
+	root.add_child(held)
+	held.set_process(false)
+	await settle(150, 0x01)
+	held._process(0.0)
+	stub.panel_covered = true
+	held._process(0.0)
+	ok("held_game_key_is_no_press_over_a_new_panel", held.actions_sent == 0, str(held.actions_sent))
+	held.queue_free()
+	stub.queue_free()
+	await settle(300, 0)
+
 	if rom != "":
 		await _play(shell, ps, b)
+
+	# the phone drops with A held on a panel's button: the button lets go, and is not clicked
+	var clicks := []
+	var held_button := Button.new()
+	held_button.pressed.connect(func(): clicks.append(1))
+	if b.core == null:
+		b.add_child(held_button)
+		held_button.grab_focus()
+		await settle(300, 0x01)
+		ok("held_a_presses_the_button", held_button.get_draw_mode() == BaseButton.DRAW_PRESSED, str(held_button.get_draw_mode()))
 
 	# row 5: phone lost (the socket dies, nobody pressed Disconnect)
 	client.disconnect_from_host()
 	await settle(500, -1, false)
 	ok("phone_lost_state", ps.state() == "lost", ps.state())
 	ok("phone_lost_holds_no_keys", ctl.mask_of(2) == 0)
+	if held_button.is_inside_tree():
+		ok("phone_lost_lets_the_held_button_go", held_button.get_draw_mode() != BaseButton.DRAW_PRESSED and clicks.is_empty() and held_button.has_focus(), "mode=%d clicks=%d" % [held_button.get_draw_mode(), clicks.size()])
+	held_button.free()
 	ok("phone_lost_seat_still_there", is_instance_valid(b) and shell.mains.size() == 2)
 
 	# row 6: the phone comes back, then Disconnect

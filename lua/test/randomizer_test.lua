@@ -387,6 +387,25 @@ function T.wild_styles_and_legendaries()
   assert(not same(z, rnd.plan(cfg({ rnd_wild = "total" }), get, with_headers()).rnd_wild), "not the plain draw")
   assert(same(z, rnd.plan(cfg({ rnd_wild = "total", rnd_wild_style = "zone_type" }), get, with_headers()).rnd_wild), "deterministic")
 
+  -- similar strength around a weak original: fewer than 5 species of the zone's type fit even the widest band, and the type holds
+  do
+    local wg, st, lws, ltbl = wild_world({ { list = A1, hi = 10, species = { 71, 98, 125, 152 } } })
+    for _, s in ipairs(lws) do for j = 1, 6 do st[s * 6 + j] = 5 end end -- only these four are within twice their strength
+    local types = wg("rnd_types")
+    for seed = 1, 60 do
+      local p = rnd.plan(cfg({ rnd_wild = "similar", rnd_wild_style = "zone_type" }, seed), wg, with_headers()).rnd_wild
+      local one = false
+      for ty = 0, 17 do
+        local all = true
+        for i in ipairs(lws) do
+          if ltbl[i] == A1 and types[p[i] * 2 + 1] ~= ty and types[p[i] * 2 + 2] ~= ty then all = false end
+        end
+        one = one or all
+      end
+      assert(one, "seed " .. seed .. ": the area has no type")
+    end
+  end
+
   -- global: the same species is the same new one in every table, and no two become one
   local g = rnd.plan(cfg({ rnd_wild = "total", rnd_wild_style = "global" }), get, mem()).rnd_wild
   local map, back = {}, {}
@@ -689,6 +708,23 @@ local function trade_env(count)
   m.write32((A.CB2_InGameTrade & ~3) + 0x24, TRADE_AT) -- a pooled pointer, word aligned, after the function's start
   return env
 end
+-- "both": a trade never asks for a Pokémon this run's grass, water and rods do not hold (nobody could make that trade)
+function T.in_game_trades_ask_for_a_species_the_run_offers()
+  for seed = 1, 40 do
+    for _, wild_mode in ipairs({ "off", "total" }) do
+      local get = originals()
+      local P = rnd.plan(cfg({ rnd_trades = "both", rnd_wild = wild_mode }, seed), get, mem())
+      local offered = {}
+      for _, s in ipairs(P.rnd_wild or get("rnd_wild")) do offered[s] = true end
+      local t = P.rnd_trades
+      for base = 1, #t, rnd.TRADE_FIELDS do
+        local give, ask = t[base + 11] | t[base + 12] << 8, t[base + 13] | t[base + 14] << 8
+        assert(offered[ask] and ask ~= give, "seed " .. seed .. " wild " .. wild_mode .. ": asks " .. ask .. ", gives " .. give)
+      end
+    end
+  end
+end
+
 function T.in_game_trades()
   local env = trade_env(4)
   local m = env.mem
@@ -1009,6 +1045,29 @@ function T.shops()
   assert(ok, err)
 end
 
+-- An evolution stone a mart sold stays where it was, as the balls do: a stone is what the evolution table uses on a species
+-- (method EVO_ITEM); an item only traded with is redrawn like any other
+function T.shops_keep_stones()
+  local m = mem()
+  for i, e in ipairs({ { 133, rnd.EVO_ITEM, 14 }, { 37, rnd.EVO_ITEM, 85 }, { 95, 6, 18 } }) do
+    local a = rnd.EVO + e[1] * 40
+    m.write16(a, e[2]); m.write16(a + 2, e[3]); m.write16(a + 4, i)
+  end
+  local s = rnd.stones(m)
+  assert(s[14] and s[85] and not s[18] and not s[13], "the stones, read from the evolution table")
+  local get = originals() -- mart 1: 4, 13, 14, 18; mart 2: 85, 86, 75
+  local moved = {}
+  for seed = 1, 200 do
+    local t = rnd.plan(cfg({ rnd_shops = "on" }, seed), get, m).rnd_shops
+    assert(t[1] == rnd.POKE_BALL and t[3] == 14 and t[5] == 85, "seed " .. seed .. ": the ball and the stones stay")
+    for k, v in ipairs(t) do
+      if v ~= get("rnd_shops")[k] then moved[k] = true end
+      for j = k + 1, #t do assert(not (((k <= 4) == (j <= 4)) and t[j] == v), "no item twice in one mart: " .. v) end
+    end
+  end
+  for _, k in ipairs({ 2, 4, 6, 7 }) do assert(moved[k], "the other slots are redrawn: " .. k) end
+end
+
 -- The backup blocks (lib/tweaks.lua M.DATA): each in a 0x100 block of its own (one MARK byte per block says its originals are kept), and
 -- none starts inside another's span. the trades once shared 0xB200 with the trainer_ai table (855 x 4 bytes): whichever ran second
 -- took the other's bytes for its originals.
@@ -1119,6 +1178,197 @@ function T.the_fourth_has_a_stream_of_its_own()
   for _, s in ipairs(p.rnd_fourth) do assert(not seen[s], "never a starter nor twice"); seen[s] = true end
   assert(same(p.rnd_fourth, q.rnd_fourth), "the same draw")
   assert(rnd.plan(cfg({ rnd_wild = "total" }), get, mem()).rnd_fourth == nil, "none with rnd_starters off")
+end
+
+-- Can a randomized run be left with no Pokémon able to learn an HM it needs? Species change and compatibility stays with the
+-- species, and nothing in the draws keeps a learner obtainable: yes in principle. The way out is the game's own rule hm_bag (the HM
+-- in the bag works in the field, no Pokémon needed), which either player may switch on in mid-run. Held here: no seed changes an
+-- HM bit, and hm_bag is not a locked rule.
+function T.hm_compatibility_is_never_drawn_and_hm_bag_stays_open()
+  for _, k in ipairs(require("lib.rules").LOCKED) do assert(k ~= "hm_bag", "hm_bag must stay switchable in mid-run") end
+  local get = originals()
+  local tm = get("rnd_tms")
+  for seed = 1, 100 do
+    local p = rnd.plan(cfg({ rnd_tms = seed % 2 == 0 and "full" or "random" }, seed), get, mem())
+    for i = 0, #tm - 1, 12 do
+      assert(p.rnd_tms[i + 7] & 0xFC == tm[i + 7] & 0xFC and p.rnd_tms[i + 8] == tm[i + 8], "HMs, seed " .. seed)
+    end
+  end
+end
+
+-- ---- trainers' Pokémon evolve with their level (rnd_evolved) ----------------------------------------------------------
+
+-- A made-up evolution table over the originals: rows { species, method, param, target } in species order, written into the
+-- memory's gEvolutionTable (method and level are read there; the targets come from the list, as with random evolutions)
+local function evolutions(O, m, rows)
+  local evo, from, n = {}, {}, {}
+  for _, e in ipairs(rows) do
+    for k = n[e[1]] or 0, 4 do m.write16(rnd.EVO + e[1] * 40 + k * 8, 0) end
+  end
+  for _, e in ipairs(rows) do
+    local k = n[e[1]] or 0
+    n[e[1]] = k + 1
+    local a = rnd.EVO + e[1] * 40 + k * 8
+    m.write16(a, e[2]); m.write16(a + 2, e[3]); m.write16(a + 4, e[4])
+    evo[#evo + 1] = e[4]; from[#from + 1] = e[1]
+  end
+  O.rnd_evos = { evo, from }
+end
+
+-- a party list of { species, level, trainer }
+local function parties(O, list)
+  local s, lv, own = {}, {}, {}
+  for i, w in ipairs(list) do s[i], lv[i], own[i] = w[1], w[2], w[3] or i end
+  O.rnd_trainers = { s, own }
+  O.trainer_level = { lv, own }
+end
+
+local function teams(O, m, list, extra, seed)
+  parties(O, list)
+  local get = function(k) return O[k][1], O[k][2] end
+  return rnd.plan(cfg(extra or { rnd_evolved = "level" }, seed), get, m).rnd_trainers
+end
+
+function T.evolved_off_plans_as_before()
+  local get = originals()
+  local function digest(p)
+    local keys, h = {}, 2166136261
+    for k in pairs(p) do keys[#keys + 1] = k end
+    table.sort(keys)
+    for _, k in ipairs(keys) do
+      local s = k .. ":" .. table.concat(p[k], ",") .. ";"
+      for i = 1, #s do h = ((h ~ s:byte(i)) * 16777619) & 0xFFFFFFFF end
+    end
+    return string.format("%08x", h)
+  end
+  -- the digests of these two plans as the planner drew them before rnd_evolved existed ("every option" has one trade request
+  -- drawn again since "both" asks only for what the run's wild tables hold; every other table is the same)
+  local all = rnd.plan(cfg(ALL), get, mem())
+  assert(digest(all) == "71eb1ec4", "every option: " .. digest(all))
+  local two = rnd.plan(cfg({ rnd_trainers = "similar", rnd_leaders = "type" }), get, mem())
+  assert(digest(two) == "c2ba9e3c", "trainers and leaders: " .. digest(two))
+  assert(not rnd.any(cfg({ rnd_evolved = "off" })) and rnd.any(cfg({ rnd_evolved = "level" })), "it plans on its own")
+  local saved = rnd.decode(rnd.encode(cfg({ rnd_evolved = "40", rnd_ours = "on" })))
+  assert(saved.rnd_evolved == "40" and saved.rnd_ours == "on", "the save keeps it")
+  -- turned on, only the parties change: every other table is drawn as without it
+  local on = rnd.plan(cfg({ rnd_wild = "total", rnd_types = "total", rnd_evolved = "50" }), get, mem())
+  local off = rnd.plan(cfg({ rnd_wild = "total", rnd_types = "total" }), get, mem())
+  assert(same(on.rnd_wild, off.rnd_wild) and same(on.rnd_types, off.rnd_types) and off.rnd_trainers == nil and on.rnd_trainers)
+end
+
+function T.evolved_follows_the_level_and_the_thresholds()
+  local _, O = originals()
+  local m = mem()
+  evolutions(O, m, { { 1, 4, 20, 2 }, { 2, 4, 40, 3 }, { 4, 4, 55, 5 }, { 5, 4, 60, 6 } })
+  local function at(s, level, mode) return teams(O, m, { { s, level } }, { rnd_evolved = mode or "level" })[1] end
+  assert(at(1, 19) == 1 and at(1, 20) == 2 and at(1, 21) == 2, "below, at, above")
+  assert(at(1, 39) == 2 and at(1, 40) == 3 and at(1, 41) == 3, "the second step")
+  for _, n in ipairs({ 30, 40, 50 }) do
+    local mode = tostring(n)
+    assert(at(4, n - 1, mode) == 4, mode .. ": below")
+    assert(at(4, n, mode) == 6 and at(4, n + 1, mode) == 6, mode .. ": fully evolved from it on")
+    assert(at(1, 25, mode) == 2 and at(1, 19, mode) == 1, mode .. ": below it, as with the level")
+  end
+  assert(at(4, 54) == 4 and at(4, 55) == 5 and at(4, 100) == 6, "no threshold: the table's level")
+  -- each kind of method without a level counts as one level; Shedinja is never made
+  for method, need in pairs({ [1] = 25, [2] = 25, [3] = 25, [5] = 37, [6] = 37, [7] = 32, [15] = 30 }) do
+    assert(rnd.EVOLVE_AT[method] == need, "method " .. method)
+    evolutions(O, m, { { 7, method, 93, 8 } })
+    assert(at(7, need - 1) == 7 and at(7, need) == 8 and at(7, need + 1) == 8, "method " .. method)
+  end
+  evolutions(O, m, { { 301, 14, 20, 303 }, { 301, 13, 20, 302 } })
+  for seed = 1, 20 do assert(teams(O, m, { { 301, 100 } }, { rnd_evolved = "30" }, seed)[1] == 302, "Ninjask, not Shedinja") end
+end
+
+function T.evolved_branches_by_the_seed_and_loops_end()
+  local _, O = originals()
+  local m = mem()
+  local rows = {}
+  for _, to in ipairs({ 134, 135, 136, 196, 197 }) do rows[#rows + 1] = { 133, 7, 93, to } end
+  evolutions(O, m, rows)
+  local list = {}
+  for i = 1, 30 do list[i] = { 133, 40 } end
+  local a, b = teams(O, m, list), teams(O, m, list)
+  assert(same(a, b), "the same seed, the same branches")
+  assert(not same(a, teams(O, m, list, nil, 8)), "another seed, other branches")
+  local seen, n = {}, 0
+  for _, s in ipairs(a) do
+    assert(s ~= 133, "evolved")
+    if not seen[s] then seen[s] = true; n = n + 1 end
+  end
+  assert(n >= 3, "several branches: " .. n)
+  -- a loop (random evolutions can make one): two steps at most, no species twice
+  evolutions(O, m, { { 10, 4, 5, 11 }, { 11, 4, 5, 10 }, { 20, 4, 5, 20 }, { 30, 4, 5, 31 }, { 31, 4, 5, 32 }, { 32, 4, 5, 33 } })
+  local t = teams(O, m, { { 10, 50 }, { 11, 50 }, { 20, 50 }, { 30, 50 } })
+  assert(t[1] == 11 and t[2] == 10 and t[3] == 20 and t[4] == 32, table.concat(t, ","))
+  -- random evolutions on: the random table is the one followed
+  local get = originals()
+  local evo, from = get("rnd_evos")
+  local m2 = mem()
+  local rows2 = {}
+  for i = 1, #evo do rows2[i] = { from[i], 4, 10, evo[i] } end
+  local _, O2 = originals()
+  evolutions(O2, m2, rows2)
+  parties(O2, { { 1, 15 }, { 4, 15 } })
+  local p = rnd.plan(cfg({ rnd_evos = "random", rnd_evolved = "level" }), function(k) return O2[k][1], O2[k][2] end, m2)
+  local first = {}
+  for i, to in ipairs(p.rnd_evos) do first[from[i]] = first[from[i]] or to end
+  for i, s in ipairs({ 1, 4 }) do
+    local want = first[first[s]] or first[s]
+    if want == s then want = first[s] end
+    assert(p.rnd_trainers[i] == want, "the random line of " .. s)
+  end
+  assert(p.rnd_trainers[1] ~= 3 or p.rnd_trainers[2] ~= 6, "not the original line")
+end
+
+function T.evolved_leaves_the_rival_and_keeps_a_leaders_type()
+  local _, O = originals()
+  local m = mem()
+  evolutions(O, m, { { 277, 4, 16, 278 }, { 278, 4, 36, 279 }, { 16, 4, 18, 17 } })
+  local t = teams(O, m, { { 277, 50 }, { 278, 50 }, { 16, 50 } })
+  assert(t[1] == 277 and t[2] == 278 and t[3] == 17, "the rival's starter keeps its own stages: " .. table.concat(t, ","))
+  -- with random starters its line follows them, as without rnd_evolved
+  local with = teams(O, m, { { 277, 50 }, { 278, 50 }, { 283, 50 } }, { rnd_starters = "total", rnd_evolved = "level" })
+  local without = teams(O, m, { { 277, 50 }, { 278, 50 }, { 283, 50 } }, { rnd_starters = "total" })
+  assert(same(with, without), "never a second evolution")
+
+  -- a leader (trainer 10) and a plain trainer (13): each becomes species 150 (a legendary: in no draw, so its
+  -- type moves no other draw), which the leader takes only when it keeps the type
+  local saved = package.loaded["data.trainer_cats"]
+  package.loaded["data.trainer_cats"] = { cat = {}, person = { [10] = "leader:1" } }
+  local ok, err = pcall(function()
+    local types = O.rnd_types[1]
+    local function typed(s, a, b) types[s * 2 + 1], types[s * 2 + 2] = a, b or a end
+    for s = 0, 411 do typed(s, 0) end
+    for s = 100, 110 do typed(s, 11) end -- the only type with six species or more besides Normal
+    for seed = 1, 20 do
+      local base = teams(O, m, { { 100, 30, 10 }, { 100, 30, 13 } }, { rnd_leaders = "type" }, seed)
+      local ty = types[base[1] * 2 + 1]
+      evolutions(O, m, { { base[1], 4, 10, 150 } })
+      typed(150, ty == 0 and 11 or 0)
+      local e = teams(O, m, { { 100, 30, 10 }, { base[1], 30, 13 } }, { rnd_leaders = "type", rnd_evolved = "level" }, seed)
+      assert(e[1] == base[1], "it would break the theme: stays, seed " .. seed)
+      assert(e[2] == 150, "a plain trainer's evolves, seed " .. seed)
+      typed(150, ty)
+      local f = teams(O, m, { { 100, 30, 10 } }, { rnd_leaders = "type", rnd_evolved = "level" }, seed)
+      assert(f[1] == 150, "the same type: evolves, seed " .. seed)
+    end
+  end)
+  package.loaded["data.trainer_cats"] = saved
+  assert(ok, err)
+end
+
+-- a game without the trainer_level row: the level is the byte two before each species of the ROM's party
+function T.evolved_reads_the_level_in_the_party()
+  local _, O = originals()
+  local m = mem()
+  evolutions(O, m, { { 1, 4, 20, 2 } })
+  local t, party = A.gTrainers, 0x08600000
+  m.write8(t, 0); m.write8(t + 32, 2); m.write32(t + 36, party)
+  for k, level in ipairs({ 19, 20 }) do m.write8(party + (k - 1) * 8 + 2, level); m.write16(party + (k - 1) * 8 + 4, 1) end
+  O.rnd_trainers, O.trainer_level = { { 1, 1 }, { 0, 0 } }, nil
+  local p = rnd.plan(cfg({ rnd_evolved = "level" }), function(k) return O[k][1], O[k][2] end, m).rnd_trainers
+  assert(p[1] == 1 and p[2] == 2, table.concat(p, ","))
 end
 
 return T

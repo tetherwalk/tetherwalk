@@ -652,6 +652,50 @@ func _init() -> void:
 	ok("ms3_page_offers_the_vertical_scene_url_with_a_copy_button", vu is TextEdit and vu.text == control.prefs.url_vertical() and vu.text.contains("/view/scene?format=vertical")
 		and box.find_child("Copy_scene_vertical", true, false) is Button and box.find_child("Copy_scene", true, false) is Button, str(vu.text if vu is TextEdit else vu))
 	ok("ms3_page_says_the_canvas_size", ObsPrefs.VERTICAL_SIZE == "1080 x 1920" and (ObsPrefs.labels().obs_vertical_view % ObsPrefs.VERTICAL_SIZE).contains("1080 x 1920"))
+	# The address boxes follow what is typed on the page, without a redraw (which would take the focus)
+	var was_names := [control.prefs.name_me, control.prefs.value("title")]
+	control.set_value("title", "Zed run")
+	control.set_text("name_me", "Zedname")
+	var boxes := box.find_children("*", "TextEdit", true, false)
+	var urls := boxes.filter(func(t): return t.text.contains("/view/"))
+	ok("page_address_boxes_follow_a_typed_title", urls.size() == ObsPrefs.VIEWS.size() + 1 and urls.all(func(t): return t.text.contains("Zed%20run")), str(urls.map(func(t): return t.text)))
+	ok("page_vertical_box_follows_too", vu.text == control.prefs.url_vertical())
+	control.set_value("title", was_names[1])
+	control.set_text("name_me", was_names[0])
+	# A Copy button says that it copied, for two seconds
+	var cp: Button = box.find_child("Copy_scene", true, false)
+	await process_frame # this far the script runs before the tree does: the button's clock needs it
+	var label := cp.text
+	cp.pressed.emit()
+	ok("page_copy_button_says_copied", cp.text == "Copied" and cp.accessibility_live == AccessibilityServer.LIVE_POLITE, cp.text)
+	await create_timer(2.3).timeout
+	ok("page_copy_button_says_copy_again", cp.text == label, cp.text)
+	# First-time streamer: what could show private things is said on the page, and the page reads in the order of doing it
+	var cap: Variant = box.find_child("ObsCaptureNote", true, false)
+	ok("ft_page_warns_that_the_game_capture_shows_the_whole_window", cap is Label and cap.text.contains("room code") and cap.text.contains("address"))
+	var air: Variant = box.find_child("ObsOnAirNote", true, false)
+	var go: Variant = box.find_child("ObsPrepare", true, false)
+	ok("ft_prepare_says_what_goes_on_air_before_its_button", air is Label and air.text.contains("camera") and air.get_index() < go.get_index())
+	ok("ft_pokelink_address_comes_before_the_field_that_takes_it", box.find_child("PokelinkSwitch", true, false).get_index() < box.find_child("ObsAutoHead", true, false).get_index())
+	# A theme address that cannot be used is said, and neither the stored theme nor OBS is touched
+	control.set_theme_url("https://themes.example/mine")
+	var thu: LineEdit = box.find_child("ObsThemeUrl", true, false)
+	thu.text = "themes.example/other"
+	thu.focus_exited.emit()
+	ok("theme_a_refused_address_keeps_the_stored_one", control.prefs.theme_url == "https://themes.example/mine", control.prefs.theme_url)
+	var said: Dictionary = await ObsPage.prepare(box, control, thu)
+	ok("theme_a_refused_address_is_said", said.get("body", "").contains("http://") and thu.text == "themes.example/other", str(said))
+	thu.text = ""
+	thu.focus_exited.emit()
+	ok("theme_an_empty_field_takes_the_theme_away", control.prefs.theme_url == "")
+	var chn: Variant = box.find_child("ObsChoicesNote", true, false)
+	var skin: Node = box.find_child("ObsSkin", true, false)
+	while skin != null and chn is Label and skin.get_parent() != chn.get_parent():
+		skin = skin.get_parent() # each choice sits in a box of its own: the box is what comes after the note
+	ok("ft_choices_say_to_copy_the_address_again", chn is Label and chn.text.contains("Copy") and skin != null and chn.get_index() < skin.get_index())
+	for why in ["version", "origin", "full", "format", "handshake", "protocol"]:
+		var line := ObsPrefs.pokelink_refusal({"why": why, "detail": "1"})
+		ok("ft_pokelink_refusal_says_what_to_do_" + why, ["Pick ", "turn on", "Close ", "Paste "].any(func(w): return line.contains(w)), line)
 	var tf: Variant = box.find_child("Text_title", true, false)
 	ok("page_has_capped_text_fields", tf is LineEdit and tf.max_length == ObsPrefs.TEXT_MAX and box.find_child("Text_cta", true, false) is LineEdit)
 	# AUD-FIX2: the page's drop-downs scroll like UI4's: opened with more items than fit, the popup gets a maximum size from the view
@@ -1036,6 +1080,16 @@ func check_frame_and_import(port: int) -> void:
 	_zip(src.path_join("bomb.zip"), [["frame.png", zeros]])
 	var br: Dictionary = control.import_theme(src.path_join("bomb.zip"))
 	ok("a_small_zip_that_inflates_past_the_cap_is_refused", not br.ok and br.code == "png_size" and _tree(skins) == tree0 and FileAccess.open(src.path_join("bomb.zip"), FileAccess.READ).get_length() < 100000, str(br))
+	# a zip packed with a method that cannot be inflated (14, LZMA): refused as a bad zip, not as a picture over its size limit
+	_zip(src.path_join("lzma.zip"), [["frame.png", png]])
+	var lz := FileAccess.get_file_as_bytes(src.path_join("lzma.zip"))
+	lz.encode_u16(8, 14) # the local header's method
+	for i in lz.size() - 12:
+		if lz.decode_u32(i) == 0x02014b50:
+			lz.encode_u16(i + 10, 14) # the central directory's
+	_write(src.path_join("lzma.zip"), lz)
+	var lr: Dictionary = control.import_theme(src.path_join("lzma.zip"))
+	ok("a_zip_packed_with_an_unsupported_method_is_a_bad_zip", not lr.ok and lr.code == "zip_bad" and _tree(skins) == tree0, str(lr))
 	# bad folders
 	var bf := src.path_join("badfolder")
 	DirAccess.make_dir_recursive_absolute(bf)

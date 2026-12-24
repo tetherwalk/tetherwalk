@@ -83,6 +83,10 @@ await scenario('os_mac', { os: 'macOS', canvas: V }, null, { op: 'prepare', form
 await scenario('os_mac_unversioned_alt', { os: 'macOS', kinds: ['browser_source', 'window_capture', 'macos-avcapture'] }, null, { op: 'prepare', format: 'landscape', camera_device: 'AVCAM-2' });
 await scenario('cameras_probe', {}, seedUser, { op: 'cameras' });
 await scenario('cameras_existing', {}, (f) => { f.addScene('Tetherwalk'); f.addInput('Tetherwalk camera', 'dshow_input', { video_device_id: '' }, 'Tetherwalk'); }, { op: 'cameras' });
+// a probe an earlier connection left behind, alone and next to the player's own camera
+const leftProbe = (f) => { seedUser(f); f.addInput('Tetherwalk camera probe', 'dshow_input', {}, 'Main'); };
+await scenario('cameras_left_probe', {}, leftProbe, { op: 'cameras' });
+await scenario('cameras_left_probe_and_own', {}, (f) => { leftProbe(f); f.addInput('My camera', 'dshow_input', { video_device_id: '' }, 'Main'); }, { op: 'cameras' });
 await scenario('cameras_linux', { os: 'Linux' }, null, { op: 'cameras' });
 await scenario('cameras_mac', { os: 'macOS' }, null, { op: 'cameras' });
 await scenario('cameras_no_kind', { kinds: ['browser_source', 'window_capture'] }, null, { op: 'cameras' });
@@ -364,6 +368,10 @@ T('the camera list uses a camera input that is already there (no probe)', () => 
   assert.deepEqual(f.state(), f.before);
 });
 T('the camera list per system, and the error when OBS has no camera input kind', () => {
+  for (const id of ['cameras_left_probe', 'cameras_left_probe_and_own']) {
+    assert.equal(R(id).ok, true, id);
+    assert.deepEqual(fakes[id].names(), Object.keys(fakes[id].before.inputs).filter((k) => k !== 'Tetherwalk camera probe'), `${id}: only the probe is gone`);
+  }
   assert.equal(R('cameras_linux').ok, true); assert.equal(R('cameras_linux').kind, 'v4l2_input');
   assert.equal(R('cameras_mac').ok, true); assert.equal(R('cameras_mac').kind, 'av_capture_input');
   assert.equal(R('cameras_no_kind').error, 'no_kind'); assert.equal(R('cameras_no_kind').detail, 'camera');

@@ -12,7 +12,7 @@ local tune = require("lib.tune")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
-local Coop = C.Coop
+local say, Coop = C.say, C.Coop
 
 --- Screen sync in the overworld: a shared box advances in both games, outside our own trade, save or pair battle scripts.
 --- speech: a new game's intro instead (Birch's speech, shared while the partner is in theirs too).
@@ -35,7 +35,8 @@ function Coop:_scene_tick(speech)
   -- the "both" rounds wait for every seat here (none in a duo, also after a trio room)
   if self.trio then sc.need, sc.seat = self:_trio_present(), self.seat else sc.need, sc.seat = nil, nil end
   if speech then
-    sc.shared = screen.in_speech(sc.peer)
+    sc.shared = sc:partner_in_speech()
+    if sc.need then sc.need = sc:speech_need(sc.need) end
   else
     sc.shared = self.scene ~= nil and self.scene.state == "shared" -- the script that runs is a shared scene
   end
@@ -74,7 +75,18 @@ function Coop:_aiplus_tick()
     on = self.aiplus_want == true
   end
   p:frame(on)
+  if p.report then
+    p.report = nil
+    self:send({ t = "ax" })
+    self:_aiplus_heard()
+  end
   if not live and not p:active() then self.aiplus, self.aiplus_o, self.aiplus_want = nil, nil, nil end
+end
+
+--- Extreme+ failed in a pair battle that is over: each game says so once (the partner's hears it as `ax`). The fault is ours, so the
+--- run keeps its badge; only a game whose badge is Extreme+ (lib/achieve.lua plus_badge) has one to speak of.
+function Coop:_aiplus_heard()
+  self:notify(say(require("lib.achieve").plus_badge() and "note.aiplus_counts" or "note.aiplus_off"))
 end
 
 local SOLO = {} -- the knob tick's per-battle key for a solo battle (a pair battle's is its `o`)
@@ -122,7 +134,7 @@ function Coop:_tune_knobs_tick()
   if k == nil then
     local tbl = tune.load(require("lib.romselect").current)
     if not tbl then self.knobs = false; return end
-    k = tune.runner({ mem = self.env.mem, sym = syms, tbl = tbl, ext_flags = tweaks.EXT_FLAGS,
+    k = tune.runner({ mem = self.env.mem, sym = syms, tbl = tbl, ext_flags = tweaks.EXT_FLAGS, trainers = tweaks.TRAINER_COUNT,
       rom_write32 = function(a, v) for i = 0, 3 do self.env.rom_write8(a - tweaks.ROM + i, (v >> (8 * i)) & 0xFF) end end })
     self.knobs = k
   end

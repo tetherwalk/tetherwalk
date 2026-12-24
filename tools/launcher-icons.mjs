@@ -8,7 +8,7 @@
 //   main-192.png         the whole app icon (48 grid x4): ink tile with chamfered corners and the woven mark
 //   foreground-432.png   adaptive icon layer: the mark (32 grid x8 = 256 px) centred in the 432 canvas, inside the 264 px safe zone
 //   background-432.png   adaptive icon layer: flat ink
-//   monochrome-432.png   adaptive icon layer for themed icons: the same mark in one opaque colour
+//   monochrome-432.png   adaptive icon layer for themed icons: the mark in one opaque colour (mark-links-mono.svg)
 // Also: portal/project/icon.png (config/icon: the desktop window icon and the Windows .exe icon) and the phone page's icon-192, icon-512
 // and apple-touch-icon (.png.bin in portal/project/phone/): the mark on a full-bleed ink square (see buildExtra()).
 // Usage: node tools/launcher-icons.mjs [--check]   (--check writes nothing and fails when a committed PNG is stale)
@@ -104,11 +104,12 @@ export function build() {
   const app = read('icon-app.svg');
   const mark = read('mark-links.svg');
   const centre = (432 - mark.size * 8) / 2;
+  const mono = read('mark-links-mono.svg');
   return {
     'main-192.png': encodePng(192, compose(192, [0, 0, 0, 0], app, 4, 0, 0)),
     'foreground-432.png': encodePng(432, compose(432, [0, 0, 0, 0], mark, 8, centre, centre)),
     'background-432.png': encodePng(432, compose(432, [...INK, 255], null, 1, 0, 0)),
-    'monochrome-432.png': encodePng(432, compose(432, [0, 0, 0, 0], mark, 8, centre, centre, [255, 255, 255])),
+    'monochrome-432.png': encodePng(432, compose(432, [0, 0, 0, 0], mono, 8, centre, centre, [255, 255, 255])),
   };
 }
 

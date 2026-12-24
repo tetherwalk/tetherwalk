@@ -110,7 +110,19 @@ static func name_for(raw: String) -> String:
 	for c in raw:
 		out += " " if FORBIDDEN.contains(c) or c == "\"" or c.unicode_at(0) < 32 else c
 	out = out.strip_edges()
-	return out if out.length() <= 32 else out.substr(0, 31) + "…"
+	out = out if out.length() <= 32 else out.substr(0, 31) + "…"
+	# a name may also spell what only a leak would hold ("Ann.gd", "x:1:"): an invisible word joiner breaks it and it reads the same
+	for w: String in FORBIDDEN_WORDS:
+		var i := out.to_lower().find(w)
+		while i >= 0:
+			out = out.insert(i + 1, "\u2060")
+			i = out.to_lower().find(w)
+	_regexes()
+	var m := _lua_where.search(out)
+	while m != null:
+		out = out.insert(m.get_start() + 1, "\u2060")
+		m = _lua_where.search(out)
+	return out
 
 
 ## The one short, friendly sentence for a failure; "" while the last one is under ERROR_EVERY_MS old (a loop of errors is one notice).
@@ -123,7 +135,7 @@ static func friendly_error(now_ms: int) -> String:
 		_last_error_ms = now_ms
 	else:
 		_other_error_ms[n] = now_ms
-	return Lang.t("Something went wrong. The details are in the log.")
+	return Lang.t("Something went wrong. If it acts oddly, close the app and open it again.")
 
 
 static func reset_error_clock() -> void:

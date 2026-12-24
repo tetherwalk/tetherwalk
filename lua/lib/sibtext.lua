@@ -23,7 +23,10 @@ M.PAGE_BREAK, M.END = "\xFB", "\xFF"
 --- A name from a partner's "hi": 1-7 bytes of the game's charset (hex), none a control byte
 ---@param hex string game-charset bytes in hex
 ---@return boolean
+local names, named = {}, 0 -- the answer by hex: asked every frame for the same names
 function M.name_ok(hex)
+  local kept = names[hex or false]
+  if kept then return kept end
   if type(hex) ~= "string" or #hex < 2 or #hex > 14 or #hex % 2 ~= 0 or hex:find("[^%x]") then return nil end
   local b = {}
   for i = 1, #hex, 2 do
@@ -31,7 +34,9 @@ function M.name_ok(hex)
     if v >= 0xF7 or v == 0xFB then return nil end -- 0xF7 and on: controls, the page break, the end
     b[#b + 1] = string.char(v)
   end
-  return table.concat(b)
+  if named >= 32 then names, named = {}, 0 end
+  names[hex], named = table.concat(b), named + 1
+  return names[hex]
 end
 
 --- The page of a beat for these names (game-charset bytes, in seat order): one name (a duo) or two (a trio), the strings' own keys
@@ -68,7 +73,7 @@ Sib.__index = Sib
 ---@return table? sib
 function M.new(env, data)
   if not data then return nil end
-  return setmetatable({ env = env, data = data, bad = {}, on = {} }, Sib)
+  return setmetatable({ env = env, data = data, bad = {}, on = {}, hexed = {}, built = {} }, Sib)
 end
 
 local function rd32(env, a) return string.unpack("<I4", env.mem.readRange(a, 4)) end
@@ -82,8 +87,10 @@ function Sib:state(i)
   local n = #b.pre // 2
   local pre = self.env.mem.readRange(b.at - n, n)
   local cur = rd32(self.env, b.at)
-  if hexs(pre) == b.pre and cur == b.orig then return "orig" end
-  if hexs(pre) == b.pre and cur == M.slot_of(self.data, i) then return "ours" end
+  local kept = self.hexed[i] -- the site's bytes as hex, built again only when they change
+  if not kept or kept.pre ~= pre then kept = { pre = pre, hex = hexs(pre) }; self.hexed[i] = kept end
+  if kept.hex == b.pre and cur == b.orig then return "orig" end
+  if kept.hex == b.pre and cur == M.slot_of(self.data, i) then return "ours" end
   if not self.bad[i] then
     self.bad[i] = true
     self.env.log(string.format("siblings page %s: the script is not the one expected: left as it is", b.id))
@@ -99,9 +106,13 @@ function Sib:payload(i, page)
   local b = self.data.beats[i]
   local orig = self.env.mem.readRange(b.orig, b.len + 1)
   if #orig ~= b.len + 1 or orig:byte(b.len + 1) ~= 0xFF then return nil end
-  local out = orig:sub(1, b.len) .. M.PAGE_BREAK .. page .. M.END
-  if #out > self.data.slot then return nil end
-  return out
+  local kept = self.built[i]
+  if not kept or kept.orig ~= orig or kept.page ~= page then
+    kept = { orig = orig, page = page, out = orig:sub(1, b.len) .. M.PAGE_BREAK .. page .. M.END }
+    self.built[i] = kept
+  end
+  if #kept.out > self.data.slot then return nil end
+  return kept.out
 end
 
 --- Beat i shows `page` (bytes): true when it does (or already did)

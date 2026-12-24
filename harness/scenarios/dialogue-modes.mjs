@@ -11,7 +11,8 @@
 //   (4) A yes/no in "either" mode (screen-sync-shared-scene's scene): menus wait for both answers whatever the dialogue mode. B answers NO and both
 //       menus stay; A answers NO too and both games take NO.
 //   (5) A yes/no in "both" mode with `answer_conflict` = "host": the guest (B) answers NO first and both menus stay; the host (A)
-//       answers YES and both games take the host's answer, B is told.
+//       answers YES and both games take the host's answer, B is told. At its first box B keeps A waiting for over 10 seconds: each
+//       player is told once, B that A waits for them and A whom the game waits for.
 //   (6) `answer_conflict` = "agree" (the default): A answers YES and B answers NO. Neither applies, both are told "You must both
 //       answer the same", both menus stay open with their question. They differ a second time (same notice again), then both
 //       answer NO and both games take NO.
@@ -183,7 +184,13 @@ export default async function (t, states) {
   d = await ramScene(states, true, 'host');
   try {
     let ok = (await bothAtWait(d, 'page')) >= 0;
+    const from = [d.A.logs.length, d.B.logs.length];
     await tap(d, d.A, 'A', 4, 30);
+    const early = d.A.hasLog(msgRe('story.wait_partner'), from[0]) || d.B.hasLog(msgRe('note.waits_for_you'), from[1]);
+    await d.step(640 + NET_SLACK);
+    const told = [d.A.hasLog(msgRe('story.wait_partner'), from[0]), d.B.hasLog(msgRe('note.waits_for_you'), from[1])];
+    t.check('(5) "both": a box one player leaves waiting for ten seconds is told to both (B: "is waiting for you", A: "Waiting for"), not sooner',
+      ok && !early && told[0] && told[1], `sooner ${!!early}; A told ${!!told[0]}, B told ${!!told[1]}`);
     const pageHeld = (await where(d.A)) === 'page' && (await where(d.B)) === 'page';
     await tap(d, d.B, 'A', 4, 0);
     ok = ok && (await bothAtWait(d, 'button')) >= 0;

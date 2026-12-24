@@ -90,6 +90,24 @@ static func peek(data: PackedByteArray, game: String) -> Dictionary:
 	return out
 
 
+## Which games a save says it is from: "frlg", "rs", "emerald", or "" (no sound section 0, so it cannot be said). The word at 0xAC of
+## SaveBlock2 is 1 in FireRed and LeafGreen; Ruby and Sapphire have nothing at all where Emerald's longer block goes on. A 0 at 0xAC says
+## nothing by itself: Emerald's key is still 0 in a game saved right after it begins.
+static func family(data: PackedByteArray) -> String:
+	var head := _head(data)
+	if head < 0:
+		return ""
+	if data.decode_u32(head + 0xAC) == 1:
+		return "frlg"
+	return "rs" if data.slice(head + 0x890, head + 0xF2C).count(0) == 0xF2C - 0x890 else "emerald"
+
+
+## The same for a game of GAMES; "" for a CFRU hack and a game not in it, whose saves are never questioned
+static func family_of(game: String) -> String:
+	var at: Dictionary = GAMES.get(game, {})
+	return "emerald" if at == EMERALD else "frlg" if at == FRLG else ""
+
+
 ## Minutes played, -1 when the save does not say (no file, no readable copy, a value no game writes). The newer good copy wins.
 static func minutes(data: PackedByteArray) -> int:
 	var best := _head(data)

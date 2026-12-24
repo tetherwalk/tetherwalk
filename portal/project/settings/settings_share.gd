@@ -33,7 +33,7 @@ func _export_dialog() -> void:
 	text.custom_minimum_size = Vector2(0, 120)
 	col.add_child(text)
 	# Copy right under the text: in landscape the dialog scrolls and a button at the very end sat below the fold
-	var copy := UI.button(Lang.t("Copy"), func(): DisplayServer.clipboard_set(text.text), "primary")
+	var copy := UI.copies(UI.button(Lang.t("Copy"), func(): pass, "primary"), func(): return text.text)
 	copy.name = "export_copy"
 	col.add_child(copy)
 	var qr := TextureRect.new()
@@ -146,6 +146,10 @@ func import_text(t: String) -> void:
 		lines.append(Lang.t("Left out:"))
 		lines.append_array(left)
 	var head := Lang.t("Import \"%s\"?") % str(cfg_d.get("name", "")).left(40)
+	if scr.is_guest(): # the lines below read like changes made here: say which ones only ask
+		var n: int = p.changes.filter(func(c): return scr.settings.is_shared(c.id)).size()
+		if n > 0:
+			head += Lang.t(" (%d of them are shared: as a guest you send the host a request for each)") % n
 	var ok_text := Lang.t("Import")
 	if not p.cheats.is_empty():
 		if scr._cheats._cheats_on():

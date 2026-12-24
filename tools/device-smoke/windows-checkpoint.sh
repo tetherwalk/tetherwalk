@@ -5,6 +5,7 @@
 # (--smoke=cp-make) loads a bench state, sets the money to 12345, keeps a checkpoint with the Saves screen's own "Save now" call and changes
 # the money to 54321; it is killed. Run 2 (--smoke=cp-load) starts a fresh game and loads the checkpoint with the Saves screen's Load call.
 # The fingerprint (overworld, money, map, position) after the load must equal the checkpoint's and differ from the changed one.
+# Needs the es_ES.UTF-8 locale of the system.
 # Usage: sh tools/device-smoke/windows-checkpoint.sh [TEST_EXE_DIR] [BENCH_STATE.ss0] [ROM]   (defaults as windows-save.sh)
 . "$(dirname "$0")/android-common.sh"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -16,11 +17,12 @@ export WINEPREFIX="$SCRATCH/wineprefix" WINEDEBUG=-all
 say "== checkpoint made while playing survives closing the exe and loads, under wine"
 [ -f "$TEST/Tetherwalk.exe" ] || { say "  FAIL  no test build at $TEST (run sh portal/export.sh)"; exit 2; }
 node "$ROOT/tools/device-smoke/png-state.mjs" "$STATE" "$SCRATCH/bench.raw" || exit 2
-LIB="$SCRATCH/winlib-cp"; rm -rf "$LIB"; mkdir -p "$LIB/roms"; cp "$ROM" "$LIB/roms/$SHA.gba"
-CFG="$SCRATCH/win-cp-portal.cfg"; rm -f "$CFG"
+# the library sits in a folder with an accent and Windows runs in a code page that is not UTF-8, as for a user called José
+LIB="$SCRATCH/winlib-cp/José"; rm -rf "$SCRATCH/winlib-cp"; mkdir -p "$LIB/roms"; cp "$ROM" "$LIB/roms/$SHA.gba"
+CFG="$LIB/portal.cfg"
 run_exe() { # run_exe LOG SECS [game args]: wine under --headless, killed after SECS
   log="$1"; secs="$2"; shift 2
-  (cd "$TEST" && COOP_PORTAL_CFG="Z:$CFG" COOP_PORTAL_ROMS="Z:$LIB/roms" timeout "$secs" wine64 Tetherwalk.exe --headless "$@" >"$log" 2>&1)
+  (cd "$TEST" && LC_ALL=es_ES.UTF-8 COOP_PORTAL_CFG="Z:$CFG" COOP_PORTAL_ROMS="Z:$LIB/roms" timeout "$secs" wine64 Tetherwalk.exe --headless "$@" >"$log" 2>&1)
 }
 fp() { grep "$2 " "$1" | tail -1 | sed "s/.*$2 //" | tr -d '\r'; }
 MAKE="$SCRATCH/win-cp-make.log"; LOAD="$SCRATCH/win-cp-load.log"
@@ -51,6 +53,7 @@ say "    fresh game  : $FRESH"
 say "    after load  : $GOT"
 check "the loaded game equals the checkpoint (overworld, money 12345, map and position)" sh -c "[ -n '$SAVED' ] && [ '$SAVED' = '$GOT' ] && echo '$GOT' | grep -q 'money=12345'"
 check "the marker moved in between (changed 54321, fresh game differs)" sh -c "echo '$CHANGED' | grep -q 'money=54321' && [ '$FRESH' != '$GOT' ]"
+check "the settings were written in the same folder" test -s "$CFG"
 check "no SCRIPT ERROR in either log" sh -c "! grep -E 'SCRIPT ERROR' '$MAKE' '$LOAD'"
 say "== $FAILS failed"
 exit "$FAILS"

@@ -5,6 +5,7 @@
 ## page itself decides. Rebuilt through `redraw` after a change that alters the rows (the switch, the port).
 extends RefCounted
 
+const CodeCover := preload("res://code_cover.gd")
 const UI := preload("res://ui.gd")
 const ObsPrefs := preload("res://obs_prefs.gd")
 const Lang := preload("res://lang.gd")
@@ -29,21 +30,22 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 	sw.toggled.connect(func(on: bool):
 		c.set_enabled(on)
 		redraw.call())
-	box.add_child(sw)
+	sw.theme_type_variation = "OptionCheck"
+	UI.option_box(box).add_child(sw)
 	if c.is_on():
 		box.add_child(UI.label(L.running % ("http://%s:%d" % [ObsPrefs.HOST, prefs.port]), "DimLabel"))
 		box.add_child(UI.label(L.url_title, "HeadingLabel"))
 		for v in ObsPrefs.VIEWS:
 			box.add_child(UI.label(L["view_" + v], "DimLabel"))
 			var row := HBoxContainer.new()
-			var url := TextEdit.new() # selectable, read-only: a streamer can also copy by hand
-			url.text = prefs.url(v)
+			var url := AddressBox.new() # selectable, read-only: a streamer can also copy by hand
+			url.follow(c, func(): return prefs.url(v))
 			UI.speak(url, L["view_" + v])
 			url.editable = false
 			url.custom_minimum_size = Vector2(0, 56)
 			url.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(url)
-			var copy := UI.button(L.copy, func(): DisplayServer.clipboard_set(prefs.url(v)))
+			var copy := UI.copies(UI.button(L.copy, func(): pass), func(): return prefs.url(v))
 			copy.name = "Copy_" + v
 			UI.speak(copy, "%s: %s" % [L.copy, L["view_" + v]])
 			row.add_child(copy)
@@ -51,26 +53,30 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 			if v == "scene":
 				box.add_child(UI.label(L.obs_vertical_view % ObsPrefs.VERTICAL_SIZE, "DimLabel"))
 				var vrow := HBoxContainer.new()
-				var vurl := TextEdit.new()
+				var vurl := AddressBox.new()
 				vurl.name = "ObsVerticalUrl"
-				vurl.text = prefs.url_vertical()
+				vurl.follow(c, prefs.url_vertical)
 				UI.speak(vurl, L.obs_vertical_view % ObsPrefs.VERTICAL_SIZE)
 				vurl.editable = false
 				vurl.custom_minimum_size = Vector2(0, 56)
 				vurl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				vrow.add_child(vurl)
-				var vcopy := UI.button(L.copy, func(): DisplayServer.clipboard_set(prefs.url_vertical()))
+				var vcopy := UI.copies(UI.button(L.copy, func(): pass), prefs.url_vertical)
 				vcopy.name = "Copy_scene_vertical"
 				UI.speak(vcopy, "%s: %s" % [L.copy, L.obs_vertical_view % ObsPrefs.VERTICAL_SIZE])
 				vrow.add_child(vcopy)
 				box.add_child(vrow)
 				box.add_child(UI.label(L.obs_vertical_note, "DimLabel"))
 		box.add_child(UI.label(L.setup, "DimLabel"))
+		var cap := UI.label(L.capture_note, "DimLabel")
+		cap.name = "ObsCaptureNote"
+		box.add_child(cap)
 		box.add_child(UI.label(L.other_apps, "DimLabel")) # any streaming program with a browser source works; the automatic setup below stays OBS-only
 	else:
 		var why := UI.label(L.failed % prefs.port if c.last_error != OK else L.stopped, "DimLabel")
 		box.add_child(why)
-	box.add_child(UI.label(L.port, "DimLabel"))
+	var port_box := UI.option_box(box)
+	port_box.add_child(UI.option_name(L.port))
 	var port := SpinBox.new()
 	port.min_value = ObsPrefs.PORT_MIN
 	port.max_value = ObsPrefs.PORT_MAX
@@ -80,10 +86,13 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 	port.value_changed.connect(func(v: float):
 		c.set_port(int(v))
 		redraw.call_deferred())
-	box.add_child(port)
-	_prepare_section(box, c, prefs, L, redraw)
+	port_box.add_child(port)
 	if BetaScope.pokelink_offered(): # the release scope decides whether Pokélink themes are offered (beta_scope.gd)
-		_pokelink(box, c, prefs, L, redraw)
+		_pokelink(box, c, prefs, L, redraw) # before Prepare OBS: its addresses go into that section's theme field
+	_prepare_section(box, c, prefs, L, redraw)
+	var choices := UI.label(L.choices_note, "DimLabel")
+	choices.name = "ObsChoicesNote"
+	box.add_child(choices)
 	for e in ObsPrefs.CATALOG:
 		if e.id == "cam":
 			continue # drawn by the Prepare OBS section above
@@ -91,9 +100,11 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 			box.add_child(UI.label(Lang.t(e.heading), "HeadingLabel"))
 			if e.heading == "Privacy":
 				box.add_child(UI.label(L.privacy_note, "DimLabel"))
+				CodeCover.add_switch(UI.option_box(box), "HideCodesObs")
 		match e.kind:
 			"bool":
 				var cb := CheckBox.new()
+				cb.theme_type_variation = "OptionCheck"
 				cb.text = Lang.t(e.label)
 				cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 				cb.button_pressed = prefs.value(e.id) == true
@@ -101,9 +112,10 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 					c.set_value(e.id, on)
 					redraw.call_deferred())
 				cb.set_meta("opt_id", "obs/" + str(e.id)) # settings_screen.gd and check_reach.gd find a hand-built row by this
-				box.add_child(cb)
+				UI.option_box(box).add_child(cb)
 			"choice":
-				box.add_child(UI.label(Lang.t(e.label), "DimLabel"))
+				var chosen := UI.option_box(box)
+				chosen.add_child(UI.option_name(Lang.t(e.label)))
 				var opt := OptionButton.new()
 				UI.speak_option(opt, Lang.t(e.label))
 				opt.custom_minimum_size.y = 56
@@ -119,9 +131,10 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 					redraw.call_deferred())
 				UI.scroll_popup(opt)
 				opt.set_meta("opt_id", "obs/" + str(e.id))
-				box.add_child(opt)
+				chosen.add_child(opt)
 			"skin":
-				box.add_child(UI.label(Lang.t(e.label), "DimLabel"))
+				var skins := UI.option_box(box) # one box: the skin, its notes and what adds more of them
+				skins.add_child(UI.option_name(Lang.t(e.label)))
 				var names: Array = ObsPrefs.SKIN_ORDER.duplicate()
 				for own in c.skin_list():
 					names.append(own)
@@ -142,19 +155,19 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 					redraw.call_deferred())
 				UI.scroll_popup(sk)
 				sk.set_meta("opt_id", "obs/" + str(e.id))
-				box.add_child(sk)
+				skins.add_child(sk)
 				var nl2 := UI.label(L.obs_skin_note, "DimLabel")
 				nl2.name = "ObsSkinNote"
-				box.add_child(nl2)
-				box.add_child(UI.label(ProjectSettings.globalize_path(ObsPrefs.SKIN_DIR), "DimLabel"))
+				skins.add_child(nl2)
+				skins.add_child(_path(ObsPrefs.SKIN_DIR))
 				if c.skin_list().is_empty():
-					box.add_child(UI.label(L.obs_skin_none_found, "DimLabel"))
+					skins.add_child(UI.label(L.obs_skin_none_found, "DimLabel"))
 				var fnote := UI.label(L.frame_note, "DimLabel")
 				fnote.name = "ObsFrameNote"
-				box.add_child(fnote)
+				skins.add_child(fnote)
 				var inote := UI.label(L.import_note, "DimLabel")
 				inote.name = "ObsImportNote"
-				box.add_child(inote)
+				skins.add_child(inote)
 				var irow := VBoxContainer.new()
 				irow.name = "ObsImportRow"
 				var b_file := UI.button(L.import_button, func(): _pick(box, c, false, redraw))
@@ -166,9 +179,10 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 				var b_open := UI.button(L.import_open_folder, func(): c.open_themes_folder())
 				b_open.name = "ObsOpenThemes"
 				irow.add_child(b_open)
-				box.add_child(irow)
+				skins.add_child(irow)
 			"text", "colour":
-				box.add_child(UI.label(Lang.t(e.label), "DimLabel"))
+				var typed := UI.option_box(box)
+				typed.add_child(UI.option_name(Lang.t(e.label)))
 				var te := LineEdit.new()
 				te.name = "Text_" + e.id
 				UI.speak(te, Lang.t(e.label))
@@ -179,10 +193,10 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 				te.text_submitted.connect(func(s: String): c.set_value(e.id, s))
 				te.focus_exited.connect(func(): c.set_value(e.id, te.text))
 				te.set_meta("opt_id", "obs/" + str(e.id))
-				box.add_child(te)
+				typed.add_child(te)
 		if e.id == "screen":
 			box.add_child(UI.label(L.art_note, "DimLabel"))
-			box.add_child(UI.label(ProjectSettings.globalize_path(ObsPrefs.ART_DIR), "DimLabel"))
+			box.add_child(_path(ObsPrefs.ART_DIR))
 		if e.id == "look":
 			var a = c.assets
 			var note: String = (L.px_ready if a.badge_set >= 0 else L.px_nobadges) % [a.glyphs.size(), a.leaders.size()] if a.has_font() else L.px_wait
@@ -191,14 +205,15 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 			box.add_child(nl)
 		if e.id == "show_names":
 			for t in [["name_me", L.name_me, prefs.name_me], ["name_partner", L.name_partner, prefs.name_partner]]:
-				box.add_child(UI.label(t[1], "DimLabel"))
+				var named := UI.option_box(box)
+				named.add_child(UI.option_name(t[1]))
 				var le := LineEdit.new()
 				le.max_length = 20
 				UI.speak(le, t[1])
 				le.text = t[2]
 				le.text_submitted.connect(func(s: String): c.set_text(t[0], s))
 				le.focus_exited.connect(func(): c.set_text(t[0], le.text))
-				box.add_child(le)
+				named.add_child(le)
 
 
 # The "Prepare OBS" section: the WebSocket port and password, the camera, where it goes, the canvas, an optional Pokélink theme address
@@ -214,7 +229,8 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	if not c.is_on():
 		box.add_child(UI.label(L.auto_need_obs, "DimLabel"))
 		return
-	box.add_child(UI.label(L.auto_port, "DimLabel"))
+	var port_field := UI.option_box(box)
+	port_field.add_child(UI.option_name(L.auto_port))
 	var wsp := SpinBox.new()
 	wsp.name = "ObsWsPort"
 	UI.speak(wsp, L.auto_port)
@@ -224,8 +240,9 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	wsp.value = prefs.ws_port
 	wsp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	wsp.value_changed.connect(func(v: float): c.set_ws_port(int(v)))
-	box.add_child(wsp)
-	box.add_child(UI.label(L.auto_password, "DimLabel"))
+	port_field.add_child(wsp)
+	var pw_field := UI.option_box(box)
+	pw_field.add_child(UI.option_name(L.auto_password))
 	var pw := LineEdit.new()
 	pw.name = "ObsWsPassword"
 	UI.speak(pw, L.auto_password)
@@ -234,8 +251,9 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	pw.max_length = 200
 	pw.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pw.text_changed.connect(func(t: String): c.ws_password = t)
-	box.add_child(pw)
-	box.add_child(UI.label(L.auto_camera, "DimLabel"))
+	pw_field.add_child(pw)
+	var cam_field := UI.option_box(box)
+	cam_field.add_child(UI.option_name(L.auto_camera))
 	var crow := HBoxContainer.new()
 	var cam := OptionButton.new()
 	cam.name = "ObsCamera"
@@ -263,10 +281,11 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	find.name = "ObsFindCameras"
 	find.disabled = c.setup_busy
 	crow.add_child(find)
-	box.add_child(crow)
+	cam_field.add_child(crow)
 	if not c.cameras.is_empty():
-		box.add_child(UI.label(L.auto_cameras_found % c.cameras.size(), "DimLabel"))
-	box.add_child(UI.label(L.auto_position, "DimLabel"))
+		cam_field.add_child(UI.label(L.auto_cameras_found % c.cameras.size(), "DimLabel"))
+	var pos_field := UI.option_box(box)
+	pos_field.add_child(UI.option_name(L.auto_position))
 	var pos := OptionButton.new()
 	pos.name = "ObsCamPosition"
 	UI.speak_option(pos, L.auto_position)
@@ -288,8 +307,9 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 		c.set_value("cam", shown[i][0])
 		redraw.call_deferred())
 	UI.scroll_popup(pos)
-	box.add_child(pos)
-	box.add_child(UI.label(L.auto_format, "DimLabel"))
+	pos_field.add_child(pos)
+	var fmt_field := UI.option_box(box)
+	fmt_field.add_child(UI.option_name(L.auto_format))
 	var fmt := OptionButton.new()
 	fmt.name = "ObsCanvas"
 	UI.speak_option(fmt, L.auto_format)
@@ -300,8 +320,9 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	UI.scroll_popup(fmt)
 	fmt.select(1 if prefs.setup_format == ObsPrefs.FORMAT_VERTICAL else 0)
 	fmt.item_selected.connect(func(i: int): c.set_setup_format(ObsPrefs.FORMAT_VERTICAL if i == 1 else ObsPrefs.FORMAT_DEFAULT))
-	box.add_child(fmt)
-	box.add_child(UI.label(L.auto_theme, "DimLabel"))
+	fmt_field.add_child(fmt)
+	var theme_field := UI.option_box(box)
+	theme_field.add_child(UI.option_name(L.auto_theme))
 	var th := LineEdit.new()
 	th.name = "ObsThemeUrl"
 	UI.speak(th, L.auto_theme)
@@ -311,11 +332,21 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	th.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	th.text_submitted.connect(func(t: String): c.set_theme_url(t))
 	th.focus_exited.connect(func(): c.set_theme_url(th.text))
-	box.add_child(th)
-	var go := UI.button(L.auto_button, func(): _prepare(box, c, th))
+	theme_field.add_child(th)
+	var air := UI.label(L.auto_onair, "DimLabel")
+	air.name = "ObsOnAirNote"
+	box.add_child(air)
+	var go := UI.button(L.auto_button, func(): prepare(box, c, th))
 	go.name = "ObsPrepare"
 	go.disabled = c.setup_busy
 	box.add_child(go)
+
+
+## A folder on this device: one long word with no space, so it may break anywhere
+static func _path(dir: String) -> Label:
+	var l := UI.label(ProjectSettings.globalize_path(dir), "DimLabel")
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return l
 
 
 ## The small (i) button: opens the explanation in a notice (the page itself carries no explanation text)
@@ -332,16 +363,23 @@ static func _find_cameras(box: Node, c: Node) -> void:
 	var r: Dictionary = await c.find_cameras()
 	if not r.ok and r.get("error", "") != "busy":
 		_say(box, c.setup_message(r))
+	elif r.ok and r.devices.is_empty(): # the page would show nothing at all
+		_say(box, c.setup_message({"ok": false, "error": "no_camera"}))
 
 
-static func _prepare(box: Node, c: Node, theme: LineEdit) -> void:
-	c.set_theme_url(theme.text) # a typed address counts even if the field never lost focus
-	var r: Dictionary = await c.prepare_obs()
-	_say(box, c.setup_message(r))
+## The Prepare OBS button. Returns what was said.
+static func prepare(box: Node, c: Node, theme: LineEdit) -> Dictionary:
+	var r: Dictionary = {"ok": false, "error": "theme"}
+	if c.set_theme_url(theme.text): # a typed address counts even if the field never lost focus
+		r = await c.prepare_obs()
+	var msg: Dictionary = c.setup_message(r)
+	_say(box, msg)
+	return msg
 
 
-# A notice with a result (title and body); where the page is not in the tree (a script check) nothing opens
-static func _say(box: Node, msg: Dictionary) -> void:
+# A notice with a result (title and body); where the page is not in the tree (a script check) nothing opens. `box` has no type: the
+# page may have been left, and freed, while OBS answered
+static func _say(box, msg: Dictionary) -> void:
 	if is_instance_valid(box) and box.is_inside_tree():
 		Notices.open("D45", box, msg, {})
 
@@ -392,14 +430,17 @@ static func _pokelink(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Dictionar
 	sw.toggled.connect(func(on: bool):
 		c.set_pokelink(on)
 		redraw.call_deferred())
-	box.add_child(sw)
+	var switches := UI.option_box(box)
+	sw.theme_type_variation = "OptionCheck"
+	switches.add_child(sw)
 	var lt := CheckBox.new()
 	lt.name = "LocalThemeSwitch"
 	lt.text = L.local_theme_switch
 	lt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lt.button_pressed = prefs.local_theme
 	lt.toggled.connect(func(on: bool): c.set_local_theme(on))
-	box.add_child(lt)
+	lt.theme_type_variation = "OptionCheck"
+	switches.add_child(lt)
 	if not prefs.pokelink:
 		return
 	if not c.is_on():
@@ -407,22 +448,22 @@ static func _pokelink(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Dictionar
 		return
 	box.add_child(UI.label(L.pokelink_setup, "DimLabel"))
 	var rows := [
-		["me", L.pokelink_one % ObsPrefs.PL.username("me", prefs), prefs.pokelink_url(ObsPrefs.POKELINK_ONE, ["me"])],
-		["partner", L.pokelink_one % ObsPrefs.PL.username("partner", prefs), prefs.pokelink_url(ObsPrefs.POKELINK_ONE, ["partner"])],
-		["both", L.pokelink_both % [ObsPrefs.PL.username("me", prefs), ObsPrefs.PL.username("partner", prefs)], prefs.pokelink_url(ObsPrefs.POKELINK_MASS, ["me", "partner"])],
+		["me", L.pokelink_one % ObsPrefs.PL.username("me", prefs), func(): return prefs.pokelink_url(ObsPrefs.POKELINK_ONE, ["me"])],
+		["partner", L.pokelink_one % ObsPrefs.PL.username("partner", prefs), func(): return prefs.pokelink_url(ObsPrefs.POKELINK_ONE, ["partner"])],
+		["both", L.pokelink_both % [ObsPrefs.PL.username("me", prefs), ObsPrefs.PL.username("partner", prefs)], func(): return prefs.pokelink_url(ObsPrefs.POKELINK_MASS, ["me", "partner"])],
 	]
 	for r in rows:
 		box.add_child(UI.label(r[1], "DimLabel"))
 		var row := HBoxContainer.new()
-		var url := TextEdit.new() # selectable, read-only, like the view addresses
+		var url := AddressBox.new() # selectable, read-only, like the view addresses
 		url.name = "PokelinkUrl_" + r[0]
 		UI.speak(url, r[1])
-		url.text = r[2]
+		url.follow(c, r[2])
 		url.editable = false
 		url.custom_minimum_size = Vector2(0, 56)
 		url.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(url)
-		var copy := UI.button(L.copy, func(): DisplayServer.clipboard_set(r[2]))
+		var copy := UI.copies(UI.button(L.copy, func(): pass), r[2])
 		copy.name = "PokelinkCopy_" + r[0]
 		UI.speak(copy, "%s: %s" % [L.copy, r[1]])
 		row.add_child(copy)
@@ -438,3 +479,19 @@ static func _pokelink(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Dictionar
 		box.add_child(last)
 	box.add_child(UI.button(L.pokelink_refresh, func(): redraw.call_deferred()))
 	box.add_child(UI.label(L.pokelink_privacy, "DimLabel"))
+
+
+## A read-only address box that follows the controller: a title or a name typed on the page rewrites it without a redraw (which would
+## take the focus from what is being typed in next).
+class AddressBox extends TextEdit:
+	var _make: Callable
+
+	func follow(c: Node, make: Callable) -> void:
+		_make = make
+		text = str(make.call())
+		c.changed.connect(_remake)
+
+	func _remake() -> void:
+		var now := str(_make.call())
+		if now != text:
+			text = now

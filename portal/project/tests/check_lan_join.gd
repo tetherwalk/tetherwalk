@@ -5,6 +5,7 @@ extends SceneTree
 const UITheme := preload("res://ui_theme.gd")
 const Portal := preload("res://portal.gd")
 const Relay := preload("res://relay.gd")
+const InviteLink := preload("res://invite_link.gd")
 const LocalGame := preload("res://local_game.gd")
 const LanFind := preload("res://lan_find.gd")
 const LanBeacon := preload("res://lan_beacon.gd")
@@ -161,6 +162,8 @@ func _run() -> void:
 	await host_choice()
 	await host_choice_on_a_phone()
 	await host_choice_phone()
+	await networks_change_while_hosting()
+	await link_in_the_server_field()
 
 
 # The pure parts: what the plugin's network info means, where an ask goes, what the host shows
@@ -181,6 +184,7 @@ func logic() -> void:
 	var vpn_up := [{"name": "tun0", "friendly": "tun0", "addresses": ["100.90.1.2"]}, {"name": "wlan0", "addresses": ["192.168.0.23"]}]
 	ok("android_hotspot_is_never_a_virtual_network", (LocalGame as GDScript).call("is_far", "192.168.49.1", vpn_up) == false)
 	ok("virtual_address_is_still_far", (LocalGame as GDScript).call("is_far", "100.90.1.2", vpn_up) == true)
+	ok("a_full_game_is_named_so", LocalGame.give_up("full", false).title == "That game is full" and LocalGame.give_up("full", false).steps.size() == 2, str(LocalGame.give_up("full", false)))
 	ok("private_ipv4", Portal.is_private_ipv4("192.168.0.1") and Portal.is_private_ipv4("172.20.1.1") and not Portal.is_private_ipv4("172.32.0.1")
 		and not Portal.is_private_ipv4("8.8.8.8") and not Portal.is_private_ipv4("relay.example.org"))
 	# the host phone kept its home Wi-Fi while its hotspot is open: both addresses, the hotspot's first, mobile data left out
@@ -203,6 +207,11 @@ func logic() -> void:
 	ok("host_hotspot_only_shows_no_home_line", alone.size() == 2 and not str(alone).contains("192.168.0."), str(alone))
 	ok("beacon_parse_rejects_junk", LanBeacon.parse("x".to_utf8_buffer()).is_empty() and LanBeacon.parse(("{\"t\":\"find\"}" + " ".repeat(600)).to_utf8_buffer()).is_empty()
 		and LanBeacon.parse('{"t":"find"}'.to_utf8_buffer()) == {"t": "find"})
+	var asked := LanBeacon.new()
+	asked.pair_lookup = func(_pair: String) -> Dictionary: return {"room": "ABCD"}
+	for odd in ["[1]", "{}", "null"]:
+		var got: Variant = asked.answer(LanBeacon.parse(('{"t":"find","pair":"p1","alone":%s}' % odd).to_utf8_buffer()), "10.0.0.2")
+		ok("beacon_answers_an_odd_alone_%s" % odd, got is Dictionary and got.get("room") == "ABCD", str(got))
 
 
 # Windows: Godot's `name` is the adapter's GUID and `friendly` comes empty; the names are the registry's (win_adapters.gd)
@@ -312,6 +321,9 @@ func tunnels() -> void:
 		DirAccess.remove_absolute(sys.path_join(k[0]))
 	DirAccess.remove_absolute(sys)
 	Portal.sys_net = was
+	if FileAccess.file_exists("/sys/class/net/lo/uevent"): # a real one says it is a page long: only its lines are read, not the filler behind them
+		var lo := Portal._system_text("/sys/class/net/lo/uevent")
+		ok("sysfs_real_file_is_only_its_text", lo.contains("INTERFACE=lo") and lo.length() < 200, "%d characters" % lo.length())
 	var two := Portal.lan_networks_of([home, {"name": "{R1}", "friendly": "Radmin VPN", "addresses": ["26.10.20.30"]}, {"name": "tun0", "addresses": ["10.8.0.2"]}])
 	ok("networks_named", two.map(func(n: Dictionary) -> String: return n.name) == ["", "Radmin VPN", "VPN"], str(two))
 	ok("network_guess_by_range", Portal.network_name({"name": "tun0"}, "100.77.1.9") == "Tailscale" and Portal.network_name({"name": "tun0"}, "25.1.1.1") == "Hamachi")
@@ -334,6 +346,8 @@ func router_join() -> void:
 	s.room_edit.text = host.game.room
 	s._join_typed()
 	ok("router_join_waits", s.waiting and s.wait_host.text == "Looking for the host on this Wi-Fi...", s.wait_host.text)
+	s._on_look({"state": "waiting", "why": ""})
+	ok("guest_told_who_starts_the_game", s.wait_note.text == "Your partner has to choose Start the game on their device.", s.wait_note.text)
 	ok("router_join_looks_away_from_the_router", str(s._look_host.get("host", "")) != "192.168.0.1", str(s._look_host))
 	ok("router_join_finds_the_host", await pump([host], func(): return s.host_ready), "%s | %s" % [s._look_host, s.wait_note.text])
 	ok("router_join_at_the_host", s._pair.get("server") == "127.0.0.1:%d" % host.relay.port() and s.wait_host.text.contains("127.0.0.1"), str(s._pair))
@@ -423,7 +437,7 @@ func nobody_found() -> void:
 	await process_frame
 	s._join_typed()
 	ok("own_beacon_is_not_the_host", not await pump([mine], func(): return s.host_ready or str(s._look_host.host) != "", 1200), str(s._look_host))
-	ok("nobody_found_gives_up", await pump([mine], func(): return s.wait_title.text == "No game found", 3000), s.wait_title.text)
+	ok("nobody_found_gives_up", await pump([mine], func(): return s.fail.visible and s.look_again.visible, 3000), s.wait_title.text)
 	ok("nobody_found_stops_asking", s._find == null and not s.is_processing())
 	s.queue_free()
 	mine.stop()
@@ -536,9 +550,10 @@ func far_nobody() -> void:
 	s.far_edit.text = "127.0.0.3"
 	s.room_edit.text = "ABCD"
 	s._join_typed()
-	ok("far_nobody_says_what_to_check", await pump([host], func(): return s.wait_note.text.begins_with("No answer from 127.0.0.3."), 4000), s.wait_note.text)
-	ok("far_nobody_offers_again", s.look_again.visible and s._find == null)
-	s._cancel_wait()
+	ok("far_nobody_says_what_to_check", await pump([host], func(): return s.wait_title.text.begins_with("No answer from 127.0.0.3"), 4000), s.fail.text())
+	ok("far_nobody_offers_again", s.look_again.visible and not s.searching)
+	s._cancel_wait() # the quiet look that goes on behind the card (_search_failed) ends with it
+	ok("far_nobody_cancel_stops_looking", s._find == null)
 	s.far_edit.text = "not an address!"
 	s._join_typed()
 	ok("far_bad_address", not s.searching and s.join_status.text != "")
@@ -571,6 +586,19 @@ func _buttons(s: LocalGame) -> Array:
 	return [] if row == null else row.get_children()
 
 
+# The words of the network buttons wider than the room their text has (the box and the tick taken off): the wrap splits them. Measured on
+# the least width the row may give the button, so it holds in every card, not only in this one
+func _broken_words(s: LocalGame) -> String:
+	var broken := ""
+	for b: Button in _buttons(s):
+		var room: float = b.get_combined_minimum_size().x - b.get_theme_stylebox("normal").get_minimum_size().x - b.icon.get_width() - b.get_theme_constant("h_separation")
+		for word in b.text.split(" "):
+			var w: float = b.get_theme_font("font").get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, b.get_theme_font_size("font_size")).x
+			if w > room:
+				broken += "%s %.1f in %.1f; " % [word, w, room]
+	return broken
+
+
 # The two networks on an upright phone: in no language may a caption push the page past the screen's edge
 func host_choice_on_a_phone() -> void:
 	var look := UITheme.build()
@@ -598,6 +626,15 @@ func host_choice_on_a_phone() -> void:
 		ok("title_keeps_its_font_%s" % code, title.get_theme_font("font") == look.get_font("font", "HeadingLabel"), title.theme_type_variation)
 		var page: Control = s.host_box
 		ok("networks_fit_a_phone_%s" % code, _buttons(s).size() == 2 and cut == "" and page.get_global_rect().end.x <= 360.5, "%s page %s" % [cut, page.get_global_rect()])
+		ok("network_words_stay_whole_%s" % code, _broken_words(s) == "", _broken_words(s))
+		back.theme = null # the choice drawn before the app's look reaches it, as on a real phone: Godot's own font and box are narrower
+		s._host._present()
+		for i in 3:
+			await process_frame
+		back.theme = look
+		for i in 3:
+			await process_frame
+		ok("network_words_whole_when_the_look_comes_later_%s" % code, _buttons(s).size() == 2 and _broken_words(s) == "", _broken_words(s))
 		vp.queue_free() # and the page in it
 		for i in 3:
 			await process_frame
@@ -611,6 +648,11 @@ func host_choice() -> void:
 	var s := _hoster(null, [HOME], said, false)
 	s._host_here()
 	ok("single_network_no_choice", _buttons(s).is_empty() and str(said[-1].server).begins_with("192.168.0.27:"), str(said))
+	s.queue_free()
+	said = []
+	s = _hoster(null, [HOME], said, true)
+	await process_frame
+	ok("no_network_still_offers_the_two_homes_steps", s.find_child("homes_host_page", true, false) != null)
 	s.queue_free()
 	said = []
 	s = _hoster(null, [VPN], said, true)
@@ -642,6 +684,7 @@ func host_choice() -> void:
 	steps = s.find_child("host_how", true, false)
 	ok("on_a_virtual_network_the_code_alone_is_not_offered", steps != null and steps.text == "On a phone or tablet, your partner can also choose Join with a code, then Scan the QR.", "" if steps == null else steps.text)
 	ok("a_far_host_is_told_of_an_older_partner", s.find_child("host_older_partner", true, false) != null)
+	ok("and_where_the_newest_version_is", str(s.find_child("host_older_partner", true, false).text).contains(Portal.SITE_NAME))
 	ok("choice_changes_the_qr", s.find_child("host_qr", true, false) != null and str(s.join_info("", "", str(said[-1].server)).server).begins_with("100.90.1.2:"))
 	var start: Control = s.find_child("host_start", true, false)
 	ok("host_page_start_is_not_page_wide", start != null and start.size.x <= LocalGame.WAIT_MAX + 0.5, "" if start == null else str(start.size.x))
@@ -692,4 +735,69 @@ func host_choice_phone() -> void:
 	ok("phone_back_to_the_wifi_opens_it", plugin.starts == 2)
 	s.queue_free()
 	DirAccess.remove_absolute("user://check_local_net.cfg")
+	await process_frame
+
+
+# A virtual network turned on or off with the host screen open: the choice, the address and the copy button follow, the code stays
+func networks_change_while_hosting() -> void:
+	DirAccess.remove_absolute("user://check_local_net.cfg")
+	var cfg := ConfigFile.new()
+	cfg.set_value("local", "network", "Tailscale") # picked the last time
+	cfg.save("user://check_local_net.cfg")
+	var nets := [HOME]
+	var said: Array = []
+	var s := _hoster(null, nets, said, true)
+	await process_frame
+	await process_frame
+	var code := s.room_code
+	var start: Button = s.find_child("host_start", true, false)
+	start.grab_focus()
+	ok("before_the_network_no_copy", _buttons(s).is_empty() and s.find_child("host_copy", true, false) == null)
+	nets.append(VPN)
+	ok("network_turned_on_shows_up", await pump([], func(): return s.find_child("host_copy", true, false) != null), str(said))
+	ok("network_turned_on_updates_the_address", str(said[-1].server).begins_with("100.90.1.2:") and _buttons(s).size() == 2, str(said[-1]))
+	ok("network_change_keeps_the_code", s.room_code == code and s.find_child("host_code", true, false).text == code, "%s %s" % [code, s.room_code])
+	await process_frame
+	var held := root.gui_get_focus_owner()
+	ok("network_change_keeps_the_focus", held != null and held.name == "host_start", str(held))
+	var count := said.size()
+	await create_timer(2.5).timeout
+	ok("same_networks_redraw_nothing", said.size() == count, "%d %d" % [count, said.size()])
+	var other: Button = _buttons(s).filter(func(b: Button) -> bool: return not b.button_pressed)[0]
+	var picked := other.text
+	other.grab_focus()
+	other.button_pressed = true
+	other.pressed.emit() # what a controller's A does
+	await process_frame
+	await process_frame
+	held = root.gui_get_focus_owner()
+	ok("picking_a_network_keeps_the_focus", held is Button and held.text == picked, "%s %s" % [picked, str(held)])
+	s._open_two_homes()
+	await process_frame
+	var guide: Node = s.two_homes
+	var in_guide := root.gui_get_focus_owner()
+	nets.remove_at(1)
+	var drawn := said.size()
+	await create_timer(2.5).timeout
+	ok("network_change_leaves_the_guide_open", guide != null and s.two_homes == guide and root.gui_get_focus_owner() == in_guide and said.size() == drawn, str(root.gui_get_focus_owner()))
+	s._close_two_homes()
+	ok("network_turned_off_goes", await pump([], func(): return s.find_child("host_copy", true, false) == null and _buttons(s).is_empty()), str(said[-1]))
+	ok("network_turned_off_updates_the_address", str(said[-1].server).begins_with("192.168.0.27:") and s.room_code == code, str(said[-1]))
+	s.queue_free()
+	DirAccess.remove_absolute("user://check_local_net.cfg")
+	await process_frame
+
+
+# The whole link pasted where the server goes: address and code are taken from it, as in the other fields
+func link_in_the_server_field() -> void:
+	var s := joiner(null, null)
+	await process_frame
+	var link := InviteLink.make_far("100.101.102.103:8765", "ZQ7K", "")
+	s.server_edit.text = link
+	s.server_edit.text_changed.emit(link)
+	ok("link_in_the_server_field_is_taken", s.server_edit.text == "100.101.102.103:8765" and s.room_edit.text == "ZQ7K", "%s / %s" % [s.server_edit.text, s.room_edit.text])
+	s.server_edit.text = "192.168.0.5"
+	s.server_edit.text_changed.emit("192.168.0.5")
+	ok("a_typed_server_is_left_alone", s.server_edit.text == "192.168.0.5" and s.room_edit.text == "ZQ7K")
+	s.queue_free()
 	await process_frame

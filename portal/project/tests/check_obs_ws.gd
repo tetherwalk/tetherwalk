@@ -278,6 +278,10 @@ func checks() -> void:
 		and ObsControl.setup_message({"ok": false, "error": "something_new"}).body == L.auto_err_closed)
 	var done := ObsControl.setup_message({"ok": true, "scene": "Tetherwalk", "created": ["Tetherwalk", "Tetherwalk game"], "updated": [], "notes": ["window", "camera_size"]})
 	ok("message_done", done.title == L.auto_done_title and done.body.contains("Tetherwalk game") and done.body.contains(L.auto_none) and done.body.contains(L.auto_note_window) and done.body.contains(L.auto_note_camera_size))
+	ok("ft_done_says_to_pick_the_scene_and_when_to_air_it", done.body.contains("Scenes list") and done.body.contains("room code"), done.body)
+	ok("ft_no_camera_found_says_what_to_do", ObsControl.setup_message({"ok": false, "error": "no_camera"}).body.contains("Find cameras"))
+	ok("ft_missing_source_kind_says_what_to_do", mk.body.contains("Video Capture Device") and ObsControl.setup_message({"ok": false, "error": "no_kind", "detail": "game"}).body.contains("by hand")
+		and mr.body.contains("by hand"), mk.body)
 	# ---- nothing listens: OBS is not running ----
 	var ws := ObsWs.new()
 	var un: Dictionary = await ws.open(9, "")

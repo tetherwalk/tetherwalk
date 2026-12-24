@@ -13,17 +13,21 @@ const SlotStore := preload("res://slot_store.gd")
 
 const LATER_MS := 180000 # "Later" hides the notice this long
 const AFTER_JOIN_MS := 15000 # the finder stays quiet while the new room's status arrives
+const FRESH_MS := 2500 # an answer older than this is asked for again: the game may have gone, or been made again (LanFind keeps the first one)
 
 var shell: Variant
 var armed := false # a game of this kind is running: the listening is on whenever the guest has no partner
 var pair := ""
+var word := "" # the host's find word the save file keeps ("" = none)
 var find_port := 0 # 0 = Portal.FIND_PORT, the beacons' UDP port (a check sets its own)
 var relay_port := 0 # 0 = Portal.LOCAL_PORT, the host relay's TCP port
 var find_to := PackedStringArray() # empty = the Wi-Fi's broadcast addresses
 var _find: LanFind = null
+var _found_at := -1 # when `_find` got its answer
+var joining := {} # Join pressed: {server, room, code} of the host, the game's own only once it answered (reached)
 var _dialog: Control = null
 var _quiet_until := 0
-var told := {} # slot -> true: its milestone is already stored
+var told := {} # slot -> the game run (core instance) whose milestone is already stored: the next game in the slot counts again
 
 func _init(p_shell: Variant) -> void:
 	shell = p_shell
@@ -38,9 +42,12 @@ static func unlocked(rec: Dictionary) -> bool:
 ## What the client's status says of the milestone: true the first time for a slot (it is stored by the caller)
 func note_status(st: Dictionary, slot: int) -> bool:
 	var al: Variant = st.get("al", {})
-	if slot <= 0 or not (al is Dictionary) or al.get("ms", false) != true or told.has(slot):
+	if slot <= 0 or not (al is Dictionary) or al.get("ms", false) != true:
 		return false
-	told[slot] = true
+	var run: int = shell.core.get_instance_id() if shell.core != null else 0 # a new core per game
+	if told.has(slot) and told[slot] == run:
+		return false
+	told[slot] = run
 	return true
 
 
@@ -74,8 +81,15 @@ func poll(st: Dictionary, now := Time.get_ticks_msec()) -> void:
 		_find = LanFind.new(find_port if find_port > 0 else Portal.FIND_PORT, _relay_port(),
 			find_to if not find_to.is_empty() else LanFind.targets(Portal.lan_addresses()), "", pair)
 		_find.alone = true
+		_find.find_word = word
 	var found := _find.poll(now)
-	if decide(st, found, _find.found_room, now) == "offer":
+	if found == "":
+		return
+	if _found_at < 0:
+		_found_at = now
+	if now - _found_at >= FRESH_MS: # held back (a battle, a reconnect): the next frame asks again
+		_close_find()
+	elif decide(st, found, _find.found_room, now) == "offer":
 		_offer()
 
 
@@ -98,12 +112,15 @@ func _close_find() -> void:
 	if _find != null:
 		_find.close()
 		_find = null
+	_found_at = -1
 
 
 func stop() -> void:
 	armed = false
 	pair = ""
+	word = ""
 	_dialog = null
+	joining = {}
 	_close_find()
 
 
@@ -120,6 +137,7 @@ func play_alone(slot: int) -> void:
 	shell.play_ctl._play("", "127.0.0.1:%d" % Portal.own_port, true, false, "", func():
 		shell.solo_quiet = true # no partner box or waiting notice until the host is there
 		pair = JoinGame.clean_pair(str(rec.get("pair", "")))
+		word = JoinGame.clean_pair(str(rec.get("find", "")))
 		armed = true
 		_quiet_until = 0)
 
@@ -131,7 +149,7 @@ func _join() -> void:
 	if f == null or f.found == "" or shell.core == null:
 		return
 	var server := "%s:%d" % [f.found, f.found_port]
-	var info := JoinGame.found(server, f.found_room, f.found_key, f.found_pair, f.found_name, f.found_game, "", f.found_gname)
+	var info := JoinGame.found(server, f.found_room, f.found_key, f.found_pair, f.found_name, f.found_game, "", f.found_gname, f.found_find)
 	var made := JoinGame.join(shell.roms_ctl._slot_store(), shell.cfg, shell.settings.sha1, shell.settings.game_name, info,
 		func(_n: int, _kind: String) -> String: return "no slot") # this game's slot exists; a missing one aborts
 	if made.has("error") or int(made.slot) != shell.playing_slot:
@@ -139,14 +157,20 @@ func _join() -> void:
 		later()
 		shell.panels_ctl._game_notice(Lang.t("Could not join your partner's game. You are still playing on your own."))
 		return
-	shell.server_text = server
-	shell.probe_room = Portal.with_key(f.found_room, f.found_key)
-	shell.solo_quiet = false
-	shell.had_partner = false
-	NoticeFilter.remember_room(f.found_room)
+	joining = {"server": server, "room": Portal.with_key(f.found_room, f.found_key), "code": f.found_room}
 	_quiet_until = Time.get_ticks_msec() + AFTER_JOIN_MS
 	_close_find()
 	shell.play_ctl.start_switch()
+
+
+## The host answered the probe (lobby_play.gd): from here on the game is the shared one, with its partner boxes and notices
+func reached() -> void:
+	shell.server_text = joining.server
+	shell.probe_room = joining.room
+	shell.solo_quiet = false
+	shell.had_partner = false
+	NoticeFilter.remember_room(joining.code)
+	joining = {}
 
 
 ## The host's beacon heard an alone guest: once per session the host is told

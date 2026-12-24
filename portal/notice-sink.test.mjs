@@ -64,8 +64,16 @@ test('notice bubble: only one filtered path opens it', () => {
   const writers = [...main.matchAll(/\bnotice\.text\s*=(?!=)\s*([^\n]*)/g)].map((m) => m[1].trim());
   assert.deepEqual(writers.sort(), ['""', 'shown'].sort(), 'notice.text is assigned only with the cleaned text or "" (dismiss): ' + writers);
   assert.ok(/var shown := NoticeFilter\.clean\(text\)/.test(body(main, '_panel_notice')));
-  assert.equal([...main.matchAll(/\bnotice\.show\(\)/g)].length, 1, 'notice.show() only in _panel_notice');
-  assert.ok(/notice\.show\(\)/.test(body(main, '_panel_notice')));
+  assert.equal([...main.matchAll(/\bnotice\.show\(\)/g)].length, 1, 'notice.show() only in _show_notice');
+  assert.ok(/notice\.show\(\)/.test(body(main, '_show_notice')));
+  // _show_notice takes the text as it comes, so every way in brings a cleaned one: _panel_notice's own, one it kept waiting, or the
+  // first game's line about the keys (_tell_keys), cleaned in the call itself
+  const shows = [...main.matchAll(/(?<!func )\b_show_notice\(([^\n]*)\)$/gm)].map((m) => m[1]);
+  assert.deepEqual(shows.sort(), ['NoticeFilter.clean(text)', 'shell.notice_held.pop_front()', 'shown'], '_show_notice is called with something else: ' + shows);
+  assert.ok(/_show_notice\(shown\)/.test(body(main, '_panel_notice')));
+  const kept = files.flatMap((f) => [...read(f).matchAll(/\bnotice_held\.(?:append|push_back|push_front|insert|append_array)\(([^\n]*)\)$/gm)].map((m) => m[1]));
+  assert.deepEqual(kept, ['shown'], 'a notice waits only with its cleaned text: ' + kept);
+  assert.ok(/notice_held\.append\(shown\)/.test(body(main, '_panel_notice')));
   // _panel_notice is reached from _notice (the portal's own texts, through the game's box or back) and from the one console router
   // (counted in the controllers: main.gd only delegates, and its delegate call is not a second route)
   const screens = folderFiles('screens').map(read).join('\n');
@@ -82,6 +90,10 @@ test('notice bubble: only one filtered path opens it', () => {
   assert.ok(/for raw in core\.take_logs\(\):\s*\n\s*(?:flow_ctl\.)?_on_core_line\(raw\)/.test(main));
   const router = body(main, '_on_core_line');
   assert.ok(/Portal\.route_line\(raw(, (?:shell\.)?_lines)?\)/.test(router));
+  // the pair key of an online duo is a secret: the router takes it before any other line, so nothing can log it
+  const first = router.split('\n').slice(1).map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#') && l !== 'shell._as_seat()');
+  assert.match(first[0], /^if raw\.contains\(Portal\.PAIR_PREFIX\.strip_edges\(\)\):/, 'the pair key is taken first');
+  assert.deepEqual(first.slice(1, 3), ['_on_pair(raw)', 'return']);
   const notice_arms = router.split('\n').filter((l) => /_panel_notice\(/.test(l));
   assert.equal(notice_arms.length, 2, 'only the notice and error arms open the bubble');
   assert.ok(/NoticeFilter\.friendly_error\(/.test(notice_arms.join('\n')) || /"error"/.test(router));
@@ -106,7 +118,7 @@ test('notice bubble: the Lua side writes a notice only through notify', () => {
   assert.equal(notices.length, 1, 'one console:log writes a notice (env.notify)');
   assert.ok(/notify = function\(text\)/.test(entry.split('\n').find((l) => /NOTICE_PREFIX/.test(l)) ?? ''));
   for (const a of logs) {
-    assert.ok(/NOTICE_PREFIX|"@@coop-(debug|event|perf) "|STATUS_PREFIX|^l$|^text$|^s$|^s\)|logline\.lines/.test(a) || /^(text|s|l)\b/.test(a), 'an unexpected console:log: ' + a);
+    assert.ok(/NOTICE_PREFIX|"@@coop-(debug|event|perf|pair) "|STATUS_PREFIX|^l$|^text$|^s$|^s\)|logline\.lines/.test(a) || /^(text|s|l)\b/.test(a), 'an unexpected console:log: ' + a);
   }
   for (const f of readdirSync(join(ROOT, 'lua', 'lib'), { recursive: true }).map((f) => f.split('\\').join('/')).filter((f) => f.endsWith('.lua'))) {
     const src = readFileSync(join(ROOT, 'lua', 'lib', f), 'utf8');

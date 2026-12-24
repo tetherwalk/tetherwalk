@@ -5,7 +5,7 @@
 // cry, picture and name buffers), lib/randomizer.lua draws one species per scene and original species (stream 311).
 // (1) the defaults: the same original sites in both games; (2) gifts: every gift and egg site holds its new species, the same in both
 // games, the statics as they were; (3) the gift Poké Ball (shared-gift-pokemon's: Emerald's Beldum, FireRed's Eevee) gives the drawn species in both
-// games, each their own (one scene, each game's own script); (4) all: the one-of-a-kind legendary (legendaries-rule's: Emerald's Regirock,
+// games, each their own (no shared scene: B is sent the drawn species once); (4) all: the one-of-a-kind legendary (legendaries-rule's: Emerald's Regirock,
 // FireRed's Zapdos) is another species in both games, A battles and beats it, its flag closes A's and B's is still there ("each");
 // (5) off: the originals back in both games.
 import { KEY } from '../lib/emu.mjs';
@@ -78,18 +78,19 @@ export default async function (t, states) {
       && on[0].every((x, i) => x.k !== 3 || x.s === def[i].s),
       `${G.name} -> ${X}; ${giftsMoved}/${giftsAll} gift sites changed`);
 
-    // A takes the Poké Ball: one scene in both games, each game's own script gives the drawn species
-    const fromA = d.A.logs.length;
+    // A takes the Poké Ball: A's own script gives the drawn species, and B is sent their own of it
+    const fromB = d.B.logs.length;
     await d.A.keys(KEY[G.face]); await d.step(4); await d.A.keys(0); await d.step(16);
-    const presses = await runScript(d, d.A, { key: async () => ((await d.A.r8(PLAYER_PARTY_COUNT)) === 2 ? KEY.B : KEY.A), also: d.B,
-      wait: () => d.A.hasLog(/starts in both games/, fromA) });
+    const presses = await runScript(d, d.A, { key: async () => ((await d.A.r8(PLAYER_PARTY_COUNT)) === 2 ? KEY.B : KEY.A), also: d.B });
     const got = await d.until(async () => (await d.B.r8(PLAYER_PARTY_COUNT)) === 2, { max: 600 });
     await d.step(120);
     const mA = await partyMon(d.A, 1), mB = await partyMon(d.B, 1);
+    const sent = d.B.logs.slice(fromB).filter((l) => /partner delivery: type/.test(l));
     t.check(`(3) the ${G.name} Poké Ball gives the drawn species in both games, each their own (another personality)`,
       (await d.A.r8(PLAYER_PARTY_COUNT)) === 2 && (await d.B.r8(PLAYER_PARTY_COUNT)) === 2 && mA.species === X && mB.species === X
-      && mA.pid !== mB.pid && got >= 0 && d.A.logs.slice(fromA).some((l) => l.includes(`gives its own (type 3, ${X})`)),
-      `species A ${mA.species} B ${mB.species} (drawn ${X}); script ${presses} presses, B at ${got} frames`);
+      && mA.pid !== mB.pid && got >= 0 && presses >= 0
+      && sent.length === 1 && sent[0].includes(`type 3, ${X} -> 0`),
+      `species A ${mA.species} B ${mB.species} (drawn ${X}); script ${presses} presses, B at ${got} frames; ${sent.join(' / ') || 'no delivery'}`);
   } finally { await d.close(); }
 
   // (4)-(5): the legendary, with every static on

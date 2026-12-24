@@ -240,6 +240,15 @@ func _sockets() -> void:
 	pa.put_data(f1)
 	pa.put_data(f2)
 	ok("socket_fragmented_message", pump(pa).get_string_from_ascii().contains("\"c\":6"))
+	var stray := masked(0, js, m) # a continuation frame with no started message: a protocol error (1002), never read as a message
+	pa.put_data(stray)
+	var answer := pump(pa)
+	ok("socket_stray_continuation_is_a_protocol_error", not answer.get_string_from_ascii().contains("pong") and not srv.connected(), str(answer.slice(0, 4)))
+	var again := upgrade_client()
+	pa = again[0]
+	pa.put_data(text_frame({"t": "hello", "token": srv.token}))
+	pump(pa)
+	events.resize(1)
 	srv.disconnect_phone()
 	ok("disconnect_drops_and_renews", not srv.connected() and srv.token != tok and events.size() == 2 and events[1][0] == "out", str(events))
 	ok("disconnect_old_token_dead", not srv.hello_ok({"token": tok}) and srv.code != "")

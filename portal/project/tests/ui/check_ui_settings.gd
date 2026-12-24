@@ -30,7 +30,7 @@ func settings_model() -> void:
 	ok("rules_options_are_live_and_shared", made.all(func(id): return s.entry(id).live and s.entry(id).shared and s.live_entries(Settings.PAGE_COMMON).any(func(e): return e.id == id)))
 	ok("rules_options_numbers", s.value_text("together_tiles", 0) == "Same map" and s.value_text("together_tiles", 6) == "6 tiles"
 		and s.value_text("prize_split", 70) == "70%" and Settings.clamp_number(s.entry("prize_split"), 64.0) == 60 and Settings.clamp_number(s.entry("per_player"), 9.0) == 3)
-	ok("live_catalog_unchanged", s.live_entries(Settings.PAGE_COMMON).size() == 109 and s.live_entries(Settings.PAGE_CONVENIENCE).size() == 4 and s.live_entries(Settings.PAGE_CHEATS).size() == 3)
+	ok("live_catalog_unchanged", s.live_entries(Settings.PAGE_COMMON).size() == 111 and s.live_entries(Settings.PAGE_CONVENIENCE).size() == 4 and s.live_entries(Settings.PAGE_CHEATS).size() == 3)
 	ok("siblings_unavailable_off_frlg", Settings.unavailable_for("BPRE", false).has("siblings") == false and Settings.unavailable_for("BPEE", false).has("siblings") and Settings.unavailable_for("BPRE", true).has("siblings") and Settings.unavailable_for("", false).is_empty())
 	ok("sections_in_order_without_empty_ones", s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id) == ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"], str(s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id)))
 	add_test_options(s, 0)
@@ -56,6 +56,20 @@ func settings_model() -> void:
 	ok("request_text_for_a_number", s.request_text("t_mult", 1.0, 1.25) == "Experience multiplier: from x1 to x1.25", s.request_text("t_mult", 1.0, 1.25))
 	ok("existing_values_load_unchanged", Settings.new().values.capture == "free" and Settings.new().values.free_mode == false and Settings.new().values.rare_candies == false)
 	ok("live_number_reaches_the_client", s.for_client().rules.get("t_mult") == 1.0 and s.for_client().rules.has("t_cap") and not s.for_client().rules.has("t_dead"))
+
+# Whose the option is, as the page says it: on its own row, or once for its whole section or page
+func badge_of(page: Node, id: String) -> String:
+	var own: Label = page.find_child("shared_" + id, true, false)
+	if own != null:
+		return own.text
+	var n: Node = page.find_child("opt_" + id, true, false)
+	while n != null and n != page.get_parent():
+		for c in n.get_children():
+			if c is Label and (str(c.name).begins_with("badge_section_") or c.name == "badge_page"):
+				return c.text
+		n = n.get_parent()
+	return ""
+
 
 func settings_sections() -> void:
 	settings_model()
@@ -150,8 +164,9 @@ func settings_sections() -> void:
 	common.find_child("reset_t_ai", true, false).pressed.emit()
 	ok("choice_resets_to_its_default", main.settings.values.t_ai == "original" and ctl(common, "t_ai").selected == 0 and not common.find_child("reset_t_ai", true, false).visible)
 	# the shared marker and the description
-	ok("shared_marker_and_description", common.find_child("shared_t_mult", true, false).text == "Host decides" and common.find_child("info_t_mult", true, false).tooltip_text.begins_with("Scales")
-		and common.find_child("shared_t_nuz", true, false) != null and conv.find_child("shared_repel", true, false) == null)
+	ok("shared_marker_and_description", badge_of(common, "t_mult") == "Host decides" and badge_of(common, "t_nuz") == "Host decides"
+		and badge_of(conv, "repel") != "Host decides" and common.find_child("info_t_mult", true, false).tooltip_text.begins_with("Scales"),
+		str([badge_of(common, "t_mult"), badge_of(common, "t_nuz"), badge_of(conv, "repel")]))
 	# Reset this page: asks first, then every changed option of the page goes back (the other pages are left alone)
 	main.settings.values.repel = true
 	common.find_child("reset_page", true, false).pressed.emit()
@@ -224,7 +239,7 @@ func ours_rows() -> void:
 	var games := why_games()
 	var rr: Array = games.filter(func(g): return g[2] == "rr41")[0]
 	var em: Array = games[0]
-	var nine := ["rnd_moves", "rnd_tms", "rnd_start_moves", "rnd_ban_moves", "rnd_metronome", "rnd_tm_moves", "rnd_statics", "rnd_shops", "rnd_trades"]
+	var ten := ["rnd_moves", "rnd_tms", "rnd_start_moves", "rnd_ban_moves", "rnd_metronome", "rnd_tm_moves", "rnd_statics", "rnd_shops", "rnd_trades", "rnd_evolved"]
 	var roms_lua := FileAccess.get_file_as_string(ProjectSettings.globalize_path("res://").path_join("../../lua/data/roms.lua").simplify_path())
 	for pair in [[rr, "rr41"]]:
 		var rnd_lacks: Array = pair[0][3].filter(func(id): return str(id).begins_with("rnd_"))
@@ -233,11 +248,11 @@ func ours_rows() -> void:
 			if line.contains("id = \"%s\"" % pair[1]):
 				lua_line = line
 		var lua_rnd: Array = []
-		for id in nine:
+		for id in ten:
 			if lua_line.contains("\"%s\"" % id):
 				lua_rnd.append(id)
-		ok("%s_lacks_only_the_nine_randomizer_options" % pair[1], rnd_lacks.size() == nine.size() and nine.all(func(id): return rnd_lacks.has(id)) and lua_rnd.size() == nine.size()
-			and (lua_line.count("\"rnd_") == nine.size()), "%s / lua %s" % [str(rnd_lacks), str(lua_rnd)])
+		ok("%s_lacks_only_the_ten_randomizer_options" % pair[1], rnd_lacks.size() == ten.size() and ten.all(func(id): return rnd_lacks.has(id)) and lua_rnd.size() == ten.size()
+			and (lua_line.count("\"rnd_") == ten.size()), "%s / lua %s" % [str(rnd_lacks), str(lua_rnd)])
 	# off: the game's own note and the choice show, no rnd_* row of the mod; the choice is enabled
 	var s := why_settings(rr)
 	var sc: Node = await profile_screen(s, false, {})
@@ -249,7 +264,7 @@ func ours_rows() -> void:
 	# the choice comes first in section J, the game's own note after it
 	var sec: Node = sc.find_child("body_J", true, false)
 	ok("ours_choice_comes_first_in_section_j", sec != null and sec.get_child(0).name == "opt_rnd_ours" and sec.get_child(1).name == "opt_randomizer", str(sec.get_children().slice(0, 3).map(func(n): return n.name)) if sec != null else "no section")
-	# on: the game's own note is gone and the mod's rows show (enabled), the nine lacked ones explained; never both in one render
+	# on: the game's own note is gone and the mod's rows show (enabled), the ten lacked ones explained; never both in one render
 	sc._commit(sc.rows["rnd_ours"], "on")
 	await process_frame
 	var on_shown: Array = mod_rows.filter(func(r): return row_shown(sc, r))
@@ -262,7 +277,7 @@ func ours_rows() -> void:
 	ok("ours_on_explains_the_two_it_lacks", row_shown(sc, "why_rnd_moves") and row_shown(sc, "why_rnd_tms") and s.values.rnd_ours == "on"
 		and s.why("rnd_moves") != "" and s.why("rnd_moves") != s.why("rnd_seed") and not row_shown(sc, "opt_rnd_start_moves"), s.why("rnd_moves"))
 	ok("ours_never_both_randomizers_at_once", not (row_shown(sc, "opt_randomizer") and (row_shown(sc, "opt_rnd_wild") or row_shown(sc, "opt_rnd_seed"))), "both shown")
-	# a lacked mod option keeps its value out of the game: the nine go out as their default whatever was stored
+	# a lacked mod option keeps its value out of the game: the ten go out as their default whatever was stored
 	s.values.rnd_moves = "type"
 	ok("ours_lacked_key_is_sent_as_default", why_sent(s, "rnd_moves") == "off" and why_sent(s, "rnd_ours") == "on", str(why_sent(s, "rnd_moves")))
 	s.values.rnd_moves = "off"
@@ -281,7 +296,7 @@ func ours_rows() -> void:
 	var closed := Profiles.plan(ps, Profiles.values_of(ps, "rnd_classic"), pshown, false, false)
 	ps.values.rnd_ours = "on"
 	var opened := Profiles.plan(ps, Profiles.values_of(ps, "rnd_classic"), pshown, false, false)
-	ok("ours_profile_applies_only_while_on", closed.changes.is_empty() and closed.skipped.any(func(k): return k.id == "rnd_wild" and k.why == "turn on the mod's randomizer first")
+	ok("ours_profile_applies_only_while_on", closed.changes.all(func(c): return c.id == "hm_bag") and closed.skipped.any(func(k): return k.id == "rnd_wild" and k.why == "turn on the mod's randomizer first")
 		and opened.changes.any(func(c): return c.id == "rnd_wild" and c.to == "similar") and not opened.skipped.any(func(k): return k.id == "rnd_wild"), str(closed.skipped.size()))
 	var es := why_settings(em)
 	var esc: Node = await profile_screen(es, false, {})
@@ -490,7 +505,8 @@ func why_phones() -> void:
 				if card != null and not (card as Control).get_global_rect().grow(1.0).encloses(r):
 					out.append(str(t.name) + " (row)")
 		var stand: Node = common.find_child("opt_randomizer", true, false) # the label and the tag of the stand-in row never overlap
-		if stand == null or stand.get_child_count() != 2 or (stand.get_child(0) as Control).get_global_rect().intersects((stand.get_child(1) as Control).get_global_rect()):
+		var parts: Control = stand.get_child(0) if stand != null else null
+		if parts == null or parts.get_child_count() != 2 or (parts.get_child(0) as Control).get_global_rect().intersects((parts.get_child(1) as Control).get_global_rect()):
 			out.append("opt_randomizer")
 		var dlg := Notices.open("D45", pv[1], {"title": "Option on Radical Red 4.1", "body": longest}, {})
 		await settle_layout()
@@ -582,12 +598,13 @@ func u1f_device_options() -> void:
 	ok("u1f_ui_rows_cover_ids", UiPrefs.rows(["density", "date_format", "reduce_motion", "toast_secs", "confirm_quit", "clipboard_code", "achievement_toasts", "default_profile"]).size() == 8
 		and UiPrefs.get_value("nope") == null)
 	# the date as the lists write it
-	var stamp := 1794398400
+	var zone := int(Time.get_time_zone_from_system().get("bias", 0)) * 60 # the lists show the clock of the player's own place
+	var stamp := 1794398400 - zone
 	UiPrefs.set_value("date_format", "iso")
 	ok("u1f_date_iso", UiPrefs.format_date(stamp) == "2026-11-11 12:00", UiPrefs.format_date(stamp))
 	UiPrefs.set_value("date_format", "locale")
 	var lang_was: String = Lang.code
-	var may := 1779364800
+	var may := 1779364800 - zone
 	Lang.set_code("en")
 	var en := UiPrefs.format_date(may)
 	Lang.set_code("de")
@@ -771,6 +788,7 @@ func sound_volumes_on_screen() -> void:
 			ok(tag + "rows_fit", bad.is_empty(), str(bad))
 			if first:
 				first = false
+				sp.apply() # from these prefs, not from whatever level an earlier check left on Master
 				for id in ids:
 					var row: Node = _u1f_find_opt(sc, "sound/" + id)
 					var slider: HSlider = row.find_child("ctl_" + id, true, false) if row != null else null
@@ -810,6 +828,23 @@ func sound_volumes_on_screen() -> void:
 	ok("sndvol_shell_seat_goes_through_game_bus", "P1" in chain and "GameVol" in chain and chain[-1] == "Master", str(chain))
 	AudioServer.remove_bus(AudioServer.get_bus_index("P1"))
 	main.set_audio_bus("")
+	# a phone added while the game already plays: the player moves to the seat's own bus, the one the phone mutes; a modified
+	# game's sound never goes to the phone, so its player stays off that bus
+	var phones: Node = preload("res://phone_control.gd").instance
+	var seat_was: AudioStreamPlayer = main.audio_player
+	var fake := AudioStreamPlayer.new()
+	main.add_child(fake)
+	main.audio_player = fake
+	phones.servers.erase(preload("res://seats.gd").cur()) # the phone page's own rows leave one
+	main.set_audio_bus("")
+	ok("sndvol_no_phone_no_seat_bus", not str(fake.bus).begins_with("Seat"), str(fake.bus))
+	phones.server(preload("res://seats.gd").cur())
+	main._phone_bus()
+	ok("sndvol_phone_mid_game_takes_the_seat_bus", str(fake.bus) == "Seat%d" % preload("res://seats.gd").cur(), str(fake.bus))
+	ok("sndvol_modified_game_stays_on_this_device", not str(main._player_bus(false)).begins_with("Seat"), main._player_bus(false))
+	phones.servers.erase(preload("res://seats.gd").cur())
+	main.audio_player = seat_was
+	fake.queue_free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://check_sndvol_screen.cfg"))
 	main.queue_free()
 	await process_frame
@@ -943,6 +978,21 @@ func choice_dialog_checks() -> void:
 			await settle_layout()
 		pvl[0].queue_free()
 		await process_frame
+	# eight answers with texts too long for two columns, on a television: a list, never one row across the screen
+	var pvt := probe_view(Vector2(1920, 1080))
+	var ot := Control.new()
+	pvt[1].add_child(ot)
+	var many: Array = range(7).map(func(i): return {"text": "Thing %d with a text much longer than half of it" % i if i == 0 else "Thing %d" % i})
+	many.append({"text": "Cancel", "cancel": true})
+	for menu in [true, false]:
+		var dt = UI.choice("Menu", "", many, {"owner": ot, "menu": menu})
+		await settle_layout()
+		var w: float = dt.panel.size.x
+		ok("dialog_many_answers_never_one_row_menu_%s" % menu, w <= 760.5 and absf(dt.buttons[0].global_position.y - dt.buttons[7].global_position.y) > 40.0, "%.0f wide" % w)
+		dt.cancel()
+		await settle_layout()
+	pvt[0].queue_free()
+	await process_frame
 	# a notice: one button, back presses it
 	var seen := []
 	var d3 = UI.choice("", "Something happened.", [{"text": "Accept", "kind": "primary", "on": func(): seen.append("seen")}], {"name": "notice", "owner": o2})
@@ -1145,6 +1195,9 @@ func settings_authority() -> void:
 	ok("guest_told_of_a_rejection", main.notice.text == "The host rejected: Experience (Half)" and not notes.any(func(t): return t.contains("Pending")), main.notice.text)
 	answered = {"guest": true, "shared": host_view.shared, "reqs": [], "mine": [], "answer": {"n": 2, "k": "capture", "v": "free", "ok": true}}
 	main._on_status(status_line(false, answered))
+	# the settings page is over the bubble: the second notice waits for the first one to go
+	ok("the_acceptance_waits_behind_the_rejection", main.notice.text.begins_with("The host rejected"), main.notice.text)
+	main.panels_ctl._dismiss_notice()
 	ok("guest_told_of_an_acceptance", main.notice.text.begins_with("The host accepted"), main.notice.text)
 	var locked_view := {"guest": true, "shared": host_view.shared, "mine": [], "modified": 2,
 		"reqs": [{"id": 7, "k": "permadeath", "v": true, "lock": true}, {"id": 8, "k": "exp", "v": "half"}]}
@@ -1170,6 +1223,8 @@ func settings_authority() -> void:
 	main._on_status(status_line(false, answered))
 	main.settings.values.free_mode = false
 	var refused := {"guest": false, "shared": host_view.shared, "reqs": [], "mine": [], "refused": {"n": 1, "k": "free_mode", "v": true, "why": "Reunite first: your stories differ"}}
+	main.notice_held.clear()
+	main.panels_ctl._dismiss_notice()
 	main._on_status(status_line(true, refused))
 	ok("refused_change_goes_back", main.settings.values.free_mode == true and main.notice.text == "Reunite first: your stories differ", main.notice.text)
 	main.settings.values.free_mode = false
@@ -1207,6 +1262,14 @@ func settings_authority() -> void:
 	ok("personal_number_rule_applies_at_once", core.lua.back() == 'coop.client:set_rule("own_text_auto", 3)', str(core.lua.back()))
 	main.game_settings._change("repel", true)
 	ok("convenience_still_goes_by_options", core.lua.back().begins_with("coop.client.options ="), str(core.lua.back()))
+	# a level this game limits goes out as the level it plays, as at the game's start (Settings.for_client): FireRed's Easy is Original
+	var scoped: Array = main.settings.scopes
+	main.settings.scopes = Settings.scope_of("BPRE", "")
+	main.panels_ctl._apply_change("ai_level", "easy")
+	ok("limited_level_applies_as_played", core.lua.has('coop.client:set_rule("ai_level", "original")') and not core.lua.has('coop.client:set_rule("ai_level", "easy")'), str(core.lua))
+	main.panels_ctl._ask_host("ai_level", "easy")
+	ok("limited_level_asked_as_played", core.lua.back() == 'coop.client:request_rule("ai_level", "original")', str(core.lua.back()))
+	main.settings.scopes = scoped
 	main._close_game_settings()
 	main.game.queue_free()
 	main.core = null
@@ -1259,8 +1322,8 @@ func profiles_logic() -> void:
 	# the randomizer ("at creation") is closed once the game has started
 	var open_plan := Profiles.plan(s, Profiles.values_of(s, "soul_link_random"), shown, false, false)
 	var locked_plan := Profiles.plan(s, Profiles.values_of(s, "soul_link_random"), shown, true, false)
-	ok("randomizer_keys_wait_for_creation", open_plan.changes.size() == 20 and locked_plan.skipped.size() == 10 and locked_plan.skipped.all(func(k): return k.id.begins_with("rnd_"))
-		and locked_plan.changes.size() == 11, "%d %d" % [open_plan.changes.size(), locked_plan.skipped.size()])
+	ok("randomizer_keys_wait_for_creation", open_plan.changes.size() == 21 and locked_plan.skipped.size() == 10 and locked_plan.skipped.all(func(k): return k.id.begins_with("rnd_"))
+		and locked_plan.changes.size() == 12, "%d %d" % [open_plan.changes.size(), locked_plan.skipped.size()])
 	# the named randomizer presets apply exactly the values they name; the keys of the later phases (not live yet) are the only ones
 	# skipped, and once the game has started every randomizer key is; they are not offered where the whole randomizer is lacked
 	var n_presets := 0
@@ -1282,6 +1345,8 @@ func profiles_logic() -> void:
 	ok("rnd_preset_listed_with_the_challenges", n_presets == 4 and Profiles.find("rnd_nuzlocke").extends == "nuzlocke" and Profiles.values_of(s, "rnd_nuzlocke").has("permadeath")
 		and Profiles.values_of(s, "rnd_nuzlocke").rnd_wild == "scaled" and Profiles.values_of(s, "rnd_classic").rnd_wild == "similar" and Profiles.values_of(s, "rnd_chaos").rnd_wild == "total"
 		and Profiles.values_of(s, "rnd_scaled").rnd_trainers == "similar")
+	ok("rnd_presets_hms_from_the_bag", ["soul_link_random", "randomlocke", "super_nuzlocke", "rnd_classic", "rnd_chaos", "rnd_nuzlocke", "rnd_scaled"].all(
+		func(id: String) -> bool: return Profiles.values_of(s, id).get("hm_bag", false) == true) and not Profiles.values_of(s, "nuzlocke").get("hm_bag", false))
 	ok("rnd_preset_old_id_still_found", Profiles.find("rnd_er_" + "scaled").get("id", "") == "rnd_scaled" and Profiles.canon_id("rnd_chaos") == "rnd_chaos")
 	ok("rnd_preset_card_text", Profiles.text_of("rnd_nuzlocke").contains("Nick Franco") and Profiles.text_of("rnd_scaled").contains("held items") and not Profiles.text_of("rnd_chaos").contains("Honor"))
 	var rnd_keys := ["rnd_wild", "rnd_starters", "rnd_trainers", "rnd_abilities", "rnd_types", "rnd_moves", "rnd_tms", "rnd_evos", "rnd_stats", "rnd_seed"]
@@ -1289,7 +1354,7 @@ func profiles_logic() -> void:
 	var ironmon := ["permadeath", "first_encounter", "rnd_items"] + rnd_keys
 	var want_keys := {
 		"nuzlocke": nuz, "hardcore_nuzlocke": nuz + ["items", "battle_style", "level_cap", "level_cap_effect", "level_cap_margin"],
-		"randomlocke": nuz + rnd_keys, "monolocke": nuz, "super_nuzlocke": ["lives", "first_encounter"] + rnd_keys,
+		"randomlocke": nuz + rnd_keys + ["hm_bag"], "monolocke": nuz, "super_nuzlocke": ["lives", "first_encounter", "hm_bag"] + rnd_keys,
 		"ironmon_standard": ironmon, "ironmon_ultimate": ironmon + ["battle_style"], "ironmon_kaizo": ironmon + ["battle_style"],
 		"ironmon_survival": ironmon + ["battle_style", "centers", "centers_max"]}
 	for id: String in want_keys:
@@ -1306,6 +1371,13 @@ func profiles_logic() -> void:
 	var hc: String = Portal.honor_call(["Never use a fallen one; \"quote\" \\ back", "Second"])
 	ok("honor_call_is_plain_strings", hc == 'coop.client:set_honor({ "Never use a fallen one; quote  back", "Second" })', hc)
 	ok("honor_call_empty", Portal.honor_call([]) == "coop.client:set_honor({  })")
+	ok("preset_call", Portal.preset_call("nuzlocke") == 'coop.client:set_preset("nuzlocke")' and Portal.preset_call("") == 'coop.client:set_preset("")', Portal.preset_call("nuzlocke"))
+	var hs := Settings.new()
+	var applied := Profiles.values_of(hs, "nuzlocke")
+	var held := func(e: Dictionary) -> Variant: return applied.get(e.id, e.default)
+	var edited := func(e: Dictionary) -> Variant: return e.default
+	ok("preset_held_only_as_applied", Profiles.held_preset(hs, "nuzlocke", held) == "nuzlocke" and Profiles.held_preset(hs, "nuzlocke", edited) == ""
+		and Profiles.held_preset(hs, "easy", held) == "" and Profiles.held_preset(hs, "", held) == "")
 	var pcfg := ConfigFile.new()
 	s.preset = "nuzlocke"
 	s.save_to(pcfg)
@@ -1323,7 +1395,7 @@ func profiles_logic() -> void:
 	for c: Dictionary in rec.changes:
 		s.set_value(c.id, c.to, "t")
 	var back_plan := Profiles.plan(s, Profiles.values_of(s, "original"), shown, false, false)
-	ok("original_undoes_a_profile", back_plan.changes.size() == 6 and back_plan.skipped.is_empty() and Profiles.values_of(s, "original").size() == 113, str(back_plan.changes.size()))
+	ok("original_undoes_a_profile", back_plan.changes.size() == 6 and back_plan.skipped.is_empty() and Profiles.values_of(s, "original").size() == 115, str(back_plan.changes.size()))
 
 	# export and import
 	s = Settings.new()
@@ -1354,6 +1426,9 @@ func profiles_logic() -> void:
 	var stale := signed_config({"exp_pair": 125}, {})
 	stale.common.exp_pair = 100
 	ok("edited_configuration_is_rejected", Profiles.decode(Profiles.encode(stale)).has("error"))
+	var wrapped := "  " + text.left(2) + "\n" + text.substr(2, 20) + " \r\n\t" + text.substr(22, 30) + "\u00a0\u200b" + text.substr(52) + "\n"
+	ok("a_string_a_chat_wrapped_is_read", Profiles.decode(wrapped).has("config") and Profiles.decode(wrapped).config == back.config, str(Profiles.decode(wrapped).get("raw", "")))
+	ok("a_wrapped_cut_string_is_still_rejected", Profiles.decode(wrapped.left(wrapped.length() - 8)).has("error"))
 	ok("garbage_is_rejected", Profiles.decode("hello").has("error") and Profiles.decode("MJ1:").has("error") and Profiles.decode("MJ1:!!!!").has("error")
 		and Profiles.decode("MJ1:" + "A".repeat(30000)).has("error") and Profiles.decode(text.left(text.length() - 6)).has("error"))
 	ok("schema_zero_or_missing_is_rejected", Profiles.check({"common": {}, "cheats": {}}).has("error") and Profiles.check(signed_config({}, {}, 0)).has("error"))
@@ -1534,6 +1609,14 @@ func profiles_screens() -> void:
 	cdlg.confirm()
 	await process_frame
 	ok("import_cheats_applied_after_the_second_yes", dst.values.money == true)
+	var gdst := Settings.new()
+	var gimp = await profile_screen(gdst, true, {"guest": true, "shared": {}, "reqs": [], "mine": []})
+	gimp.import_text(Profiles.encode(signed_config({"capture": "one"}, {})))
+	await process_frame
+	idlg = dlg_named("import_plan_dialog")
+	ok("guest_import_says_it_only_asks", idlg != null and idlg.body_text.contains("(1 of them are shared: as a guest you send the host a request for each)"), idlg.body_text if idlg != null else "no dialog")
+	clear_dialogs()
+	gimp.queue_free()
 	for n in [sc, gsc, ssc, dsc]:
 		if is_instance_valid(n):
 			n.queue_free()

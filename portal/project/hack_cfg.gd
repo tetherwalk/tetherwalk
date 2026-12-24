@@ -26,7 +26,7 @@ const RECORDS := {
 		"rnd": ["Species", "Scaled species", "Learnsets", "Abilities"],
 		"exclusive": [[1, 2]],
 		"owns": {"ai_level": "ai", "ai_cat_*": "ai", "ai_pair": "ai", "trainer_ai": "ai", "trainer_level": "levels", "level_scale": "levels",
-			"exp_mult": "exp", "level_cap": "cap", "level_cap_margin": "cap", "level_cap_effect": "cap", "catch_mult": "catch",
+			"exp_mult": "exp", "level_cap": "cap", "level_cap_margin": "cap", "level_cap_effect": "cap", "catch_mult": "catch", "catch_min": "catch",
 			"rnd_*": "rnd", "hack_mode": "mode", "hack_rnd": "mode"},
 	},
 }

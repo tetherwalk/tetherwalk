@@ -19,7 +19,7 @@ import { VAR_LITTLEROOT_TOWN_STATE } from '../lib/boot.mjs';
 import { lua, tap, free, synced, START_ACTIONS, START_COUNT, START_CURSOR, MENU_ACTION_SAVE } from './joint-save.mjs';
 import { continueGame } from './reset-without-saving.mjs';
 import { PLACE } from '../lib/addr.mjs';
-import { msgRe } from '../lib/msg.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const title = 'solo play and rejoin: blocked alone in "together", nothing given twice, lost or undone the next day';
 export const unlocked = true;
@@ -144,7 +144,7 @@ async function scenePart(t, d) {
   await d.walk(d.B, STEP, 1); await d.step(90);
   t.check(`(1) alone, the one-time story scene does not start and B is stepped back to (${BX},${BY}) (story kind, notice)`,
     (await pos(d.B)).x === BX && (await pos(d.B)).y === BY && (await idle(d.B)) && (await boxb(d.B, 'BLOCKED_KIND')) === 2
-    && d.B.hasLog(msgRe('note.together_on'), from),
+    && d.B.hasLog(msgAny(['note.together_on', 'note.together_at']), from),
     `${posStr(await pos(d.B))}, kind ${await boxb(d.B, 'BLOCKED_KIND')}, blocks ${await box(d.B, 'BLOCKED_COUNT')}`);
   const off = await d.walk(d.B, OPP[STEP], 1);
   // away along the way it came

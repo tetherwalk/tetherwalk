@@ -20,7 +20,7 @@ import { KEY } from '../lib/emu.mjs';
 import { A as SYM, pos, posStr, goTo, setVar } from '../lib/game.mjs';
 import { state } from '../lib/boot.mjs';
 import { sym, PLACE, ZONE_LITTLEROOT as ZONE } from '../lib/addr.mjs';
-import { msgRe, msgFmt, playerName } from '../lib/msg.mjs';
+import { msgRe, msgFmt, playerName, msgAny } from '../lib/msg.mjs';
 
 export const title = 'story follow: a story door takes both games, the scene starts once both loaded, Mom\'s scene compared';
 
@@ -183,7 +183,7 @@ export default async function (t, states) {
     p = await pos(d.A);
     const vb = await view(d.B);
     t.check('(1) B away: A is held at the story door, with the notice; B is invited', p.group === 0 && p.map === 9 && p.y === 9
-      && d.A.hasLog(msgRe('note.together_on'), fromA) && vb.startsWith('in:'), `A ${posStr(p)}; B ${posStr(far)} ${vb}`);
+      && d.A.hasLog(msgAny(['note.together_on', 'note.together_at']), fromA) && vb.startsWith('in:'), `A ${posStr(p)}; B ${posStr(far)} ${vb}`);
 
     p = await goTo(d.B, 4, 9, { maxSteps: 30 });
     await d.step(30);

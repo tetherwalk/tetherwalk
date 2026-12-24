@@ -7,12 +7,14 @@
 
 extends RefCounted
 
+const CodeCover := preload("res://code_cover.gd")
 const SavesScreen := preload("res://saves_screen.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const CrashLog := preload("res://crash_log.gd")
 const JoinGame := preload("res://join_game.gd")
 const Lang := preload("res://lang.gd")
 const NoticeFilter := preload("res://notice_filter.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
 const Notices := preload("res://notices.gd")
 const Portal := preload("res://portal.gd")
 const Settings := preload("res://settings.gd")
@@ -27,6 +29,7 @@ const VoicePerm := preload("res://voice_perm.gd")
 const VoicePrefs := preload("res://voice_prefs.gd")
 const VoiceTalk := preload("res://voice_talk.gd")
 const TouchPad := preload("res://touch_pad.gd")
+const UI := preload("res://ui.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
 var voice_talk: Node = null # the box that says who is talking (voice_talk.gd), while there is a voice node
@@ -64,15 +67,50 @@ func _change_address() -> void:
 
 func _ask_leave() -> void:
 	if shell.status.get("partner", false) == true and UiPrefs.confirm_quit(): # [portal] confirm_quit off: it just goes
-		Notices.open("D34", shell, {}, {"leave": _leave_room})
+		Notices.open("D34", shell, {"local": shell.playing_local}, {"leave": _leave_room})
 	else:
 		_leave_room()
 
+## The code that leads to the room the game is in: the room keeps its own after the host removed somebody (relay.gd remove_seat)
+func _code_of(room: String) -> String:
+	var relay: Variant = shell.get("relay")
+	return relay.invite_code(room) if relay != null else room
+
+## Takes a guest out of this device's Local game. The pair id of the saved game cannot change and the removed player knows it, so it gets
+## a new find word: from now on, today or after the app is started again, discovery leads to the host only by that word (lobby_play.gd
+## pair_lookup, lan_beacon.gd answer), which only those who join with the new code learn.
+func _remove_player(room: String, seat: int) -> void:
+	if shell.relay == null or shell.relay.remove_seat(room, seat).is_empty():
+		return
+	var pair := str(shell.hosted.get(room, {}).get("pair", ""))
+	if pair != "":
+		var words: Variant = shell.cfg.get_value("portal", "find_words", {})
+		words = words.duplicate() if words is Dictionary else {}
+		words[pair] = JoinGame.new_pair()
+		shell.cfg.set_value("portal", "find_words", words)
+		shell.roms_ctl._save_cfg()
+	shell.menu.hide()
+	shell.panels_ctl._notice(Lang.t("Removed. Share the new code to invite someone."))
+
+# The other side: the host removed this player. The mod is told to leave (it would try again otherwise) and nothing is retried.
+func _removed_by_host() -> void:
+	shell.core.run_lua("coop.leave()")
+	shell.connect_started = 0
+	UI.choice(Lang.t("You are no longer in this game"), Lang.t("The host closed this game for you. Your own save stays as it is."), [
+		{"text": Lang.t("Quit to menu"), "name": "removed_quit", "on": _quit_to_lobby},
+		{"text": Lang.t("OK"), "cancel": true},
+	], {"name": "removed_dialog", "owner": shell})
+
 func _ask_quit() -> void:
-	if shell.status.get("partner", false) == true and UiPrefs.confirm_quit():
-		Notices.open("D34", shell, {"menu": true}, {"leave": _quit_to_lobby})
-	else:
+	if not UiPrefs.confirm_quit():
 		_quit_to_lobby()
+	elif shell.status.get("partner", false) == true:
+		Notices.open("D34", shell, {"menu": true, "local": shell.playing_local}, {"leave": _quit_to_lobby})
+	else: # alone nobody else is told, but the game itself is not saved by leaving
+		UI.choice(Lang.t("Quit to the menu?"), Lang.t("What you have not saved in the game (START > SAVE) may be lost."), [
+			{"text": Lang.t("Quit to menu"), "kind": "danger", "name": "quit_alone", "on": _quit_to_lobby},
+			{"text": Lang.t("Stay"), "cancel": true},
+		], {"name": "quit_alone_dialog", "owner": shell})
 
 func _leave_room() -> void:
 	shell.core.run_lua("coop.leave()")
@@ -80,20 +118,41 @@ func _leave_room() -> void:
 	shell.menu.hide()
 
 # The extras choices (and whether the OBS view wants the game's snapshot) go to the running client
-# the one-tap speed button (touch pad, Tab): x1 -> x2 -> x3 -> x4 -> x1. It writes the same fast_forward preference the Extras
+# the one-tap speed button (touch pad, Tab): x1 -> x2 -> x3 -> x4 -> x8 -> x1. It writes the same fast_forward preference the Extras
 # page shows, so both stay in step; the client is told at once.
 func _cycle_speed() -> void:
-	shell.extras_prefs.values.fast_forward = Portal.next_speed(int(shell.extras_prefs.value("fast_forward")))
+	_choose_speed(Portal.next_speed(int(shell.extras_prefs.value("fast_forward"))))
+
+# The chosen factor changes: saved, told to the client (so the partner's limit follows) and shown
+func _choose_speed(factor: int) -> void:
+	shell.extras_prefs.values.fast_forward = factor
 	shell.extras_prefs.save_to(shell.cfg)
 	shell.roms_ctl._save_cfg()
 	_send_extras()
 	_show_speed(shell.extras_prefs.value("fast_forward"), Portal.fast_factor(shell.extras_prefs.value("fast_forward"), shell.status.get("x"), false))
 
+var _speed_window := {} # Portal.speed_window: how x8 is doing
+var _speed_braked_told := false # said once per session
+
+# Every tick: a device that does not keep up with x8 goes back to x4 by itself
+func _watch_speed(fast: int, delta: float, ran: int) -> void:
+	_speed_window = Portal.speed_window(_speed_window, fast, delta, ran)
+	if not _speed_window.slow:
+		return
+	_choose_speed(4)
+	if not _speed_braked_told:
+		_speed_braked_told = true
+		shell.panels_ctl._notice(Lang.t("This device cannot keep up with x8: back to x4"))
+
 var _speed_held_told := false # said once per session
 
 var speed_hold := false # the hold-to-fast-forward key or button is down (main.gd _process)
 
-# Held: the client is told the top factor, so it works out what the current state and the partner allow; the preference stays as it is
+# The speed of the held key: x4, or the chosen one when that is faster (holding never slows the game down)
+func _held_speed() -> int:
+	return maxi(4, int(shell.extras_prefs.value("fast_forward")))
+
+# Held: the client is told that speed, so it works out what the current state and the partner allow; the preference stays as it is
 func _set_speed_hold(on: bool) -> void:
 	if on != speed_hold:
 		speed_hold = on
@@ -145,7 +204,7 @@ func _send_extras() -> void:
 # streamer panel alone asks for the snapshot only (it draws no route guide: a phone does not read it for nothing).
 func _extras_call() -> String:
 	var call: String = shell.extras_prefs.lua_call(shell.obs_ctl.wants_data(), shell.route_guide != null or shell.obs_ctl.is_on(), shell.ach_on)
-	return call.replace("ff=%d" % int(shell.extras_prefs.value("fast_forward")), "ff=4") if speed_hold else call
+	return call.replace("ff=%d" % int(shell.extras_prefs.value("fast_forward")), "ff=%d" % _held_speed()) if speed_hold else call
 
 func _quit_to_lobby() -> void:
 	CrashLog.note("game", "quit to menu")
@@ -158,6 +217,7 @@ func _quit_to_lobby() -> void:
 	shell.settings.unbind(shell.cfg) # the run's values stay in its slot; the device's Settings go back to their own view
 	shell.roms_ctl._save_cfg()
 	shell.obs_ctl.game_left()
+	shell.reserve_cmd.left()
 	shell.core.unload() # runs the client's shutdown callbacks and flushes the battery save
 	shell.core = null
 	shell.diary.end()
@@ -175,37 +235,59 @@ func _quit_to_lobby() -> void:
 	shell.route_guide = null
 	shell.guide_revealed.clear() # the next game may be another ROM (the dictionary itself stays shared with the OBS feed)
 	shell.saves_view = {}
+	shell.watch_state.take_status({}) # the partner's battle card belongs to the game that ends
+	shell.menu_ctl._watch_end = null # its closing count too: a timer left here would keep the next game's result up for good
+	shell.panels_ctl._from_menu = ""
 	shell.menu_badge = null
 	shell.settings_view = {}
 	shell.lobby_ctl._show_lobby()
 
 # What the room and the partner are doing, in words.
-func _status_text() -> String:
+# in_menu: a silent partner is said at once. cover: the menu page's, so its Show uncovers the room code too; the band has none
+func _status_text(in_menu := false, cover: RefCounted = null) -> String:
 	if shell.wifi_lost:
 		return Lang.t("Waiting for your partner... (joining the host's Wi-Fi again)")
 	if shell.hotspot_lost:
 		return Lang.t("Waiting for your partner... (opening your Wi-Fi again)")
 	if shell.status.get("in_room", false):
 		if shell.status.get("host", false):
-			return _slow_line(Lang.t("Room %s (you host). Partner: %s") % [shell.status.room, Portal.partner_state(shell.status, shell.had_partner)])
-		return _slow_line(Lang.t("Room %s. Partner: %s") % [shell.status.room, Portal.partner_state(shell.status, shell.had_partner)])
+			return _slow_line(Lang.t("Room %s (you host). Partner: %s") % [_room_shown(cover), Portal.partner_state(shell.status, shell.had_partner, in_menu)])
+		return _slow_line(Lang.t("Room %s. Partner: %s") % [_room_shown(cover), Portal.partner_state(shell.status, shell.had_partner, in_menu)])
 	if shell.status.get("reconnecting", false):
 		return Lang.t("Waiting for your partner... (reconnecting)") if shell.playing_local else Lang.t("Connection lost. Reconnecting...")
 	if shell.connect_started > 0:
 		if Time.get_ticks_msec() - shell.connect_started < shell.CONNECT_PATIENCE_MS:
 			return Lang.t("Connecting...")
+		if shell.playing_local: # the Room page has no code field then: the way on is the lobby
+			return Lang.t("Could not enter the room. Quit to the menu and join again.")
 		return Lang.t("Could not enter a room: check the code and the server.")
+	if shell.playing_local:
+		return Lang.t("Not in a room. To play together again, quit to the menu and choose Continue.")
 	return Lang.t("Not in a room.")
+
+## The Menu's line: the status line, with a silent partner said at once and the delay when it is known. "" when there is no
+## connection to report (playing alone); a Local game that is out of its room still says how to play together again.
+func _menu_status_text(cover: RefCounted = null) -> String:
+	var st: Dictionary = shell.status
+	if not (shell.playing_local or st.get("in_room", false) or st.get("reconnecting", false) or shell.connect_started > 0 or shell.wifi_lost or shell.hotspot_lost):
+		return ""
+	var line := _status_text(true, cover)
+	var delay: String = "" if shell.wifi_lost or shell.hotspot_lost else shell.link_quality.delay_text(st)
+	return line if delay == "" else "%s - %s" % [line, delay]
 
 func _slow_line(line: String) -> String:
 	return "%s - %s" % [line, Lang.t("Slow connection")] if shell.link_quality.slow else line
+
+func _room_shown(cover: RefCounted) -> String:
+	var room := _code_of(str(shell.status.room))
+	return CodeCover.plain(room) if cover == null else cover.mask(room)
 
 # The status band's text: the status line, without the room code when the player left it out (overlay_prefs.gd band_room). The menu always
 # shows the whole line.
 func _band_text() -> String:
 	if not shell.overlay_prefs.value("band_room") and shell.status.get("in_room", false) and not shell.wifi_lost and not shell.hotspot_lost:
-		return _slow_line(Lang.t("Partner: %s") % Portal.partner_state(shell.status, shell.had_partner))
-	return _status_text()
+		return _slow_line(Lang.t("Partner: %s") % Portal.partner_state(shell.status, shell.had_partner, shell.menu.visible))
+	return _status_text(shell.menu.visible) # with the Menu open the band says what the Menu says
 
 func _refresh_hud() -> void:
 	if not is_instance_valid(shell.hud) or not is_instance_valid(shell.menu): # a network signal after the game screen went
@@ -224,6 +306,9 @@ func _on_event(ev: Dictionary) -> void:
 		return
 	if code == "achievement" and not UiPrefs.achievement_toasts():
 		return # [achievements] toasts off: the unlock is recorded all the same, only the notice is left out
+	if code == "server_refused" and str(ev.get("reason", "")) == "removed":
+		_removed_by_host()
+		return
 	var m := Notices.from_event(ev)
 	if m.has("note"):
 		shell.panels_ctl._notice(str(m.note))
@@ -240,6 +325,7 @@ func _on_event(ev: Dictionary) -> void:
 		"D16":
 			h = {"retry": _retry_connect, "local": _go_local}
 		"D17", "D54":
+			p["local"] = shell.playing_local
 			h = {"quit": _quit_to_lobby}
 		"D18":
 			h = {"retry": _repeat_save.bind(int(p.get("slot", 0)))}
@@ -429,6 +515,9 @@ func _voice_wire(s: SettingsScreen) -> void:
 	s.voice_changed.connect(_voice_sync)
 
 func _on_status(st: Dictionary) -> void:
+	var test: Variant = st.get("selftest") # a modified game only; kept when it changes (start() empties the status)
+	if test is String and test != shell.status.get("selftest") and shell.roms_ctl.modified.lib.note_selftest(shell.selected_rom, test):
+		shell.roms_ctl._fill_roms() # its row says it
 	shell.status = st
 	if shell.watch_state.take_status(st):
 		shell.menu_ctl._watch_changed()
@@ -454,6 +543,8 @@ func _on_status(st: Dictionary) -> void:
 		shell.battle_link.pic.show() # the status line hides the picture of a seat that is not watching; the open card needs it
 	var sv: Variant = st.get("settings", {})
 	shell.settings_view = sv if sv is Dictionary else {}
+	if shell.settings_view.get("guest") == true:
+		shell.panels_ctl._push_preset() # the host's rules arrive by status, after the game started
 	var sav: Variant = st.get("saves")
 	shell.saves_view = sav if sav is Dictionary else {}
 	shell.roms_ctl._keep_run_badge(st)
@@ -467,12 +558,19 @@ func _on_status(st: Dictionary) -> void:
 	_peer_cfg_notice()
 	if shell.saves_view.get("pb") is int or shell.saves_view.get("pb") is float:
 		shell.partner_build = int(shell.saves_view["pb"])
+	if st.get("partner", true) != true and shell.saves_view.has("req"): # whoever asked has left: there is nobody to answer
+		shell.saves_view = shell.saves_view.duplicate()
+		shell.saves_view.erase("req")
 	if shell.saves_screen != null:
 		shell.saves_screen.refresh(shell.saves_view)
 	var rq: Variant = shell.saves_view.get("req")
 	var rkey := (str(rq.get("id", "")) + "|" + str(rq.get("label", ""))) if rq is Dictionary else ""
 	if rkey != "" and rkey != shell.last_req_key:
 		_on_event({"code": "load_asked", "label": SavesScreen.source_text(rq.get("label"))})
+	elif rkey == "": # the request is gone (the partner left, or it was answered elsewhere): so is its question
+		for d in ChoiceDialog.pending():
+			if str(d.opts.get("name", "")) == "D22":
+				d.dismiss()
 	shell.last_req_key = rkey
 	if shell.route_guide != null:
 		shell.route_guide.refresh(st)
@@ -577,6 +675,9 @@ func _choose_other_game() -> void:
 # _panel_notice, whose text NoticeFilter.clean checks once more). Everything else is printed to the log file and shown nowhere.
 func _on_core_line(raw: String) -> void:
 	shell._as_seat()
+	if raw.contains(Portal.PAIR_PREFIX.strip_edges()): # it carries secrets: taken here, never logged
+		_on_pair(raw)
+		return
 	if raw.contains(VoiceBridge.LINE_PREFIX): # a voice message the relay sent (voice_bridge.gd)
 		var vm := VoiceBridge.parse(raw)
 		if str(vm.get("t", "")) == "error":
@@ -594,11 +695,14 @@ func _on_core_line(raw: String) -> void:
 			_on_event(r.event)
 		"perf":
 			shell.perf.rtt = int(r.rtt)
+			var was_ms: int = shell.link_quality.ms
 			if shell.link_quality.add(int(r.rtt)):
 				_refresh_hud()
 				if shell.link_quality.slow and not shell.link_quality.told: # said once a game; the status line keeps saying it
 					shell.link_quality.told = true
 					shell.panels_ctl._notice(Lang.t("Slow connection: your partner may move a little late."))
+			elif shell.link_quality.ms != was_ms and is_instance_valid(shell.menu) and shell.menu.visible:
+				shell.menu_ctl._refresh_line() # the open Menu shows the delay
 		"chunk":
 			pass # a piece of a longer line (the spoiler log, a long status line): taken by route_line; no print, no notice
 		"debug":
@@ -611,6 +715,40 @@ func _on_core_line(raw: String) -> void:
 			shell.panels_ctl._panel_notice(NoticeFilter.friendly_error(Time.get_ticks_msec())) # one short sentence, once a minute; the details stay in the log
 		_:
 			_log_game_line(str(r.text)) # any other line: the log file only
+
+# The pair key of an online room of two (docs/protocol.md "Pair key and meet"), from the client's two events:
+# "pair_seat" {room, seat, vk, peer} after each "joined", "pair_key" {room, k} when the relay hands out a new key.
+func _on_pair(raw: String) -> void:
+	var j := JSON.new()
+	if not raw.begins_with(Portal.PAIR_PREFIX) or j.parse(raw.substr(Portal.PAIR_PREFIX.length())) != OK or not j.data is Dictionary:
+		return
+	var ev: Dictionary = j.data
+	var room := str(ev.get("room", ""))
+	if shell.playing_local or room == "":
+		return
+	var friends: RefCounted = shell.friends
+	var server: String = shell.server_text
+	if ev.get("code") == "pair_key":
+		var key := str(ev.get("k", ""))
+		if friends.find(server, room) < 0:
+			friends.remember(server, room, Time.get_datetime_string_from_system(false, true))
+		if friends.set_secret(server, room, key):
+			shell.roms_ctl._save_cfg()
+		if shell.core != null:
+			shell.core.run_lua("coop.client:pair_have(%s)" % Portal.to_lua(friends.have_of(server, room)))
+		return
+	var meeting: Dictionary = friends.meeting
+	var met: bool = not meeting.is_empty() and meeting.server == server
+	if met:
+		friends.move(server, meeting.room, room)
+		friends.meeting = {"server": server, "room": room}
+	var seat: Variant = ev.get("seat")
+	friends.set_seat(server, room, int(seat) if seat is float else -1, str(ev.get("vk", "")))
+	if friends.find(server, room) >= 0:
+		shell.roms_ctl._save_cfg()
+		if met and ev.get("peer") != true:
+			var who := NoticeFilter.name_for(str(friends.list[friends.find(server, room)].name)) # "_" or a name like "Ann.gd" would cost the sentence
+			shell.panels_ctl._game_notice(Lang.t("Waiting for %s. You will be together when they press Play again.") % (who if who != "" else Lang.t("your partner")))
 
 # The one place the client's lines reach the log (crash_log.gd shows it): debug detail, notices and errors are logged
 # here and never shown as a notice by themselves; the caller decides what the player sees.
@@ -641,9 +779,9 @@ func _invite_text(i: Dictionary) -> String:
 		return own
 	var zone := str(i.get("zone", ""))
 	var who: String = i.get("who", Lang.t("Your partner"))
-	var text := Lang.t("%s has reached a story moment. Go there?") % who
+	var text := Lang.t("%s has reached a story moment. Walk over there?") % who
 	if zone != "":
-		text = Lang.t("%s has reached a story moment (%s). Go there?") % [who, zone]
+		text = Lang.t("%s has reached a story moment (%s). Walk over there?") % [who, zone]
 	return NoticeFilter.clean(text) # a partner name or zone that is no sentence leaves the box empty, not raw
 
 # Go turns this player's indicator on (the client's invite mode); Later clears the invitation on both sides

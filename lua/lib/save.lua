@@ -132,16 +132,23 @@ function Save:object(i)
   }
 end
 
---- Indexes of every active object whose local id is `local_id`, lowest first (a map's objects have their own ids; the partner's is 0xF1).
+--- Indexes (READ ONLY) of every active object whose local id is `local_id`, lowest first (a map's objects have their own ids; the partner's is 0xF1).
 ---@param local_id integer
 ---@return integer[]
 function Save:objects_with(local_id)
-  local ids, size = {}, M.OBJ_SIZE
+  local size = M.OBJ_SIZE
   local all = self.mem.readRange(self:object_addr(0), M.OBJ_COUNT * size) -- one read of the table, as in Save:object
+  -- asked several times a frame and the table rarely changes: the answer for the same bytes is kept (READ ONLY)
+  local kept = self.scanned
+  if not kept or kept.all ~= all then kept = { all = all, ids = {} }; self.scanned = kept end
+  local ids = kept.ids[local_id]
+  if ids then return ids end
+  ids = {}
   for i = 0, M.OBJ_COUNT - 1 do
     local at = i * size + 1
     if all:byte(at) & 1 == 1 and all:byte(at + 8) == local_id then ids[#ids + 1] = i end
   end
+  kept.ids[local_id] = ids
   return ids
 end
 

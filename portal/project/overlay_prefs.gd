@@ -28,9 +28,9 @@ const CATALOG: Array[Dictionary] = [
 		"values": _POSITIONS},
 	{"id": "pos_notice", "kind": "choice", "default": "top", "label": "Notices (\"Together story mode is on...\", recovery messages)", "values": _POSITIONS},
 	{"id": "pos_hint", "kind": "choice", "default": "top", "label": "The partner indicator", "values": _POSITIONS},
-	{"id": "invite_secs", "kind": "range", "default": 0, "min": 0, "max": 60, "step": 5, "unit": " s", "zero": "stays until answered or tapped", "heading": "How long they stay",
+	{"id": "invite_secs", "kind": "range", "default": 0, "min": 0, "max": 60, "step": 5, "unit": " s", "zero": "stays until answered or dismissed", "heading": "How long they stay",
 		"label": "An invitation hides after (the menu still lists it)"},
-	{"id": "notice_secs", "kind": "range", "default": 6, "min": 0, "max": 30, "step": 1, "unit": " s", "zero": "stays until tapped", "label": "A notice hides after"},
+	{"id": "notice_secs", "kind": "range", "default": 6, "min": 0, "max": 30, "step": 1, "unit": " s", "zero": "stays until dismissed", "label": "A notice hides after"},
 	{"id": "hint_secs", "kind": "range", "default": 0, "min": 0, "max": 60, "step": 5, "unit": " s", "zero": "stays while your partner is off the screen", "label": "The partner indicator hides after"},
 	{"id": "show_band", "kind": "bool", "default": false, "heading": "What shows while you play", "label": "The status band (\"Partner: connected\") during play; it always shows with the menu open"},
 	{"id": "band_room", "kind": "bool", "default": false, "label": "The room code in the status band (off: a stream does not show it)"},
@@ -102,7 +102,7 @@ func load_from(cfg: ConfigFile) -> void:
 	custom = {}
 	for k in KINDS:
 		var raw: Variant = cfg.get_value(SECTION, "custom_" + k, {})
-		if raw is Dictionary and raw.get("x") is float and raw.get("y") is float:
+		if raw is Dictionary and (raw.get("x") is float or raw.get("x") is int) and (raw.get("y") is float or raw.get("y") is int):
 			custom[k] = {"x": clampf(raw.x, 0.0, 1.0), "y": clampf(raw.y, 0.0, 1.0)}
 	for k in KINDS: # "custom" with no spot saved would put the box in a corner of nowhere
 		if values["pos_" + k] == "custom" and not custom.has(k):

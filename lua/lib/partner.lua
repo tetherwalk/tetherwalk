@@ -310,6 +310,22 @@ function M.in_sight(me, r, rel)
   return dx ~= nil and math.abs(dx) <= math.max(-M.KEEP_X0, M.KEEP_X1) and math.abs(dy) <= math.max(-M.KEEP_Y0, M.KEEP_Y1)
 end
 
+--- Where the partner's following Pokemon stands, as an offset from their tile: the tile they walked off last (a turn keeps it;
+--- two tiles are a ledge's jump). nil when no step led here (first sight, a warp, a map that is not connected). rel: Geo:rel.
+---@param prev table? the position before, with its own `trail`
+---@param new table
+---@param rel function?
+---@return integer[]?
+function M.trail(prev, new, rel)
+  if not prev then return nil end
+  local dx, dy
+  if prev.group == new.group and prev.map == new.map then dx, dy = prev.x - new.x, prev.y - new.y
+  elseif rel then dx, dy = rel(new, prev) end
+  if not dx or math.abs(dx) + math.abs(dy) > 2 then return nil end
+  if dx == 0 and dy == 0 then return prev.trail end
+  return { dx, dy }
+end
+
 --- The partner's position r as the ghost shows it on this player's grid: on a map connected to me's (rel: Geo:rel, the maps laid
 --- side by side as the game lays them), inside the grid's margin and the engine's window around the player, a copy on me's map
 --- with the tile there; otherwise r itself (on me's map already, or elsewhere: no ghost). dims: me's map { w, h } (Geo:map).

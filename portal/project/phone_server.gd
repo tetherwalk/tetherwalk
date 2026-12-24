@@ -76,6 +76,7 @@ var _adopted := 0 # when the socket took the slot
 var _last_keys_ms := 0
 var _frag := PackedByteArray()
 var _frag_op := 0
+var _frag_open := false # a fragmented message has started and not ended
 var _unacked: Array[int] = [] # frame numbers sent and not yet acknowledged
 var _frame_no := 0
 var _tick := 0
@@ -382,6 +383,7 @@ func _adopt(peer: StreamPeerTCP, rest: PackedByteArray) -> void:
 	_buf = rest
 	_out = PackedByteArray()
 	_frag = PackedByteArray()
+	_frag_open = false
 	_live = false
 	_av_reset()
 	_from = peer.get_connected_host()
@@ -453,6 +455,11 @@ func _read_frames() -> bool:
 				0x9:
 					send(0xA, p)
 			continue
+		if op == 0 and not _frag_open: # a continuation of nothing is a protocol error, never the last message again
+			_out.append_array(WsFraming.close_frame(1002, "protocol error"))
+			_flush()
+			return false
+		_frag_open = not bool(f.fin)
 		if op != 0: # a new message starts
 			_frag = PackedByteArray()
 			_frag_op = op

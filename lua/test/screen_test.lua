@@ -82,6 +82,29 @@ function T.the_partner_follows_to_the_same_choice()
   assert(s3:take_inject() == 0 and s3.want == nil)
 end
 
+-- the guest picks first: the host takes that pick and hands it back; the guest follows it, and is not told the partner chose it
+function T.the_guests_own_pick_is_not_told_as_the_partners()
+  local mem = F.mem()
+  mem.write32(A.gMain + 4, A.CB2_MainMenu)
+  local t = task(mem, 0, A.Task_HandleMainMenuInput, { 1, 0 }) -- the cursor on CONTINUE
+  local s = screen.new(mem)
+  s:title_tick(100, true)
+  s:_menu_gate(1) -- the guest's A: taken off the read and asked of the host
+  local out = s:title_tick(101, true)
+  assert(out and out.a == "ask" and out.pick == "continue", out and out.a)
+  s:on_tm("continue") -- the host's answer
+  local _, note = s:title_tick(120, true)
+  assert(s:take_inject() == 1 and mem.read16(t + 10) == 0, "A on CONTINUE")
+  assert(note == nil, note)
+  -- the host's own pick, another than the one asked: told
+  s:on_tm("title")
+  s:_menu_gate(0); s:_menu_gate(1)
+  s:title_tick(150, true)
+  s:on_tm("new")
+  local _, other = s:title_tick(170, true)
+  assert(other == S("note.new_same"), tostring(other))
+end
+
 -- a partner with no save on its device ("Delete game" there) picks NEW GAME: a game that has a
 -- save is not dragged into it, its player is told once and picks; a game with none follows as before; the pick says it has no save
 function T.a_new_game_of_a_partner_with_no_save_does_not_drag_a_saved_game()
@@ -141,9 +164,77 @@ local function scene(ptr, status)
 end
 local function printer(mem, state) mem.write8(A.printer0 + 0x1B, state and 1 or 0); mem.write8(A.printer0 + 0x1C, state or 0) end
 
+-- own_text_auto: the same box again (the same NPC talked to a second time) waits its full time again, not pressed at once
+function T.the_same_box_again_waits_its_time_again()
+  local env = F.rom_env()
+  local m = env.mem
+  local s = screen.new(m)
+  s.auto = 300
+  m.write32(A.gMain + 4, A.CB2_Overworld)
+  local function talk(from)
+    m.write8(A.ctx_status, 0); m.write32(A.ctx + 8, 0x08200000); printer(m, 1)
+    local pressed
+    for f = from, from + 400 do
+      s:scene_tick(f, false)
+      if s:take_inject() ~= 0 then pressed = f - from; break end
+    end
+    printer(m, nil); m.write8(A.ctx_status, 2)
+    s:scene_tick(from + 401, false)
+    return pressed
+  end
+  assert(talk(10) == 300, "the first time")
+  local again = talk(2000)
+  assert(again == 300, "the second time: " .. tostring(again))
+end
+
+-- One player saw a box alone, then both reach the same one: the two keys agree and one's press advances the other's
+function T.a_box_one_game_saw_before_still_syncs()
+  local g = {}
+  for i = 1, 2 do
+    local env = F.rom_env()
+    g[i] = { m = env.mem, s = screen.new(env.mem) }
+    g[i].m.write32(A.gMain + 4, A.CB2_Overworld)
+  end
+  local function box(x, frame) x.m.write8(A.ctx_status, 0); x.m.write32(A.ctx + 8, 0x08200000); printer(x.m, 1); return x.s:scene_tick(frame, true) end
+  local function over(x, frame) printer(x.m, nil); x.m.write8(A.ctx_status, 2); return x.s:scene_tick(frame, true) end
+  assert(box(g[1], 10) == nil and over(g[1], 20) == nil) -- alone
+  g[1].s.shared, g[2].s.shared = true, true
+  box(g[1], 100); box(g[2], 100)
+  local out = over(g[1], 110)
+  assert(out and out.t == "ta")
+  g[2].s:on_ta(out.k, nil, 111)
+  box(g[2], 112)
+  assert(g[2].s:take_inject() ~= 0, "the partner's press reaches the same box: " .. out.k .. " / " .. g[2].s.last.key)
+end
+
+-- One player saw a box alone, as the last thing of a script, then both reach the same one in a shared scene that waits for
+-- both: the two keys are the same, or each game would wait for ever for a press the other sends under another key
+function T.a_last_box_one_game_saw_alone_still_waits_for_both()
+  local g = {}
+  for i = 1, 2 do
+    local env = F.rom_env()
+    g[i] = { m = env.mem, s = screen.new(env.mem) }
+    g[i].m.write32(A.gMain + 4, A.CB2_Overworld)
+    g[i].s.mode = "both"
+  end
+  local function box(x, frame) x.m.write8(A.ctx_status, 0); x.m.write32(A.ctx + 8, 0x08200000); printer(x.m, 1); return x.s:scene_tick(frame, true) end
+  box(g[1], 10)
+  printer(g[1].m, nil); g[1].m.write8(A.ctx_status, 2); g[1].s:scene_tick(20, true)
+  g[1].s.shared, g[2].s.shared = true, true
+  box(g[1], 100); box(g[2], 100)
+  assert(g[1].s.last.key == g[2].s.last.key, g[1].s.last.key .. " / " .. g[2].s.last.key)
+  g[1].s:filter(0); g[2].s:filter(0); g[1].s:filter(1); g[2].s:filter(1)
+  local a, b = box(g[1], 101), box(g[2], 101)
+  assert(a and a.t == "tb" and b and b.t == "tb")
+  g[1].s:on_tb(b.k, b.r, 102, b.n); g[2].s:on_tb(a.k, a.r, 102, a.n)
+  box(g[1], 103); box(g[2], 103)
+  assert(g[1].s:take_inject() ~= 0 and g[2].s:take_inject() ~= 0, "both games advance")
+end
+
 function T.a_box_advanced_in_one_game_advances_in_the_other()
   local ma, a = scene(0x08123456)
   local mb, b = scene(0x08123456)
+  a.shared, b.shared = true, true
   printer(ma, 2); printer(mb, 0) -- A waits at the \p, B still prints
   assert(a:scene_tick(1, true) == nil and b:scene_tick(1, true) == nil)
   printer(ma, 0) -- A's player pressed A
@@ -178,6 +269,7 @@ end
 function T.only_the_same_point_and_together()
   local ma, a = scene(0x08123456)
   local mb, b = scene(0x08999999) -- B is in another script
+  a.shared, b.shared = true, true
   printer(ma, 2); a:scene_tick(1, true); printer(ma, 0)
   local out = a:scene_tick(2, true)
   b:on_ta(out.k, nil, 2)
@@ -185,43 +277,66 @@ function T.only_the_same_point_and_together()
   assert(b:take_inject() == 0, "another script: B's box is B's")
   -- the same point but not together: nothing sent, nothing pressed
   local mc, c = scene(0x08123456)
+  c.shared = true
   printer(mc, 2); c:scene_tick(1, false); printer(mc, 0)
   assert(c:scene_tick(2, false) == nil)
   local md, d = scene(0x08123456)
+  d.shared = true
   d:on_ta(out.k, nil, 2); printer(md, 2); d:scene_tick(3, false)
   assert(d:take_inject() == 0)
   -- an advance that came while this game ran no script is dropped after KEEP frames (in a script it lasts until the script ends)
   local me, e = scene(0x08123456, 2)
+  e.shared = true
   e:on_ta(out.k, nil, 2); e:scene_tick(2 + screen.KEEP + 1, true)
   me.write8(A.ctx_status, 0); printer(me, 2); e:scene_tick(2 + screen.KEEP + 2, true)
   assert(e:take_inject() == 0)
   local mf, f = scene(0x08123456)
+  f.shared = true
   f:on_ta(out.k, nil, 2); printer(mf, 2); f:scene_tick(2 + screen.KEEP + 1, true)
   assert(f:take_inject() == 1, "in a script the advance waits as long as it takes")
 end
 
--- outside a shared scene (an NPC's menu only this game runs) the first answer applies in both, as before
-function T.a_yes_no_answer_applies_in_both()
-  local ma, a = scene(0x08200000, 1)
-  local mb, b = scene(0x08200000, 1)
-  local ta = task(ma, 3, A.Task_HandleYesNoInput, { 0, 0, 5 })
-  task(mb, 3, A.Task_HandleYesNoInput, { 0, 0, 2 }) -- B's menu is not taking input yet
-  a:scene_tick(1, true); b:scene_tick(1, true)
-  ma.write8(ta + 4, 0); ma.write8(A.ctx_status, 0); ma.write16(A.gSpecialVar_Result, 1) -- A answered YES
+-- Outside a shared scene both players may talk to the same NPC, at once or one after the other: each reads and answers for
+-- themselves. Nothing is sent, and an older partner's message neither turns the page, nor answers the menu, nor speeds the text up.
+function T.an_npc_both_talk_to_is_read_and_answered_by_each_one()
+  for _, mode in ipairs({ "either", "both" }) do
+    local ma, a = scene(0x08200000, 1)
+    local mb, b = scene(0x08200000, 1)
+    a.mode, b.mode = mode, mode
+    printer(ma, 2); printer(mb, 2)
+    a:scene_tick(1, true); b:scene_tick(1, true)
+    local kbox = a.last.key
+    printer(ma, 0)
+    assert(a:scene_tick(2, true) == nil, mode .. ": A's page is not told")
+    b:on_ta(kbox, nil, 2) -- an older version tells it
+    b:scene_tick(3, true)
+    assert(b:take_inject() == 0, mode .. ": B still reads the page")
+    printer(mb, 0)
+    b:scene_tick(4, true)
+    b:on_ta("8200009:box:0", nil, 4)
+    b:scene_tick(5, true)
+    assert(b:take_inject() == 0, mode .. ": B's text keeps its own speed")
+    local ta = task(ma, 3, A.Task_HandleYesNoInput, { 0, 0, 5 })
+    task(mb, 3, A.Task_HandleYesNoInput, { 0, 0, 5 })
+    a:scene_tick(6, true); b:scene_tick(6, true)
+    local kmenu = a.last.key
+    assert(kmenu:find(":yesno:") and b.last.key == kmenu)
+    ma.write8(ta + 4, 0); ma.write8(A.ctx_status, 0); ma.write16(A.gSpecialVar_Result, 0) -- A says NO
+    assert(a:scene_tick(7, true) == nil, mode .. ": A's answer is not told")
+    b:on_ta(kmenu, 0, 7)
+    b:scene_tick(8, true)
+    assert(b:take_inject() == 0, mode .. ": B's menu waits for B's own answer")
+  end
+end
+
+-- The last box of a shared scene: the script ends on the same frame the box closes, and the partner still hears it
+function T.the_last_box_of_a_shared_scene_is_told()
+  local ma, a = scene(0x08123456)
+  a.shared = true
+  printer(ma, 2); a:scene_tick(1, true)
+  printer(ma, nil); ma.write8(A.ctx_status, 2); a.shared = false
   local out = a:scene_tick(2, true)
-  assert(out and out.k:find(":yesno:") and out.r == 1)
-  b:on_ta(out.k, out.r, 2)
-  mb.write8(A.sMenu + 2, 1) -- B's cursor was on NO
-  b:scene_tick(3, true)
-  assert(b:take_inject() == 0, "not ready")
-  mb.write16(A.gTasks + 3 * 0x28 + 8 + 4, 5)
-  b:scene_tick(4, true)
-  assert(b:take_inject() == 1 and mb.read8(A.sMenu + 2) == 0, "cursor on YES and A")
-  -- NO
-  local mc, c = scene(0x08200000, 1)
-  task(mc, 3, A.Task_HandleYesNoInput, { 0, 0, 5 })
-  c:on_ta(out.k, 0, 2); c:scene_tick(3, true)
-  assert(c:take_inject() == 1 and mc.read8(A.sMenu + 2) == 1)
+  assert(out and out.t == "ta" and out.k:find(":box:0$"))
 end
 
 -- Two games at the same yes/no of a shared scene, ready for input (host = A). Menus wait for both answers in either dialogue mode.
@@ -360,8 +475,7 @@ function T.a_menu_outside_a_shared_scene_does_not_wait()
   ma.write8(A.sMenu + 2, 1)
   assert(a:filter(1) == 0, "an NPC's menu: the player's press goes to the game")
   ma.write8(A.ctx_status, 0); ma.write16(A.gSpecialVar_Result, 0)
-  local out = a:scene_tick(2, true)
-  assert(out and out.t == "ta" and out.r == 0, "and the answer is sent as before")
+  assert(a:scene_tick(2, true) == nil, "and the answer is this player's alone")
 end
 
 -- An own menu (screen.OWN, lua/data/menus.lua: the lab's "give a nickname?"): inside a shared scene each player answers alone;
@@ -550,8 +664,7 @@ function T.wait_for_both_does_not_hold_a_script_only_this_game_runs()
   a:scene_tick(1, true)
   assert(a:filter(1) == 0 and not a.mine, "the press goes to the game")
   printer(ma, 0)
-  local out = a:scene_tick(2, true)
-  assert(out and out.t == "ta" and a.waiting == false, "advanced alone: the partner follows if it waits at the same key")
+  assert(a:scene_tick(2, true) == nil and a.waiting == false, "advanced alone, and only here")
   -- a button wait and a menu too
   local mb, b = scene(0x08123457, 1)
   b.mode = "both"
@@ -1046,6 +1159,18 @@ function T.trio_a_seat_whose_scene_ended_is_not_waited_for()
   assert(g[1]:take_inject() == 1, "seat 1's answer and seat 2's end: it goes on too")
 end
 
+-- A press from a shared text that is over must not time the next one
+function T.a_forgotten_shared_text_does_not_count_towards_the_next_wait()
+  local s = screen.new(F.mem())
+  local w = { key = "k" }
+  s.pp = { k = { [0] = {} } }
+  assert(s:_held(w, 100) == nil)
+  s:forget()
+  s.pp = { k = { [0] = {} } } -- the same text again, long after, the partner first
+  assert(s:_held(w, 100 + screen.HELD + 500) == nil, "told at once, from the earlier text")
+  assert(s:_held(w, 100 + 2 * screen.HELD + 500), "told after its own ten seconds")
+end
+
 -- A reset in the middle of the intro: the speech told again has the keys of a game that never ran it, so the partner's still apply
 function T.a_reset_in_the_intro_starts_the_wait_keys_again()
   local function first_key(s, mem, from)
@@ -1077,6 +1202,78 @@ function T.a_reset_at_the_gender_menu_confirms_nothing()
   assert(out == nil and s.gender_mine == nil, "sent " .. tostring(out and out.t))
 end
 
+-- A trio's two partners are kept apart by seat
+function T.two_guests_confirming_at_once_settle_on_the_lower_seats_gender()
+  local out = {}
+  for seat = 1, 2 do
+    local s, mem = gender_game(false)
+    s.seat = seat
+    mem.write8(0x02024000 + 8, seat - 1)
+    mem.write32(A.gTasks, A.Task_WhatsYourName)
+    assert(s:gender_tick(10, true, "Player 1").g == seat - 1)
+    s:on_ig(2 - seat, 3 - seat) -- the other guest confirmed the other one at the same moment
+    out[seat] = s:gender_tick(11, true, "Player 1") or false
+    assert(mem.read8(0x02024000 + 8) == 0, "seat " .. seat .. " ends with seat 1's choice")
+  end
+  assert(out[1] == false, "seat 1 keeps its own: nothing sent again")
+  assert(out[2] and out[2].g == 0)
+end
+
+function T.a_partners_new_intro_frees_only_its_own_gender()
+  local s = gender_game(true)
+  s:on_ig(0, 2)
+  s:on_ig(1, 1)
+  s:on_ts("pre", false, 1)
+  s:on_ts("speech", false, 1)
+  assert(s.gender_peer == 0, "seat 2's choice stands")
+  s:on_ts("pre", false, 2)
+  s:on_ts("speech", false, 2)
+  assert(s.gender_peer == nil, "nobody's left")
+end
+
+function T.the_first_named_waits_while_any_of_two_partners_still_names()
+  local s, mem = speech(A.Task_NameYesNo, nil)
+  s:on_ts("speech", false, 2)
+  s:on_ts("named", false, 1) -- the last one heard is named; seat 2 is not
+  s:gender_tick(5, true, "Player 2")
+  mem.write32(A.gTasks, A.Task_AfterNameYes)
+  s:gender_tick(6, true, "Player 2")
+  local trade = require("lib.trade")
+  local msg = trade.text("Ah, okay!") .. "\xFF"
+  for i = 1, #msg do mem.write8(A.gStringVar4 + i - 1, msg:byte(i)) end
+  mem.write32(A.printer0, A.gStringVar4); printer(mem, 0)
+  s:gender_tick(10, true, "Player 2")
+  assert(s.hold, "the waiting page is put up")
+  s:on_ts("game", false, 2)
+  local need = s:speech_need({ 1, 2 })
+  assert(#need == 1 and need[1] == 1, "no box waits for a partner whose game is past the intro")
+end
+
+function T.one_partner_letting_go_does_not_release_the_others_held_keys()
+  local s = gender_game(true)
+  s:on_th(true, 1)
+  s:on_th(false, 2)
+  assert(s.peer_held == true)
+  s:on_th(false, 1)
+  assert(s.peer_held == false)
+end
+
+-- A seat that left while this game was out of the room says nothing more: nobody waits for its name
+function T.a_room_joined_again_forgets_where_each_seat_was()
+  local s = gender_game(true)
+  s:on_ts("speech", false, 1)
+  s:on_ig(1, 1)
+  s:on_th(true, 1)
+  s:room_joined(true)
+  s:on_ts("game", false, 2)
+  assert(not s:partner_in_speech() and not s.peer_held)
+  assert(s.gender_peer == 1 and s.gender_from == 1, "a gender confirmed in a trio is not said again: kept")
+  s:on_ts("speech", false, 1)
+  s:room_joined(false)
+  s:on_ts("game", true)
+  assert(not s:partner_in_speech() and s.gender_from == nil, "nothing by seat in a duo")
+end
+
 -- A reset with a shared yes/no still open: A and B are the player's again on the title and on the main menu
 function T.a_reset_on_a_shared_question_leaves_the_title_keys_alone()
   local mem, s = yesno_pair()
@@ -1085,48 +1282,6 @@ function T.a_reset_on_a_shared_question_leaves_the_title_keys_alone()
   s:title_tick(500, true)
   s:filter(0)
   assert(s:filter(1) == 0, "A does nothing on the title screen")
-end
-
--- own_text_auto: the same box again (the same NPC talked to a second time) waits its full time again, not pressed at once
-function T.the_same_box_again_waits_its_time_again()
-  local env = F.rom_env()
-  local m = env.mem
-  local s = screen.new(m)
-  s.auto = 300
-  m.write32(A.gMain + 4, A.CB2_Overworld)
-  local function talk(from)
-    m.write8(A.ctx_status, 0); m.write32(A.ctx + 8, 0x08200000); printer(m, 1)
-    local pressed
-    for f = from, from + 400 do
-      s:scene_tick(f, false)
-      if s:take_inject() ~= 0 then pressed = f - from; break end
-    end
-    printer(m, nil); m.write8(A.ctx_status, 2)
-    s:scene_tick(from + 401, false)
-    return pressed
-  end
-  assert(talk(10) == 300, "the first time")
-  local again = talk(2000)
-  assert(again == 300, "the second time: " .. tostring(again))
-end
-
--- One player saw a box alone, then both reach the same one: the two keys agree and one's press advances the other's
-function T.a_box_one_game_saw_before_still_syncs()
-  local g = {}
-  for i = 1, 2 do
-    local env = F.rom_env()
-    g[i] = { m = env.mem, s = screen.new(env.mem) }
-    g[i].m.write32(A.gMain + 4, A.CB2_Overworld)
-  end
-  local function box(x, frame) x.m.write8(A.ctx_status, 0); x.m.write32(A.ctx + 8, 0x08200000); printer(x.m, 1); return x.s:scene_tick(frame, true) end
-  local function over(x, frame) printer(x.m, nil); x.m.write8(A.ctx_status, 2); return x.s:scene_tick(frame, true) end
-  box(g[1], 10); over(g[1], 20) -- alone
-  box(g[1], 100); box(g[2], 100)
-  local out = over(g[1], 110)
-  assert(out and out.t == "ta")
-  g[2].s:on_ta(out.k, nil, 111)
-  box(g[2], 112)
-  assert(g[2].s:take_inject() ~= 0, "the partner's press reaches the same box: " .. out.k .. " / " .. g[2].s.last.key)
 end
 
 return T

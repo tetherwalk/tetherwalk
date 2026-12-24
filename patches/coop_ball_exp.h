@@ -43,6 +43,16 @@ static void ball_answer(u16 item, u8 t)
     ((VoidFn)ADDR_PlayerBufferExecCompleted)();
 }
 
+/* Is this item a Ball? Radical Red has Balls past the first twelve ids: there its pocket says it (FireRed's POCKET_POKE_BALLS, 3) */
+static u8 is_ball(u16 item)
+{
+#ifdef FR_RADICAL_RED
+    return ((u8 (*)(u16))ADDR_GetPocketByItemId)(item) == 3;
+#else
+    return item >= GAME_ITEM_MASTER_BALL && item <= GAME_ITEM_PREMIER_BALL;
+#endif
+}
+
 static void ball_choose(void)
 {
     u16 item = *(volatile u16 *)ADDR_gSpecialVar_ItemId, keys;
@@ -52,7 +62,7 @@ static void ball_choose(void)
         return;
     if (t == 0) {
         /* the opposing party's HP: on the slave gBattleMons of the opponents is not filled in (the battle is run by the master) */
-        if (item < GAME_ITEM_MASTER_BALL || item > GAME_ITEM_PREMIER_BALL || (MB8(MB_OFF_RULES) & RULE_ONE)
+        if (!is_ball(item) || (MB8(MB_OFF_RULES) & RULE_ONE)
             || mon_hp(0) == 0 || mon_hp(3) == 0) {
             ((VoidFn)ADDR_CompleteWhenChoseItem)();
             return;

@@ -193,7 +193,7 @@ func help_checks() -> void:
 	main._show_tutorial()
 	await settle_layout()
 	var h = main.help_screen
-	ok("u1c_help_lists_ten_cards", h != null and h.cards.size() == 10 and h.is_visible_in_tree(), str(h.cards.size() if h != null else -1))
+	ok("u1c_help_lists_eight_topics", h != null and h.cards.size() == 8 and h.is_visible_in_tree(), str(h.cards.size() if h != null else -1))
 	h._unhandled_key_input(key(KEY_ESCAPE))
 	await settle_layout()
 	ok("u1c_help_esc_closes", main.help_screen == null and main.lobby.visible)

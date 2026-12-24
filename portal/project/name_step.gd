@@ -64,6 +64,13 @@ func setup(p_host: bool, game: String, partner: String) -> void:
 	save.name = "ns_save"
 	box.add_child(save)
 	_refresh()
+	tree_entered.connect(func(): _take_focus.call_deferred(), CONNECT_ONE_SHOT)
+
+
+# A pad or a keyboard was on the screen underneath (its button still has the focus): it moves to what this step asks for
+func _take_focus() -> void:
+	if is_inside_tree() and get_viewport().gui_get_focus_owner() != null:
+		(partner_edit if save.disabled else save).grab_focus()
 
 
 ## The sentence that says why the names cannot be saved yet, "" when they can

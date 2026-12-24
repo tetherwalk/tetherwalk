@@ -19,7 +19,7 @@ import { KEY } from '../lib/emu.mjs';
 import { A, pos, posStr, setVar, goTo, warpVia } from '../lib/game.mjs';
 import { VAR_LITTLEROOT_TOWN_STATE } from '../lib/boot.mjs';
 import { sym, hex8, ZONE_LITTLEROOT, PLACE } from '../lib/addr.mjs';
-import { msgRe, playerName } from '../lib/msg.mjs';
+import { msgRe, playerName, msgAny } from '../lib/msg.mjs';
 
 export const title = 'story invitation: the partner is invited, guided by the indicator, and the scene starts in both';
 
@@ -68,7 +68,7 @@ export default async function (t, states) {
     const fromA = await blocked(d);
     const va = await view(d.A), vb = await view(d.B);
     t.check('A alone at the trigger: the scene is blocked as before and A waits for Player 2', (await pos(d.A)).x === BACK[0] && (await pos(d.A)).y === BACK[1]
-      && d.A.hasLog(msgRe('note.together_on'), fromA) && va.startsWith(`out:${P2}`), `A ${posStr(await pos(d.A))}; A ${va}`);
+      && d.A.hasLog(msgAny(['note.together_on', 'note.together_at']), fromA) && va.startsWith(`out:${P2}`), `A ${posStr(await pos(d.A))}; A ${va}`);
     t.check('B is invited to Littleroot Town, and in "invite" mode the indicator waits for Go', vb === `in:${P1}:${ZONE}:false|-`, `B ${vb}`);
     const fromA2 = d.A.logs.length;
     await d.walk(d.A, STEP, 1); // the same moment again: no second invitation

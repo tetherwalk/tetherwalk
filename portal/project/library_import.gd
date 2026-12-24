@@ -140,9 +140,13 @@ static func find_hole(img: Image) -> Rect2:
 static func from_zip(data: PackedByteArray) -> Dictionary:
 	var tmp := "user://library-import-%d.zip" % OS.get_process_id()
 	var f := FileAccess.open(tmp, FileAccess.WRITE)
-	if f == null or not f.store_buffer(data):
+	if f == null:
 		return _no("write")
+	var whole := f.store_buffer(data)
 	f.close()
+	if not whole: # the disk is full: the piece that did fit goes
+		DirAccess.remove_absolute(tmp)
+		return _no("write")
 	var got := _from_zip_file(tmp)
 	DirAccess.remove_absolute(tmp)
 	return got

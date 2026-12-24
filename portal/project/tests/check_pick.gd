@@ -5,6 +5,7 @@ extends SceneTree
 const TrioPick := preload("res://trio_pick.gd")
 const PickCard := preload("res://pick_card.gd")
 const Gamepad := preload("res://gamepad.gd")
+const FAKE_PAD := 15 # the last of Godot's 0-15: a real device 0 on the test machine would pass its "silent" state to the fake pad
 const Lang := preload("res://lang.gd")
 
 var failed := 0
@@ -185,7 +186,8 @@ func state_rows() -> void:
 	ok("br_closes_with_the_result", not p.is_active() and p.result == {"won": true})
 	# the status snapshot
 	p = TrioPick.new()
-	p.take_status({"in_room": true, "pick": {"phase": "open", "challenged": 1, "kind": "wild", "queue": [2, 0], "hold": [0, 1], "names": ["Ana", "", "Carl"]}})
+	p.set_name(0, "Ana")
+	p.take_status({"in_room": true, "pick": {"phase": "open", "challenged": 1, "kind": "wild", "queue": [2, 0], "hold": [0, 1]}})
 	ok("snapshot_rebuilds_the_card", p.is_open() and p.challenged == 1 and p.queue == [2, 0] and p.name_of(0) == "Ana" and p.name_of(1) == "Player 2" and p.busy_seats() == [])
 	p.take_status({"in_room": true, "pick": {"phase": "reveal", "challenged": 1, "queue": [2, 0, 1]}})
 	ok("snapshot_in_reveal", p.handoff() == {"fighters": [2, 0], "reserve": 1})
@@ -399,7 +401,7 @@ func card_rows() -> void:
 	ok("bx_hides_the_card", not ov.visible)
 	# the pad: accept joins (focus on join), Circle (back) leaves, per layout
 	var g: Gamepad = main.gamepad
-	g.add_device(0, "Test pad", "guid-one", false)
+	g.add_device(FAKE_PAD, "Test pad", "guid-one", false)
 	g.sync_ui_buttons()
 	g.in_use = true
 	main._on_status({"in_room": true, "room": "AB12", "host": true, "partner": true, "trio": {"you": 1, "seats": [{"state": "here"}, {"state": "here"}, {"state": "here"}]}})
@@ -412,19 +414,19 @@ func card_rows() -> void:
 	ok("pad_focus_starts_on_join", holder != null and holder.name == "pick_join", str(holder))
 	var accept := int(g.bindings_for(g.active_guid())["A"].split(":")[1])
 	var back := int(g.bindings_for(g.active_guid())["B"].split(":")[1])
-	await tap(0, accept)
+	await tap(FAKE_PAD, accept)
 	ok("pad_accept_joins", joins == 1, str(joins))
 	main.pick_event({"t": "bj", "s": 1})
 	await process_frame
 	await process_frame
 	ok("a_queued_player_has_no_focus_so_a_second_accept_cannot_leave", root.gui_get_focus_owner() == null or root.gui_get_focus_owner().name != "pick_leave", str(root.gui_get_focus_owner()))
-	await tap(0, accept)
+	await tap(FAKE_PAD, accept)
 	ok("a_second_accept_does_nothing", leaves == 0 and joins == 1, "%d %d" % [leaves, joins])
-	await tap(0, back)
+	await tap(FAKE_PAD, back)
 	ok("pad_back_leaves", leaves == 1, str(leaves))
 	main.pick_event({"t": "bl", "s": 1})
 	await process_frame
-	await tap(0, back)
+	await tap(FAKE_PAD, back)
 	ok("back_without_a_place_asks_nothing", leaves == 1, str(leaves))
 	# the labels follow the controller setting and the pad family
 	var h := PickCard.hints("label", "sony")

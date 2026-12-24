@@ -108,6 +108,9 @@ func _layout_feeds(view: Vector2, i: Variant, text: String, hint_on: bool, band_
 			feeds.append_array([c == shell.hud or c.visible, c.get_global_position(), c.size, c.get_combined_minimum_size()])
 	return feeds
 
+# The smallest the text of a long notice gets before it is allowed to cover something
+const NOTICE_MIN_PX := 12
+
 func _box_rects() -> Array:
 	var rects: Array = []
 	for n: Control in [shell.notice, shell.invite_box, shell.partner_hint, shell.extras_box]:
@@ -242,6 +245,66 @@ func _layout_boxes(p: OverlayPrefs, view: Vector2, i: Variant, text: String, hin
 					clean = clean and not shown_boxes[a].intersects(c.get_global_rect())
 		if clean or (attempt == 1 and not (shell.pad != null and band_on and not shell.menu.visible)): # nothing left to give back
 			break
+	_whole_notice(p, cap, safe, raw_pic)
+
+# A notice is read whole and leaves the game's text box and battle menu (the bottom 48 of the picture's 160 lines) free: when the
+# layout above cut it or laid it over them, it goes to the very top, over the picture, at the full width there is, and its text steps
+# down from the chosen size only as far as it has to. A spot the player chose himself keeps its place.
+func _whole_notice(p: OverlayPrefs, cap: float, safe: Rect2, picture: Rect2) -> void:
+	if not shell.notice.visible:
+		return
+	var l: Label = shell.notice.label
+	var slot: String = p.place("notice").slot
+	var game_top := picture.position.y + picture.size.y * 112.0 / 160.0
+	var cut := l.get_visible_line_count() < l.get_line_count()
+	var clear: bool = shell.notice.position.y + shell.notice.size.y <= game_top + 0.5 or shell.notice.position.y >= picture.end.y - 0.5 # above it, or under the picture (upright)
+	if not cut and (slot == "custom" or slot == "bottom" or clear):
+		return
+	var blockers := _overlay_blockers()
+	var others := blockers.duplicate()
+	for n: Control in [shell.invite_box, shell.partner_hint, shell.extras_box]:
+		if n.visible:
+			others.append(Rect2(n.position, n.size))
+	var room := safe.size.x if cap >= picture.size.x - 16.5 else cap # up here nothing narrows it but the keys (sideways on 16:9)
+	l.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	for px in range(p.font_px(), NOTICE_MIN_PX - 1, -2):
+		OverlayStyle.font_size(l, px)
+		if px < p.font_px(): # the padding follows the text down: at the larger sizes it takes the width the words need
+			var sb := OverlayStyle.panel_box(p)
+			for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+				sb.set_content_margin(side, sb.get_content_margin(side) * px / p.font_px())
+			shell.notice.add_theme_stylebox_override("panel", sb)
+			shell.notice.set_meta("stepped", true)
+		var chrome: float = shell.notice.get_theme_stylebox("panel").get_minimum_size().x
+		var wide := l.get_theme_font("font").get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x + OverlayStyle.PX
+		l.custom_minimum_size.x = minf(wide, room - chrome)
+		_fix_lines(l, -1)
+		shell.notice.reset_size()
+		var size: Vector2 = shell.notice.size
+		var top := safe.position.y
+		var at := Vector2(picture.get_center().x - size.x / 2.0, top)
+		if slot == "custom":
+			at = shell.notice.position
+		# clear of the other boxes and of the keys; on a spot the player chose, of the keys alone when it must
+		for around: Array in ([others, blockers] if slot == "custom" else [others]):
+			for y: float in ([at.y] if slot == "custom" else [at.y, picture.end.y]): # at the top, else under the picture (upright)
+				var spot := OverlayStyle.clear_of(Rect2(Vector2(at.x, y), size), around, safe, false)
+				var r := Rect2(spot, size)
+				if (slot == "custom" or r.end.y <= game_top or r.position.y >= picture.end.y - 0.5) and not _overlaps_any(r, around):
+					shell.notice.position = spot
+					return
+		# no size is whole clear of the boxes: two boxes never sit on each other, so it gives lines back and takes the room there
+	# is, at the smallest text
+	for lines in [4, 3, 2, 1]:
+		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		_fix_lines(l, lines)
+		shell.notice.reset_size()
+		var size: Vector2 = shell.notice.size
+		for y: float in [safe.position.y, picture.end.y]:
+			var spot := OverlayStyle.clear_of(Rect2(Vector2(picture.get_center().x - size.x / 2.0, y), size), others, safe, false)
+			shell.notice.position = spot
+			if not _overlaps_any(Rect2(spot, size), others):
+				return
 
 # the streamer panel's place, once the boxes took theirs (they keep it: the panel goes under them, and is drawn under them). Upright
 # with the keys it lies at the bottom of the strip between the picture and the keys, under the invitation, the partner indicator and the
@@ -302,6 +365,8 @@ func _overlay_blockers() -> Array:
 	if shell.pad != null and shell.pad.visible:
 		for k: Control in shell.pad.controls.values():
 			blockers.append(k.get_global_rect())
+		if shell.touch_prefs.value("menu_handle") != "off": # also while it is faded out: a touch brings it back
+			blockers.append(shell.pad.handle_rect())
 	for c in [shell.hud if shell.pad != null else null, shell.menu_badge]: # a box pushed clear of another never lands on the status band (16:9 sideways, long notice)
 		if c != null and c.visible:
 			blockers.append(Rect2(c.get_global_position(), Vector2(c.size.x, maxf(c.size.y, c.get_combined_minimum_size().y))))
@@ -339,6 +404,10 @@ func _size_overlay(it: Array, p: OverlayPrefs, cap: float, f: float, view: Vecto
 		shell.extras_box.set_compact(not in_strip)
 	var compact: bool = pl.slot == "corner" # the top-right square: text wraps narrow
 	if it[1] == "notice":
+		OverlayStyle.font_size(shell.notice.label, p.font_px()) # _whole_notice may have stepped it down
+		if shell.notice.has_meta("stepped"):
+			shell.notice.remove_meta("stepped")
+			OverlayStyle.skin_panel(shell.notice, p)
 		var line = shell.notice.label.text.get_slice("\n", 0)
 		shell.notice.label.custom_minimum_size.x = OverlayStyle.fit_width(shell.notice.label, line, p, 0.0, minf(cap, 240.0 * f if compact else cap) - 28.0 * f)
 		_fix_lines(shell.notice.label, cap_lines) # an autowrapped label only learns its height a frame late: give it the lines it needs now
@@ -372,6 +441,8 @@ func _size_overlay(it: Array, p: OverlayPrefs, cap: float, f: float, view: Vecto
 		shell.invite_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		_fix_lines(shell.invite_label, maxi(1, now - int(ceilf((node.size.y - room_y) / lh))))
 		node.reset_size()
+	if node == shell.invite_box: # reset_size left the row of buttons at its least width; a box that keeps its size would never stretch it again
+		shell.invite_buttons.get_parent().queue_sort()
 	if node == shell.notice and node.size.x > cap: # the box's own padding never pushes it wider than the room (a corner box at the largest size)
 		shell.notice.label.custom_minimum_size.x -= node.size.x - cap
 		_fix_lines(shell.notice.label, cap_lines)
@@ -408,8 +479,13 @@ func _partner_name() -> String:
 func _refresh_extras() -> void:
 	if shell.extras_box == null or not is_instance_valid(shell.extras_box):
 		return
-	var l = ExtrasOverlay.lines(shell.status.get("x"), shell.extras_prefs.value("progress"), shell.extras_prefs.value("party_hp"), _partner_name())
-	shell.extras_shown = shell.extras_box.show_lines(l, _partner_name())
+	var x: Variant = shell.status.get("x")
+	var peer: Variant = x.get("peer") if x is Dictionary else null
+	var who := _partner_name()
+	if peer is Dictionary and int(peer.get("s", -1)) >= 0: # a room of three: the numbers are this seat's
+		who = shell.trio_room.name_of(int(peer.s))
+	var l = ExtrasOverlay.lines(x, shell.extras_prefs.value("progress"), shell.extras_prefs.value("party_hp"), who)
+	shell.extras_shown = shell.extras_box.show_lines(l, who)
 
 # The Overlays page saved the [stream] section: read it back; the switch decides whether the game sends the snapshot (ObsControl)
 func _stream_changed() -> void:
@@ -428,7 +504,7 @@ func _extras_status(st: Dictionary) -> void:
 	_refresh_extras()
 	_refresh_stream()
 	var inv = shell.flow_ctl._invite_asked()
-	for ev: Dictionary in shell.extras_events.step(st, shell.extras_prefs, _partner_name(), shell.flow_ctl._invite_text(inv) if not inv.is_empty() else ""):
+	for ev: Dictionary in shell.extras_events.step(st, shell.extras_prefs, _partner_name(), shell.flow_ctl._invite_text(inv) if not inv.is_empty() else "", shell.trio_room.name_of):
 		if ev.notice != "":
 			shell.panels_ctl._notice(ev.notice)
 		if ev.alert:

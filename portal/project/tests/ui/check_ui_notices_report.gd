@@ -8,12 +8,12 @@ func notices_dialogs() -> void:
 	var host := Control.new()
 	root.add_child(host)
 	var ids: Array = Notices.IDS
-	ok("notices_cover_the_audit", ids.size() == 57 and ids.has("D55") and ids.has("D54") and ids.has("D53") and ids.has("D52") and ids.has("D50") and ids.has("D45") and ids.has("D46") and ids.has("D49") and not ids.has("D44") and ids.has("D41") and ids.has("D42") and ids.has("D43") and ids.has("D1") and ids.has("D39") and ids.has("D40") and ids.has("N3"), str(ids.size()))
+	ok("notices_cover_the_audit", ids.size() == 58 and ids.has("D56") and ids.has("D55") and ids.has("D54") and ids.has("D53") and ids.has("D52") and ids.has("D50") and ids.has("D45") and ids.has("D46") and ids.has("D49") and not ids.has("D44") and ids.has("D41") and ids.has("D42") and ids.has("D43") and ids.has("D1") and ids.has("D39") and ids.has("D40") and ids.has("N3"), str(ids.size()))
 	for id: String in ids:
 		var sp := Notices.spec(id, {})
 		var strong: int = sp.actions.filter(func(a): return a.kind == "primary" or a.kind == "danger").size()
 		var cancels: int = sp.actions.filter(func(a): return a.cancel).size()
-		ok("notice_%s_shape" % id, sp.title != "" and (sp.body != "" or ["N3", "D35"].has(id)) and not sp.actions.is_empty() and strong <= 1 and cancels <= 1,
+		ok("notice_%s_shape" % id, sp.title != "" and (sp.body != "" or ["N3", "D35", "D56"].has(id)) and not sp.actions.is_empty() and strong <= 1 and cancels <= 1,
 			"%s %s %d %d" % [sp.title, sp.actions.size(), strong, cancels])
 		var acted := true
 		var texts := {}
@@ -99,6 +99,14 @@ func notices_contract() -> void:
 		said[str(Notices.from_event({"code": "server_refused", "reason": reason}).get("note", ""))] = true
 	ok("event_refusals_have_their_own_text", said.size() == 7 and not said.has(""), str(said.keys()))
 	ok("leaving_does_not_say_the_partner_waits", not Notices.spec("D34", {}).body.contains("waits") and Notices.spec("D34", {"menu": true}).body.contains("waits"))
+	ok("quitting_with_a_partner_names_what_may_be_lost", Notices.spec("D34", {"menu": true}).body.contains("START > SAVE") and not Notices.spec("D34", {}).body.contains("START > SAVE"))
+	var menu := Notices.spec("D34", {"menu": true, "local": true}) # a Local game has no code to type to come back
+	ok("local_quit_sends_back_through_continue", menu.body.contains("Continue") and not menu.body.contains("same code") and menu.body.contains("START > SAVE"), menu.body)
+	var left_room := Notices.spec("D34", {"local": true})
+	ok("local_leave_sends_back_through_continue", left_room.body.contains("quit to the menu") and left_room.body.contains("Continue") and not left_room.body.contains("same code"), left_room.body)
+	var local_drop := Notices.spec("D17", {"local": true})
+	ok("local_drop_names_the_partner_not_a_server", local_drop.title == "Lost the connection to your partner" and not local_drop.body.contains("server") and local_drop.body.contains("Continue"), local_drop.body)
+	ok("online_drop_keeps_the_server_words", Notices.spec("D17").title == "Lost the connection to the server")
 	for id: String in ["D17", "D33"]: # both offer to quit with one press, and quitting saves nothing in the game
 		var drop: String = Notices.spec(id, {"code": "other"}).body
 		ok("a_lost_connection_never_promises_saved_progress_" + id, drop.contains("START > SAVE") and not drop.contains("is saved"), drop)
@@ -170,6 +178,14 @@ func notices_in_the_app() -> void:
 	button(dlg_named("D34"), "Leave").pressed.emit()
 	await process_frame
 	ok("leave_confirmed_leaves", core.lua.has("coop.leave()"))
+	main.playing_local = true
+	for asking: Callable in [main._ask_leave, main.flow_ctl._ask_quit]:
+		asking.call()
+		await process_frame
+		ok("a_local_game_asks_with_its_own_words", dlg_named("D34") != null and dlg_text(dlg_named("D34")).contains("Continue"), "" if dlg_named("D34") == null else dlg_text(dlg_named("D34")))
+		clear_dialogs()
+		await process_frame
+	main.playing_local = false
 	main._on_event({"code": "load_asked", "who": "Ana", "label": "Slot 2"})
 	await process_frame
 	ok("load_asked_opens_d22", dlg_named("D22") != null and dlg_text(dlg_named("D22")).contains("Slot 2"), dlg_text(dlg_named("D22")))
@@ -483,6 +499,9 @@ func report_checks() -> void:
 	picks.append(built.path)
 	put(cfg_path, text_bytes('[portal]\nlang="fr"\n'))
 	DirAccess.remove_absolute(lib.save_path(sha))
+	for f in DirAccess.get_files_at(cp): # none here before the restore: the undo takes the restored ones away
+		DirAccess.remove_absolute(cp.path_join(f))
+	DirAccess.remove_absolute(cp)
 	about.find_child("report_restore", true, false).pressed.emit()
 	await process_frame
 	var rp := dlg_named("restore_plan_dialog")
@@ -496,6 +515,16 @@ func report_checks() -> void:
 	ok("restore_offers_the_undo", sc.about_box.find_child("restore_undo", true, false) != null)
 	dlg_named("restore_done_dialog").confirm() # OK
 	await process_frame
+	# an undo that cannot take a restored checkpoint away has put the settings back by then: they are loaded, or the next change would
+	# write the ones in memory over them
+	FileAccess.set_unix_permissions(cp, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_EXECUTE_OWNER)
+	sc.about_box.find_child("restore_undo", true, false).pressed.emit()
+	await process_frame
+	FileAccess.set_unix_permissions(cp, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER | FileAccess.UNIX_EXECUTE_OWNER)
+	ok("undo_stopped_partway_loads_the_settings_it_put_back", dlg_named("restore_error_dialog") != null and restored_flags == [true, true]
+		and FileAccess.get_file_as_string(cfg_path).contains("fr") and sc.about_box.find_child("restore_undo", true, false) != null, str(restored_flags))
+	clear_dialogs()
+	restored_flags.resize(1)
 	sc.about_box.find_child("restore_undo", true, false).pressed.emit()
 	await process_frame
 	ok("undo_through_the_screen", dlg_named("restore_undone_dialog") != null and not FileAccess.file_exists(lib.save_path(sha)) and restored_flags == [true, true], str(restored_flags))
@@ -566,6 +595,8 @@ func report_checks() -> void:
 	b.undo_last()
 	ok("sav_new_alone_undo_takes_save_and_record_away", not FileAccess.file_exists(lib.save_path(sha, 3)) and slots_here.get_slot(sha, 3).is_empty())
 	clear_dialogs()
+	await other_game_through_settings(sc, b, lib, picks, root_dir)
+	b.selected = sha
 	clear_dialogs()
 	# a restore that stops partway offers the Undo in its own dialog, and the page is drawn again
 	var cfg_blocker: String = cfg_path + preload("res://seats.gd").tmp_suffix()
@@ -690,3 +721,68 @@ func _initialize() -> void:
 	await report_checks()
 	await damaged_cfg_checks()
 	finish_run()
+
+
+# A FireRed save brought into Emerald through the About page: one question before any other, and each of its three answers
+func other_game_through_settings(sc: Node, b: ReportBundle, lib: RomLibrary, picks: Array, root_dir: String) -> void:
+	var made := preload("res://tests/check_save_peek.gd")
+	var em := "f3ae088181bf583e55daf962a92bb46f4f1d07b7"
+	b.selected = em
+	var mine: PackedByteArray = made.of_game("emerald")
+	var theirs: PackedByteArray = made.of_game("frlg")
+	var store := preload("res://slot_store.gd").new(lib)
+	put(lib.save_path(em), mine)
+	put(root_dir + "/in/firered.sav", theirs)
+	var asked := [0]
+	var was: Callable = sc.open_picker
+	sc.open_picker = func(_filter: String, on_path: Callable):
+		asked[0] += 1
+		if asked[0] != 2: # the second opening is cancelled
+			on_path.call(root_dir + "/in/firered.sav")
+	var import_button: Button = sc.about_box.find_child("sav_import", true, false)
+	import_button.pressed.emit()
+	await process_frame
+	var d := dlg_named("sav_other_dialog")
+	ok("sav_other_game_is_asked_first", d != null and dlg_named("sav_slot_dialog") == null and dlg_text(d).contains("FireRed or LeafGreen") and dlg_text(d).contains(b.game_name()),
+		dlg_text(d))
+	if d != null:
+		d.cancel()
+		await process_frame
+		ok("sav_other_game_cancel_changes_nothing", FileAccess.get_file_as_bytes(lib.save_path(em)) == mine and ChoiceDialog.pending().is_empty())
+		asked[0] = 0
+		sc.about_box.find_child("sav_import", true, false).pressed.emit()
+		await process_frame
+		dlg_named("sav_other_dialog").find_child("other_file", true, false).pressed.emit()
+		await process_frame
+		ok("sav_other_game_choose_another_opens_the_picker", asked[0] == 2 and ChoiceDialog.pending().is_empty() and FileAccess.get_file_as_bytes(lib.save_path(em)) == mine, str(asked))
+		sc.about_box.find_child("sav_import", true, false).pressed.emit()
+		await process_frame
+		dlg_named("sav_other_dialog").find_child("anyway", true, false).pressed.emit()
+		await process_frame
+		var pick_dlg := dlg_named("sav_slot_dialog")
+		ok("sav_other_game_anyway_goes_on", pick_dlg != null and dlg_named("sav_other_dialog") == null)
+		button(pick_dlg, Lang.t("Save file %d · Together") % 1).pressed.emit()
+		await process_frame
+		var plan := dlg_named("sav_plan_dialog")
+		ok("sav_confirmation_says_what_is_in_the_file", plan != null and dlg_named("sav_other_dialog") == null and dlg_text(plan).contains("12 h 40")
+			and dlg_text(plan).contains("2 badges · RALTS Lv. 9") and not dlg_text(plan).contains("may be damaged"), dlg_text(plan))
+		plan.confirm()
+		await process_frame
+		ok("sav_other_game_anyway_imports_and_keeps_the_old_one", FileAccess.get_file_as_bytes(lib.save_path(em)) == theirs and dlg_named("restore_done_dialog") != null)
+		clear_dialogs()
+		b.undo_last()
+		ok("sav_other_game_old_one_comes_back", FileAccess.get_file_as_bytes(lib.save_path(em)) == mine)
+	clear_dialogs()
+	# a file with no complete saved game in it: the confirmation says so, also for a new place
+	put(root_dir + "/in/firered.sav", fake_sav(5))
+	asked[0] = 0
+	sc.about_box.find_child("sav_import", true, false).pressed.emit()
+	await process_frame
+	button(dlg_named("sav_slot_dialog"), Lang.t("New game %d · Alone") % 2).pressed.emit()
+	await process_frame
+	var unsure := dlg_named("sav_plan_dialog")
+	ok("sav_unsure_file_says_it_may_be_damaged", unsure != null and dlg_text(unsure).contains("may be damaged"), dlg_text(unsure))
+	clear_dialogs()
+	DirAccess.remove_absolute(lib.save_path(em))
+	store.delete(em, 1, null)
+	sc.open_picker = was

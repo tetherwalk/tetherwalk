@@ -227,7 +227,7 @@ function C:_party()
   local out = {}
   for i = 0, n - 1 do
     local a = A.gPlayerParty + i * MON
-    out[#out + 1] = { a = a, pid = m.read32(a), egg = mon.egg_at(m, a), has = mon.has_at(m, a), hp = m.read16(a + mon.HP), marked = mon.marked_at(m, a) }
+    out[#out + 1] = { a = a, id = mon.ident_at(m, a), pid = m.read32(a), egg = mon.egg_at(m, a), has = mon.has_at(m, a), hp = m.read16(a + mon.HP), marked = mon.marked_at(m, a) }
   end
   return out
 end
@@ -282,17 +282,17 @@ end
 
 -- A game whose boxes the mod does not write (PACKED_PC): the fallen stay where they are, marked, and at 0 HP whatever healed them.
 -- The player may put them in the PC by hand; its records may not keep the mark (not measured), so this session also
--- knows them by personality (self.laid), and Soul Link's area is kept in the save.
+-- knows them by identity (self.laid; mon.ident), and Soul Link's area is kept in the save.
 function C:_lay(list, go, kept, soul, linked)
   local m, new = self.mem, 0
   if not self.laid then -- the first look at this game: the ones marked before are old news
     self.laid = {}
-    for _, p in ipairs(list) do if p.marked and p.has and not p.egg then self.laid[p.pid] = true end end
+    for _, p in ipairs(list) do if p.marked and p.has and not p.egg then self.laid[p.id] = true end end
   end
   local function lay(i)
     local p = list[i + 1]
-    if not self.laid[p.pid] then
-      self.laid[p.pid] = true
+    if not self.laid[p.id] then
+      self.laid[p.id] = true
       if i ~= kept then new = new + 1 end
       if soul then M.mark_failed(self.save, met(m.readRange(p.a, MON))) end
     end
@@ -305,7 +305,7 @@ function C:_lay(list, go, kept, soul, linked)
     if m.read16(a + mon.HP) ~= 0 then m.write16(a + mon.HP, 0) end
   end
   self.own = {}
-  for _, p in ipairs(list) do if not p.egg then self.own[p.pid] = true end end
+  for _, p in ipairs(list) do if not p.egg then self.own[p.id] = true end end
   local said = kept and self:_said_kept() or nil
   if new == 0 then return said end
   return strings.get(linked and "note.soul_laid" or "note.laid")
@@ -318,7 +318,7 @@ function C:_bury(soul)
   local go, alive, linked = {}, 0, false
   for i, p in ipairs(list) do
     local is_mon = p.has and not p.egg
-    local dead = is_mon and (p.hp == 0 or self.fell[p.pid] or p.marked or M.PACKED_PC and self.laid and self.laid[p.pid])
+    local dead = is_mon and (p.hp == 0 or self.fell[p.id] or p.marked or M.PACKED_PC and self.laid and self.laid[p.id])
     if is_mon and not dead and soul and self.peer_f and bit(self.peer_f, met(m.readRange(p.a, MON))) then dead, linked = true, true end
     if dead then go[#go + 1] = i - 1 elseif is_mon then alive = alive + 1 end
   end
@@ -340,7 +340,7 @@ function C:_bury(soul)
     boxed = boxed + 1
   end
   self.own = {}
-  for _, p in ipairs(self:_party() or {}) do if not p.egg then self.own[p.pid] = true end end
+  for _, p in ipairs(self:_party() or {}) do if not p.egg then self.own[p.id] = true end end
   if boxed == 0 then return kept and self:_said_kept() or nil end
   if kept then self:_said_kept() end
   if linked then return strings.get("note.soul_boxed") end
@@ -368,9 +368,14 @@ end
 
 function C:_has_ball()
   local b = self.save:bag_raw() or ""
-  for i = 1, #b - 3, 4 do
+  local from, to, last = 1, #b - 3, M.BALLS
+  if K.BAG_PTR then -- CFRU (Radical Red) has ball items past id 12: anything in its balls pocket is one
+    from = 4 * (K.BAG_ITEMS_N + K.BAG_KEY_N) + 1
+    to, last = math.min(to, from + 4 * (K.BAG_BALLS_N - 1)), 0xFFFF
+  end
+  for i = from, to, 4 do
     local id, q = string.unpack("<I2I2", b, i)
-    if id >= 1 and id <= M.BALLS and q > 0 then return true end
+    if id >= 1 and id <= last and q > 0 then return true end
   end
   return false
 end
@@ -463,7 +468,7 @@ function C:caught() self.enc = nil end
 function C:reset()
   self.own, self.fell, self.battle, self.no_catch, self.marked, self.enc = {}, {}, false, false, nil, nil
   self.areas, self.sent, self.known, self.center, self.center_stat, self.scan_at = nil, nil, nil, nil, nil, 0
-  self.laid = nil -- the fallen known by personality: another game's may stand here
+  self.laid = nil -- the fallen known by identity: another game's may stand here
   self.lives, self.lives_max, self.lives_at, self.zero_said, self.wait = nil, nil, nil, false, nil
   self:forget()
 end
@@ -534,10 +539,10 @@ function C:fallen_count()
   end
   local here = {}
   for _, p in ipairs(self:_party() or {}) do
-    here[p.pid] = true
-    if p.has and not p.egg and (p.marked or p.hp == 0 and (not self.battle or self.own[p.pid] and not self.friendly)) then n = n + 1 end
+    here[p.id] = true
+    if p.has and not p.egg and (p.marked or p.hp == 0 and (not self.battle or self.own[p.id] and not self.friendly)) then n = n + 1 end
   end
-  for pid in pairs(M.PACKED_PC and self.laid or {}) do if not here[pid] then n = n + 1 end end -- put away by hand
+  for id in pairs(M.PACKED_PC and self.laid or {}) do if not here[id] then n = n + 1 end end -- put away by hand
   return n
 end
 
@@ -581,13 +586,13 @@ function C:_centers(none, city)
   return nil
 end
 
---- Notes which of the player's own Pokémon lie fainted in the party now. Whoever is about to heal the party between two
---- ticks (the end of a lost pair battle) calls it first, or the last faint would never have been seen.
+--- Notes which of the player's own Pokémon lie fainted in the party now. Every tick does it; whoever is about to heal the party between
+--- two ticks (the end of a lost pair battle) calls it first, or the last faint would never have been seen.
 ---@param r table the rules in force
 function C:faints(r)
   if M.OFF or self.friendly or not (r.permadeath or r.soul_link or r.lives > 0) then return end -- friendly: a duel between the players, whose faints are not deaths
   for _, p in ipairs(self:_party() or {}) do
-    if self.own[p.pid] and p.hp == 0 and p.has and not p.egg then self.fell[p.pid] = true end
+    if self.own[p.id] and p.hp == 0 and p.has and not p.egg then self.fell[p.id] = true end
   end
 end
 
@@ -630,7 +635,7 @@ function C:tick(r, free, p1, frame)
   if pd and not inb and next(self.fell) then -- 5 (5b): a battle cancelled by a disconnection puts the party from
     -- before it back (lib/pair.lua); the fallen keep their mark until the player is free to bury them (and the lives count it)
     for _, p in ipairs(self:_party() or {}) do
-      if self.fell[p.pid] and p.has and not p.egg and not p.marked then mon.mark_at(m, p.a) end
+      if self.fell[p.id] and p.has and not p.egg and not p.marked then mon.mark_at(m, p.a) end
     end
   end
   if r.gifts_count and r.first_encounter and free and not inb then self:_gifts() elseif not r.gifts_count then self.known = nil end
@@ -678,7 +683,7 @@ function C:on_message(msg)
     l = type(msg.l) == "string" and msg.l or nil,
     f = hexok(msg.f, 32) and pair.unhex(msg.f) or nil,
     c = hexok(msg.c, M.DEX_BYTES) and pair.unhex(msg.c) or nil,
-    t = math.type(msg.ty) == "integer" and msg.ty >= 0 and msg.ty < (1 << 18) and msg.ty or nil,
+    t = math.type(msg.ty) == "integer" and msg.ty >= 0 and msg.ty < (1 << 24) and msg.ty or nil, -- types 0..23: CFRU adds Fairy 23
   }
   self:_combine()
 end

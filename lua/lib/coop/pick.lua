@@ -574,6 +574,19 @@ function Coop:_field_pick()
   return other and 1 << other or 0, 0
 end
 
+--- The partner parked on a pick ("zu") that this game closed earlier, without them (they were not connected, or joined later):
+--- the "already picked" flag is each player's own, so only an answer releases them. `c` marks it: an answer is never answered.
+---@param sid integer the group's id in the barrier
+function Coop:_field_answer(sid)
+  if not self.save:sb1() then return end
+  for k, g in ipairs(FIELD_PICKS) do
+    local pp = self:_pst(k).ppark
+    if PICK_SID[k] == sid and g.done_flag and (not pp or pp.done) and self.save:flag(g.done_flag) == 1 then
+      self:send({ t = "zu", s = sid, n = 1, c = 1 })
+    end
+  end
+end
+
 --- After the pick, both games wait for each other at the same point, before the script writes what closes the choice for both:
 --- the lab's rival walking to his ball (a native waitmovement) before the shared var (done_var), the dojo's "received" message
 --- before the shared flag, the fossil's short delay before the other one is taken (done_flag). The first one there parks
@@ -784,6 +797,8 @@ function Coop:_field_park(k, g)
     pp.done = true
     self.env.log((self.must_reload and "field pick: a partner went back to the save, the scene goes on" or "field pick: both picked, the scene goes on") .. tag)
   elseif not pp.again or again.due(pp.again, self.frame) and self:_partner_ok() then
+    -- said again: a partner who picked earlier answers it (_field_answer), and one message may come before their save is loaded
+    if pp.again and self:_partner_ok() then self:send({ t = "zu", s = sid, n = 1 }) end
     pp.again = pp.again or again.new(self.frame, again.FIRST, again.EVERY)
     self:notify(string.format(strings.get("story.wait_choice"), self:_partner_name()))
   end

@@ -26,6 +26,8 @@ const MAX_TEXT := 20000 # characters of a pasted string
 # The named challenges: "challenge": true, a "credit" line (the ruleset's creator) and an
 # "honor" list (the canonical rules no software enforces: the portal shows them as a checklist and the OBS feed carries them). The
 # names are the community's (a reversible choice: undo = rename them "Locke 1, 2, 3..." with the same values).
+# The random profiles turn hm_bag on: with the species redrawn, nobody in either party may be able to learn the HM the story needs (Fly and
+# Flash are not needed to finish). The IronMON ones keep their own rules.
 # Keys that are not in the catalog yet (autosave_min, turn_timer, sleep_clause...) stay in the lists on purpose: they are skipped
 # today and apply by themselves the day the option exists.
 const LIST: Array[Dictionary] = [
@@ -54,18 +56,18 @@ const LIST: Array[Dictionary] = [
 			"trades": "items", "items": "wild_only", "level_cap": "boss", "level_cap_effect": "hard", "wipe": "retry"}},
 	{"id": "soul_link_random", "name": "Soul Link, randomized", "extends": "soul_link", "challenge": true, "credit": "A community Nuzlocke variant for two players.", "desc": "Soul Link plus a total randomizer with the room's seed. The randomizer is fixed once the game has started.",
 		"values": {"rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
-			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "rnd_seed": 0}},
+			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "hm_bag": true, "rnd_seed": 0}},
 	{"id": "randomlocke", "name": "Randomlocke", "extends": "nuzlocke", "challenge": true, "credit": "Nuzlocke by Nick Franco, on a randomized game.",
 		"desc": "Nuzlocke on a total randomizer with the room's seed. The randomizer is fixed once the game has started.",
 		"values": {"rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
-			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "rnd_seed": 0}},
+			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "hm_bag": true, "rnd_seed": 0}},
 	{"id": "monolocke", "name": "Monolocke", "extends": "nuzlocke", "challenge": true, "credit": "A community Nuzlocke variant.",
 		"desc": "Nuzlocke where each player catches only one type: pick Player 1's and Player 2's type after applying it.",
 		"values": {}, "honor": ["Pick a type for each player (Player 1's type, Player 2's type)", "Only Pokémon of that type in battle, the starter included once it can be replaced"]},
 	{"id": "super_nuzlocke", "name": "Super Nuzlocke (lives)", "challenge": true, "credit": "Lives rules popularized by Folagor and the Spanish Nuzlocke community (Dualocke, Super series).",
 		"desc": "20 lives: every fallen Pokémon costs one, and at 0 the challenge is lost. One capture per area on a total randomizer.",
 		"values": {"lives": 20, "first_encounter": true, "rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
-			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "rnd_seed": 0},
+			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "hm_bag": true, "rnd_seed": 0},
 		"honor": ["The player with more lives left at the end wins", "Agreed duels between the two players score points"]},
 	{"id": "ironmon_standard", "name": "IronMON Standard", "challenge": true, "credit": "IronMON was created by iateyourpie; rules kept by the IronMON community (ironmon.gg).",
 		"desc": "Total randomizer, one Pokémon per area (catch it or knock it out), permadeath. The rest of the rules are an honor checklist.",
@@ -91,16 +93,16 @@ const LIST: Array[Dictionary] = [
 		"honor": ["11th heal at 8 badges", "20 Potions before the first gym", "One PP Up per move", "At most 5 stalling turns", "No X items in the Elite Four"]},
 	{"id": "rnd_classic", "name": "Classic randomizer", "desc": "A fair randomizer: wild and trainer Pokémon of similar strength, a Grass, a Fire and a Water starter, abilities per evolution line, moves of the Pokémon's types, damaging moves at the start and no one-hit KO moves. The randomizer is fixed once the game has started.",
 		"values": {"rnd_wild": "similar", "rnd_starters": "types", "rnd_trainers": "similar", "rnd_abilities": "family", "rnd_moves": "type",
-			"rnd_start_moves": "damaging", "rnd_ban_moves": "on", "rnd_seed": 0}},
+			"rnd_start_moves": "damaging", "rnd_ban_moves": "on", "hm_bag": true, "rnd_seed": 0}},
 	{"id": "rnd_chaos", "name": "Chaos", "desc": "Everything random with the room's seed: wild, starters, trainers, abilities, types, moves, TMs, evolutions, base stats, ground items, every species at least once in the wild and the trades. The randomizer is fixed once the game has started.",
 		"values": {"rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
-			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "rnd_items": "hidden", "rnd_wild_style": "all", "rnd_trades": "both", "rnd_seed": 0}},
+			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "rnd_items": "hidden", "rnd_wild_style": "all", "rnd_trades": "both", "hm_bag": true, "rnd_seed": 0}},
 	{"id": "rnd_nuzlocke", "name": "Random Nuzlocke", "extends": "nuzlocke", "credit": "Nuzlocke by Nick Franco, on a randomized game that stays beatable.",
 		"desc": "Nuzlocke on a randomizer that keeps the game beatable: wild Pokémon scaled to each area, trainers of similar strength, themed gym leaders, no one-hit KO moves. The randomizer is fixed once the game has started.",
 		"values": {"rnd_wild": "scaled", "rnd_wild_style": "zone_type", "rnd_starters": "types", "rnd_trainers": "similar", "rnd_leaders": "type",
-			"rnd_abilities": "family", "rnd_moves": "type", "rnd_start_moves": "damaging", "rnd_ban_moves": "on", "rnd_trades": "given", "rnd_seed": 0}},
+			"rnd_abilities": "family", "rnd_moves": "type", "rnd_start_moves": "damaging", "rnd_ban_moves": "on", "rnd_trades": "given", "hm_bag": true, "rnd_seed": 0}},
 	{"id": "rnd_scaled", "name": "Scaled randomizer", "desc": "Wild Pokémon scaled to the level of each area, trainers of similar strength with themed gym leaders, held items and a Grass, a Fire and a Water starter. The randomizer is fixed once the game has started.",
-		"values": {"rnd_wild": "scaled", "rnd_trainers": "similar", "rnd_leaders": "type", "rnd_held": "on", "rnd_starters": "types", "rnd_seed": 0}},
+		"values": {"rnd_wild": "scaled", "rnd_trainers": "similar", "rnd_leaders": "type", "rnd_held": "on", "rnd_starters": "types", "hm_bag": true, "rnd_seed": 0}},
 	{"id": "easy", "name": "Easy", "desc": "Global difficulty: trainers 3 levels lower, the Easy opponent level and a quarter of the money lost on defeat.", "values": {"trainer_level": -3, "ai_level": "easy", "money_loss": 25}},
 	{"id": "hard", "name": "Hard", "desc": "Global difficulty: trainers 3 levels higher, the Hard opponent level and the set battle style.", "values": {"trainer_level": 3, "ai_level": "hard", "battle_style": "set"}},
 	{"id": "cheat_apprentice", "name": "Apprentice short on time", "cheats": true, "desc": "Unlimited Rare Candies and money.", "values": {"rare_candies": true, "money": true}},
@@ -114,9 +116,12 @@ static func available(cheats_on: bool, lacks: Array = [], rnd_closed := false) -
 	var out: Array[Dictionary] = []
 	for p in LIST:
 		var own: Dictionary = p.get("values", {})
-		if not own.is_empty() and own.keys().all(func(k): return lacks.has(k)):
+		var what: Array = own.keys()
+		if what.any(func(k): return is_creation(k)): # hm_bag only goes along with the randomizer: alone it is no reason to offer the profile
+			what.erase("hm_bag")
+		if not what.is_empty() and what.all(func(k): return lacks.has(k)):
 			continue
-		if rnd_closed and not own.is_empty() and own.keys().all(func(k): return is_creation(k)):
+		if rnd_closed and not what.is_empty() and what.all(func(k): return is_creation(k)):
 			continue # A game with its own randomizer, the mod's off: a randomizer-only profile would change nothing
 		if cheats_on or not p.get("cheats", false):
 			out.append(p)
@@ -156,6 +161,14 @@ const LEGACY_IDS := {"rnd_er_" + "scaled": "rnd_scaled"}
 
 static func canon_id(id: String) -> String:
 	return LEGACY_IDS.get(id, id)
+
+
+## The named challenge the game really holds: `id` while applying it would change nothing, else "". The app remembers a picked profile
+## after its values are edited by hand, and a challenge achievement must not count then. shown: as in plan.
+static func held_preset(settings: Settings, id: String, shown: Callable) -> String:
+	if not find(id).get("challenge", false):
+		return ""
+	return id if plan(settings, values_of(settings, id), shown, false, settings.cheats_activated).changes.is_empty() else ""
 
 
 static func find(id: String) -> Dictionary:
@@ -352,13 +365,16 @@ static func bad_config(raw: String) -> Dictionary:
 ## The text of a string back to the dictionary: {config} or {error} (a sentence for the player). It checks the form and the integrity
 ## hash, not the keys (plan_import does).
 static func decode(text: String) -> Dictionary:
-	text = text.strip_edges()
+	# a chat may wrap a long string or put spaces in it (also the no-break and zero-width ones); no character of the form is one of
+	# these, and the integrity hash still refuses a string that lost or changed anything else
+	for blank in [" ", "\n", "\r", "\t", "\u00a0", "\u200b"]:
+		text = text.replace(blank, "")
 	if text.length() > MAX_TEXT:
 		return bad_config("too long")
 	if not text.begins_with(PREFIX):
 		return bad_config("no %s prefix" % PREFIX)
 	var b64 := text.substr(PREFIX.length()).replace("-", "+").replace("_", "/")
-	if b64 == "" or b64.contains(" ") or b64.contains("\n"):
+	if b64 == "":
 		return bad_config("string damaged")
 	b64 += "=".repeat((4 - b64.length() % 4) % 4)
 	var raw := Marshalls.base64_to_raw(b64)

@@ -5,6 +5,7 @@
 ## PhoneRow.build(box, seat, redraw) (docs/settings.md).
 extends RefCounted
 
+const CodeCover := preload("res://code_cover.gd")
 const UI := preload("res://ui.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const Lang := preload("res://lang.gd")
@@ -32,7 +33,11 @@ static func build(box: VBoxContainer, seat: int, redraw: Callable) -> void:
 		box.add_child(UI.label(Lang.t("The phone pad is not available here."), "DimLabel"))
 		return
 	var s = c.server(seat)
-	var status := UI.label(status_text(s), "DimLabel")
+	var status := UI.label("", "DimLabel")
+	var cover := CodeCover.new()
+	status.set_meta("cover", cover) # the line holds it
+	cover.text(status, func(k: RefCounted) -> String: return status_text(s, k))
+	cover.watch(status)
 	status.name = "PhoneStatus"
 	box.add_child(status)
 	var row := HFlowContainer.new() # wraps: the buttons must not widen the settings page on a narrow screen
@@ -53,7 +58,10 @@ static func build(box: VBoxContainer, seat: int, redraw: Callable) -> void:
 		row.add_child(open)
 	if s.running() and not s.connected():
 		row.add_child(UI.button(Lang.t("Turn off"), func():
-			c.close(seat)
+			if seat_nodes.has(seat) and is_instance_valid(seat_nodes[seat]):
+				seat_nodes[seat].turn_off()
+			else:
+				c.close(seat)
 			redraw.call()))
 	if add_openers.has(seat) and not s.running():
 		var add := UI.button(Lang.t("Add a phone player"), func():
@@ -67,6 +75,18 @@ static func build(box: VBoxContainer, seat: int, redraw: Callable) -> void:
 			redraw.call())
 		q.name = "PhoneQuit"
 		row.add_child(q)
+	var shell: Control = TwoPlayers.active # another seat's phone still to come or lost: its view is hidden, so this page can remove it
+	if shell != null and is_instance_valid(shell) and seat_nodes.has(seat) and is_instance_valid(seat_nodes[seat]):
+		var i: int = shell.waiting_phone_seat(seat_nodes[seat].main)
+		if i >= 0:
+			var away: Node = shell.mains[i].phone_seat
+			var rm := UI.button(Lang.t("Remove phone player"), func():
+				away.quit_player()
+				redraw.call())
+			rm.name = "PhoneQuitOther"
+			row.add_child(rm)
+	if s.connected() or s.running(): # the line above names an address
+		row.add_child(cover.button())
 	box.add_child(row)
 
 
@@ -126,11 +146,11 @@ static func build_third(box: VBoxContainer, redraw: Callable) -> void:
 	box.add_child(card)
 
 
-static func status_text(s) -> String:
+static func status_text(s, cover: RefCounted) -> String:
 	if s.connected():
-		return Lang.t("Phone connected (%s)") % s.phone_from()
+		return Lang.t("Phone connected (%s)") % cover.mask(s.phone_from())
 	if s.running():
-		return Lang.t("Waiting for the phone on %s") % ("%s:%d" % [s.ip, s.port])
+		return Lang.t("Waiting for the phone on %s") % cover.mask("%s:%d" % [s.ip, s.port])
 	return Lang.t("Off")
 
 
@@ -162,10 +182,19 @@ static func qr_content(s) -> VBoxContainer:
 		tr.custom_minimum_size = Vector2(tex.get_size())
 		tr.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		box.add_child(tr)
-	var url := UI.label(s.plain_link(), "DimLabel")
+	var cover := CodeCover.new()
+	box.set_meta("cover", cover) # the dialog holds it
+	if tex != null:
+		cover.qr(box.get_node("PhoneQrImage"))
+	var url := UI.label("", "DimLabel")
+	var link: String = s.plain_link()
+	cover.text(url, func(c: RefCounted) -> String: return c.mask(link))
 	url.name = "PhoneUrl"
 	box.add_child(url)
-	var code := UI.label(Lang.t("Code: %s") % s.code, "HeadingLabel")
+	var code := UI.label("", "HeadingLabel")
+	var digits: String = s.code
+	cover.text(code, func(c: RefCounted) -> String: return Lang.t("Code: %s") % c.mask(digits))
 	code.name = "PhoneCode"
 	box.add_child(code)
+	box.add_child(cover.button())
 	return box

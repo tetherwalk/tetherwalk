@@ -4,7 +4,7 @@
 # Keeps an old native library out of a release. portal/project/bin/ is not in git, so a checkout can hold a library built from an
 # earlier portal/src: the package builds, starts, and lacks whatever the C++ gained since. build.sh writes the hash of the sources
 # next to each library it builds; release.sh refuses a library with no such file or with another hash.
-# Usage: sh portal/native-stamp.sh --write linux|windows|android     sh portal/native-stamp.sh --check
+# Usage: sh portal/native-stamp.sh --write linux|linux-arm64|windows|android     sh portal/native-stamp.sh --check
 set -eu
 P=$(cd "$(dirname "$0")" && pwd)
 BIN=${NATIVE_STAMP_BIN:-$P/project/bin}
@@ -13,6 +13,7 @@ lib() {
     linux) echo libmgba_godot.linux.template_release.x86_64.so ;;
     windows) echo libmgba_godot.windows.template_release.x86_64.dll ;;
     android) echo libmgba_godot.android.template_release.arm64.so ;;
+    linux-arm64) echo libmgba_godot.linux.template_release.arm64.so ;; # written by build.sh; --check leaves it out: not released
     *) echo "native-stamp: unknown target $1" >&2; exit 2 ;;
   esac
 }
@@ -29,5 +30,5 @@ case ${1:-} in
       fi
     done
     exit $bad ;;
-  *) echo "usage: sh portal/native-stamp.sh --write linux|windows|android | --check" >&2; exit 2 ;;
+  *) echo "usage: sh portal/native-stamp.sh --write linux|linux-arm64|windows|android | --check" >&2; exit 2 ;;
 esac

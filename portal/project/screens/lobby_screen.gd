@@ -7,7 +7,10 @@
 
 extends RefCounted
 
+const CodeCover := preload("res://code_cover.gd")
+var cover: RefCounted # the Join row's and the invitation's
 const BetaNotice := preload("res://beta_notice.gd")
+const WhatsNew := preload("res://whats_new.gd")
 const CrashLog := preload("res://crash_log.gd")
 const HelpPage := preload("res://help_page.gd")
 const Lang := preload("res://lang.gd")
@@ -31,14 +34,15 @@ func _init(main) -> void:
 	shell = main
 
 
-# the Help page (help_page.gd, the old tutorial's lines on one page), also reached from Settings > About: over the screen that asked,
-# which waits hidden. Back closes it and shows that screen again; `then` (if valid) runs after.
-func _show_tutorial(then := Callable(), over: Control = null) -> void:
+# the Help page (help_page.gd, the topics), also reached from Settings > About: over the screen that asked,
+# which waits hidden. Back closes it and shows that screen again; `then` (if valid) runs after. `topic`: the one it opens at.
+func _show_tutorial(then := Callable(), over: Control = null, topic := "") -> void:
 	if shell.help_screen != null:
 		return
 	var host: Control = over if over != null else shell.lobby
 	var t := HelpPage.new()
-	t.setup(Tutorial.detect_kinds(shell.gamepad.present()), shell.gamepad.key_masks())
+	t.setup(Tutorial.detect_kinds(shell.gamepad.present()), shell.gamepad.key_masks(), over != null and over == shell.game_settings) # the Settings of a game being played
+	t.start_topic = topic
 	t.closed.connect(func():
 		t.queue_free()
 		shell.help_screen = null
@@ -50,6 +54,20 @@ func _show_tutorial(then := Callable(), over: Control = null) -> void:
 	host.hide()
 	host.get_parent().add_child(t)
 	shell.gamepad.focus(t)
+
+# The same page at one topic, from a notice or a button that has to come back: `back` runs once the page is gone and the focus behind is given back
+func _show_topic(topic: String, over: Control, back: Callable) -> void:
+	_show_tutorial(Callable(), over, topic)
+	var page: Control = shell.help_screen
+	if page != null and back.is_valid():
+		page.closed.connect(func(): page.tree_exited.connect(func():
+			if back.is_valid(): # who asked may have gone with its screen
+				back.call_deferred(), CONNECT_ONE_SHOT))
+
+func _help_button() -> Button:
+	var b := UI.button(Lang.t("Help"), func(): _show_tutorial(), "ghost")
+	b.name = "lobby_help"
+	return b
 
 # the setup assistant (setup.gd), over the lobby at the first launch, or over Settings when "Run setup again" asks. Done and
 # Skip setup both store the flag (a reopened run never turns "done" into "skipped").
@@ -88,6 +106,8 @@ func _show_setup(over: Control = null) -> void:
 
 # the release notice, once (stored as soon as it shows), over the lobby; "Back up my games" (a build that offers the report zip) opens Settings > About, where Send the report is
 func _maybe_beta_notice() -> void:
+	if WhatsNew.offer(shell.cfg, shell, shell.core != null): # who updated gets the news once; a newcomer is only marked
+		shell.roms_ctl._save_cfg()
 	if not BetaNotice.due(shell.cfg, false, shell.core != null):
 		return
 	BetaNotice.mark(shell.cfg)
@@ -99,6 +119,9 @@ func _setup_rom_name() -> String:
 	for r in shell.library.list():
 		if r.sha1 == shell.selected_rom:
 			return shell.roms_ctl._rom_name(r)
+	for h in shell.hacks.list():
+		if h.sha1 == shell.selected_rom:
+			return h.name
 	return ""
 
 # The deferred banner: after a skipped setup the lobby says so, once (stored the first time it shows)
@@ -137,7 +160,7 @@ func _lobby_screen() -> Control:
 	var cls = UIScale.size_class(shell.get_viewport_rect().size)
 	var pg := UI.page(LobbyLayout.page_max(cls), 8) # lobby_layout.gd gives the page its width and the cards their places, per size class
 	var box: VBoxContainer = pg[1]
-	box.add_child(LobbyLayout.header(Lang.t("Tetherwalk"), Lang.t("Co-op for two. Bring your own ROM."), UI.button(Lang.t("Settings"), shell.play_ctl._open_settings, "ghost")))
+	box.add_child(LobbyLayout.header(Lang.t("Tetherwalk"), Lang.t("Co-op for two. Bring your own ROM."), UI.button(Lang.t("Settings"), shell.play_ctl._open_settings, "ghost"), _help_button()))
 
 	# the library. List rows in a scroll (it scrolls inside its card when the lobby has two columns), then the one "Add a ROM"
 	var game_card := UI.card(Lang.t("ROM library"))
@@ -211,6 +234,10 @@ func _lobby_screen() -> Control:
 			shell.play_ctl._join_code(shell.room_edit.text))
 	UI.placeholder_or_nothing(shell.room_edit)
 	join.add_child(shell.room_edit)
+	cover = CodeCover.new()
+	cover.secret(shell.room_edit)
+	cover.watch(shell.room_edit)
+	join.add_child(cover.button())
 	shell.join_button = UI.button(Lang.t("Join"), func(): shell.play_ctl._join_code(shell.room_edit.text))
 	shell.join_button.disabled = true
 	join.add_child(shell.join_button)
@@ -261,7 +288,7 @@ func _lobby_screen() -> Control:
 		var bad := VBoxContainer.new()
 		bad.name = "cfg_damaged_banner"
 		bad.add_theme_constant_override("separation", 8)
-		bad.add_child(UI.label(Lang.t("Your settings file was damaged, so the default settings are in use. The old one is kept as portal.cfg.bad."), "DimLabel"))
+		bad.add_child(UI.label(Lang.t("Your settings file was damaged, so the default settings are in use. The old one is kept aside. Your saved games are not affected."), "DimLabel"))
 		bad.add_child(UI.button(Lang.t("Dismiss"), func():
 			shell.cfg_damaged = false
 			bad.hide()))
@@ -299,6 +326,10 @@ func _missing_of(sha1: String) -> String:
 		return "no_rom"
 	if shell.hacks.exists(sha1):
 		var st = shell.hacks.status(shell.library, sha1)
+		if st.ok:
+			return ""
+		if st.whole:
+			return "no_image"
 		if not st.has_base:
 			return "no_base"
 		return "" if st.has_patch else "no_patch"
@@ -337,10 +368,12 @@ func _refresh_invite() -> void:
 	if not shell.link_invite_label.visible:
 		return
 	var game := str(JoinGame.catalog(str(inv.game)).get("name", inv.game))
-	var text := Lang.t("Invitation to room %s for %d players, game: %s. Press Join.") % [inv.room, inv.players, game]
-	if inv.relay != "":
-		text += "\n" + Lang.t("This invitation uses its own server: %s. Join only if you trust who sent it.") % str(inv.relay).trim_prefix("tls://")
-	shell.link_invite_label.text = text
+	var make := func(c: RefCounted) -> String:
+		var text := Lang.t("Invitation to room %s for %d players, game: %s. Press Join.") % [c.mask(inv.room), inv.players, game]
+		if inv.relay != "":
+			text += "\n" + Lang.t("This invitation uses its own server: %s. Join only if you trust who sent it.") % c.mask(str(inv.relay).trim_prefix("tls://"))
+		return text
+	cover.text(shell.link_invite_label, make)
 
 # a room code on the clipboard is offered in the empty Join field (the player still presses Join)
 func _offer_clipboard_code() -> void:

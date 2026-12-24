@@ -22,7 +22,8 @@ const BASE_RULES = {
   stepWarps: [0x60, 0x61, 0x66, 0x67, 0x68, 0x6A, 0x6B],
 };
 export const RULES = {
-  emerald: { ...BASE_RULES, attrAt: 16, attrBytes: 2, primaryMetatiles: 512 },
+  // 0x6D and 0x6E: two more south arrows, Emerald only (0x6E is the way from Route 104's north half into the woods)
+  emerald: { ...BASE_RULES, arrows: { ...BASE_RULES.arrows, 0x6D: 'DOWN', 0x6E: 'DOWN' }, attrAt: 16, attrBytes: 2, primaryMetatiles: 512 },
   frlg: { ...BASE_RULES, attrAt: 20, attrBytes: 4, primaryMetatiles: 640, stairs: { 0x6C: 'RIGHT', 0x6D: 'LEFT', 0x6E: 'RIGHT', 0x6F: 'LEFT' } },
 };
 

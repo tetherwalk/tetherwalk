@@ -26,6 +26,7 @@ local pair = require("lib.pair")
 local mon_lib = require("lib.mon")
 local trade = require("lib.trade")
 local invite = require("lib.invite")
+local clip = require("lib.logline").clip
 local N = require("lib.names")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
@@ -237,18 +238,33 @@ function O:_badges()
   return { s = set, h = hex(g) .. hex(self.mem.readRange(pp, M.BADGE_PAL_BYTES)) }
 end
 
+-- The row of Gym Leader n (1-8) in the ROM's trainer table, or nil
+function O:_leader_row(n)
+  local id = K["GYM_LEADER_" .. n]
+  if not M.TRAINERS or math.type(id) ~= "integer" or id < 1 or id > M.TRAINER_MAX then return nil end
+  return M.TRAINERS + id * M.TRAINER_SIZE
+end
+
+--- The name of Gym Leader n (1-8) as the ROM writes it, or nil.
+---@param n integer
+---@return string?
+function O:leader_name(n)
+  local t = self:_leader_row(n)
+  if not t then return nil end
+  local name = clip(invite.title((untext_extra(self.mem.readRange(t + M.TRAINER_NAME, M.TRAINER_NAME_LEN)):gsub("%c", ""))), M.MAX_NAME)
+  return name ~= "" and name or nil
+end
+
 -- Gym Leader n (1-8): the name and the front picture (unpacked 64x64, then the palette) from the ROM's trainer tables, as hex
 function O:_leader(n)
-  local id = K["GYM_LEADER_" .. n]
-  if not (M.TRAINERS and M.TRAINER_PICS and M.TRAINER_PALS) or math.type(id) ~= "integer" or id < 1 or id > M.TRAINER_MAX then return nil end
+  local t = self:_leader_row(n)
+  if not (t and M.TRAINER_PICS and M.TRAINER_PALS) then return nil end
   local m = self.mem
-  local t = M.TRAINERS + id * M.TRAINER_SIZE
   local pic = m.read8(t + M.TRAINER_PIC)
   local img = self:_unpack(m.read32(M.TRAINER_PICS + pic * 8), M.PIC_BYTES)
   local pal = self:_unpack(m.read32(M.TRAINER_PALS + pic * 8), M.PIC_PAL_BYTES)
   if not (img and pal) then return nil end
-  local name = untext_extra(m.readRange(t + M.TRAINER_NAME, M.TRAINER_NAME_LEN)):gsub("%c", ""):lower():gsub("%f[%a](%a)", string.upper):sub(1, M.MAX_NAME)
-  return { i = n, n = name, h = hex(img) .. hex(pal) }
+  return { i = n, n = self:leader_name(n) or "", h = hex(img) .. hex(pal) }
 end
 
 --- The next piece of the pixel assets the portal has not had yet, at most one per call: { f = { glyphs } } (up to GLYPH_BATCH),
@@ -285,8 +301,8 @@ function O:assets()
 end
 
 local function clean(s)
-  s = (s or ""):gsub("%c", ""):sub(1, M.MAX_NAME)
-  return s
+  s = (s or ""):gsub("%c", "")
+  return clip(s, M.MAX_NAME)
 end
 
 function O:_species_name(sp)
@@ -347,7 +363,10 @@ function O:item_name(item)
   return self:_text_name("i", item, A.gItems + item * trade.ITEM_NAME + trade.ITEM_NAME_AT, trade.ITEM_NAME_LEN)
 end
 
-function O:_area_name(sec)
+--- The name of a map section as the ROM writes it, "" without one.
+---@param sec integer
+---@return string
+function O:area_name(sec)
   local n = self.areas[sec]
   if n == nil then
     local e = self.geo:section(sec)
@@ -437,7 +456,7 @@ function O:snapshot()
   if self.boxes == nil then self:refresh_boxes() end
   local snap = { p = {}, z = {}, d = {}, nm = {}, am = {}, tn = {}, nn = {}, im = {}, b = badges(self.save), t = self.save:play_minutes() or 0 }
   local function name(sp) snap.nm[tostring(sp)] = self:_species_name(sp) end
-  local function area(sec) if sec <= M.MAX_AREA then snap.am[tostring(sec)] = self:_area_name(sec) end end
+  local function area(sec) if sec <= M.MAX_AREA then snap.am[tostring(sec)] = self:area_name(sec) end end
   local sec = m.read8(A.gMapHeader + 0x14)
   snap.a = sec
   area(sec)
@@ -489,7 +508,7 @@ function M.valid_honor(h)
   if type(h) ~= "table" then return nil end
   local out = {}
   for i = 1, math.min(#h, 12) do
-    local s = type(h[i]) == "string" and h[i]:gsub("%c", ""):sub(1, 140)
+    local s = type(h[i]) == "string" and clip((h[i]:gsub("%c", "")), 140)
     if s and s ~= "" then out[#out + 1] = s end
   end
   return #out > 0 and out or nil

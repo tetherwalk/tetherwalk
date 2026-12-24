@@ -9,14 +9,17 @@
 ##   - It never updates silently and never during a game: an offer waits while a game runs and is made when the lobby is back; a download
 ##     starts only from the "Update" button; the installer (Android) or the restart (Windows) is the player's own tap.
 ##   - A file whose SHA-256 differs from the manifest's is deleted and nothing is installed.
+##   - On Linux nothing is downloaded, installed or written: the card links the download page and writes its address.
 extends RefCounted
 
 const UC := preload("res://update_check.gd")
 const UI := preload("res://ui.gd")
 const Lang := preload("res://lang.gd")
 const BuildInfo := preload("res://build_info.gd")
+const InviteLink := preload("res://invite_link.gd")
 
 const MB := 1048576.0
+const DOWNLOAD_PAGE := InviteLink.SITE + "/#download"
 
 var host: Node # main.gd: cfg, lobby, _game_running
 var pending := {} # the last "newer" answer
@@ -26,7 +29,8 @@ var started := false
 var plugin: Object = null # tests hand a fake LocalHotspot here
 var quit_on_apply := true
 var build_override := -1 # tests: the running build number
-var platform_override := "" # tests: "android" | "windows"
+var platform_override := "" # tests: "android" | "windows" | "linux"
+var shell_open := Callable() # test seam: (url) -> int, instead of OS.shell_open
 
 
 func _init(h: Node) -> void:
@@ -105,10 +109,22 @@ func offer() -> void:
 	var notes := str(pending.get("notes", "")).strip_edges()
 	if notes != "":
 		body += "\n\n" + notes
+	var main_action := {"text": Lang.t("Update"), "kind": "primary", "name": "update_now", "on": _download}
+	if _platform() == UC.NOTICE_ONLY:
+		# the address is in the card too: a Steam Deck in game mode has no browser
+		body += "\n\n" + Lang.t("The download page: %s") % DOWNLOAD_PAGE
+		main_action = {"text": Lang.t("Open the download page"), "kind": "primary", "name": "update_page", "on": _open_page.bind(v)}
 	UI.choice(Lang.t("A new version is available"), body, [
-		{"text": Lang.t("Update"), "kind": "primary", "name": "update_now", "on": _download},
+		main_action,
 		{"text": Lang.t("Later"), "cancel": true, "name": "update_later", "on": func(): declined = v},
 	], {"name": "update_offer_dialog"})
+
+
+func _open_page(v: String) -> void:
+	declined = v # the page was asked for: the lobby does not offer it again this run
+	var err: int = shell_open.call(DOWNLOAD_PAGE) if shell_open.is_valid() else OS.shell_open(DOWNLOAD_PAGE)
+	if err != OK:
+		_notice(Lang.t("Could not open a web browser. Open this address in one: %s") % DOWNLOAD_PAGE)
 
 
 func _notice(text: String) -> void:
@@ -166,8 +182,8 @@ func _cancel_download(holder: Dictionary, state: Dictionary) -> void:
 
 func _why(code: String) -> String:
 	if code == "bad_sha" or code == "size":
-		return Lang.t("The downloaded file did not match its checksum. It was deleted and nothing was installed.")
-	return Lang.t("The update could not be downloaded.")
+		return Lang.t("The download arrived incomplete or changed. It was deleted and nothing was installed. Your saved games are not affected. Try again from Settings, then About, then Check for updates.")
+	return Lang.t("The update could not be downloaded. Your saved games are not affected. Try again from Settings, then About, then Check for updates.")
 
 
 # The verified file goes to the platform's installer; each branch ends with the player's own tap.
@@ -183,11 +199,11 @@ func _hand_off(path: String) -> void:
 				{"text": Lang.t("Later"), "cancel": true, "name": "update_again_later"},
 			], {"name": "update_permission_dialog"})
 		else:
-			_notice(Lang.t("The update could not be installed."))
+			_notice(Lang.t("The update could not be installed. Your saved games are not affected. Try again from Settings, then About, then Check for updates."))
 		return
 	var st := UC.stage_windows(path)
 	if not st.ok:
-		_notice(Lang.t("The update could not be installed."))
+		_notice(Lang.t("The update could not be installed. Your saved games are not affected. Try again from Settings, then About, then Check for updates."))
 		return
 	UI.choice(Lang.t("Updates"), Lang.t("The update is ready. Tetherwalk restarts to finish it."), [
 		{"text": Lang.t("Restart now"), "kind": "primary", "name": "update_restart", "on": _restart},
@@ -198,7 +214,7 @@ func _hand_off(path: String) -> void:
 func _restart() -> void:
 	var why := UC.apply_windows()
 	if why != "":
-		_notice(Lang.t("The update could not be installed."))
+		_notice(Lang.t("The update could not be installed. Your saved games are not affected. Try again from Settings, then About, then Check for updates."))
 		return
 	if quit_on_apply:
 		_tree().quit()

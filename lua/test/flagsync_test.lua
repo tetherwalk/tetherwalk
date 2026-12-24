@@ -161,4 +161,19 @@ function T.legend_flags_follow_rule()
   assert(ok, err)
 end
 
+-- A held write from the wire reads only this game's flags and vars, whatever numbers it carries
+function T.a_held_write_never_reads_outside_the_flags_and_vars()
+  local policy = require("lib.flagpolicy")
+  local read = {}
+  local io = {
+    read_flag = function(id) assert(id >= 0 and id < policy.FLAGS_COUNT, "flag " .. id); read[#read + 1] = id; return 0 end,
+    read_var = function(i) assert(i >= 0 and i < policy.VARS_COUNT, "var " .. i); read[#read + 1] = i; return 0 end,
+  }
+  local f = { { -5, 1 }, { policy.FLAGS_COUNT, 1 }, { math.maxinteger, 1 }, { 1.5, 1 }, { "3", 1 }, 4, { 3, 1 } }
+  local v = { { -1, 3 }, { policy.VARS_COUNT, 1 }, { math.mininteger, 1 }, {}, { 2, 9 } }
+  local m = flagsync.mark(f, v, io)
+  flagsync.watch({ { mark = m } }, io)
+  assert(m.f[3] == 0 and m.v[2] == 0 and m.f[-5] == nil and m.v[-1] == nil)
+end
+
 return T

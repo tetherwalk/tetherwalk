@@ -47,6 +47,16 @@ test('a door is entered from below, its mat leaves below the door outside', () =
   assert.deepEqual(findPath(w, at('in', 1, 1), (s) => s.map === 'out').at(-1).to, { map: 'out', x: 1, y: 1, z: 3 });
 });
 
+test('the arrow 0x6E of Emerald leads down into the next map, and is a stair to the right in FireRed', () => {
+  const out = map('out', ['.', '.'], { warps: [{ x: 0, y: 1, warpId: 0, dest: 'in' }] });
+  out.beh[1] = 0x6E;
+  const room = map('in', ['.'], { warps: [{ x: 0, y: 0, warpId: 0, dest: 'out' }] });
+  const w = world(out, room);
+  const intoRoom = (st) => st.map === 'in';
+  assert.equal(dirs(findPath(w, at('out', 0, 0), intoRoom)), 'DOWN RIGHT');
+  assert.equal(dirs(findPath({ ...w, rules: RULES.emerald }, at('out', 0, 0), intoRoom)), 'DOWN DOWN');
+});
+
 test('a connection crosses the border with its offset', () => {
   const south = map('s', ['....', '....'], { connections: [{ dir: 2, offset: 1, dest: 'n' }] });
   const north = map('n', ['..', '..'], { connections: [{ dir: 1, offset: 1, dest: 's' }] });

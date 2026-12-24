@@ -24,6 +24,13 @@ const ICONS = `local A = require("data.symbols").addr; local m = coop.client.env
     end
   end
   return table.concat(out, ",")`;
+// the `invisible` bit (4) of our first icon
+const HIDDEN = `local A = require("data.symbols").addr; local m = coop.client.env.mem
+  for i = 1, 63 do
+    local at = A.gSprites + i * 0x44
+    if m.read8(at + 0x3E) & 1 == 1 and m.read16(at + 0x3C) == 0x4B5A then return m.read8(at + 0x3E) & 4 end
+  end
+  return -1`;
 const icons = async (e) => {
   const s = await e.lua(ICONS);
   return String(s || '').split(',').filter(Boolean).map((r) => {
@@ -66,6 +73,9 @@ export default async function (t, states) {
     t.note(`icon up ${r} frames after the key (the sender's hysteresis included)`);
     await d.step(60);
     t.check('(2) it stays one icon while B is busy', (await icons(d.A)).length === 1, fmt(await icons(d.A)));
+    const seen = new Set();
+    for (let i = 0; i < 8; i++) { await d.step(12); seen.add(String(await d.A.lua(HIDDEN))); }
+    t.check('(2) a menu\'s icon blinks: hidden on some frames, shown on others', seen.has('0') && seen.has('4'), [...seen].join('/'));
     await closeMenu(d, d.B);
     r = await within(d, d.A, (l) => l.length === 0);
     t.check('(2) the menu closed: the icon is gone', r >= 0, `${r} frames; A ${fmt(await icons(d.A))}`);

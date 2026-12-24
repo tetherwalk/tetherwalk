@@ -20,7 +20,15 @@ var override: Array = [] # [left, top, right, bottom] in place of the device's (
 static var probe: Array = []
 
 
+# Out of the tree there is no view to measure; the window may have changed meanwhile, so it is measured again on the way back
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_ENTER_TREE and is_node_ready():
+		_update()
+
+
 func _update() -> void:
+	if not is_inside_tree():
+		return
 	var m := override if override.size() == 4 else current(get_viewport_rect().size)
 	add_theme_constant_override("margin_left", m[0])
 	add_theme_constant_override("margin_top", m[1])

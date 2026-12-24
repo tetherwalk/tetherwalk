@@ -3,6 +3,7 @@
 -- Deliveries for both players, the starters, the rival and the characters: what is given to each game, the exclusive starter picks
 -- and the shared starter of FireRed, and the story and art loads that depend on them.
 local syms = require("data.symbols")
+local Save = require("lib.save")
 local mailbox = require("lib.mailbox")
 local loader = require("lib.loader")
 local gifts = require("lib.gifts")
@@ -31,7 +32,9 @@ function Coop:_gifts_out()
       local f = self.fourth -- the third player's fourth starter is their own pick too
       if f and f.species then own[f.species] = true end
     end
-    local m = gifts.share(e, own)
+    local sb1 = self.save:sb1()
+    local once = sb1 and gifts.once_at(self.env.mem.read8(sb1 + Save.SB1_LOCATION), self.env.mem.read8(sb1 + Save.SB1_LOCATION + 1))
+    local m = gifts.share(e, own, once)
     if m and s then
       self.env.log(string.format("shared scene: the partner's game gives its own (type %d, %d)", m.k, m.i))
     elseif m and not self.free and self:_partner_ok() and self.real_gate == 0 then
@@ -48,10 +51,11 @@ end
 --- The partner set flags: if one is that of a gift Poké Ball (Beldum's) or a unique legendary (only shared with "thrower") still
 --- on this player's map, it is removed, so it is not taken twice. Objects on other maps do not appear on load (their flag is already set).
 ---@param fch table[] flag changes {flag, value} the partner set
-function Coop:_take_objects(fch)
+---@param own boolean? they are this player's own flags, set here: not synced ones count too
+function Coop:_take_objects(fch, own)
   local set, any = {}, false
   for _, c in ipairs(type(fch) == "table" and fch or {}) do
-    if type(c) == "table" and c[2] == 1 and math.type(c[1]) == "integer" and policy.flag(c[1]) ~= 0 then
+    if type(c) == "table" and c[2] == 1 and math.type(c[1]) == "integer" and (own or policy.flag(c[1]) ~= 0) then
       set[c[1]], any = true, true
     end
   end
@@ -74,6 +78,26 @@ function Coop:_take_objects(fch)
   for _, lid in ipairs(gifts.taken_objects(templates, objects, set, here, busy)) do
     self.gift_q[#self.gift_q + 1] = { c = { cmd = mailbox.CMD.REMOVE_OBJ, obj = lid, x = here.map, y = here.group } }
   end
+end
+
+--- A one-time gift from the partner arrived (result 0 party, 1 PC): this player's own flags say so, and its object goes. With
+--- no room (any other result) they stay clear and the player can fetch it from the giver.
+---@param msg table
+---@param result integer CMD_RESULT
+function Coop:_once_got(msg, result)
+  local done, hide = gifts.once_flags(msg)
+  if not done or (result ~= 0 and result ~= 1) then return end
+  self.save:write_flag(done, 1)
+  if hide then
+    self.save:write_flag(hide, 1)
+    self:_take_objects({ { hide, 1 } }, true)
+  end
+end
+
+--- The hidden object of a one-time gift the game would show by now is shown again (gifts.unhide). In the overworld only.
+function Coop:_once_unhide()
+  if not self.save:position() then return end
+  for _, id in ipairs(gifts.unhide(function(id) return self.save:flag(id) end)) do self.save:write_flag(id, 0) end
 end
 
 -- ---- starters, rival and characters -------------------------------------------

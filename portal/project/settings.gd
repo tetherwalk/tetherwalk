@@ -37,6 +37,9 @@ const PAIR_ONLY: Array = ["soul_link"] # Needs two players, so the player's own 
 # a pair battle. They are hidden in slot 2 under one page note (WHY alone/partner_rules).
 const ALONE_HIDDEN: Array = ["exp_p1", "exp_p2", "exp_pair", "per_player", "prize_split", "money_loss", "wild_pairs", "together_tiles", "leash_tiles", "leash_shape",
 	"story_follow", "free_mode", "seen", "wipe", "mono_p2", "species_clause", "dialogue", "answer_conflict", "trades", "capture", "legendaries", "ai_plus"]
+# Values that exist on one game only, "<id>=<value>" -> its scope: elsewhere the row does not list them and they go out as the default.
+# Fairy is a type of Radical Red alone among the games offered
+const VALUE_SCOPES := {"mono_p1=fairy": "rr41", "mono_p2=fairy": "rr41"}
 # Keys of WHY that do not name one option: a group or a page (see WHY)
 const WHY_GROUPS: Array = ["randomizer", "randomizer_profiles", "partner_rules", "obs"]
 # The games whose own randomizer the mod's can replace (one at a time): the "rnd_ours" row and the mod's rnd_* rows are offered
@@ -111,15 +114,20 @@ const CHEAT_WARNING := "Are you really going to enable cheat mode? This save wil
 const UI_SIZES: Array = [["small", 0.75], ["normal", 1.0], ["large", 1.5]]
 const UI_SIZE_DEFAULT := "small" # A PC window starts at Small (a cfg that stored "normal" keeps it)
 const UI_SIZE_HANDHELD_DEFAULT := "normal" # A phone or tablet starts at Normal: Small put body text at 12.6 dp and buttons at 44 dp, under what Android and iOS ask for (48 dp, 14 sp)
+const UI_SIZE_TV_DEFAULT := "large"
 # Migration marker (the pattern of overlay_prefs.gd band_room_v2): written once, the first time a cfg meets the device-dependent default.
 # Every value stored before it was written by Settings > UI size alone (nothing else writes the key), so it is the player's own pick and is
 # kept, a Small included; a cfg with no value follows the new default. From the marker on, "no value" means "the default of this device".
 const UI_SIZE_MARK := "ui_size_v2"
 
 
-## The size a device starts at when the player never picked one: Normal on a phone or tablet, Small on a PC
+## The size a device starts at when the player never picked one: Normal on a phone or tablet, and on a console-like PC (a Steam Deck, a
+## small Linux handheld), where Small is letters of 1.2 mm; Large on a television in Steam's big picture mode, read from the sofa;
+## Small on any other PC
 static func ui_size_default() -> String:
-	return UI_SIZE_HANDHELD_DEFAULT if UIScale.is_handheld() else UI_SIZE_DEFAULT
+	if UIScale.is_tv() and not UIScale.is_handheld():
+		return UI_SIZE_TV_DEFAULT
+	return UI_SIZE_HANDHELD_DEFAULT if UIScale.is_handheld() or UIScale.is_console() else UI_SIZE_DEFAULT
 
 
 ## The one-time marker: true when it was written now (the caller saves the cfg). A stored value is never changed.
@@ -255,6 +263,9 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "catch_mult", "owner": "slot", "page": PAGE_COMMON, "section": "C", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 100,
 		"min": 100, "max": 200, "step": 50, "unit": "%", "name": "Catch bonus",
 		"label": "Catch rate", "desc": "Percent of each species' catch rate (at most the easiest, 255)."},
+	{"id": "catch_min", "owner": "slot", "page": PAGE_COMMON, "section": "C", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Minimum catch rate",
+		"label": "Hardest Pokémon to catch", "desc": "Raises rare Pokémon to this catch rate. Common ones do not change. A ball can still fail.",
+		"values": [["off", "Off (original)"], ["90", "At least 90 (easier)"], ["150", "At least 150 (much easier)"], ["255", "At least 255 (the easiest)"]]},
 	{"id": "wild_level", "owner": "slot", "page": PAGE_COMMON, "section": "C", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0,
 		"min": -5, "max": 10, "step": 1, "unit": " levels", "zero": "Original", "name": "Wild levels",
 		"label": "Wild Pokémon level", "desc": "Levels added to every wild table (1 to 100). Feebas, outbreaks and legendaries keep theirs."},
@@ -425,10 +436,10 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Soul Link", "desc": "Pokémon met in the same area are linked: when one falls, the partner's falls too (includes permadeath)."},
 	{"id": "mono_p1", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "any", "name": "Player 1's type",
 		"label": "Player 1's type", "desc": "Player 1 can only catch Pokémon of this type.",
-		"values": [["any", "Any type (original)"], ["normal", "Normal"], ["fighting", "Fighting"], ["flying", "Flying"], ["poison", "Poison"], ["ground", "Ground"], ["rock", "Rock"], ["bug", "Bug"], ["ghost", "Ghost"], ["steel", "Steel"], ["fire", "Fire"], ["water", "Water"], ["grass", "Grass"], ["electric", "Electric"], ["psychic", "Psychic"], ["ice", "Ice"], ["dragon", "Dragon"], ["dark", "Dark"]]},
+		"values": [["any", "Any type (original)"], ["normal", "Normal"], ["fighting", "Fighting"], ["flying", "Flying"], ["poison", "Poison"], ["ground", "Ground"], ["rock", "Rock"], ["bug", "Bug"], ["ghost", "Ghost"], ["steel", "Steel"], ["fire", "Fire"], ["water", "Water"], ["grass", "Grass"], ["electric", "Electric"], ["psychic", "Psychic"], ["ice", "Ice"], ["dragon", "Dragon"], ["dark", "Dark"], ["fairy", "Fairy"]]},
 	{"id": "mono_p2", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "any", "name": "Player 2's type",
 		"label": "Player 2's type", "desc": "Player 2 can only catch Pokémon of this type.",
-		"values": [["any", "Any type (original)"], ["normal", "Normal"], ["fighting", "Fighting"], ["flying", "Flying"], ["poison", "Poison"], ["ground", "Ground"], ["rock", "Rock"], ["bug", "Bug"], ["ghost", "Ghost"], ["steel", "Steel"], ["fire", "Fire"], ["water", "Water"], ["grass", "Grass"], ["electric", "Electric"], ["psychic", "Psychic"], ["ice", "Ice"], ["dragon", "Dragon"], ["dark", "Dark"]]},
+		"values": [["any", "Any type (original)"], ["normal", "Normal"], ["fighting", "Fighting"], ["flying", "Flying"], ["poison", "Poison"], ["ground", "Ground"], ["rock", "Rock"], ["bug", "Bug"], ["ghost", "Ghost"], ["steel", "Steel"], ["fire", "Fire"], ["water", "Water"], ["grass", "Grass"], ["electric", "Electric"], ["psychic", "Psychic"], ["ice", "Ice"], ["dragon", "Dragon"], ["dark", "Dark"], ["fairy", "Fairy"]]},
 	{"id": "species_clause", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "Species clause",
 		"label": "Species clause between the two", "desc": "A species your partner caught cannot be caught."},
 	{"id": "centers", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "unlimited", "name": "Pokémon Centers",
@@ -497,6 +508,9 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "rnd_held", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random held items",
 		"label": "Random trainer held items", "desc": "Trainers' Pokémon hold random items.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
+	{"id": "rnd_evolved", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Trainers' Pokémon evolve",
+		"label": "Trainers' Pokémon evolve", "desc": "Each trainer Pokémon is evolved as far as its level allows.",
+		"values": [["off", "Off (original)"], ["level", "With their level"], ["30", "Fully evolved from level 30"], ["40", "Fully evolved from level 40"], ["50", "Fully evolved from level 50"]]},
 	{"id": "rnd_start_moves", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Damaging first moves",
 		"label": "Four damaging moves at the start", "desc": "Every Pokémon starts with four moves that deal damage.",
 		"values": [["off", "Off (original)"], ["damaging", "Four damaging moves"]]},
@@ -533,7 +547,7 @@ const CATALOG: Array[Dictionary] = [
 	# The hack's own configuration (rr41; lua/lib/rules.lua). `custom`: the slot editor draws
 	# these three in its own card (settings_screen.gd _hack_card), not as rows. hack_mode's values are completed from hack_cfg.gd in _init.
 	{"id": "hack_config", "owner": "slot", "page": PAGE_COMMON, "section": "H", "kind": "choice", "group": "rules", "live": true, "custom": true, "shared": true, "default": "portal",
-		"label": "Configuration", "values": [["portal", "Portal configuration"], ["hack", "Hack configuration"]]},
+		"label": "Configuration", "values": [["portal", "App configuration"], ["hack", "Hack configuration"]]},
 	{"id": "hack_mode", "owner": "slot", "page": PAGE_COMMON, "section": "H", "kind": "choice", "group": "rules", "live": true, "custom": true, "shared": true, "default": "ask",
 		"label": "Hack difficulty mode", "values": [["ask", "Ask in the game"]]},
 	{"id": "hack_rnd", "owner": "slot", "page": PAGE_COMMON, "section": "H", "kind": "number", "group": "rules", "live": true, "custom": true, "shared": true, "default": -1,
@@ -688,10 +702,22 @@ func plus_scope(id: String) -> String:
 		return "extreme_plus_cfru_cat" if cfru else "extreme_plus_cat"
 	return ""
 
+## Whether the selected game has value v of option id (VALUE_SCOPES)
+func offers(id: String, v: Variant) -> bool:
+	var scope: String = VALUE_SCOPES.get("%s=%s" % [id, str(v)], "")
+	return scope == "" or scopes.has(scope)
+
+
+## The [value, text] pairs of an entry the selected game lists
+func offered_values(e: Dictionary) -> Array:
+	return e.get("values", []).filter(func(pair): return offers(str(e.id), pair[0]))
+
 
 ## the level the selected game plays for a pick of option `id` (ai_level or an ai_cat_*): the pick itself, or LEVEL_GETS when the
 ## game limits it. The pick stays saved as chosen; only what goes out changes.
 func level_gets(id: String, v: Variant) -> Variant:
+	if not offers(id, v):
+		return entry(id).default
 	if not (id == "ai_level" or id.begins_with("ai_cat_")):
 		return v
 	var walk: Array = [] if scopes.is_empty() else scopes.duplicate()
@@ -1206,6 +1232,14 @@ func hack_config_on() -> bool:
 ## The hack decides this key (it is greyed, and the game plays its default): hack configuration on, and the key is in the hack's owned list
 func is_owned(id: String) -> bool:
 	return hack_config_on() and id != "hack_config" and HackCfg.owns(hack_id(), id)
+
+
+## The option that leaves this one without effect, or "": "Opponent AI" away from the original replaces the opponent level, Custom's
+## kinds of trainer and Extreme+ (lua/lib/tweaks.lua ai_value). `v` is the value of trainer_ai in force.
+func silenced_by(id: String, v: Variant) -> String:
+	if id != "ai_level" and id != "ai_plus" and not id.begins_with("ai_cat_"):
+		return ""
+	return "trainer_ai" if v != "original" and not is_owned("trainer_ai") and not lacks.has("trainer_ai") else ""
 
 
 ## The line under a greyed row: "Set by <hack>: <reason>"

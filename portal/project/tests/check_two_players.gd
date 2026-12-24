@@ -3,13 +3,18 @@
 extends SceneTree
 
 const Lang := preload("res://lang.gd")
+const SettingsScreen := preload("res://settings_screen.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
+const HelpPage := preload("res://help_page.gd")
 const Seats := preload("res://seats.gd")
 const TwoPlayers := preload("res://two_players.gd")
+const UIScale := preload("res://ui_scale.gd")
 const Layouts := preload("res://seat_layouts.gd")
 const Router := preload("res://seat_router.gd")
 const Portal := preload("res://portal.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const BattleLink := preload("res://battle_link.gd")
+const CrashLog := preload("res://crash_log.gd")
 
 var failed := 0
 var checks := 0
@@ -45,7 +50,13 @@ func run() -> void:
 	root.add_child(first)
 	await process_frame
 	ok("opener_is_set_for_settings", TwoPlayers.opener.is_valid())
+	var free := two_players_box("lobby")
+	ok("the_free_button_carries_no_reason", free == [false, ""], str(free))
+	UIScale.fake = {"w": 1440.0, "h": 810.0, "handheld": 0.0, "dpi": 96.0}
+	first.rehome() # as on a real screen (a headless main skips it): player 1's screen scales the window it is in, at every change of it
+	ok("the_window_was_scaled_for_one", root.content_scale_factor < 0.99, str(root.content_scale_factor))
 	var why := TwoPlayers.enter(first)
+	UIScale.fake = {}
 	ok("enter_starts", why == "", why)
 	shell = TwoPlayers.active
 	ok("shell_is_active", shell != null and is_instance_valid(shell))
@@ -62,9 +73,20 @@ func run() -> void:
 	ok("seats_live_in_their_own_windows", first.get_window() == shell.ports[0] and shell.mains[1].get_window() == shell.ports[1] and shell.ports[0] != shell.ports[1])
 	ok("current_seat_is_not_left_on_seat_2", Seats.current == 0, str(Seats.current))
 	# the shell took over the root window's scaling
+	var level := func(w: Window) -> bool: return w.global_canvas_transform.origin == UIScale.OFF_THE_HALF
+	ok("every_window_keeps_its_letters_level", level.call(root) and level.call(shell.ports[0]) and level.call(shell.ports[1]))
 	ok("root_scale_is_the_shells", root.content_scale_mode == Window.CONTENT_SCALE_MODE_DISABLED and is_equal_approx(root.content_scale_factor, 1.0))
+	entry()
 	layouts()
 	one_view()
+	one_pad()
+	await choices()
+	await empty_handed()
+	await panel_fits()
+	greyed_button_says_why()
+	await pad_on_panel()
+	await dialog_over_panel()
+	await hidden_panel_rests()
 	pads()
 	keyboard()
 	audio()
@@ -73,11 +95,318 @@ func run() -> void:
 	third_seat_hook()
 	await trio()
 	phone_inset()
+	await removed_seat_breadcrumb(scratch.path_join("crumb"))
 	print("TP done (%d checks, %d failed)" % [checks, failed])
 	for m in shell.mains:
 		m.core = null
 	Seats.release()
 	quit(1 if failed > 0 else 0)
+
+
+# Somebody who never saw the shell: its controls are on screen when it opens, with a way to close them, and the app's Help says the way
+func entry() -> void:
+	var panel: Control = shell.find_child("ShellPanel", true, false)
+	ok("panel_is_open_on_entry", panel.visible)
+	var close: Array = panel.find_children("close_panel", "Button", true, false)
+	ok("panel_has_a_close_button_naming_f9", close.size() == 1 and close[0].text == "%s (F9)" % Lang.t("Close"))
+	if close.size() == 1:
+		close[0].pressed.emit()
+	ok("close_button_closes_the_panel", not panel.visible)
+	panel.visible = true
+	shell.stage = "joining"
+	for m in shell.mains:
+		m.status = {"in_room": true}
+	shell._process(0.0)
+	ok("panel_leaves_the_games_once_together", shell.stage == "together" and not panel.visible)
+	shell.stage = ""
+	for m in shell.mains:
+		m.status = {}
+	var said := []
+	for t: Dictionary in HelpPage.topics([], {}, false):
+		if t.id == "friend":
+			said = t.items.map(func(i: Array) -> String: return i[1])
+	ok("help_says_the_way_to_two_players_on_one_pc", said.has(Lang.t("Two players in one window")) and said.has(Lang.t("Choose %s.") % Lang.t("Play together on this PC")), str(said))
+
+
+# One controller between two: it is player 1's, so the keyboard goes to player 2, unless somebody chose who has the keyboard
+func one_pad() -> void:
+	shell.pads.clear()
+	shell.router.pad_seat.clear()
+	shell.set_keyboard_seat(0)
+	shell.add_pad(0, "Pad A", "00000000000000000000000000000000")
+	shell.auto_assign()
+	ok("one_pad_leaves_the_keyboard_to_player_2", shell.router.keyboard_seat == 1 and shell.mains[1].gamepad.keyboard_owner and not shell.mains[0].gamepad.keyboard_owner, str(shell.router.keyboard_seat))
+	var panel: Node = shell.find_child("ShellPanel", true, false)
+	for b in panel.find_children("*", "Button", true, false):
+		if b.text == Lang.t("Player %d") % 1:
+			b.pressed.emit() # the first "Player 1" is the Keyboard row's
+			break
+	shell.auto_assign()
+	ok("a_chosen_keyboard_stays", shell.router.keyboard_seat == 0, str(shell.router.keyboard_seat))
+	shell.drop_pad(0)
+
+
+# The Layout, View, Keyboard and Sound rows show what is chosen now, whatever chose it
+func pressed_in(row: String) -> Array:
+	var panel: Node = shell.find_child("ShellPanel", true, false)
+	var out := []
+	for b in panel.find_children("%s_*" % row, "Button", true, false):
+		if b.toggle_mode and b.button_pressed:
+			out.append(str(b.name))
+	return out
+
+
+func choices() -> void:
+	(shell.find_child("ShellPanel", true, false) as Control).visible = true # a hidden panel rests
+	shell.show_split("auto", Vector2(1920, 1080))
+	shell.set_keyboard_seat(0)
+	shell.set_audio("both")
+	await process_frame
+	var now := [pressed_in("layout"), pressed_in("view"), pressed_in("kb"), pressed_in("sound")]
+	ok("panel_rows_show_the_choice", now == [["layout_auto"], ["view_split"], ["kb_0"], ["sound_both"]], str(now))
+	shell.show_split("stacked")
+	shell.set_keyboard_seat(1)
+	shell.set_audio("p2")
+	await process_frame
+	now = [pressed_in("layout"), pressed_in("view"), pressed_in("kb"), pressed_in("sound")]
+	ok("panel_rows_follow_a_change_from_elsewhere", now == [["layout_stacked"], ["view_split"], ["kb_1"], ["sound_p2"]], str(now))
+	shell.set_mode("one_view")
+	shell.set_keyboard_seat(-1)
+	await process_frame
+	now = [pressed_in("layout"), pressed_in("view"), pressed_in("kb")]
+	ok("panel_rows_follow_one_view_and_no_keyboard", now == [[], ["view_one"], []], str(now))
+	var panel: Node = shell.find_child("ShellPanel", true, false)
+	var side: Button = panel.find_child("layout_side", true, false)
+	if side != null:
+		side.button_pressed = true
+		side.pressed.emit()
+	await process_frame
+	ok("pressing_a_layout_leaves_one_view_and_marks_both", shell.mode == "split" and pressed_in("layout") == ["layout_side"] and pressed_in("view") == ["view_split"])
+	ok("the_chosen_button_carries_a_tick", side != null and side.icon != null and (panel.find_child("layout_auto", true, false) as Button).icon != (side.icon))
+	shell.show_split("auto", Vector2(1920, 1080))
+	shell.set_keyboard_seat(0)
+	shell.set_audio("both")
+
+
+# A player with neither a controller nor the keyboard is told so, and the line goes away by itself
+func missing_lines() -> Array:
+	var panel: Node = shell.find_child("ShellPanel", true, false)
+	var out := []
+	for r in panel.find_children("no_input_*", "HBoxContainer", true, false):
+		if r.visible:
+			out.append((r.get_child(0) as Label).text)
+	return out
+
+
+# Every row of the panel is inside the window, in every language, from the size a new window opens with up to a 4K monitor
+func panel_fits() -> void:
+	var panel: Control = shell.find_child("ShellPanel", true, false)
+	var before := [Lang.code, shell.view_override, shell.density, panel.visible]
+	panel.visible = true
+	var bad := []
+	var scales := []
+	for c in ["en", "es", "fr", "de", "it", "pt", "ru", "pl", "tr", "id"]:
+		Lang.set_code(c)
+		shell._rebuild_panel()
+		shell._status.text = Lang.t("Player %d: connect a controller or phone") % 2 + " " + Lang.t("Player %d: connect a controller or phone") % 1
+		for w in [[Vector2(720, 480), 1.0], [Vector2(1280, 720), 1.0], [Vector2(1280, 800), 1.5], [Vector2(3840, 2160), 2.0]]:
+			shell.view_override = w[0]
+			shell.density = w[1]
+			await process_frame
+			await process_frame
+			shell._fit_panel()
+			var drawn: Vector2 = panel.size * panel.scale
+			if drawn.x > w[0].x + 0.5 or drawn.y > w[0].y + 0.5 or panel.scale.x < 0.75:
+				bad.append([c, w[0], panel.size, panel.scale.x])
+			if c == "en":
+				scales.append(panel.scale.x)
+	ok("the_panel_fits_every_window_in_every_language", bad.is_empty(), str(bad))
+	ok("the_panel_keeps_its_size_where_there_is_room", is_equal_approx(scales[1], 1.0) and is_equal_approx(scales[3], 2.0), str(scales))
+	# a language chosen in a player's Settings reaches the open panel by itself, at that language's width
+	var widths := {}
+	for c in ["en", "de", "en"]:
+		Lang.set_code(c)
+		await process_frame
+		await process_frame
+		var close: Button = panel.find_child("close_panel", true, false)
+		ok("the_panel_follows_the_language_%s_%d" % [c, widths.size()], close.text == Lang.t("Close") + " (F9)" and (not widths.has(c) or is_equal_approx(widths[c], panel.size.x)), "%s %s %s" % [close.text, widths, panel.size])
+		widths[c] = panel.size.x
+	Lang.set_code(before[0])
+	shell._rebuild_panel()
+	shell.view_override = before[1]
+	shell.density = before[2]
+	panel.visible = before[3]
+	shell._fit_panel()
+	await process_frame
+
+
+func empty_handed() -> void:
+	(shell.find_child("ShellPanel", true, false) as Control).visible = true # a hidden panel rests
+	shell.pads.clear()
+	shell.router.pad_seat.clear()
+	shell.set_keyboard_seat(0)
+	await process_frame
+	ok("a_player_with_nothing_is_named_and_told", missing_lines() == [Lang.t("Player %d: connect a controller or phone") % 2], str(missing_lines()))
+	var panel: Node = shell.find_child("ShellPanel", true, false)
+	var row: Node = panel.find_child("no_input_1", true, false)
+	ok("the_line_says_where_the_phone_is_behind_an_info_button", row != null and row.get_child_count() == 2 and row.get_child(1) is Button)
+	shell.add_pad(0, "Pad A", "00000000000000000000000000000000")
+	shell.router.pad_seat[0] = 1
+	await process_frame
+	ok("the_line_leaves_when_a_controller_arrives", missing_lines() == [], str(missing_lines()))
+	shell.set_keyboard_seat(-1)
+	await process_frame
+	ok("without_the_keyboard_the_first_player_is_told", missing_lines() == [Lang.t("Player %d: connect a controller or phone") % 1], str(missing_lines()))
+	shell.drop_pad(0)
+	shell.set_keyboard_seat(0)
+
+
+# The Settings button of two players on one PC: [greyed, the line that says why]
+func two_players_box(scope: String) -> Array:
+	var s := SettingsScreen.new()
+	s.scope = scope
+	var box := VBoxContainer.new()
+	s._controls._fill_two_players(box)
+	var b: Button = box.find_child("two_players", true, false)
+	var why: Label = box.find_child("two_players_why", true, false)
+	var out := [b.disabled, why.text if why != null else ""]
+	box.free()
+	s.free()
+	return out
+
+
+func greyed_button_says_why() -> void:
+	var here := two_players_box("lobby")
+	ok("greyed_while_shared_says_so", here == [true, Lang.t("Two players already share this window. Press F9 for its controls.")], str(here))
+	TwoPlayers.active = null
+	var other := Seats.claim(3, false, true) # another window's lock, whatever this process already holds
+	here = two_players_box("lobby")
+	ok("greyed_by_another_window_says_so", other > 0 and Seats.open_count() > 1 and here == [true, Lang.t("Another window is open: close it first.")],
+		"%s, %d windows" % [here, Seats.open_count()])
+	Seats.release(other)
+	here = two_players_box("game")
+	ok("greyed_in_a_game_says_where_to_go", here == [true, Lang.t("Start it from Settings on the first screen, with no game running.")], str(here))
+	TwoPlayers.active = shell
+
+
+# Before the game starts, player 1's controller moves through the open panel and nothing else
+func pad_tap(dev: int, button: int) -> void:
+	for down in [true, false]:
+		var e := pad_event(dev, down)
+		e.button_index = button
+		shell._input(e)
+
+
+func focused() -> String:
+	var f := shell.get_viewport().gui_get_focus_owner()
+	return str((f as Button).name) if f is Button else ""
+
+
+# The menus' yes and no are whatever the app's input map says (they follow the game's A and B)
+func menu_button(action: String) -> int:
+	for e in InputMap.action_get_events(action):
+		if e is InputEventJoypadButton:
+			return e.button_index
+	return -1
+
+
+func pad_on_panel() -> void:
+	var panel: Control = shell.find_child("ShellPanel", true, false)
+	shell.pads.clear()
+	shell.router.pad_seat.clear()
+	shell.add_pad(0, "Pad A", "00000000000000000000000000000000")
+	shell.router.pad_seat[0] = 0
+	shell.sync_pads()
+	shell.show_split("auto", Vector2(1920, 1080))
+	panel.visible = true
+	await process_frame
+	ok("the_panel_opens_with_the_focus_on_play", focused() == "play_together", focused())
+	var before: int = shell.routed
+	pad_tap(0, JOY_BUTTON_DPAD_RIGHT)
+	var moved := focused()
+	ok("the_pad_moves_through_the_panel", moved != "play_together" and moved != "", moved)
+	for i in 8:
+		pad_tap(0, JOY_BUTTON_DPAD_UP)
+	ok("up_reaches_the_top_row", focused() == "close_panel", focused())
+	pad_tap(0, JOY_BUTTON_DPAD_DOWN)
+	pad_tap(0, JOY_BUTTON_DPAD_RIGHT)
+	ok("down_goes_to_the_layout_row", focused() == "layout_side", focused())
+	pad_tap(0, menu_button("ui_accept"))
+	ok("the_yes_button_presses_the_focused_one", shell.orient == "side" and panel.visible, shell.orient)
+	var stick := InputEventJoypadMotion.new()
+	stick.device = 0
+	stick.axis = JOY_AXIS_LEFT_X
+	for v in [0.8, 0.9, 0.1]:
+		stick = stick.duplicate()
+		stick.axis_value = v
+		shell._input(stick)
+	ok("one_push_of_the_stick_is_one_step", focused() == "layout_stacked", focused())
+	ok("the_seat_underneath_gets_nothing", shell.routed == before, "%d %d" % [shell.routed, before])
+	pad_tap(0, menu_button("ui_cancel"))
+	ok("the_back_button_closes_the_panel", not panel.visible and shell.routed == before)
+	pad_tap(0, JOY_BUTTON_DPAD_DOWN)
+	ok("closed_the_pad_is_the_games_again", shell.routed == before + 2)
+	panel.visible = true
+	shell.mains[0].core = RefCounted.new()
+	before = shell.routed
+	pad_tap(0, JOY_BUTTON_DPAD_DOWN)
+	ok("with_a_game_running_the_pad_is_the_games", shell.routed == before + 2)
+	shell.mains[0].core = null
+	shell.drop_pad(0)
+	shell.show_split("auto", Vector2(1920, 1080))
+
+
+# A question or "i" text open over the panel keeps the focus, and the controller answers it, not the panel under it
+func dialog_over_panel() -> void:
+	var panel: Control = shell.find_child("ShellPanel", true, false)
+	shell.pads.clear()
+	shell.router.pad_seat.clear()
+	shell.add_pad(0, "Pad A", "00000000000000000000000000000000")
+	shell.router.pad_seat[0] = 0
+	shell.sync_pads()
+	panel.visible = true
+	await process_frame
+	(panel.find_children("info_button", "Button", true, false)[0] as Button).pressed.emit()
+	await process_frame
+	await process_frame
+	var moves := []
+	var count := func(c: Control): moves.append(str(c.name))
+	shell.get_viewport().gui_focus_changed.connect(count)
+	await process_frame
+	await process_frame
+	shell.get_viewport().gui_focus_changed.disconnect(count)
+	ok("nobody_pulls_the_focus_from_the_dialog", moves.is_empty(), str(moves))
+	var d: Control = ChoiceDialog.current(shell)
+	var held := shell.get_viewport().gui_get_focus_owner()
+	ok("the_dialog_keeps_the_focus", d != null and held != null and d.is_ancestor_of(held), str(held))
+	var key := InputEventKey.new()
+	key.keycode = KEY_TAB
+	key.pressed = true
+	var before: int = shell.routed
+	shell._input(key)
+	ok("keys_go_to_the_dialog_not_to_a_seat", shell.routed == before)
+	pad_tap(0, menu_button("ui_cancel"))
+	await process_frame
+	await process_frame
+	ok("back_closes_the_dialog_and_leaves_the_panel", ChoiceDialog.current(shell) == null and panel.visible and shell.routed == before)
+	pad_tap(0, JOY_BUTTON_DPAD_DOWN)
+	ok("then_the_pad_is_the_panels_again", focused() != "" and focused() != "info_button", focused())
+	shell.drop_pad(0)
+
+
+# Hidden, the panel's marks are left alone; opened again they are right at once
+func hidden_panel_rests() -> void:
+	var panel: Control = shell.find_child("ShellPanel", true, false)
+	panel.visible = true
+	shell.set_audio("both")
+	await process_frame
+	panel.visible = false
+	shell.set_audio("p1")
+	await process_frame
+	ok("a_hidden_panel_is_not_redrawn", pressed_in("sound") == ["sound_both"], str(pressed_in("sound")))
+	panel.visible = true
+	ok("opened_again_it_shows_the_choice_at_once", pressed_in("sound") == ["sound_p1"], str(pressed_in("sound")))
+	shell.set_audio("both")
 
 
 func layouts() -> void:
@@ -162,6 +491,17 @@ func pads() -> void:
 	shell.add_pad(0, "Pad B", "11111111111111111111111111111111")
 	shell.auto_assign()
 	ok("two_of_a_model_go_in_order", r.pad_seat == {0: 0}, str(r.pad_seat))
+	# a keyboard's receiver that calls itself a controller, before two real ones: it takes nobody's place until it is played with
+	shell.pads.clear()
+	r.pad_seat.clear()
+	shell.add_pad(0, "Wireless Receiver", "22222222222222222222222222222222", true)
+	shell.add_pad(1, "Pad A", "00000000000000000000000000000000")
+	shell.auto_assign()
+	ok("a_receiver_takes_no_seat", r.pad_seat == {1: 0}, str(r.pad_seat))
+	shell._input(pad_event(0, false))
+	ok("nor_with_a_release", r.pad_seat == {1: 0}, str(r.pad_seat))
+	shell._input(pad_event(0))
+	ok("one_that_is_pressed_does", r.pad_seat == {1: 0, 0: 1}, str(r.pad_seat))
 	shell.pads.clear()
 	r.pad_seat.clear()
 	shell.add_pad(0, "Pad A", "00000000000000000000000000000000")
@@ -233,6 +573,22 @@ func hosted_state() -> void:
 	ok("seat2_files_differ_from_seat1", m2.config_path != shell.mains[0].config_path or OS.get_environment("COOP_PORTAL_CFG") != "")
 	ok("play_together_needs_a_rom", shell.play_together() == "no_rom")
 	ok("quit_both_exists", shell.has_method("quit_both"))
+
+
+func removed_seat_breadcrumb(dir: String) -> void:
+	DirAccess.make_dir_recursive_absolute(dir)
+	Seats.current = 0 # the hosted games' frames leave their own seat set
+	CrashLog.start(dir) # the process's own breadcrumb, player 1's
+	shell.stage = ""
+	if shell.mains.size() < 3:
+		shell.add_third_seat()
+	await process_frame
+	await process_frame
+	shell.remove_last_seat()
+	for i in 4:
+		await process_frame
+	var crumb = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join(CrashLog.FILE)))
+	ok("removing_a_seat_leaves_player_1_running", shell.mains.size() == 2 and crumb is Dictionary and crumb.get("state") == "running", str([shell.mains.size(), crumb]))
 
 
 func third_seat_hook() -> void:

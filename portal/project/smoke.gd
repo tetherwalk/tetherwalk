@@ -96,7 +96,9 @@ static func solo_id(index_text: String) -> String:
 	var d: Variant = JSON.parse_string(index_text)
 	if not d is Dictionary:
 		return ""
-	var solo: Variant = d.get("solo", [])
+	var solo: Variant = d.get("hand", []) # "Save now" writes its own entry; the autosave is the fallback
+	if not solo is Array or solo.is_empty():
+		solo = d.get("solo", [])
 	if not solo is Array or solo.is_empty() or not solo[0] is Dictionary:
 		return ""
 	var id := str(solo[0].get("id", ""))

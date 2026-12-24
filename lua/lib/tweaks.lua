@@ -320,7 +320,10 @@ end
 --   strongest original, index), value(rules, ctx, tweaks) (left out: the rule `key`) }. Backups: one 0x100 block or more
 --   each, never in MARK's 0x1F00-0x1FFF.
 M.DATA = {
-  { "catch_mult", 100, L.catch and L.catch.backup or 0x0000, 1, every(A.gSpeciesInfo, COUNT.species or K.SPECIES_EGG or 412, K.INFO_BYTES or 0x1C, 8), function(o, v) return math.min(255, o * v // 100) end },
+  { "catch_mult", 100, L.catch and L.catch.backup or 0x0000, 1, every(A.gSpeciesInfo, COUNT.species or K.SPECIES_EGG or 412, K.INFO_BYTES or 0x1C, 8),
+    function(o, v) return math.min(255, math.max(v // 1000, o * (v % 1000) // 100)) end,
+    -- catch_mult and catch_min share this row and its backup: the floor in the thousands, the percent below them
+    function(r) return (tonumber(r.catch_min) or 0) * 1000 + (r.catch_mult or 100) end },
   { "money_mult", 100, 0x0200, 1, every(M.MONEY, COUNT.money or 56, MO and MO.bytes or 4, MO and MO.at or 1), function(o, v) return clamp((o * v + 50) // 100, 1, 255) end },
   { "shop_price", 100, IT.backup or 0x0300, IT.size or 2, every(A.gItems, COUNT.items or 377, IT.bytes or 44, IT.price or 16),
     function(o, v) return math.min(IT.size == 4 and 0x7FFFFFFF or 0xFFFF, o * v // 100) end },
@@ -504,7 +507,7 @@ function T:_rnd_plan(r)
   return self.rnd
 end
 
-M.KEYS = { "encounter_rate", "wild_even", "exp_share", "evs", "trade_evo", "catch_mult", "money_mult", "shop_price", "wild_level",
+M.KEYS = { "encounter_rate", "wild_even", "exp_share", "evs", "trade_evo", "catch_mult", "catch_min", "money_mult", "shop_price", "wild_level",
   "tm_reusable", "hm_forget", "clause_ohko", "clause_evasion", "trainer_level", "level_scale", "wild_scaled", "trainer_ai",
   "own_indoors", "own_autorun", "egg_hatch", "egg_rate", "safari_balls", "safari_steps", "nickname", "candy_cap", "rnd_seed",
   "rnd_room", "ai_level", "ai_cat_route", "ai_cat_gym", "ai_cat_leader", "ai_cat_rival", "ai_cat_evil", "ai_cat_elite", "ai_cat_post" }

@@ -176,6 +176,29 @@ function T.a_drop_at_each_step_cancels()
   assert(w.c[1].pair.aborting and w.c[1].box:u8("PB_ABORT") == 1 and not w.c[1].bp, "the battle is cancelled in game 1")
 end
 
+-- One of the three resets (or loads a save) with the card open: the card closes for all and nobody stays held
+function T.a_reset_with_the_card_open_closes_it_for_the_three()
+  for s = 0, 2 do
+    for n = 0, 1 do -- before and after a press
+      local w = open_card(trio(), 0)
+      if n == 1 then press(w, s) end
+      w.c[s + 1]:_new_life()
+      w.frames(10)
+      for i = 1, 3 do assert(not w.c[i].bp and not w.c[i].holding, "seat " .. s .. " reset: no card in game " .. i) end
+      if s == 0 then assert(not w.c[1].pb_release, "the loaded game has no script to release") end
+    end
+  end
+  -- right after the challenge, before our own "bq" came back
+  local w = trio()
+  w.frames(5); challenge(w, 0)
+  for _ = 1, 8 do if w.c[1].bp_mine then break end; w.c[1]:on_frame(); F.stub_frame(w.env[1]) end
+  assert(w.c[1].bp_mine, "asked, not back yet")
+  w.c[1]:_new_life()
+  w.env[1].mem.write32(A.gBattleTypeFlags, 0); w.c[1].box:set_u8("PB_REQ", 0)
+  w.frames(10)
+  for i = 1, 3 do assert(not w.c[i].bp and not w.c[i].bp_mine, "a card asked just before the reset stays open in game " .. i) end
+end
+
 -- A challenged player who sat out: the fighters' result stands in for the battle
 function T.the_stand_in_result_for_the_player_who_sat_out()
   for _, won in ipairs({ true, false }) do
@@ -524,6 +547,42 @@ end
 function T.a_duo_never_opens_the_card()
   local c = Coop.new(F.rom_env())
   assert(c:_bpk_ready() == false and c:pick_view() == nil and c:pick_join() == false)
+end
+
+-- The second of the pick has nothing that can fight (its whiteout is held back by the open card): no battle with an empty team
+function T.a_second_fighter_with_nothing_to_fight_does_not_accept()
+  local w = open_card(trio(), 0)
+  set_party(w, 1, { mon(11, 5, 283, 100, 10, 0), mon(12, 5, 286, 100, 10, 0) })
+  press(w, 0); press(w, 1); press(w, 2)
+  w.frames(30)
+  assert(not w.c[2].pair:busy(), "B began a pair battle with no Pokemon")
+  w.frames(3000) -- A's few tries, then the card closes
+  assert(not w.c[1].pair:busy() and not w.c[1].pb_request, "A is not left waiting")
+end
+
+-- A reset with no pair battle and no request under way still drops what was waiting to be written into the game
+function T.a_reset_drops_what_waited_for_the_game_that_is_gone()
+  local w = open_card(trio(), 0)
+  local c = w.c[2]
+  c.pb_fallback, c.pb_release, c.pb_continue, c.duel_go = true, true, true, { f = 1, till = c.frame + 600 }
+  w.env[2].mem.write32(mailbox.ADDR + mailbox.OFF.MAGIC, 0)
+  c:_pump_pair()
+  assert(not c.pb_fallback and not c.pb_release and not c.pb_continue and not c.duel_go,
+    string.format("left over: %s %s %s %s", c.pb_fallback, c.pb_release, c.pb_continue, c.duel_go))
+end
+
+-- "ps" of a session that is over is not announced
+function T.a_choice_from_an_old_session_is_not_announced()
+  local w = open_card(trio(), 0)
+  local c, said = w.c[1], 0
+  c.notify = function() said = said + 1 end
+  press(w, 0); press(w, 1); press(w, 2); w.frames(30)
+  assert(c.pair:busy(), "the pair battle runs")
+  said = 0
+  c:_handle({ t = "ps", sel = { 1, 2 }, sp = { 283, 286 }, s = c.pair.o.sid + 1, from = 1 })
+  assert(said == 0, "announced " .. said)
+  c:_handle({ t = "ps", sel = { 1, 2 }, sp = { 283, 286 }, s = c.pair.o.sid, from = 1 })
+  assert(said == 1, "this session's choice is announced: " .. said)
 end
 
 return T

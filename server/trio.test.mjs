@@ -36,7 +36,10 @@ async function connect(s) {
   sock.on('error', () => {});
   c.send = (m) => sock.write(typeof m === 'string' ? m : JSON.stringify(m) + '\n');
   c.next = () => c.msgs.length ? Promise.resolve(c.msgs.shift())
-    : new Promise((res, rej) => { c.waiters.push(res); setTimeout(() => rej(new Error('timed out waiting for a message')), 2000); });
+    : new Promise((res, rej) => { // generous, for a loaded machine; cleared so that it never keeps a finished test waiting
+      const timer = setTimeout(() => rej(new Error('timed out waiting for a message')), 30_000);
+      c.waiters.push((m) => { clearTimeout(timer); res(m); });
+    });
   // nothing (more) arrives: the messages not yet read, after a short silence
   c.quiet = async () => { await new Promise((r) => setTimeout(r, 150)); const left = c.msgs.splice(0); assert.deepEqual(left, []); };
   await new Promise((r) => sock.once('connect', r));
@@ -571,14 +574,17 @@ test('viewer channel: a slow reader gets the newest frame, not the whole backlog
   await s.stop();
 });
 
-test('a trio seat whose connection went silent goes back to the player who names it; a talking seat and an unnamed join free none', async () => {
+test('a trio seat whose connection went silent goes back to the player who names it; a talking seat and an unnamed join free none', async (t) => {
+  // The Node relay is in this process and takes its clock from the test; the Godot one only has the real one
+  if (RELAY === 'node') t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const pass = (ms) => (RELAY === 'node' ? t.mock.timers.tick(ms) : new Promise((r) => setTimeout(r, ms)));
   const s = await start({ seatSilentMs: 400 });
   const { a, b, c, code } = await trio(s);
   const all = { 0: a, 1: b, 2: c };
   const talk = async (who, times) => {
     for (let i = 0; i < times; i++) {
       for (const x of who) { x.send({ t: 'ping' }); assert.equal((await x.next()).t, 'pong'); }
-      await new Promise((r) => setTimeout(r, 100));
+      await pass(100);
     }
   };
   const refused = async (msg) => {
@@ -600,15 +606,15 @@ test('a trio seat whose connection went silent goes back to the player who names
     again.send({ t: 'join', room: code, ...naming });
     const j = await again.next();
     assert.equal(j.t, 'joined', `seat ${seat}: ${JSON.stringify(j)}`);
-    const t = await again.next();
-    assert.equal(t.t, 'trio');
-    assert.equal(t.seat ?? j.seat, seat);
+    const tr = await again.next();
+    assert.equal(tr.t, 'trio');
+    assert.equal(tr.seat ?? j.seat, seat);
     for (const o of others) {
       const got = [];
       for (let i = 0; i < 4; i++) got.push(await all[o].next());
       assert.deepEqual(got.map((m) => m.t).filter((x) => x !== 'trio'), ['peer_left', 'peer_joined'], JSON.stringify(got));
     }
-    await new Promise((r) => setTimeout(r, 100));
+    for (let i = 0; i < 3000 && !gone; i++) await new Promise((r) => setTimeout(r, 10));
     assert.ok(gone, `seat ${seat}: the old connection is closed`);
     all[seat] = again;
     await talk([all[0], all[1], all[2]], 1);

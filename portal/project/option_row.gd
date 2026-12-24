@@ -34,18 +34,18 @@ static func build(spec: Dictionary) -> Dictionary:
 	var kind: String = spec.kind
 	var default: Variant = spec.get("default")
 	var commit: Callable = spec.commit
-	var card := VBoxContainer.new()
-	card.name = "opt_" + id
-	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.add_theme_constant_override("separation", 4)
+	var card := UI.option_box()
+	var node: Control = card.get_parent()
+	node.name = "opt_" + id
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 8)
 	card.add_child(top)
-	var h := {"node": card, "busy": false, "locked": false, "ctl": null, "controls": [], "spec": spec}
+	var h := {"node": node, "body": card, "busy": false, "locked": false, "ctl": null, "controls": [], "spec": spec}
 	var title: Label = null
 	if kind == "bool":
 		var cb := CheckBox.new()
 		cb.name = "ctl_" + id
+		cb.theme_type_variation = "OptionCheck"
 		cb.text = spec.label
 		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -55,7 +55,7 @@ static func build(spec: Dictionary) -> Dictionary:
 		h.ctl = cb
 		h.controls.append(cb)
 	else:
-		title = UI.label(spec.label)
+		title = UI.option_name(spec.label)
 		title.name = "label_" + id
 		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		top.add_child(title)
@@ -132,7 +132,7 @@ static func build(spec: Dictionary) -> Dictionary:
 		var chip := UI.label("", "", false)
 		chip.name = "chip_" + id
 		chip.custom_minimum_size.x = CHIP_WIDTH
-		chip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long chip ("stays until answered or tapped") wraps in its column: it never widens the page
+		chip.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long chip ("stays until answered or dismissed") wraps in its column: it never widens the page
 		chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		row.add_child(minus)
@@ -167,7 +167,7 @@ static func build(spec: Dictionary) -> Dictionary:
 	# h holds closures that capture h (and spec.commit reaches it through the caller): a reference cycle that outlives the node and
 	# is reported as leaked resources at exit. Erasing the closure and the spec when the card leaves the tree breaks it; the rest of h
 	# (page, entry, node...) stays, because a page rebuild still reads the old rows while it removes the old cards.
-	card.tree_exited.connect(func():
+	node.tree_exited.connect(func():
 		h.erase("show")
 		h.erase("spec"))
 	return h
@@ -187,7 +187,7 @@ static func step_target(spec: Dictionary, value: float, delta: float) -> float:
 static func add_reason(h: Dictionary, text: String, node_name: String) -> Label:
 	var l := UI.label(text)
 	l.name = node_name
-	h.node.add_child(l)
+	h.body.add_child(l)
 	return l
 
 

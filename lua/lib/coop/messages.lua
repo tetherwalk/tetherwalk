@@ -26,8 +26,11 @@ local FROM_PEER, CP_TYPES, IDENT, CP_THROUGH, TRIO_SEAT = W.FROM_PEER, W.CP_TYPE
 local H = {} -- message type -> handler(self, msg, from); false means "not mine": the trade tries it
 
 H.joined = function(self, msg)
+  local met = self.joining and self.joining.meet and msg.peer ~= true -- the portal says who is awaited, not the room's code
+  self.pk_at = nil
   self.joining, self.reconnect_at, self.retries, self.told = nil, nil, 0, {}
   self.in_room, self.room, self.is_host = true, msg.room, msg.host == true
+  if not self.is_host then self.cp_hold = nil end -- a load held as a host: a guest holds none, and it would never end
   if self.challenge_room ~= msg.room then self.challenge_room = msg.room; self.challenge:forget() end
   self.partner_present = msg.peer == true
   self.x.peer_ff = nil -- as the peer's own hello will tell it again
@@ -39,11 +42,16 @@ H.joined = function(self, msg)
     self.link = { addr = self.target[1], port = self.target[2], room = msg.room, seat = seat, k = msg.vk }
   end
   self:_ob_joined(msg)
+  -- an online duo (the portal called pair_have): the portal keeps this seat with the partner, and both ask for the pair's key
+  if self.pk and self.env.pair and not self.trio then
+    self.env.pair({ code = "pair_seat", room = msg.room, seat = msg.seat or (self.is_host and 0 or 1), vk = msg.vk, peer = self.partner_present })
+    if self.partner_present then self:_pk_ask() end
+  end
   self.hi_key = nil
   self:_art()
   -- "Play alone" makes a room of its own on the device's relay; "Room X. Share this code with your partner" in a game
   -- played alone is a box about a partner nobody expects (the portal's Room page lets the player invite one: unquiet)
-  if self.partner_present or not self.quiet_room then
+  if self.partner_present or not (self.quiet_room or met) then
     -- the portal never prints the room code in a notice (a stream would show it): its Room page and the menu show the code on purpose
     if self:_portal() then
       self:notify(say(self.partner_present and "note.room_ready_nocode" or "note.room_wait_nocode"))
@@ -52,6 +60,14 @@ H.joined = function(self, msg)
     end
   end
   if self.partner_present then self:_hello() end
+end
+
+-- The relay's answer to "pairkey". A relay that keeps pair keys never forwards one, and it is newer than `ga` (self.ob.on); an older
+-- one forwards what the partner writes, so there a key would be the partner's own and is not taken.
+H.pairkey = function(self, msg)
+  if msg.have ~= nil or self.pk == nil or not self.ob.on then return end
+  if type(msg.k) == "string" and self.env.pair then self.env.pair({ code = "pair_key", room = self.room, k = msg.k })
+  elseif int(msg.wait) then self.pk_at = self.frame + int(msg.wait) * 60 end
 end
 
 H.trio = function(self, msg)
@@ -88,10 +104,15 @@ local REFUSAL = {
 H.error = function(self, msg)
   self:dbg("server error: " .. tostring(msg.code) .. " " .. tostring(msg.msg))
   local code = tostring(msg.code)
+  if self.joining and self.joining.meet and not self.in_room and (code == "not_in_room" or code == "not_available") then
+    return self:_meet_refused()
+  end
+  if code == "not_available" and self.in_room and self.pk then self.pk = nil; return end -- a relay with no pair keys
   -- about one delivery, which the relay has no room for yet: the connection stays (coop/outbox.lua)
   if code == "queue_full" and msg.uid ~= nil then return self:_ob_full() end
+  if code == "room_full" and self:_ask_full_again() then return end
   local r = REFUSAL[code] or { note = "note.server_error" }
-  local room = tostring(self.joining and self.joining.room or self.room or "")
+  local room = tostring(self.joining and self.joining.room or self.room or self.link and self.link.room or "")
   if not r.stop and not self:first_time(code) then -- asked again and again: said already
   elseif code == "no_such_room" then self:event("no_room", { room = room }, r.note)
   elseif code == "room_full" then self:event("room_full", { room = room }, r.note)
@@ -115,8 +136,10 @@ end
 H.pos = function(self, msg)
   local g, m, x, y, d = int(msg.g), int(msg.m), int(msg.x), int(msg.y), int(msg.d)
   if g and m and x and y and d then
+    local prev = self.remote
     self.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) or 0,
       var = art.variant_of(int(msg.v) or 0), fol = int(msg.f) }  -- fol: the partner's follower graphics id, nil when none
+    self.remote.trail = partner.trail(prev, self.remote, self.geo_rel)
     self.steps = partner.take_step(self.steps, msg.ma, g, m) -- the partner's step, replayed by the ghost
     local a = type(msg.a) == "table" and msg.a
     if a and int(a[1]) and int(a[2]) and int(a[3]) and int(a[4]) then
@@ -208,9 +231,34 @@ end
 -- partner bubbles: what that seat is busy with (lib/bubble.lua), or nothing
 H.bz = function(self, msg, from)
   local seat = from or (self.is_host and 1 or peers.HOST_SEAT)
-  self.bz_peer = self.bz_peer or {}
-  self.bz_peer[seat] = bubble.valid(msg.k)
+  self:_heard_bz(seat, msg)
   if self.watching == seat then self:_watch_bump() end -- the watched battle began or ended
+end
+
+--- Keeps what a seat's `bz` says: its kind and since when, and since when it has said it is free (`f`: an older client never
+--- does).
+function Coop:_heard_bz(seat, msg)
+  self.bz_free = self.bz_free or {}
+  self.bz_free[seat] = msg.f == true and (self.bz_free[seat] or self.frame) or nil
+  self.bz_peer = self.bz_peer or {}
+  local k = bubble.valid(msg.k)
+  self.bz_since = self.bz_since or {}
+  if k ~= self.bz_peer[seat] then self.bz_since[seat] = self.frame end -- a hello resends the same kind: its time stays
+  self.bz_peer[seat] = k
+end
+
+--- A seat left: what it was busy with goes with it (a kind kept would keep its old time when it comes back busy).
+---@param seat integer
+function Coop:_bz_drop(seat)
+  if self.bz_peer then self.bz_peer[seat] = nil end
+  if self.bz_since then self.bz_since[seat] = nil end
+  if self.bz_free then self.bz_free[seat] = nil end
+end
+
+--- Since when the seat has been free (no battle, no script, no talk), or nil. `from` nil: the duo's partner.
+function Coop:_free_since(from)
+  local seat = from or (self.is_host and 1 or peers.HOST_SEAT)
+  return self.bz_free and self.bz_free[seat] or nil
 end
 
 -- the summary of that seat's solo battle (lib/watch.lua), for the panel of whoever watches it
@@ -235,19 +283,24 @@ H.tm = function(self, msg)
 end
 
 -- where the partner's game is: "pre" (before the game), "speech" (a new game's intro), "named" (the
-H.ts = function(self, msg)
+H.ts = function(self, msg, from)
   -- intro after its name's YES), "game"
-  if screen.where_ok(msg.s) then self.screen.peer = msg.s end -- "named2": FireRed's second name (the rival's)
+  if screen.where_ok(msg.s) then self.screen:on_ts(msg.s, not self.trio, self.trio and from or nil) end -- "named2": FireRed's second name (the rival's)
+end
+
+-- Extreme+ failed in the pair battle just fought (lib/coop/ticks.lua)
+H.ax = function(self)
+  self:_aiplus_heard()
 end
 
 -- the partner's synced text prints fast (its own printer's sped-up state) or not
-H.th = function(self, msg)
-  self.screen:on_th(msg.h)
+H.th = function(self, msg, from)
+  self.screen:on_th(msg.h, self.trio and from or nil)
 end
 
 -- the partner confirmed boy (0) or girl (1) in a new game's intro
-H.ig = function(self, msg)
-  self.screen:on_ig(int(msg.g))
+H.ig = function(self, msg, from)
+  self.screen:on_ig(int(msg.g), self.trio and from or nil)
 end
 
 -- the partner's shared scene ended (a wait for both here goes on alone)
@@ -279,10 +332,19 @@ H.iv = function(self, msg, from)
   if o and o.ask and msg.a == true and o.p == msg.p then -- both asked about the same moment: each asking is the other's Go
     return self:send({ t = "iy", s = s, to = from })
   end
-  local new = { s = s, p = msg.p, go = false, ask = msg.a == true, from = from }
-  local i = self.invite_in
-  if i and i.ask and new.ask and i.p == new.p and i.from ~= from then new.also = { s = i.s, from = i.from } end -- a trio: two ask about the same moment, one answer for both
-  self.invite_in = new
+  local new, i = { s = s, p = msg.p, go = false, ask = msg.a == true, from = from }, self.invite_in
+  if i and i.also and i.also.from == from then i.also = nil end -- their newer question counts
+  if i and i.from ~= from and not i.go then -- a trio: the other two ask, and each waits for this player's answer
+    if i.ask and new.ask and i.p == new.p then -- about the same moment: one answer for both
+      new.also = { s = i.s, from = i.from }
+      self.invite_in = new
+    else -- about two moments: one question after the other
+      self.invite_next = new
+    end
+  else
+    self.invite_in = new
+    if self.invite_next and self.invite_next.from == from then self.invite_next = nil end
+  end
 end
 
 -- the partner said Go to this player's invitation (or accepted the "ask")
@@ -296,6 +358,18 @@ end
 
 H.sf = function(self, msg)
   self:_on_follow(msg)
+end
+
+H.lf = function(self, msg)
+  self:_on_lift(msg)
+end
+
+H.sb = function(self, msg)
+  self:_on_back(msg)
+end
+
+H.sb_a = function(self, msg)
+  self:_on_back_answer(msg)
 end
 
 H.sf_no = function(self, msg, from)
@@ -317,7 +391,11 @@ end
 
 -- the host's own-randomizer mode bits and seed (written here by _own_rnd_tick)
 H.ro = function(self, msg)
-  if not self.is_host and rnd.OWN_SYNC then self.own_rnd = { m = tonumber(msg.m), s = tonumber(msg.s), c = tonumber(msg.c), o = tonumber(msg.o) } end
+  -- whole numbers only: the state is applied on every tick from here on (lib/coop/own.lua), and anything else raises there
+  local m, s = int(msg.m), int(msg.s)
+  if not self.is_host and rnd.OWN_SYNC and m and s and (msg.c == nil or int(msg.c)) and (msg.o == nil or int(msg.o)) then
+    self.own_rnd = { m = m, s = s, c = int(msg.c), o = int(msg.o) }
+  end
 end
 
 -- the host's own-randomizer flags and trainer ID (written here by _own_tid_tick)
@@ -348,16 +426,16 @@ H.ff = function(self, msg, from)
   self:_x_on_ff(msg, from)
 end
 
-H.xw = function(self, msg)
-  self:_x_on_xw(msg)
+H.xw = function(self, msg, from)
+  self:_x_on_xw(msg, from)
 end
 
-H.px = function(self, msg)
-  self:_x_on_px(msg)
+H.px = function(self, msg, from)
+  self:_x_on_px(msg, from)
 end
 
-H.qs = function(self, msg)
-  self:_on_signal(msg)
+H.qs = function(self, msg, from)
+  self:_on_signal(msg, from)
 end
 
 -- the partner's clean/assisted bit for the pair achievements
@@ -394,7 +472,8 @@ H.pb_ok = function(self, msg, from)
   local r = self.pb_request
   if not r or msg.s ~= r.sid then return end -- reply to another request (already cancelled)
   self.pb_request = nil
-  if int(msg.tid) then self:_pair_begin(r, int(msg.tid), from) end
+  local tid = int(msg.tid)
+  if tid and tid >= 0 and tid <= 0xFFFFFFFF then self:_pair_begin(r, tid, from) end
 end
 
 H.pb_no = function(self, msg)
@@ -428,7 +507,8 @@ end
 
 H.ps = function(self, msg)
   self.pair:on_ps(msg)
-  if type(msg.sp) == "table" and #msg.sp > 0 then -- (empty in the Final Duel: nothing is chosen)
+  -- (empty in the Final Duel: nothing is chosen; one of a session that is over says nothing)
+  if self.pair:mine(msg) and type(msg.sp) == "table" and #msg.sp > 0 then
     self:notify(self:_picks_note(msg.sp))
   end
 end
@@ -504,6 +584,7 @@ H.peer_joined = function(self, msg)
     self:notify(say("note.partner_joined"))
     self.last_sent = nil
     self:_hello()
+    self:_pk_ask() -- a new arrival makes the relay forget what was asked before
   end
 end
 
@@ -514,6 +595,7 @@ H.peer_left = function(self, msg)
   else
     self.partner_present, self.remote, self.host_rules, self.peer_sc = false, nil, nil, nil
     self:_away_drop(0)
+    self:_bz_drop(self.is_host and 1 or peers.HOST_SEAT)
     self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil -- the next partner tells its own build (and its run)
     self.reqs, self.mine, self.lock_batch = {}, {}, nil -- a request does not outlive the pair
     self.rules_rev = self.rules_rev + 1
@@ -521,10 +603,11 @@ H.peer_left = function(self, msg)
     if self.cp_req then self.cp_req, self.cp_rev = nil, self.cp_rev + 1 end -- nobody left to answer (a trio: _trio_left)
     self.pending_state = nil -- its story still waiting (this game at the title, or in a battle): told again if it comes back
     self.x.peer_ff = nil
+    if msg.quit == true then self.x.with = nil end -- they left the room: nothing from now on happened with them (a drop keeps it)
     self.screen.want, self.screen.peer, self.screen.peer_auto = nil, nil, nil
     self.screen:partner_left()
-    self.invite_out, self.invite_in = nil, nil -- an invitation does not outlive the pair
-    self.follow, self.lead, self.follow_in = nil, nil, nil -- nor a crossing to follow (a request or a wait lets go next frame)
+    self.invite_out, self.invite_in, self.invite_next = nil, nil, nil -- an invitation does not outlive the pair
+    self.follow, self.lead, self.follow_in, self.sb_gave = nil, nil, nil, nil -- nor a crossing to follow (a request or a wait lets go next frame)
     local lost
     if msg.quit == true then
       self.challenge:forget(); self:_unpair() -- they left on purpose: no pause, and nothing waits for them
@@ -659,7 +742,10 @@ function Coop:_handle(msg)
       if self.peer_bad == "rom" or self.peer_bad == "cfg" then return end -- another run started is refused like another ROM
       -- a load under way: what the partner's game sent before its new game's first "hi" is from the game being replaced
       local x = self.cp_expect
-      if x and not x.peer and not CP_THROUGH[t] and not CP_TYPES[t] then return end
+      if x and not x.peer and not CP_THROUGH[t] and not CP_TYPES[t] then
+        if t == "tq" then self:send({ t = "tn", s = msg.s, why = "busy" }) end -- its player is told, not left waiting
+        return
+      end
     end
   elseif self.trio and Coop.PICK_TYPES[t] then -- the trainer pick; its messages echo, so this game's own come back too
     return self:_bpk_on(t, msg)

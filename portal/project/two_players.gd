@@ -26,9 +26,12 @@ const SoundPrefs := preload("res://sound_prefs.gd")
 const UIScale := preload("res://ui_scale.gd")
 const UITheme := preload("res://ui_theme.gd")
 const Router := preload("res://seat_router.gd")
+const Gamepad := preload("res://gamepad.gd")
 const Layouts := preload("res://seat_layouts.gd")
 const SeatView := preload("res://seat_view.gd")
 const UI := preload("res://ui.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
+const PhoneControl := preload("res://phone_control.gd")
 const BetaScope := preload("res://beta_scope.gd")
 
 const MAX_SEATS := 3 # The third seat is one more entry in `mains` (Seats.MAX is 3), added at start or later (add_third_seat)
@@ -46,7 +49,7 @@ var ports: Array = [] # per seat: the borderless Window the seat lives in
 var inputs: Array = [] # per seat: the SubViewport the shell pushes the seat's pad and key events into
 var size_mult: Array = [] # per seat: its "UI size" setting
 var rects: Array = [] # per seat: where it is now (an empty rect: hidden, still running)
-var pads := {} # connected controller device -> {name, guid}: Input's, plus the ones a check adds (add_pad)
+var pads := {} # connected controller device -> {name, guid, silent}: Input's, plus the ones a check adds (add_pad)
 var left_by := {} # model (guid) of an unplugged controller -> the seat that held it; -1: two seats held that model
 var density := 1.0
 var mode := "split": # "split" | "one_view" | "phone"; apply is what a mode ends in
@@ -67,10 +70,15 @@ var routed := 0 # events pushed into a seat (the checks)
 var view_override := Vector2.ZERO # the checks lay the seats out for a window size a headless run cannot have
 
 var _panel: PanelContainer
+var _panel_lang := "" # the language its rows were written in
 var _claim_label: Label
 var _status: Label
 var _box: VBoxContainer
 var _claimed_n := 0
+var _eaten := {} # "device:button" presses the panel took: their release is its too
+var _pushed := {} # "device:axis" sticks held over, so one push moves the panel's focus once
+var _keys_chosen := false # somebody said who has the keyboard: controllers no longer move it
+var _keys_auto := false # the keyboard is player 2's only because one controller went to player 1: nobody has sat there yet
 var _feed_ms := -100000
 var fed := 0 # frames the reserve tile took straight from a local core (the checks)
 var _stage_note := ""
@@ -91,6 +99,7 @@ static func enter(first: Node) -> String:
 	if why != "":
 		shell.queue_free()
 		return why
+	shell._panel.visible = true # "Play together on this PC" is on it, and nothing else on screen says it is there
 	return ""
 
 
@@ -99,14 +108,14 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT) # already in the tree: the anchors alone would keep the size of now, 0 x 0
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	theme = UITheme.build()
+	active = self # before the scale: each change tells player 1's screen, still in this window, and it would put its own back (main._fit_scale)
 	var w := get_window()
 	w.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED # one root unit = one window pixel: each seat's window scales its own
 	w.content_scale_factor = 1.0
 	w.size_changed.connect(relayout)
 	density = UIScale.desktop_density_now()
-	active = self
 	for d in Input.get_connected_joypads():
-		pads[d] = {"name": Input.get_joy_name(d), "guid": Input.get_joy_guid(d)}
+		_note_pad(d)
 	Input.joy_connection_changed.connect(_on_pad)
 	_ensure_buses()
 	_build_panel()
@@ -171,7 +180,7 @@ func add_third_seat() -> String:
 func seat_is_pad(i: int) -> bool:
 	if i <= 0 or i >= mains.size():
 		return false
-	return router.pad_seat.values().has(i) or router.keyboard_seat == i or mains[i].core != null
+	return router.pad_seat.values().has(i) or (router.keyboard_seat == i and not _keys_auto) or mains[i].core != null
 
 
 ## Where "Add a phone player" goes: the first seat (index) with neither a pad player nor a phone, else the third seat when it can
@@ -181,6 +190,16 @@ func free_phone_seat() -> int:
 		if not seat_is_pad(i) and not is_phone_seat(i):
 			return i
 	return mains.size() if mains.size() < MAX_SEATS and not room_started() else -1
+
+
+## The seat (index) whose phone is still to come or was lost, its view hidden from the PC's players; -1 when none. `asking` is the
+## main whose page asks: its own seat does not count, and a connected phone is never "waiting".
+func waiting_phone_seat(asking: Node) -> int:
+	for i in range(1, mains.size()):
+		var ps: Variant = mains[i].get("phone_seat")
+		if mains[i] != asking and ps != null and ps.state() in ["pairing", "lost"]:
+			return i
+	return -1
 
 
 ## The third seat leaves (the phone that took it quit). "" when it went, else why not ("min", "playing"). Its pads go back to the pool.
@@ -241,6 +260,7 @@ func add_seat(content: Node, ui_size := 1.0) -> int:
 	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 	win.content_scale_size = Vector2i(UIScale.DESIGN)
+	UIScale.level_text(win)
 	win.size = sv.size
 	sv.add_child(win)
 	mains.append(content)
@@ -522,8 +542,19 @@ func seat_units(i: int) -> Vector2:
 
 # ---- controllers and keyboard --------------------------------------------------------------------------------------------------
 
-func add_pad(device: int, dev_name := "", guid := "") -> void: # a controller appeared (the checks add fake ones)
-	pads[device] = {"name": dev_name, "guid": guid}
+func add_pad(device: int, dev_name := "", guid := "", silent := false) -> void: # a controller appeared (the checks add fake ones)
+	pads[device] = {"name": dev_name, "guid": guid, "silent": silent}
+
+
+func _note_pad(device: int) -> void:
+	add_pad(device, Input.get_joy_name(device), Input.get_joy_guid(device), Gamepad.maybe_none(device))
+
+
+# A keyboard's receiver can call itself a controller (Gamepad.maybe_none): it takes no player's place until it is played with
+func _wake(e: InputEvent) -> void:
+	if Gamepad.speaks(e) and pads.get(e.device, {}).get("silent", false) and router.claims.is_empty():
+		pads[e.device].silent = false
+		auto_assign()
 
 
 ## The connected controllers go to the seats in order (the lowest device to player 1...). Keeps an assignment that is already made.
@@ -536,13 +567,23 @@ func auto_assign() -> void:
 			router.pad_seat[d] = was
 			left_by.erase(pads[d].guid)
 	for d in ids:
-		if router.pad_seat.has(d):
+		if router.pad_seat.has(d) or pads[d].get("silent", false):
 			continue
 		for i in mains.size():
 			if not router.pad_seat.values().has(i):
 				router.pad_seat[d] = i
 				break
 	sync_pads()
+	# one controller between several players: it went to player 1, so the keyboard is player 2's
+	if not _keys_chosen and mains.size() >= 2 and router.keyboard_seat == 0 and router.pad_seat.size() == 1 and router.pad_seat.values()[0] == 0 and not is_phone_seat(1):
+		set_keyboard_seat(1)
+		_keys_auto = true
+
+
+## A phone took seat i: a keyboard that was there only by default goes back to player 1
+func keys_leave_phone_seat(i: int) -> void:
+	if _keys_auto and router.keyboard_seat == i:
+		set_keyboard_seat(0)
 
 
 ## Every seat's Gamepad takes exactly the controllers the router gave it (its pad lists in Settings > Controller follow)
@@ -591,7 +632,7 @@ func _update_claim_label() -> void:
 
 func _on_pad(device: int, connected: bool) -> void:
 	if connected:
-		pads[device] = {"name": Input.get_joy_name(device), "guid": Input.get_joy_guid(device)}
+		_note_pad(device)
 		if router.claims.is_empty():
 			auto_assign()
 	else:
@@ -609,6 +650,8 @@ func drop_pad(device: int) -> void:
 
 
 func set_keyboard_seat(i: int) -> void: # -1: the keyboard drives nobody
+	if i != router.keyboard_seat:
+		_keys_auto = false
 	router.keyboard_seat = i
 	for k in mains.size():
 		mains[k].gamepad.keyboard_owner = k == i
@@ -664,8 +707,98 @@ func play_together() -> String:
 	return "" if stage == "hosting" else "failed"
 
 
+# Before anybody plays, player 1's controller works the open panel: the d-pad or left stick moves, A presses, B closes. What it does
+# here never reaches the game's menu underneath.
+func _panel_takes_pads() -> bool:
+	return _panel.visible and stage == "" and router.claims.is_empty() and mains.all(func(m: Node) -> bool: return m.core == null)
+
+
+## The panel's buttons a controller can reach, one array per row
+func _pad_rows() -> Array:
+	var out := []
+	for row in _box.get_children():
+		var line := row.get_children().filter(func(b: Node) -> bool: return b is Button and b.has_meta("pad") and not b.disabled)
+		if not line.is_empty():
+			out.append(line)
+	return out
+
+
+## A question or an "i" text open over the panel: it has the focus, the keyboard and the controller's yes and back
+func _asking() -> bool:
+	return ChoiceDialog.current(self) != null
+
+
+func _focus_panel() -> Button:
+	var held := get_viewport().gui_get_focus_owner()
+	if held is Button and _box.is_ancestor_of(held):
+		return held
+	var first := _box.find_child("play_together", true, false) as Button
+	if first != null:
+		first.grab_focus()
+	return first
+
+
+func _panel_pad(e: InputEvent) -> bool:
+	if e is InputEventJoypadButton:
+		var id := "%d:%d" % [e.device, e.button_index]
+		if not e.pressed:
+			return _eaten.erase(id) # the release of a press the panel took
+		if not _panel_takes_pads():
+			return false
+		_eaten[id] = true
+		if _asking():
+			if e.is_action_pressed("ui_cancel") or e.is_action_pressed("ui_accept"):
+				ChoiceDialog.back(self)
+			return true
+		if e.is_action_pressed("ui_cancel"):
+			_panel.visible = false
+			return true
+		var at := _focus_panel()
+		if e.is_action_pressed("ui_accept"):
+			if at != null:
+				if at.toggle_mode:
+					at.button_pressed = true
+				at.pressed.emit()
+		else:
+			var d: Variant = {JOY_BUTTON_DPAD_UP: Vector2i.UP, JOY_BUTTON_DPAD_DOWN: Vector2i.DOWN,
+				JOY_BUTTON_DPAD_LEFT: Vector2i.LEFT, JOY_BUTTON_DPAD_RIGHT: Vector2i.RIGHT}.get(e.button_index)
+			if d != null:
+				_step_focus(d)
+		return true
+	if not e is InputEventJoypadMotion or not _panel_takes_pads():
+		return false
+	if _asking():
+		return true
+	if e.axis == JOY_AXIS_LEFT_X or e.axis == JOY_AXIS_LEFT_Y:
+		var id := "%d:%d" % [e.device, e.axis]
+		if absf(e.axis_value) < 0.6:
+			_pushed.erase(id)
+		elif not _pushed.has(id): # one push, one step
+			_pushed[id] = true
+			var way := int(signf(e.axis_value))
+			_focus_panel()
+			_step_focus(Vector2i(way, 0) if e.axis == JOY_AXIS_LEFT_X else Vector2i(0, way))
+	return true
+
+
+func _step_focus(d: Vector2i) -> void:
+	var rows := _pad_rows()
+	var at := get_viewport().gui_get_focus_owner()
+	for r in rows.size():
+		var c: int = rows[r].find(at)
+		if c >= 0:
+			var line: Array = rows[clampi(r + d.y, 0, rows.size() - 1)]
+			(line[clampi(c + d.x, 0, line.size() - 1)] as Button).grab_focus()
+			return
+	var home := _box.find_child("play_together", true, false) as Button # the focus is on something a controller does not walk
+	if home != null:
+		home.grab_focus()
+
+
 func _process(_delta: float) -> void:
 	Seats.current = 0
+	if not pads.is_empty() and _panel_takes_pads() and not _asking():
+		_focus_panel()
 	if _one_view_on() and needs_key() != ov_key: # a seat needs its own picture, or stopped needing it (the picture is held 10 frames)
 		relayout()
 	_feed_reserve()
@@ -685,6 +818,12 @@ func _process(_delta: float) -> void:
 				_stage_note = Lang.t("The game could not start.")
 	elif stage == "joining" and all_in_room():
 		stage = "together"
+		_panel.visible = false
+	if _panel.visible:
+		if _panel_lang != Lang.code: # chosen in a seat's Settings or its first screen
+			_fill_panel()
+			_panel.reset_size() # a longer language left it wider
+		_sync_choices()
 	_refresh_status()
 
 
@@ -699,6 +838,19 @@ func together() -> bool:
 	return stage == "together" and all_in_room()
 
 
+## The view (index of `mains`) that holds the room seat `seat`: the views join in any order, and one that left and came back can get another
+## seat, so the two numbers can differ. -1 when another view holds each known seat; the index itself while no view has told its seat
+func view_of_seat(seat: int) -> int:
+	var told := false
+	for i in mains.size():
+		var t: Variant = mains[i].status.get("trio")
+		if t is Dictionary and t.has("you"):
+			told = true
+			if int(t.you) == seat:
+				return i
+	return -1 if told else seat
+
+
 # The reserve's tile shows the fighter's game straight from the local core (no trip over the relay), at the battle link's pace.
 # The picture the relay brings (battle_link.gd) still works; this only keeps the tile live and fresh in one window.
 func _feed_reserve() -> void:
@@ -711,7 +863,7 @@ func _feed_reserve() -> void:
 	if now - _feed_ms < BattleLink.FRAME_MS:
 		return
 	var r: Node = mains[tb.reserve]
-	var watch := int((r.status.get("battle", {}) as Dictionary).get("watch", -1))
+	var watch := view_of_seat(int((r.status.get("battle", {}) as Dictionary).get("watch", -1))) # `watch` is the fighter's room seat
 	if watch < 0 or watch >= mains.size() or watch == tb.reserve or mains[watch].core == null or r.battle_link == null:
 		return
 	var img: Image = mains[watch].core.get_image()
@@ -744,10 +896,18 @@ func _input(e: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		_panel.visible = not _panel.visible
 		return
+	if e is InputEventKey and _asking(): # the dialog is in this window, not in a seat's
+		if e.pressed and e.keycode == KEY_ESCAPE:
+			get_viewport().set_input_as_handled()
+			ChoiceDialog.back(self)
+		return
+	_wake(e)
 	var t := router.target(e)
 	if t == Router.TARGET_POSITIONAL:
 		return
 	get_viewport().set_input_as_handled()
+	if t == 0 and _panel_pad(e):
+		return
 	if t < 0 or t >= inputs.size():
 		return
 	routed += 1
@@ -766,7 +926,12 @@ func _build_panel() -> void:
 	_box = VBoxContainer.new()
 	_panel.add_child(_box)
 	_panel.visible = false
+	_panel.visibility_changed.connect(func():
+		if _panel.visible:
+			_sync_choices()) # it rested while hidden
 	add_child(_panel)
+	_panel.resized.connect(_fit_panel)
+	resized.connect(_fit_panel)
 	_claim_label = Label.new()
 	_claim_label.name = "claim_label"
 	_claim_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
@@ -775,42 +940,128 @@ func _build_panel() -> void:
 	_fill_panel()
 
 
+# The root draws one unit per pixel, so the panel is drawn at the monitor's own density, and smaller where the window has no room:
+# in one of 720x480 the last row ("Play together on this PC") fell below its edge
+func _fit_panel() -> void:
+	var need := _panel.get_combined_minimum_size()
+	var room := view_px() / need.max(Vector2.ONE)
+	_panel.pivot_offset = Vector2(_panel.size.x / 2.0, 0.0) # centred at the top, as its anchors
+	_panel.scale = Vector2.ONE * minf(maxf(density, 1.0), minf(room.x, room.y))
+
+
 # The panel's rows follow the seat count (the keyboard and sound rows name every player; a third player can be added from a pair)
 func _fill_panel() -> void:
+	_panel_lang = Lang.code
 	for c in _box.get_children():
 		_box.remove_child(c)
 		c.free()
 	var box := _box
-	box.add_child(_title(Lang.t("Two players") if mains.size() < 3 else Lang.t("Three players")))
+	var head := HBoxContainer.new()
+	var title := _title(Lang.t("Two players") if mains.size() < 3 else Lang.t("Three players"))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	var close := Button.new()
+	close.name = "close_panel"
+	close.set_meta("pad", true)
+	close.text = "%s (F9)" % Lang.t("Close")
+	close.pressed.connect(func(): _panel.visible = false)
+	head.add_child(close)
+	box.add_child(head)
 	if mains.size() >= 3 and BetaScope.three_players_offered():
 		box.add_child(_three_tag()) # three players are offered in this alpha, marked Experimental (beta_scope.gd)
-	box.add_child(_row(Lang.t("Layout"), [[Lang.t("Auto"), func(): show_split("auto")], [Lang.t("Side by side"), func(): show_split("side")],
-		[Lang.t("Stacked"), func(): show_split("stacked")]]))
-	var view_row := _row(Lang.t("View"), [[Lang.t("Split screen"), func(): set_mode("split")], [Lang.t("One view"), func(): set_mode("one_view")]])
+	var layout_row := _row(Lang.t("Layout"), [[Lang.t("Auto"), func(): show_split("auto")], [Lang.t("Side by side"), func(): show_split("side")],
+		[Lang.t("Stacked"), func(): show_split("stacked")]])
+	_choice_group(layout_row, ["layout_auto", "layout_side", "layout_stacked"])
+	box.add_child(layout_row)
+	var view_row := _row(Lang.t("On screen"), [[Lang.t("Split screen"), func(): set_mode("split")], [Lang.t("One view"), func(): set_mode("one_view")]])
+	_choice_group(view_row, ["view_split", "view_one"])
 	view_row.add_child(UI.info_button(Lang.t("One view"), Lang.t("Player 1's game fills the window. Another player appears in a small view only when they need their own screen, and the window splits equally during a battle.")))
 	box.add_child(view_row)
 	var keys := []
 	var sounds := []
 	for i in maxi(mains.size(), 2):
 		var who := Lang.t("Player %d") % (i + 1)
-		keys.append([who, func(): set_keyboard_seat(i)])
+		keys.append([who, func():
+			_keys_chosen = true
+			_keys_auto = false
+			set_keyboard_seat(i)])
 		sounds.append([who, func(): set_audio("p%d" % (i + 1))])
 	sounds.append([Lang.t("Both") if mains.size() < 3 else Lang.t("All"), func(): set_audio("both")])
-	box.add_child(_row(Lang.t("Keyboard"), keys))
-	box.add_child(_row(Lang.t("Sound"), sounds))
+	var key_row := _row(Lang.t("Keyboard"), keys)
+	_choice_group(key_row, range(keys.size()).map(func(i: int) -> String: return "kb_%d" % i))
+	box.add_child(key_row)
+	var sound_row := _row(Lang.t("Sound"), sounds)
+	_choice_group(sound_row, range(sounds.size() - 1).map(func(i: int) -> String: return "sound_p%d" % (i + 1)) + ["sound_both"])
+	box.add_child(sound_row)
 	box.add_child(_row(Lang.t("Controllers"), [[Lang.t("Assign controllers"), start_claims]]))
+	for i in mains.size():
+		box.add_child(_no_input_row(i))
 	var last := [[Lang.t("Play together on this PC"), _play_pressed]]
 	var can_add_third := mains.size() == 2 and not room_started() and BetaScope.three_players_offered()
 	if can_add_third:
 		last.append([Lang.t("Add a third player"), _add_third_pressed])
 	last.append([Lang.t("Quit both") if mains.size() < 3 else Lang.t("Quit all"), quit_both])
-	box.add_child(_row("", last))
+	var last_row := _row("", last)
+	(last_row.get_child(0) as Button).name = "play_together"
+	box.add_child(last_row)
 	if can_add_third:
 		box.add_child(_three_tag())
 	_status = Label.new()
 	_status.name = "status"
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long message adds a line, never width
 	_status.accessibility_live = AccessibilityServer.LIVE_POLITE
 	box.add_child(_status)
+	_sync_choices()
+
+
+# The line of a player with nothing to play with; _sync_choices shows it only then
+func _no_input_row(i: int) -> HBoxContainer:
+	var phones := is_instance_valid(PhoneControl.instance)
+	var r := HBoxContainer.new()
+	r.name = "no_input_%d" % i
+	var l := Label.new()
+	l.text = (Lang.t("Player %d: connect a controller or phone") if phones else Lang.t("Player %d: connect a controller")) % (i + 1)
+	r.add_child(l)
+	if phones:
+		r.add_child(UI.info_button(Lang.t("Phone as controller"), "%s > %s > %s\n\n%s" % [Lang.t("Settings"), Lang.t("Controls"), Lang.t("Controller"),
+			Lang.t("Use your phone as this game's pad over the same home Wi-Fi. Scan the QR with the phone's camera, or open the link. Only one phone per seat; it works only on your own network.")]))
+	return r
+
+
+func _has_input(i: int) -> bool:
+	if router.keyboard_seat == i or router.pad_seat.values().has(i) or is_phone_seat(i):
+		return true
+	var c: Node = PhoneControl.instance
+	return is_instance_valid(c) and c.servers.has(i + 1) and c.servers[i + 1].connected()
+
+
+# A row's buttons become one pick of a group (ui.gd choice_toggle: accent border and a tick), named in order
+func _choice_group(row: HBoxContainer, names: Array) -> void:
+	var group := ButtonGroup.new()
+	var i := 0
+	for b in row.get_children():
+		if b is Button:
+			b.name = names[i]
+			b.button_group = group
+			UI.choice_toggle(b)
+			i += 1
+
+
+# The marked buttons are read from the state, so a change from anywhere (pads, shortcuts, a phone) shows
+func _sync_choices() -> void:
+	var on := {"sound_%s" % audio: true, "kb_%d" % router.keyboard_seat: true}
+	if mode == "split":
+		on["view_split"] = true
+		on["layout_%s" % orient] = true
+	elif mode == "one_view":
+		on["view_one"] = true
+	for row in _box.get_children():
+		if str(row.name).begins_with("no_input_"):
+			row.visible = not _has_input(str(row.name).trim_prefix("no_input_").to_int())
+		for b in row.get_children():
+			if b is Button and b.toggle_mode and b.button_pressed != on.has(str(b.name)):
+				b.set_pressed_no_signal(on.has(str(b.name)))
+				b.icon = UITheme.tick(b.button_pressed)
 
 
 # The Experimental mark of the third seat (ui.gd experimental_tag) with the "i" text of what it means
@@ -848,6 +1099,7 @@ func _row(label: String, buttons: Array) -> HBoxContainer:
 		var btn := Button.new()
 		btn.text = b[0]
 		btn.pressed.connect(b[1])
+		btn.set_meta("pad", true) # player 1's controller can reach it (the "i" buttons it cannot: their dialog is mouse work)
 		r.add_child(btn)
 	return r
 

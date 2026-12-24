@@ -19,10 +19,11 @@
 --   sc sk                the starter screen's pick and the exclusive-pick claims
 --   zq zr zg zx zn zu zb the story lock-step: shared scene k asked, answered, started, ended, and the rollback
 --   iv iy ix sf sf_no    story invitations and the follow crossings through a story warp (coop/leash.lua)
+--   lf                   the floor picked in a lift (coop/leash.lua)
 --   nm ns nt ne sy fq tw tx    the NPC sync: states, services, obstacles, trainers and their exclaim (lib/npcs.lua)
 --   xw px qs ac cl dx    extras: partner status, pair statistics, quick signals, the achievements' clean/assisted bit, challenge
 --                        records (fallen areas and owned species) and the Pokedex "seen"
---   ff                   the sender's chosen fast-forward factor
+--   ff                   the sender's chosen fast-forward factor (k, and kx for one above 4)
 --   bb bi ov bz bs rm    battle presence, the reserve's own view (ov), bubbles (bz) and the summary of a watched solo battle (bs)
 --   rf bc bk bw          the trio reserve's commands (lib/reserve.lua)
 --   joined peer_joined peer_left promoted pong error trio    the relay's own messages
@@ -35,7 +36,7 @@ local trade = require("lib.trade")
 local FROM_PEER = { pos = true, flags = true, state = true, pb = true, pb_ok = true, pb_no = true, vl = true, ps = true,
   pm = true, iu = true, pk = true, pc = true, lq = true, la = true, cs = true, ct = true, gf = true, ru = true, sc = true,
   hi = true, sd = true, ck = true, rq = true, ra = true, tm = true, ta = true, ts = true, th = true, ig = true,
-  rd = true, iv = true, ix = true, iy = true, sf = true, sf_no = true, zq = true, zr = true, zg = true, zx = true, zn = true,
+  rd = true, iv = true, ix = true, iy = true, sf = true, sf_no = true, lf = true, zq = true, zr = true, zg = true, zx = true, zn = true,
   zu = true, sk = true, dx = true, cl = true, xw = true, px = true, qs = true, ac = true,
   ff = true,
   nm = true, ns = true, nt = true, ne = true, sy = true, fq = true, bb = true, rm = true,

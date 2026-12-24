@@ -19,6 +19,7 @@ import { K, PLACE, SPECIES } from '../lib/addr.mjs';
 import { chooseMove, waitTurn, tap, pairState, strong, GROWL, TACKLE } from './pair-battle-switches.mjs';
 import { bothToRoute101, encounter, last, slotOf, CAUGHT } from './wild-pair-battle.mjs';
 import { balls, throwBall, setHp, nickAndFinish, menuOf, enc, armBall, SHORT } from './wild-pair-catch-one-rule.mjs';
+import { msgRe } from '../lib/msg.mjs';
 
 export const title = 'free capture: each one chooses which wild Pokémon to throw at; the caught one, the thrower\'s and exact (shiny included)';
 export const unlocked = true;
@@ -149,6 +150,10 @@ export default async function (t, states) {
       const fin = await nickAndFinish(d, e);
       const r = [await last(d.A), await last(d.B)], q = await balls(e), nE = await e.r8(PLAYER_PARTY_COUNT);
       const after = await monInfo(e, PLAYER_PARTY + (nE - 1) * MON.bytes);
+      await d.step(120);
+      const said = msgRe('note.partner_caught');
+      t.check(`(${n}) ${thr === 'A' ? 'B' : 'A'} is told what ${thr} caught, once; ${thr} is not`,
+        o.logs.filter((l) => said.test(l)).length === 1 && !e.hasLog(said), o.logs.find((l) => said.test(l)) ?? 'no notice');
       // A game gives the Ball back on a wild catch (PLACE.ball.free): the bag ends as it began (null: no bag read)
       const spent = PLACE.ball?.free ? q === null || q === 1 : q === 0;
       t.check(`(${n}) ${thr} catches it (both "caught"), ${PLACE.ball?.free ? 'their bag ends as it began' : 'the Ball leaves their bag'} and it goes to their team; the other does not have it`,

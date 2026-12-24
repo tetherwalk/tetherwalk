@@ -53,16 +53,17 @@ func _fill_voice(box: VBoxContainer) -> void:
 	var test = UI.button(Lang.t("Test microphone"), func(): scr._voice_test_toggle())
 	test.name = "VoiceTestButton"
 	scr.voice_test_button = test
-	sec.add_child(test)
+	var meter := UI.option_box(sec)
+	meter.add_child(test)
 	test_row.add_child(scr.voice_bar)
-	sec.add_child(test_row)
+	meter.add_child(test_row)
 	scr.voice_status = UI.label("", "DimLabel")
 	scr.voice_status.name = "VoiceTestStatus"
 	UI.live(scr.voice_status)
 	scr.voice_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	scr.voice_status.custom_minimum_size.x = 1.0 # lets the wrapped text shrink to the page instead of widening it
 	scr.voice_status.visible = false
-	sec.add_child(scr.voice_status)
+	meter.add_child(scr.voice_status)
 	_voice_test_state(scr.voice_meter != null and is_instance_valid(scr.voice_meter), scr._voice_refused, scr._voice_silent)
 
 
@@ -116,15 +117,23 @@ func _voice_redraw() -> void:
 
 # The microphone test: the permission first (asked here too, the first time), then the bar follows the level until pressed again
 func _voice_test_toggle() -> void:
-	if scr.voice_meter != null and is_instance_valid(scr.voice_meter):
-		scr.voice_meter.queue_free()
-		scr.voice_meter = null
-		if scr.voice_bar != null:
-			scr.voice_bar.value = 0.0
-		_voice_test_state(false)
+	if stop_test():
 		return
 	scr._voice_refused = false
 	_voice_with_card(_voice_test_request)
+
+
+## Ends a running microphone test and says if there was one. The screen calls it too, when its page is left: the microphone never stays
+## open with no Stop button in sight.
+func stop_test() -> bool:
+	if scr.voice_meter == null or not is_instance_valid(scr.voice_meter):
+		return false
+	scr.voice_meter.queue_free()
+	scr.voice_meter = null
+	if scr.voice_bar != null and is_instance_valid(scr.voice_bar):
+		scr.voice_bar.value = 0.0
+	_voice_test_state(false)
+	return true
 
 
 func _voice_test_request() -> void:

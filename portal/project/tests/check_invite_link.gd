@@ -86,8 +86,8 @@ func _initialize() -> void:
 	ok("newer_version_says_update", newer != junk and newer.contains("Update"), newer)
 
 	var lacks := InviteLink.parse(InviteLink.make(info.merged({"game": "0".repeat(40)}, true)))
-	ok("unknown_game_has_words", lacks.has("game") and JoinGame.missing_text(lacks.game) != "")
-	ok("missing_game_is_named", JoinGame.missing_text(got.game).contains(str(RomLibrary.SUPPORTED[0].name)))
+	ok("unknown_game_has_words", lacks.has("game") and not JoinGame.missing_steps(lacks.game).is_empty())
+	ok("missing_game_is_named", str(JoinGame.missing_steps(got.game)).contains(str(RomLibrary.SUPPORTED[0].name)))
 
 	ok("command_line_link_found", InviteLink.from_args(PackedStringArray(["--x", InviteLink.APP_PREFIX + good])) == InviteLink.APP_PREFIX + good)
 	ok("command_line_without_a_link", InviteLink.from_args(PackedStringArray(["--path", "portal/project"])) == "")

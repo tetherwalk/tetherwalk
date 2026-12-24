@@ -134,6 +134,7 @@ function Coop:_rnd_tick0()
     self.rnd_drawn = self.rnd_drawn or (kept ~= 0 and kept) or math.random(1, rnd.SEED_MAX)
     self.pair.rules = self.pair.rules or {}
     self.pair.rules.rnd_room = self.rnd_drawn -- kept for the session: the portal may replace the table before the game
+    rules.touch()
     r = self:_rules()
   end
   rnd.write(self.save, r)

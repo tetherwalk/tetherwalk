@@ -8,8 +8,10 @@ const UITheme := preload("res://ui_theme.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 const UIScale := preload("res://ui_scale.gd")
+const Lang := preload("res://lang.gd")
 
 
+const COPIED_S := 2.0 # how long a Copy button says it copied
 const HEADING_LONG := 24 # characters
 const HEADING_STEP := 24 # font size, the smaller step of a long heading
 
@@ -24,7 +26,62 @@ static func label(text: String, variation := "", wrap := true) -> Label:
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if variation == "HeadingLabel" and text.length() > HEADING_LONG: # a sentence in the large pixel size took three or four lines on a phone
 		UITheme.sized(l, HEADING_STEP)
+	if variation == "HeadingLabel" and wrap:
+		var id := l.get_instance_id() # by id: the label may be gone when the deferred call runs, and a freed one cannot be an argument
+		var refit := func(): fit_words_of.call_deferred(id)
+		l.resized.connect(refit)
+		l.minimum_size_changed.connect(refit) # the text changed
 	return l
+
+
+## The widest piece a wrapped text cannot break (a word, or its part up to a hyphen) at a font size
+static func widest_word(text: String, font: Font, px: int) -> float:
+	var w := 0.0
+	for word in text.replace("\n", " ").replace("-", " ").split(" ", false):
+		w = maxf(w, font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x)
+	return w
+
+
+## A wrapped heading whose longest word is wider than its column drew that word past the edge: it steps down until the word fits. For
+## one window and one text it only goes down: a size that brings or takes a scroll bar changes the column it was picked for.
+static func fit_words(l: Label) -> void:
+	if not l.is_inside_tree() or l.size.x < 1.0 or l.has_meta("own_fit"):
+		return
+	var start: String = l.get_meta("fit_start", str(l.theme_type_variation))
+	if l.theme_type_variation not in [start, l.get_meta("fit_now", start)]:
+		return # its page draws it in another role now
+	l.set_meta("fit_start", start)
+	var now := "%s %s" % [l.get_viewport_rect().size, l.text]
+	var step: int = l.get_meta("fit_step", 0) if l.get_meta("fit_for", "") == now else 0
+	l.set_meta("fit_for", now)
+	var font: Font = l.get_theme_font("font", start)
+	var full: int = l.get_theme_font_size("font_size", start)
+	var sizes := [full, UITheme.sized_px("HeadingLabel", HEADING_STEP), UITheme.sized_px("HeadingLabel", UITheme.MIN_TEXT)]
+	while step < 2 and (sizes[step] > full or widest_word(l.text, font, sizes[step]) > l.size.x):
+		step += 1
+	l.set_meta("fit_step", step)
+	if step == 0:
+		l.theme_type_variation = start
+	else:
+		UITheme.sized(l, [0, HEADING_STEP, UITheme.MIN_TEXT][step])
+	l.set_meta("fit_now", str(l.theme_type_variation))
+
+
+static func fit_words_of(id: int) -> void:
+	var l := instance_from_id(id) as Label
+	if l != null:
+		fit_words(l)
+
+
+## Gives `c` the focus once this frame's layout is done; a screen built again meanwhile took it out of the tree, and it is left alone
+static func focus_soon(c: Control) -> void:
+	_focus_by_id.call_deferred(c.get_instance_id())
+
+
+static func _focus_by_id(id: int) -> void:
+	var c := instance_from_id(id) as Control
+	if c != null and c.is_inside_tree():
+		c.grab_focus()
 
 
 ## A drop-down that takes the room it is given and clips the picked text, instead of growing to its longest item (which pushed a phone's page wider than the view)
@@ -58,6 +115,60 @@ static func speak_option(o: OptionButton, what: String) -> void:
 ## Text that appears or changes by itself (a notice, a connection state) is announced when the reader is free. Never for counters.
 static func live(c: Control) -> void:
 	c.accessibility_live = AccessibilityServer.LIVE_POLITE
+
+
+## The last text a Copy button put on the clipboard, and the checks' stand-in for Android's plugin: a headless run has neither
+static var copied := ""
+static var share_stand_in: Object = null
+
+
+## Android's plugin where it can share a text (null on a desktop, or with an older plugin): a Share button exists only then
+static func share_plugin() -> Object:
+	var p := share_stand_in
+	if p == null and Engine.has_singleton("LocalHotspot"):
+		p = Engine.get_singleton("LocalHotspot")
+	return p if p != null and p.has_method("share_text") else null
+
+
+## A Share button: hands what `value` returns to Android's share sheet; where the sheet does not open, copies it as a Copy button does.
+## "Hide codes on screen" copies too: the sheet shows the text it was handed, and a stream would show the sheet.
+static func shares(b: Button, value: Callable) -> Button:
+	return copies(b, value, func(text: String) -> bool:
+		if load("res://ui_prefs.gd").hide_codes(): # load, not preload: nearly every file preloads this one
+			return false
+		var p := share_plugin()
+		return p != null and str(p.call("share_text", text)) == "")
+
+
+## Every Copy button: puts what `value` returns (asked at the press) on the clipboard and says "Copied" on the button for two seconds,
+## announced like a status line. The clipboard is written nowhere else (lang.test.mjs).
+static func copies(b: Button, value: Callable, instead := Callable()) -> Button:
+	live(b)
+	var was := {}
+	var timer := Timer.new()
+	timer.one_shot = true
+	timer.wait_time = COPIED_S
+	b.add_child(timer)
+	timer.timeout.connect(func():
+		b.custom_minimum_size.x = was.width
+		b.accessibility_name = was.name
+		if b.text == Lang.t("Copied"): # another text set meanwhile stays
+			b.text = was.text
+		was.clear())
+	b.pressed.connect(func():
+		var text := str(value.call())
+		if instead.is_valid() and instead.call(text):
+			return
+		copied = text
+		DisplayServer.clipboard_set(text)
+		if was.is_empty():
+			was.merge({"text": b.text, "name": b.accessibility_name, "width": b.custom_minimum_size.x})
+			b.custom_minimum_size.x = maxf(b.custom_minimum_size.x, b.size.x) # a shorter word must not move its neighbours
+		b.text = Lang.t("Copied")
+		if was.name != "":
+			b.accessibility_name = b.text
+		timer.start())
+	return b
 
 
 static func button(text: String, on_press: Callable, kind := "") -> Button:
@@ -149,6 +260,7 @@ static func sub_header(back: Button, title: Label) -> Control:
 	back.size_flags_vertical = Control.SIZE_SHRINK_CENTER # its own height beside a title in two lines
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.custom_minimum_size.x = 0.0
+	title.set_meta("own_fit", true) # sized here, beside Back
 	head.add_child(title)
 	var balance := Control.new() # keeps the title centred opposite the Back button
 	head.add_child(balance)
@@ -196,10 +308,8 @@ static func sub_header(back: Button, title: Label) -> Control:
 			var pick := 20
 			for px: int in [0, 24, 20]:
 				var fs: int = title.get_theme_font_size("font_size", kind) if px == 0 else UITheme.sized_px(kind, px)
-				var need := 0.0
-				for word in title.text.split(" ", false):
-					need = maxf(need, font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x)
-				if need <= room:
+				var lines := font.get_multiline_string_size(title.text, HORIZONTAL_ALIGNMENT_LEFT, room, fs).y / font.get_height(fs)
+				if widest_word(title.text, font, fs) <= room and (px == 20 or lines < 2.5): # and in two lines: five of them took a third of a phone
 					pick = px
 					break
 			restyle.call(kind, pick)
@@ -232,13 +342,25 @@ static func wrap_in_column(b: Button) -> void:
 
 ## A button that wraps its text keeps every word whole: its minimum width is the longest word (in the font it draws with now) plus its
 ## box, never below base_x. Full pixel draws the wide pixel face, where "Recommended" is wider than the 150-unit card it used to sit in
-## and the wrap broke it mid-word. Call it again when the text or the look changes (UITheme.bind does the second).
+## and the wrap broke it mid-word. An icon beside the text counts too. Call it again when the text changes; the look is followed
+## alone: a button measured before the app's theme reached it had the least width of Godot's own narrower font and box.
 static func keep_words_whole(b: Button, base_x := 0.0) -> void:
+	var first := not b.has_meta("whole_words")
+	b.set_meta("whole_words", base_x)
+	if first:
+		var id := b.get_instance_id() # not b itself: it may be freed before the deferred call
+		var again := func():
+			var live := instance_from_id(id) as Button
+			if live != null and live.autowrap_mode != TextServer.AUTOWRAP_OFF: # off again when a phone is turned sideways
+				keep_words_whole(live, live.get_meta("whole_words"))
+		b.theme_changed.connect(func(): again.call_deferred()) # the signal comes before the button drops its old font and box
 	var font: Font = b.get_theme_font("font")
 	var fs := b.get_theme_font_size("font_size")
 	var widest := 0.0
 	for word in b.text.replace("\n", " ").split(" ", false):
 		widest = maxf(widest, font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x)
+	if b.icon != null:
+		widest += b.icon.get_width() + b.get_theme_constant("h_separation")
 	b.custom_minimum_size.x = maxf(base_x, ceilf(widest + b.get_theme_stylebox("normal").get_minimum_size().x))
 
 
@@ -489,6 +611,25 @@ static func card(title: String, variation := "") -> Array:
 	return [panel, box]
 
 
+## One option of the Settings in its own box (ui_theme.gd OptionBox): returns the column that holds its name and its controls; the
+## box itself is that column's parent, and is what is added to the page. A card of several controls of one thing is one box.
+static func option_box(parent: Node = null) -> VBoxContainer:
+	var box := PanelContainer.new()
+	box.theme_type_variation = "OptionBox"
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 4)
+	box.add_child(col)
+	if parent != null:
+		parent.add_child(box)
+	return col
+
+
+## The name of an option (the bold face)
+static func option_name(text: String, wrap := true) -> Label:
+	return label(text, "OptionName", wrap)
+
+
 ## The portal's "i" button. It opens the one dialog with
 ## the explanation; the button is a touch target of the same floor as every other (UITheme.MIN_BUTTON).
 static func info_button(title: String, text: String) -> Button:
@@ -578,6 +719,8 @@ static func page(max_width := 1040, compact_inset := 24) -> Array:
 	var refit := func():
 		box.custom_minimum_size.x = 0.0
 		for i in 2:
+			if not is_instance_valid(scroll) or not scroll.is_inside_tree(): # the page closed meanwhile
+				return
 			await scroll.get_tree().process_frame
 		if is_instance_valid(box):
 			fit_page(box)
@@ -616,6 +759,25 @@ static func native_open(parent: Node, filter_text: String, on_path: Callable) ->
 	if not OS.has_feature("android"): # Android's picker filters by MIME type, and these files have none
 		d.filters = PackedStringArray([filter_text])
 	d.use_native_dialog = true
+	_show_file_dialog(parent, d, on_path)
+
+
+## The system's "save a file" dialog (on Android, the document picker), as native_open
+static func native_save(parent: Node, file_name: String, on_path: Callable) -> void:
+	var d := FileDialog.new()
+	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.current_file = file_name
+	d.use_native_dialog = true
+	_show_file_dialog(parent, d, on_path)
+
+
+# The ones closed before leave the tree here: they stayed there hidden, one more each time a file was asked for. The last one stays
+# until the next, so whoever just closed it can still look at it.
+static func _show_file_dialog(parent: Node, d: FileDialog, on_path: Callable) -> void:
+	for old in parent.get_children():
+		if old is FileDialog and not old.visible:
+			old.queue_free()
 	d.file_selected.connect(on_path)
 	parent.add_child(d)
 	d.popup_centered_ratio(0.7)

@@ -41,7 +41,7 @@ static func fields(game: String, version: String, platform: String, lang: String
 		crash = crash.substr(crash.length() - room) # the end of the crash text is the newest
 	steps += crash if crash != "" else "No crash report was kept."
 	return {
-		"title": ("Report from the portal: %s" % game).left(120),
+		"title": ("Report from the portal: %s" % game).left(120) if game.strip_edges() != "" else "Report from the portal",
 		"game": game.left(80) if game.strip_edges() != "" else "Unknown",
 		"mod_version": version.left(40) if version.strip_edges() != "" else "unknown",
 		"steps": steps.left(12000),
@@ -100,12 +100,16 @@ static func _request(full_url: String, method: String, headers: Array, body: Str
 		return {"result": UNREACHABLE, "code": 0, "body": "", "detail": "no answer"}
 	var code := http.get_response_code()
 	var out := PackedByteArray()
+	var late := false
 	while http.get_status() == HTTPClient.STATUS_BODY and out.size() < MAX_BODY:
 		http.poll()
 		out.append_array(http.read_response_body_chunk())
 		if Time.get_ticks_msec() - t0 > TIMEOUT_MS:
+			late = true
 			break
 		await loop.process_frame
+	if late and method == "GET" and code >= 200 and code < 300: # half a page is no answer; a POST's 2xx already means the row is in
+		return {"result": UNREACHABLE, "code": code, "body": "", "detail": "timeout"}
 	var text := out.get_string_from_utf8()
 	var result := SENT if code >= 200 and code < 300 else (RATE_LIMITED if code == 429 or text.contains("RL429") else REFUSED)
 	return {"result": result, "code": code, "body": text, "detail": "HTTP %d" % code}

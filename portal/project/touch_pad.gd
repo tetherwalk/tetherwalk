@@ -248,6 +248,11 @@ func status_rect() -> Rect2:
 	return Rect2(safe.position.x + STATUS_SIDE, safe.position.y + HANDLE.y + 8.0, safe.size.x - 2.0 * STATUS_SIDE, 0.0)
 
 
+## The Menu handle's place on screen, whether it is drawn now or faded out
+func handle_rect() -> Rect2:
+	return _handle.get_global_rect()
+
+
 ## The top of the keys, for the room between the picture and the keys (upright)
 func keys_top() -> float:
 	var top := size.y

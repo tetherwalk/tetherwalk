@@ -134,6 +134,20 @@ static func group_of(id: String) -> String:
 	return ""
 
 
+## The achievements that count something: id -> [the counter on the status line (lua/lib/achieve.lua Ach:progress), the goal]. The
+## Pokédex ones are dex_owned_N (counter "dx", goal N). a private test holds this equal to the client's catalogue
+const COUNTS := {"bat_trainers_50": ["tr", 50], "bat_battles_500": ["bt", 500], "bat_catch_100": ["ct", 100],
+	"bat_evolve_10": ["ev", 10], "bat_steps_20k": ["st", 20000], "coop_pair_win_100": ["pw", 100], "coop_caught_25": ["pc", 25],
+	"coop_hours_10": ["pm", 600], "coop_all_leaders_pair": ["lb", 8], "dif_extreme_badges_4": ["bg", 4]}
+
+
+## [counter, goal] of an achievement that counts something, [] for any other (a hidden one never counts)
+static func count_of(id: String) -> Array:
+	if id.begins_with("dex_owned_") and id.get_slice("_", 2).is_valid_int():
+		return ["dx", int(id.get_slice("_", 2))]
+	return COUNTS.get(id, [])
+
+
 ## "Title: description" in the player's language, the design's wording
 static func full(id: String) -> String:
 	if id.begins_with("story_badge_") and id.get_slice("_", 2).is_valid_int():

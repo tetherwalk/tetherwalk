@@ -24,7 +24,7 @@ M.CLASSES = {
   tx = "broadcast",
   ts = "broadcast", th = "broadcast", tm = "broadcast", ig = "broadcast", te = "broadcast",
   ru = "broadcast", ro = "broadcast", rt = "broadcast", rd = "broadcast", ck = "broadcast", cl = "broadcast", sc = "broadcast",
-  sk = "broadcast", iv = "broadcast", ix = "broadcast", iy = "broadcast", sf = "broadcast", sf_no = "broadcast", pk = "broadcast",
+  sk = "broadcast", iv = "broadcast", ix = "broadcast", iy = "broadcast", sf = "broadcast", sf_no = "broadcast", sb = "broadcast", sb_a = "broadcast", lf = "broadcast", pk = "broadcast",
   bb = "broadcast",
   away = "broadcast", -- this seat's app went to the background (on) or came back
   ov = "broadcast", -- this seat needs its own view (reason) or not (docs/protocol.md)
@@ -35,6 +35,7 @@ M.CLASSES = {
   bq = "broadcast", bj = "broadcast", bl = "broadcast", bg = "broadcast", bx = "broadcast", br = "broadcast",
   -- addressed: the battle family, trades, deliveries, settings requests (to the host) and their answers (to the asker)
   rq = "addressed", ra = "addressed",
+  ax = "addressed", -- Extreme+ failed in the battle just fought: to the battle partner
   pb = "addressed", pb_ok = "addressed", pb_no = "addressed", vl = "addressed", ps = "addressed", pm = "addressed",
   iu = "addressed", pc = "addressed", lq = "addressed", la = "addressed", cs = "addressed", ct = "addressed",
   tq = "addressed", ta = "addressed", tn = "addressed", tp = "addressed", tr = "addressed", tc = "addressed", tk = "addressed",
@@ -50,7 +51,7 @@ M.CLASSES = {
   zq = "barrier", zr = "barrier", zg = "barrier", zx = "barrier", zn = "barrier", zu = "barrier", zb = "barrier", tb = "barrier",
 }
 -- The relay's own messages: never classed (the relay answers them, they never reach a game)
-M.RELAY = { create = true, join = true, leave = true, ping = true, view = true }
+M.RELAY = { create = true, join = true, leave = true, ping = true, view = true, meet = true, pairkey = true }
 
 -- What the host alone acts on: a guest sends these to seat 0 (the checkpoints' hello, take and load answers and requests; a
 -- settings request; a pick's claim, )

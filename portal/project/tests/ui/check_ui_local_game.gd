@@ -12,6 +12,72 @@ const NewGame := preload("res://new_game.gd")
 
 const SlotStore := preload("res://slot_store.gd")
 
+const STAY := "Leave this screen open: with another app in front, your partner cannot find the game."
+
+# A phone's host page says to leave it open, and the line pushes neither the QR nor Start the game off: each page is measured without it
+# (a computer) and with it, in English and in the language where it is longest, upright and lying down
+func host_told_to_stay() -> void:
+	var before := root.size
+	var forced := UIScale.handheld_forced
+	var factor := root.content_scale_factor
+	UIScale.handheld_forced = 1
+	var code_before := Lang.code
+	var longest := "en"
+	var length := STAY.length()
+	for code: String in Lang.CODES:
+		var said := str(Lang.load_table(code).get(STAY, ""))
+		if said.length() > length:
+			longest = code
+			length = said.length()
+	var home := {"name": "wlan0", "addresses": ["192.168.0.27"]}
+	var vpn := {"name": "tailscale0", "addresses": ["100.90.1.2"]}
+	for code: String in ["en", longest]:
+		Lang.set_code(code)
+		for view: Vector2i in [Vector2i(360, 640), Vector2i(640, 360)]:
+			for new_game: bool in [false, true]:
+				for nets: Array in [[home], [home, vpn]]:
+					var tag := "%s_%dx%d_%s_%d_networks" % [code, view.x, view.y, "new_game" if new_game else "local", nets.size()]
+					var seen := []
+					for phone: bool in [false, true]:
+						root.size = view * 3
+						UIScale.apply(root, Vector2(root.size), 3.0)
+						var s := LocalGame.new()
+						s.net_file = "user://check_ui_stay_net.cfg"
+						s.theme = UITheme.build()
+						s.on_phone = phone
+						if new_game:
+							s.host_only = true
+							s.host_info = {"game": "f3ae088181bf583e55daf962a92bb46f4f1d07b7", "name": "Bea"}
+							s.reserve_room = func() -> String: return "ROOM42"
+							s.release_room = func(_c: String): pass
+						s.setup(func(): return "", func(_i): pass, "", FakePlugin.new())
+						s._host.ifaces = func() -> Array: return nets
+						root.add_child(s)
+						await process_frame
+						s._on_hotspot_started("AndroidShare_4821", "not-a-secret")
+						for i in 8:
+							await process_frame
+						var qr: Control = s.host_box.find_children("*", "TextureRect", true, false)[0]
+						var start := button(s.host_box, Lang.t("Start the game"))
+						var line := s.find_child("host_stay", true, false) as Label
+						var inside := func(c: Control) -> bool: return c != null and s.get_global_rect().encloses(c.get_global_rect())
+						seen.append([inside.call(qr), inside.call(start)])
+						if not phone:
+							ok("stay_line_not_on_a_computer_" + tag, line == null)
+						else:
+							ok("stay_line_said_" + tag, line != null and line.text == Lang.t(STAY) and line.is_visible_in_tree()
+								and line.get_global_rect().position.y >= start.get_global_rect().end.y - 1.0,
+								"line %s button %s" % [line.get_global_rect() if line != null else Rect2(), start.get_global_rect()])
+							if nets.size() == 1 and (new_game or view.y > view.x): # elsewhere the choice or the QR fills the first screen
+								ok("stay_line_in_view_" + tag, inside.call(line), "line %s view %s" % [line.get_global_rect() if line != null else Rect2(), s.get_global_rect()])
+							ok("stay_line_pushes_nothing_" + tag, (seen[1][0] or not seen[0][0]) and (seen[1][1] or not seen[0][1]), "[qr, start] without %s with %s" % [seen[0], seen[1]])
+						s.queue_free()
+						await process_frame
+	Lang.set_code(code_before)
+	UIScale.handheld_forced = forced
+	root.size = before
+	root.content_scale_factor = factor
+
 func local_logic() -> void:
 	# the QR: this matrix is pinned by hash (the first version of this text was decoded by zxing-cpp); any change to the encoder shows here
 	var wifi := QR.wifi_text("AndroidShare_4821", "not-a-secret")
@@ -126,7 +192,7 @@ func local_join() -> void:
 	ok("pairing_kept_on_first_join", paired.size() == 1 and paired[0] == {"server": host, "room": "*", "ssid": "AndroidShare_4821", "password": "not-a-secret", "security": "wpa2", "pair": ""}, str(paired))
 	ok("pairing_valid", LocalGame.valid_pairing(paired[0]) and not LocalGame.valid_pairing({"server": "bad host!"}) and not LocalGame.valid_pairing("x") and not LocalGame.valid_pairing({"server": "a:1", "ssid": 5}))
 	s.join_game.pressed.emit()
-	await wait_for(func(): return not got.is_empty())
+	await pump(relay, [host_game], func(): return not got.is_empty()) # the button looks at the host once more first
 	ok("join_only_room_after_wifi", got == [[host, "*"]], str(got))
 	ok("join_game_seat_is_free_for_the_game", relay.rooms[code].seats[1] == null)
 	s.queue_free()
@@ -150,7 +216,7 @@ func local_join() -> void:
 	button(s2, "Join").pressed.emit()
 	ok("typed_code_ready", await pump(relay, [host_game], func(): return s2.host_ready))
 	s2.join_game.pressed.emit()
-	await wait_for(func(): return not got2.is_empty())
+	await pump(relay, [host_game], func(): return not got2.is_empty())
 	ok("join_typed_code", got2 == [[host, code.to_upper()]], str(got2)) # UI3b: the room field upper-cases what is typed
 	# was an error line after Join; now the field cannot hold a bad code (row 6, removed)
 	s2.room_edit.text = "no!"
@@ -331,7 +397,7 @@ func solo_start() -> void:
 	main._play_alone() # what the one play entry runs for a game of an alone slot
 	await process_frame
 	if main.relay == null: # every candidate port taken on this machine: the lobby says so
-		ok("solo_relay_busy_reported", dlg_named("D3") != null and dlg_text(dlg_named("D3")).contains("Port"), dlg_text(dlg_named("D3")))
+		ok("solo_relay_busy_reported", dlg_named("D3") != null and dlg_text(dlg_named("D3")).contains("restart this device"), dlg_text(dlg_named("D3")))
 		clear_dialogs()
 	else:
 		ok("solo_without_a_game_says_so", (dlg_named("D1") != null or dlg_named("N2") != null) and main.core == null, str(open_dialogs().map(func(d): return d.name)))
@@ -525,7 +591,7 @@ func local_screen() -> void:
 	host.pressed.emit()
 	await process_frame
 	if main.relay == null: # every candidate port taken on this machine: the screen must say so
-		ok("local_relay_busy_reported", dlg_named("D3") != null and dlg_text(dlg_named("D3")).contains("Port"), dlg_text(dlg_named("D3")))
+		ok("local_relay_busy_reported", dlg_named("D3") != null and dlg_text(dlg_named("D3")).contains("restart this device"), dlg_text(dlg_named("D3")))
 	else:
 		var peer := StreamPeerTCP.new()
 		peer.connect_to_host("127.0.0.1", Portal.own_port)
@@ -698,6 +764,25 @@ func local_port_taken() -> void:
 	Portal.FIND_PORT = was[2]
 	Portal.own_port = was[3]
 
+# Six save files taken: the refusal is a join that failed, never "the server address is not valid"
+func join_refused_is_not_an_address() -> void:
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	var sha := "f3ae088181bf583e55daf962a92bb46f4f1d07b7"
+	main.selected_rom = sha
+	var store = main.roms_ctl._slot_store()
+	var make := func(n: int, kind: String) -> String: return str(store.create(sha, kind, n, {}).get("error", ""))
+	for i in 6:
+		preload("res://join_game.gd").join(store, main.cfg, sha, "Emerald", {"name": "P%d" % i, "pair": "0000000%d" % (i + 1)}, make)
+	var made: Dictionary = main.games_ctl._join_slot({"game": sha, "name": "Zed"}, "10.0.0.2:7777")
+	var d := dlg_named("D56")
+	ok("join_refused_is_not_an_address", made.is_empty() and dlg_named("N3") == null and d != null and dlg_text(d).contains("Delete one"), str(open_dialogs().map(func(x): return x.name)))
+	clear_dialogs()
+	main.queue_free()
+	await process_frame
+
+
 # The joining side of a host on another port: its beacon is accepted and the dialled address carries its port; a port no host uses is not.
 func _port_discovery(usual: int, other: int, find: int) -> void:
 	Portal.LOCAL_PORTS_MORE = [find, other]
@@ -772,10 +857,12 @@ func _initialize() -> void:
 	await local_screen()
 	await short_placeholder()
 	await start_in_view()
+	await host_told_to_stay()
 	await host_only_continue()
 	await local_pairing_in_the_portal()
 	await solo_start()
 	await local_port_taken()
+	await join_refused_is_not_an_address()
 	await local_join()
 	await local_join_guards()
 	pacing_logic()

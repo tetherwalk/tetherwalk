@@ -55,8 +55,32 @@ func _initialize() -> void:
 	settings()
 	build()
 	no_saves()
+	form()
+	await half_a_page()
 	print("PR done failed=%d" % failed)
 	quit(1 if failed > 0 else 0)
+
+
+# A page that answers 200 and then stalls in the middle of its endpoint file did not refuse anything: it timed out. Takes TIMEOUT_MS.
+func half_a_page() -> void:
+	var server := TCPServer.new()
+	var port := 0
+	for p in range(47310, 47330):
+		if server.listen(p, "127.0.0.1") == OK:
+			port = p
+			break
+	ok("web_timeout_server_listens", port != 0)
+	var held: Array = [] # the connection, kept open
+	var serve := func():
+		if server.is_connection_available():
+			var c := server.take_connection()
+			c.put_data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"rest_url\":".to_utf8_buffer())
+			held.append(c)
+	process_frame.connect(serve)
+	var r: Dictionary = await ReportWeb.post("http://127.0.0.1:%d" % port, {})
+	process_frame.disconnect(serve)
+	server.stop()
+	ok("web_half_a_page_is_unreachable_not_refused", r.result == ReportWeb.UNREACHABLE, str(r))
 
 
 func scrub() -> void:
@@ -71,6 +95,8 @@ func scrub() -> void:
 	ok("scrub_long_codes_and_tls_hosts", codes == "room <room> gone, code <room> full, dialing <url> now", codes)
 	var words := "room MEMBERS 2, code OVERFLOW, the room CHANGED2X"
 	ok("scrub_leaves_long_words", ReportPublic.scrub("code OVERFLOW, join DISABLED") == "code OVERFLOW, join DISABLED", ReportPublic.scrub(words))
+	var keyed := ReportPublic.scrub("load (local, room ABCD234~QWERTY23456789) and room *~HJKLMN23456789")
+	ok("scrub_takes_a_join_secret", not keyed.contains("QWERTY23456789") and not keyed.contains("HJKLMN23456789"), keyed)
 	ok("scrub_is_idempotent", ReportPublic.scrub(out, [NAME, PARTNER]) == out)
 	ok("scrub_of_clean_text_is_unchanged", ReportPublic.scrub("[portal] settings: opened\nframe 3 ok") == "[portal] settings: opened\nframe 3 ok")
 	ok("scrub_name_is_a_whole_word", ReportPublic.scrub("Marisolina Marisol", ["Marisol"]) == "Marisolina <name>")
@@ -167,3 +193,40 @@ func no_saves() -> void:
 	ok("no_saves_text_holds_no_save_bytes", not text.contains(marker) and not text.contains("SAVE-BYTES"))
 	DirAccess.remove_absolute("user://saves/0123456789abcdef0123456789abcdef01234567.sav")
 	DirAccess.remove_absolute("user://saves")
+
+
+# The bug form opens with what the app already knows: five fields by their ids, and nothing else
+func form() -> void:
+	var base := "https://github.com/%s/issues/new?template=bug_report.yml" % ReportLink.REPO
+	var release := {"build": 123, "hash": "abc1234", "dev": false}
+	var v: Dictionary = ReportLink.bug_values("Windows", "10.0.22631", "", release, "BPES")
+	ok("form_values_of_a_windows_pc", v == {"version": "123 (abc1234)", "system": "Windows 11", "device": "Windows PC",
+		"game": "Pokémon Emerald", "language": "Spanish"}, str(v))
+	var a: Dictionary = ReportLink.bug_values("Android", "34", "14", release, "rr41")
+	ok("form_values_of_android_leave_the_device_out", a == {"version": "123 (abc1234)", "system": "Android 14",
+		"game": "Radical Red 4.1", "language": "English"}, str(a))
+	var l: Dictionary = ReportLink.bug_values("Linux", "6.8.0", "", {"build": 0, "hash": "", "dev": true}, "BPGI")
+	ok("form_values_of_a_linux_pc_from_source", l == {"version": "dev", "system": "Linux", "device": "Linux PC",
+		"game": "Pokémon LeafGreen", "language": "Italian"}, str(l))
+	ok("form_windows_10", ReportLink.bug_values("Windows", "10.0.19045", "", release, "").get("system") == "Windows 10")
+	for odd in [["Windows", "6.1.7601", ""], ["Windows", "", ""], ["Android", "34", ""], ["Android", "34", "no such thing"], ["macOS", "14.0", ""]]:
+		var o: Dictionary = ReportLink.bug_values(odd[0], odd[1], odd[2], release, "")
+		ok("form_unknown_system_left_out_%s_%s_%s" % odd, not o.has("system"), str(o))
+	for id in ["", "unknown", "BPEJ", "XXXE"]:
+		var u: Dictionary = ReportLink.bug_values("Linux", "", "", release, id)
+		ok("form_unknown_game_or_language_left_out_" + id, not u.has("language") if id == "BPEJ" else not u.has("game") and not u.has("language"), str(u))
+	ok("form_link_carries_the_values_as_field_ids", ReportLink.bug_url(null, v) == base + "&version=123%20%28abc1234%29&device=Windows%20PC&system=Windows%2011&game=Pok%C3%A9mon%20Emerald&language=Spanish",
+		ReportLink.bug_url(null, v))
+	var more := v.duplicate()
+	for k in ["steps", "more", "public_report", "mode", "name", "sha1"]:
+		more[k] = "PRIVATE"
+	ok("form_link_takes_no_other_field", ReportLink.bug_url(null, more) == ReportLink.bug_url(null, v), ReportLink.bug_url(null, more))
+	var bad := {"device": "Other (say which in the steps)", "game": "PRIVATE.gba", "language": "PRIVATE", "system": "", "version": ""}
+	ok("form_link_takes_no_value_that_is_not_an_option", ReportLink.bug_url(null, bad) == base, ReportLink.bug_url(null, bad))
+	var opened := []
+	ReportLink.shell_open = func(u: String) -> int:
+		opened.append(u)
+		return OK
+	ReportLink.open_bug(null, v)
+	ReportLink.shell_open = Callable()
+	ok("form_open_passes_the_values_on", opened == [ReportLink.bug_url(null, v)], str(opened))

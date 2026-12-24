@@ -159,7 +159,8 @@ export default async function (t, states) {
       }
     }
     await d.step(200);
+    const cheated = optAlts.some((x) => Object.keys(x.cheats).length); // COOP_P440 may leave no cheat in the run: then B stays clean
     const fb = await flagged(d.B);
-    t.check('(3) the cheat mark reaches B\'s save too', fb === 'true', `B ${fb}`);
+    t.check(cheated ? '(3) the cheat mark reaches B\'s save too' : '(3) no cheat in this run: B\'s save is not flagged', fb === String(cheated), `B ${fb}`);
   } finally { await d.close(); }
 }

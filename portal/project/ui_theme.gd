@@ -192,6 +192,9 @@ static func _fill(t: Theme) -> void:
 	if clean:
 		t.set_font("font", "CodeLabel", _code)
 	_label_variation(t, "HighlightLabel", 16, p.highlight) # an unlocked achievement's title
+	t.set_type_variation("ThinBar", "ProgressBar") # how far a locked achievement is
+	t.set_stylebox("background", "ThinBar", _flat(p.border, Color(0, 0, 0, 0), 0, 3, 0, 0))
+	t.set_stylebox("fill", "ThinBar", _flat(p.highlight, Color(0, 0, 0, 0), 0, 3, 0, 0))
 	_label_variation(t, "WarnLabel", 16, p.warning) # a warning note (cheat mode is on)
 	_label_variation(t, "BadgeLabel", 20, p.text) # the speed badge over the picture: text with a bg outline
 	t.set_color("font_outline_color", "BadgeLabel", p.bg)
@@ -261,6 +264,14 @@ static func _fill(t: Theme) -> void:
 	t.set_stylebox("panel", "Panel", _elevated(1, 16))
 	t.set_type_variation("CardPanel", "PanelContainer")
 	t.set_stylebox("panel", "CardPanel", _elevated(1, 10))
+	# one option of the Settings (ui.gd option_box): its own box, its name in bold; thin margins, so that a phone page does not grow long
+	t.set_type_variation("OptionBox", "PanelContainer")
+	t.set_stylebox("panel", "OptionBox", _flat(p.surface_2, p.border, 1, Tokens.RADIUS, 8, 6))
+	_label_variation(t, "OptionName", 16, p.text)
+	t.set_type_variation("OptionCheck", "CheckBox")
+	if clean: # Full pixel draws every text in the pixel face, the names too
+		t.set_font("font", "OptionName", _bold)
+		t.set_font("font", "OptionCheck", _bold)
 	t.set_type_variation("SelectedCard", "PanelContainer")
 	t.set_stylebox("panel", "SelectedCard", _flat(p.surface_1, p.accent, 2, Tokens.RADIUS, 14, 10))
 	t.set_type_variation("DialogPanel", "PanelContainer") # the choice dialog's panel (choice_dialog.gd): opaque, over a scrim

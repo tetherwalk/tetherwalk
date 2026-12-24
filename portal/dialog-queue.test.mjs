@@ -20,5 +20,6 @@ test('a queued question whose screen is gone is never shown', { skip, timeout: 1
   const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_dialog_queue.gd'], { encoding: 'utf8', timeout: 100000, windowsHide: true, env: scratch.env });
   const text = `${r.stdout}\n${r.stderr}`;
   assert.ok(!/SCRIPT ERROR/.test(text), text.slice(-2000));
-  assert.deepEqual(text.split('\n').filter((l) => l.startsWith('DQ ')), ['DQ owner_gone=ok', 'DQ next_shown=ok'], text.slice(-1500));
+  assert.deepEqual(text.split('\n').filter((l) => l.startsWith('DQ ')), ['DQ owner_gone=ok', 'DQ next_shown=ok', 'DQ after_owner_left=ok', 'DQ freed_in_line_is_passed_over=ok', 'DQ list_focus_seen=ok',
+    'DQ text_content_is_read_with_keys=ok'], text.slice(-1500));
 });

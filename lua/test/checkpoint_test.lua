@@ -823,9 +823,9 @@ function T.alone_save_now()
   c:on_frame(); F.stub_frame(env)
   assert(c.cp:has("solo-1") and not c.cp_solo_want and c:saves_view().busy == nil, "saved on the first free frame")
   assert(count(env, "note.cp_no_save") == 0, "and never refused")
-  local t1 = c.cp.idx.solo[1].t
-  assert(c.cp.idx.solo[1].id == "solo-1" and t1 > 0, "filed as the solo autosave")
-  assert(c:cp_save_solo() == true and c.cp:has("solo-2") and c.cp.idx.solo[1].id == "solo-2", "free: saved at once, the newest")
+  local t1 = c.cp.idx.hand[1].t
+  assert(c.cp.idx.hand[1].id == "solo-1" and t1 > 0, "filed as the hand save")
+  assert(c:cp_save_solo() == true and c.cp:has("solo-2") and c.cp.idx.hand[1].id == "solo-2", "free: saved at once, the newest")
   env.mem.write8(A.sGlobalScriptContextStatus, 1)
   assert(c:cp_save_solo() == true and c:cp_save_solo() == true, "a second press while one waits is the same wait")
   for _ = 1, Coop.CP_SOLO_WAIT + 2 do c:on_frame(); F.stub_frame(env) end
@@ -1155,6 +1155,19 @@ function T.full_disk_is_told_once_and_keeps_the_last_save()
   assert(now ~= before and w.b.cp:has(now), "saves again")
 end
 
+-- The partner took its state and this game moved on while waiting (a menu, the help screen): the partner is not blamed
+function T.a_save_this_game_missed_does_not_blame_the_partner()
+  local w = pair(3)
+  w.frames(5)
+  w.a:cp_save(1)
+  local n = 0
+  while not w.a.cp_out and n < 30 do w.frames(1); n = n + 1 end
+  assert(w.a.cp_out, "the partner has been asked")
+  w.a._cp_still = function() return false end
+  w.frames(10)
+  assert(count(w.envA, "note.cp_no_save") == 1 and count(w.envA, "note.cp_peer_busy") == 0, "told that it was not possible, nobody blamed")
+end
+
 -- The index cannot be written: the state files the one on the disk names are not deleted
 function T.unwritten_index_deletes_no_state()
   local fs = memfs()
@@ -1334,12 +1347,12 @@ function T.a_solo_save_whose_index_is_not_written_says_so()
   local back = no_index(env)
   assert(c:cp_save_solo())
   for _ = 1, 400 do c:on_frame(); F.stub_frame(env) end
-  assert(not c.cp.idx.solo[1], "no entry the disk does not have")
+  assert(not c.cp.idx.hand[1], "no entry the disk does not have")
   assert(count(env, "note.cp_unwritten") == 1, "the player is told, once")
   back()
   assert(c:cp_save_solo())
   for _ = 1, 400 do c:on_frame(); F.stub_frame(env) end
-  assert(c.cp.idx.solo[1] and c.cp:has(c.cp.idx.solo[1].id), "saved once the disk takes it")
+  assert(c.cp.idx.hand[1] and c.cp:has(c.cp.idx.hand[1].id), "saved once the disk takes it")
 end
 
 function T.a_damaged_state_on_the_host_loads_neither_game()
@@ -1401,6 +1414,21 @@ function T.a_guest_restarted_before_kg_files_the_slot_after_rejoining()
   assert(b and b.id == id and w.b.cp:has(id))
 end
 
+-- The date of an autosave is numbers in each language's order, never an English month name.
+function T.an_autosave_label_has_a_numeric_date_in_every_language()
+  local romselect = require("lib.romselect")
+  local at = os.time({ year = 2026, month = 12, day = 23, hour = 23, min = 59 })
+  local want = { en = "2026-12-23 23:59", es = "23/12 23:59", fr = "23/12 23:59", it = "23/12 23:59", de = "23.12. 23:59" }
+  local saved = romselect.current
+  for lang, date in pairs(want) do
+    romselect.current = { lang = lang }
+    local text = require("data.text." .. lang)["note.cp_auto_label"]
+    local got = require("lib.coop.common").M.label_text("auto:" .. at)
+    romselect.current = saved
+    assert(got == text:format(date), lang .. ": " .. got)
+  end
+end
+
 function T.a_new_game_left_by_a_reset_keeps_the_pair_on_continue()
   local w = pair()
   first_autosave(w)
@@ -1410,6 +1438,254 @@ function T.a_new_game_left_by_a_reset_keeps_the_pair_on_continue()
   w.a:_cp_due("timer")
   w.frames(Coop.CP_RETRY + 5)
   assert(w.a.cp_pair == p and w.b.cp_pair == p, "no new pair")
+end
+
+-- ---- what a load must leave behind (the picks, the waits, what was held) ----------------------------------------------
+
+-- Loads the first autosave again in both games, host first to ask
+local function loaded_back()
+  local w = pair()
+  local id = first_autosave(w)
+  local function load()
+    local life = w.a.life
+    assert(w.a:cp_load(id))
+    w.frames(30)
+    assert(w.a.life ~= life, "loaded")
+  end
+  return w, load
+end
+
+function T.a_load_forgets_the_claims_on_the_picks()
+  local w, load = loaded_back()
+  w.a:_claim({}, 0); w.b:_claim({}, 1); w.frames(5)
+  assert(w.a.claims.h == 0 and w.a.claims.g == 1 and w.b.claims.g == 1, "both hold a ball")
+  load()
+  w.a:_claim({}, 1); w.frames(3)
+  assert(w.a.claims.h == 1, "the ball the partner held before the load is free again: " .. tostring(w.a.claims.h))
+end
+
+function T.a_load_forgets_the_partners_finished_step_and_the_park()
+  local w, load = loaded_back()
+  w.a.step_peer[5], w.b.step_peer[5] = 1, 1 -- a pick's (or a scene's) finished step heard before the load
+  w.a:_pst(1).ppark = { back = 0x08000100, stand = 0x02000000 }
+  load()
+  assert(not w.a:_step_released(5, 1), "the partner has not reached it since the load")
+  assert(not w.b:_step_released(5, 1), "nor in the other game")
+  assert(not w.a:_pst(1).ppark, "no park of the undone game")
+end
+
+function T.a_load_picked_by_hand_is_not_followed_by_a_lost_battles_go_back()
+  local w, load = loaded_back()
+  w.a.wipe_due = true -- a pair battle just lost: the game is not still yet
+  load()
+  assert(not w.a.wipe_due, "the load replaced the lost battle")
+end
+
+function T.a_load_closes_the_fourth_starter_card()
+  local w, load = loaded_back()
+  w.a.fourth = { life = w.a.life, orig = {}, card = {} } -- the card is on screen; the trade session that runs it goes with the load
+  load()
+  assert(not (w.a.fourth and w.a.fourth.card), "the card is shown again, not waited for forever")
+end
+
+function T.a_slot_save_the_partner_never_answers_is_said()
+  local w = pair()
+  first_autosave(w)
+  local send = w.b.send
+  w.b.send = function(self, m) if m.t == "ky" then return true end return send(self, m) end
+  local before = #w.envA.notices
+  assert(w.a:cp_save(2))
+  w.frames(Coop.CP_REPLY + 5)
+  assert(not w.a.cp_out, "given up")
+  local said = false
+  for i = before + 1, #w.envA.notices do
+    if w.envA.notices[i] == require("lib.strings").get("note.cp_peer_busy") then said = true end
+  end
+  assert(said, "the player is told the slot was not saved")
+end
+
+function T.a_restarted_run_lets_its_old_ball_go()
+  local w = pair()
+  w.a:_claim({}, 0); w.b:_claim({}, 1); w.frames(5)
+  assert(w.a.claims.h == 0 and w.a.claims.g == 1)
+  for _, env in ipairs({ w.envA, w.envB }) do env.mem.write8(A.gPlayerPartyCount, 0) end -- NEW GAME: no starter yet
+  w.a:_new_life(); w.b:_new_life(); w.frames(10)
+  assert(w.a.claims.h == nil and w.a.claims.g == nil, "no ball held by a game with no starter: " ..
+    tostring(w.a.claims.h) .. " " .. tostring(w.a.claims.g))
+end
+
+function T.a_reload_with_the_starter_keeps_the_claim()
+  local w = pair()
+  w.b:_claim({}, 1); w.frames(5)
+  w.envB.mem.write8(A.gPlayerPartyCount, 1)
+  w.b:_new_life(); w.frames(10)
+  assert(w.a.claims.g == 1, "the pick stays the partner's")
+end
+
+-- ---- a load never throws away unsaved play: the copy of the game before it ("before"), and Save now's own entry ("hand") ------
+
+-- B leaves the room (Menu > Leave room)
+local function quit(w)
+  w.b:leave()
+  w.frames(5)
+end
+
+-- B's app opens again with its files and a new life, and joins A's room
+local function come_back(w, build)
+  local envB2 = F.rom_env()
+  envB2.socket, envB2.tr_auto = w.relay.socket, true
+  with_states(envB2, w.envB.fs)
+  F.game_boot(envB2, 0, 9, 12, 10, 1, 1)
+  envB2.mem.write8(A.sGlobalScriptContextStatus, 2)
+  local b2 = Coop.new(envB2)
+  b2:checkpoints("cp/", { fs = envB2.fs })
+  b2.build_key = build -- another version of the app; nil: the same
+  assert(b2:join(w.a.room, "127.0.0.1"))
+  w.b, w.envB = b2, envB2
+  w.frames(60)
+end
+
+-- every state file on the disk is named by an entry of the index
+local function no_stray_file(c, fs)
+  local named = {}
+  for id in pairs(c.cp:referenced()) do named[c.cp:path(id)] = true end
+  for path in pairs(fs.files) do
+    if path:match("%.ss$") or path:match("%.ss%.tmp$") then assert(named[path], path .. " is named by no entry") end
+  end
+end
+
+function T.a_rejoin_load_keeps_the_hosts_unsaved_game()
+  local w = pair()
+  local id = first_autosave(w)
+  quit(w)
+  F.set_var(w.envA, VAR, 8) -- caught, trained: no START > SAVE
+  w.frames(5)
+  come_back(w)
+  assert(F.var(w.envA, VAR) == 0 and F.var(w.envB, VAR) == 0, "both load as before")
+  local kept = w.a:saves_view().before
+  assert(kept and #kept == 1 and var_in(w.a, w.envA, kept[1].id) == 8, "the host's game as it was is in its list")
+  assert(count(w.envA, "note.cp_kept") == 1, "and it is told where")
+  assert(w.a.cp:has(id), "the loaded checkpoint is there")
+  -- the host leaves the room too, takes its game back, and the guest returns again: nothing goes over it
+  w.a:leave(); w.b:leave()
+  w.frames(5)
+  assert(w.a:cp_load(kept[1].id))
+  w.frames(5)
+  assert(F.var(w.envA, VAR) == 8, "the game is back")
+  assert(count(w.envA, "note.cp_kept") == 1, "a load picked by hand needs no word about it")
+  assert(w.a:host("127.0.0.1"))
+  w.frames(5)
+  come_back(w)
+  assert(F.var(w.envA, VAR) == 8, "the host keeps the game it picked")
+end
+
+function T.four_drops_keep_three_copies_and_no_stray_file()
+  local w = pair()
+  local id = first_autosave(w)
+  for i = 1, 4 do
+    w.a.cp_loaded_at = nil -- a minute and more of play since the last load
+    quit(w)
+    F.set_var(w.envA, VAR, i)
+    w.frames(5)
+    come_back(w)
+    assert(F.var(w.envA, VAR) == 0, "drop " .. i .. ": the checkpoint loaded")
+    assert(w.a.cp:has(id), "the loaded id is never removed")
+  end
+  local kept = w.a:saves_view().before
+  assert(#kept == 3, "three copies: " .. #kept)
+  assert(var_in(w.a, w.envA, kept[1].id) == 4 and var_in(w.a, w.envA, kept[3].id) == 2, "the newest first")
+  no_stray_file(w.a, w.envA.fs)
+  no_stray_file(w.b, w.envB.fs)
+end
+
+-- "Play alone": a client in the overworld with the patch and a first rolling autosave
+local function alone_client()
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  env.mem.write8(A.sGlobalScriptContextStatus, 2)
+  with_states(env, memfs())
+  local c = Coop.new(env)
+  c:checkpoints("cp/", { solo = true, fs = env.fs })
+  c:install()
+  local function frames(n) for _ = 1, n do c:on_frame(); F.stub_frame(env) end end
+  return c, env, frames
+end
+
+function T.alone_a_load_keeps_the_game_as_it_was()
+  local c, env, frames = alone_client()
+  frames(Coop.CP_TIMER + 5)
+  F.set_var(env, VAR, 3)
+  assert(c:cp_load("solo-1"))
+  frames(2)
+  assert(F.var(env, VAR) == 0, "the autosave loaded")
+  local kept = c:saves_view().before
+  assert(kept and #kept == 1 and var_in(c, env, kept[1].id) == 3, "the newer value is kept")
+  assert(c:cp_load(kept[1].id))
+  frames(2)
+  assert(F.var(env, VAR) == 3, "and it comes back")
+  assert(c.cp:has(kept[1].id), "the loaded copy stays")
+  no_stray_file(c, env.fs)
+end
+
+function T.alone_save_now_is_not_replaced_by_the_timer()
+  local c, env, frames = alone_client()
+  frames(5)
+  F.set_var(env, VAR, 1)
+  assert(c:cp_save_solo())
+  local hand = c:saves_view().hand
+  assert(hand, "an entry of its own")
+  F.set_var(env, VAR, 2)
+  frames(Coop.CP_TIMER + Coop.CP_RETRY + 5)
+  assert(c:saves_view().solo and c:saves_view().solo.id ~= hand.id, "the autosave rolls on")
+  assert(c:saves_view().hand.id == hand.id and c.cp:has(hand.id), "the hand save is still there")
+  assert(c:cp_load(hand.id))
+  frames(2)
+  assert(F.var(env, VAR) == 1, "and loads what was saved")
+  no_stray_file(c, env.fs)
+end
+
+function T.a_load_whose_copy_cannot_be_listed_goes_on()
+  local c, env, frames = alone_client()
+  frames(Coop.CP_TIMER + 5)
+  F.set_var(env, VAR, 3)
+  local list = env.fs.files["cp/index.json"]
+  local back = no_index(env)
+  assert(c:cp_load("solo-1"))
+  frames(2)
+  back()
+  assert(F.var(env, VAR) == 0, "loaded all the same")
+  assert(env.fs.files["cp/index.json"] == list and #c:saves_view().before == 0, "the list as it was")
+  no_stray_file(c, env.fs)
+end
+
+function T.a_load_that_fails_leaves_the_game_and_the_list()
+  local c, env, frames = alone_client()
+  frames(Coop.CP_TIMER + 5)
+  F.set_var(env, VAR, 3)
+  env.fs.files["cp/solo-1.ss"] = "cut short"
+  assert(c:cp_load("solo-1"))
+  frames(2)
+  assert(F.var(env, VAR) == 3 and #c:saves_view().before == 0, "nothing changed")
+  no_stray_file(c, env.fs)
+end
+
+function T.an_index_without_the_new_fields_reads_the_same()
+  local fs = memfs()
+  fs.files["cp/index.json"] = '{"v":1,"pairs":{},"solo":[{"id":"solo-2","t":5}]}'
+  fs.files["cp/solo-2.ss"] = "state"
+  local s = checkpoint.open("cp/", fs)
+  local v = s:view(nil)
+  assert(v.solo.id == "solo-2" and v.hand == false and #v.before == 0)
+  assert(s:next_solo() == "solo-3")
+  fs.files["cp/index.json"] = '{"v":1,"pairs":{},"solo":[{"id":"solo-2","t":5}],"hand":[{"id":"solo-4","t":6}],' ..
+    '"before":[{"id":"solo-7","t":9},{"id":"solo-6","t":8}]}'
+  fs.files["cp/solo-4.ss"], fs.files["cp/solo-6.ss"] = "state", "state"
+  s = checkpoint.open("cp/", fs)
+  v = s:view(nil)
+  assert(v.solo.id == "solo-2" and v.hand.id == "solo-4" and #v.before == 1 and v.before[1].id == "solo-6", "only the missing one")
+  assert(s:next_solo() == "solo-8", "a number no entry uses")
+  s.idx.hand, s.idx.solo = {}, {}
+  assert(not s:alone_since(), "a copy made before a load is not a save made alone")
 end
 
 -- A partner's story write held while a shared scene runs here belongs to the game it arrived in: a checkpoint loaded
@@ -1451,7 +1727,180 @@ function T.a_reset_drops_the_partners_held_writes()
   assert(#w.a.flags_held == 0)
 end
 
+-- ---- while the partner is away: one rolling copy in "before", and no copy of a game a load has only just put there -----------------
+
+-- the partner leaves, this game changes, and the first rolling copy falls due
+local function away(w, v)
+  quit(w)
+  F.set_var(w.envA, VAR, v)
+  w.frames(Coop.CP_AWAY_FIRST + 10)
+end
+
+local function copies(w) return w.a:saves_view().before end
+
+function T.a_partner_away_leaves_one_rolling_copy()
+  local w = pair()
+  first_autosave(w)
+  w.frames(Coop.CP_AWAY_FIRST + 10)
+  assert(#copies(w) == 0, "none with the partner there")
+  quit(w)
+  F.set_var(w.envA, VAR, 8)
+  w.frames(Coop.CP_AWAY_FIRST + 10)
+  assert(#copies(w) == 1 and var_in(w.a, w.envA, copies(w)[1].id) == 8, "one copy a minute after")
+  assert(count(w.envA, "note.cp_kept") == 0, "no word about it")
+  assert(w.a.cp_away_at - w.a.frame > Coop.CP_TIMER - 60, "the next one five minutes later")
+  F.set_var(w.envA, VAR, 9)
+  w.a.cp_away_at = w.a.frame + 5 -- five minutes gone
+  w.frames(10)
+  assert(#copies(w) == 1 and var_in(w.a, w.envA, copies(w)[1].id) == 9, "it replaces its own")
+  assert(not w.a.cp:alone_since(), "it is not a save made alone")
+  no_stray_file(w.a, w.envA.fs)
+end
+
+function T.a_return_on_a_still_game_takes_the_rolling_copys_place()
+  local w = pair()
+  first_autosave(w)
+  away(w, 8)
+  F.set_var(w.envA, VAR, 9)
+  w.frames(5)
+  come_back(w)
+  assert(F.var(w.envA, VAR) == 0, "the checkpoint loaded")
+  assert(#copies(w) == 1 and var_in(w.a, w.envA, copies(w)[1].id) == 9, "one entry, the newer game: " .. #copies(w))
+  assert(count(w.envA, "note.cp_kept") == 1)
+  no_stray_file(w.a, w.envA.fs)
+end
+
+function T.a_return_at_a_bad_moment_leaves_the_rolling_copy()
+  local w = pair()
+  first_autosave(w)
+  away(w, 8)
+  w.envA.mem.write8(A.sGlobalScriptContextStatus, 1) -- a text on the screen
+  come_back(w)
+  assert(F.var(w.envA, VAR) == 0, "the checkpoint loaded all the same")
+  local kept = copies(w)
+  assert(#kept == 1 and var_in(w.a, w.envA, kept[1].id) == 8, "the copy from a few minutes before is there")
+  assert(count(w.envA, "note.cp_kept") == 1, "and it is told where")
+  -- it is now the copy of a game that was replaced: the next rolling one does not take its place
+  w.a.cp_loaded_at = nil
+  w.envA.mem.write8(A.sGlobalScriptContextStatus, 2)
+  away(w, 5)
+  assert(#copies(w) == 2 and var_in(w.a, w.envA, copies(w)[2].id) == 8, "both listed: " .. #copies(w))
+  no_stray_file(w.a, w.envA.fs)
+end
+
+function T.continue_three_times_in_a_row_keeps_the_good_copy()
+  local w = pair()
+  first_autosave(w)
+  quit(w)
+  F.set_var(w.envA, VAR, 8)
+  w.frames(5)
+  come_back(w)
+  local good = copies(w)[1].id
+  for _ = 1, 3 do
+    quit(w)
+    w.frames(5)
+    come_back(w)
+  end
+  assert(#copies(w) == 1 and copies(w)[1].id == good, "nothing was played: no copy, " .. #copies(w))
+  assert(var_in(w.a, w.envA, good) == 8)
+end
+
+-- A's app opens again with its files and a new life, and hosts: alone until the partner comes
+local function host_again(w)
+  w.a:leave()
+  local env = F.rom_env()
+  env.socket, env.tr_auto = w.relay.socket, true
+  with_states(env, w.envA.fs)
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  env.mem.write8(A.sGlobalScriptContextStatus, 2)
+  local a2 = Coop.new(env)
+  a2:checkpoints("cp/", { fs = env.fs, pair = "0000abcd" })
+  assert(a2:host("127.0.0.1"))
+  w.a, w.envA = a2, env
+end
+
+-- One of the two updated and the host's app opened again: its Saves screen still lists the copies they share (they looked lost)
+function T.the_shared_saves_are_still_listed_while_only_one_has_updated()
+  local w = pair()
+  first_autosave(w)
+  local id, p = newest(w.a).id, w.a.cp_pair
+  quit(w)
+  host_again(w)
+  w.frames(60) -- its room is open
+  come_back(w, "0.0.0.0")
+  assert(w.a.peer_bad == "build" and w.b.peer_bad == "build", "both know")
+  for who, c in pairs({ host = w.a, guest = w.b }) do
+    local v = c:saves_view()
+    assert(c.cp_pair == p, who .. ": the pair they share")
+    assert(v.other == true and v.auto[1] and v.auto[1].id == id, who .. ": the copy is listed, and why it can't load")
+  end
+  assert(not w.a:cp_load(id) and not w.a:cp_save(1), "and it neither loads nor saves")
+end
+
+function T.what_the_host_plays_before_the_partner_arrives_has_its_copy()
+  local w = pair()
+  first_autosave(w)
+  quit(w)
+  host_again(w)
+  F.set_var(w.envA, VAR, 8)
+  w.frames(Coop.CP_AWAY_FIRST + 10)
+  assert(#copies(w) == 1 and copies(w)[1].apart == true, "a copy although nobody has come yet: " .. #copies(w))
+  w.envA.mem.write8(A.sGlobalScriptContextStatus, 1) -- a text on the screen when the partner comes in
+  come_back(w)
+  assert(F.var(w.envA, VAR) == 0, "the checkpoint loaded")
+  assert(#copies(w) == 1 and var_in(w.a, w.envA, copies(w)[1].id) == 8, "what was played is in the list")
+  no_stray_file(w.a, w.envA.fs)
+end
+
+function T.the_rolling_copy_never_pushes_a_copy_out()
+  local fs = memfs()
+  local s = checkpoint.open("cp/", fs)
+  local function add(n, away_)
+    fs.files["cp/solo-" .. n .. ".ss"] = "state"
+    s:add_before({ id = "solo-" .. n, t = n, away = away_ }).done()
+  end
+  add(1); add(2); add(3)
+  add(4, true)
+  assert(#s.idx.before == 4, "three and the rolling one")
+  add(5, true)
+  assert(#s.idx.before == 4 and not fs.files["cp/solo-4.ss"] and fs.files["cp/solo-1.ss"], "it replaces only its own")
+  s = checkpoint.open("cp/", fs)
+  assert(#s.idx.before == 4 and s.idx.before[1].away == true, "read back with its mark")
+  add(6)
+  assert(#s.idx.before == 3 and not fs.files["cp/solo-5.ss"] and not fs.files["cp/solo-1.ss"], "a copy takes its place")
+  add(7, true)
+  assert(s:keep_away() and #s.idx.before == 3, "one of four leaves")
+  assert(not s.idx.before[1].away and s.idx.before[1].id == "solo-7", "kept, as a copy like the others")
+  assert(s:view().before[1].apart == true and not s:view().before[2].apart, "still named after the time the partner was away")
+  assert(s.idx.before[2].id == "solo-6" and s.idx.before[3].id == "solo-3" and not fs.files["cp/solo-2.ss"], "the oldest left")
+  assert(not s:keep_away())
+end
+
+-- The guest asked for a load and then left the room: the question goes with them (a trio already does this)
+function T.a_load_question_goes_with_a_guest_who_left()
+  for _, how in ipairs({ "drop", "leave" }) do
+    local w = pair(3)
+    local id = first_autosave(w)
+    assert(w.b:cp_load(id))
+    w.frames(3)
+    assert(w.a.cp_req, "asked")
+    if how == "drop" then w.relay.drop(w.b.sock); w.b:disconnect() else w.b:leave() end
+    for _ = 1, 10 do
+      w.relay.pump(w.a.sock, w.b.sock or { poll = function() end })
+      w.a:on_frame(); F.stub_frame(w.envA)
+    end
+    assert(not w.a.partner_present, how .. ": the guest is gone")
+    assert(not w.a.cp_req and not w.a:saves_view().req, how .. ": no question left")
+  end
+end
+
+-- ---- a trade cut between the two battery saves ----
+-- After a trade each game writes its own battery save. If one dies before its write while the other wrote, the two saves disagree:
+-- one Pokémon is in both, the other in neither. A "battery" here is the party and the joint save number at the last native save.
+
 local pair_lib = require("lib.pair")
+local K = syms.const
+
 local function mon(pid, species)
   local subs = { G = string.pack("<I2I2I4I4", species, 0, 100, 0), A = string.rep("\0", 12), E = string.rep("\0", 12),
     M = string.rep("\0", 12) }
@@ -1743,6 +2192,58 @@ function T.a_save_cut_after_a_repaired_trade_does_not_double_the_pokemon()
   assert(holds(w.env.a) == "A's" and holds(w.env.b) == "B's", "got " .. holds(w.env.a) .. " / " .. holds(w.env.b))
 end
 
+-- Both die (one power cut in one house), one save written and the other not: the same repair once both are back
+function T.a_trade_cut_with_both_games_lost_is_undone_by_the_checkpoint()
+  local w, other = cut_trade(1, true, "b")
+  w.frames(30)
+  w.dead[other] = true
+  w.relay.drop(w.c[other].sock)
+  restart(w, "a")
+  restart(w, "b")
+  assert(holds(w.env.a) == "A's" and holds(w.env.b) == "B's", "got " .. holds(w.env.a) .. " / " .. holds(w.env.b))
+end
+
+-- With joint checkpoints (every game the app starts) the rejoin loads the one from before the trade in both games, whichever
+-- game died, and also when the pair had no joint save yet (the save before the commit)
+function T.a_trade_cut_between_the_two_saves_is_undone_by_the_checkpoint()
+  for _, n in ipairs({ 1, 0 }) do
+    for _, victim in ipairs({ "a", "b" }) do
+      local w, other = cut_trade(n, true, victim)
+      w.frames(30)
+      local what = string.format("n=%d, %s dies: ", n, victim)
+      assert(w.env[other].battery.n > w.env[victim].battery.n, what .. "the two battery saves disagree")
+      assert(w.env[other].battery.party[1]:sub(1, 8) == OWN[victim]:sub(1, 8), what .. "the other one saved the trade")
+      restart(w, victim)
+      assert(holds(w.env.a) == "A's" and holds(w.env.b) == "B's",
+        what .. "each has its own again, got " .. holds(w.env.a) .. " / " .. holds(w.env.b))
+      assert(said_note(w.env[other], "note.cp_loaded"), what .. "the survivor is told a save was loaded")
+    end
+  end
+end
+
+-- Without joint checkpoints nothing puts it right: the survivor goes back to its own battery save (which has the trade), both
+-- are told the numbers differ, and the next joint save keeps the doubled Pokémon
+function T.a_trade_cut_between_the_two_saves_without_checkpoints_is_only_told()
+  for _, victim in ipairs({ "a", "b" }) do
+    local w, other = cut_trade(1, false, victim)
+    restart(w, victim)
+    -- the victim's Pokémon is now in both games, the survivor's in neither
+    local twice = victim == "a" and "A's" or "B's"
+    assert(holds(w.env.a) == twice and holds(w.env.b) == twice, "one Pokémon in both games: " .. holds(w.env.a) .. " / " .. holds(w.env.b))
+    assert(w.reset == 1, "the survivor went back to its battery save")
+    for _, k in ipairs({ "a", "b" }) do assert(said_note(w.env[k], "note.cp_differ"), k .. " is told the saves differ") end
+    assert(said_note(w.env[other], "note.cp_peer_back"), "and the survivor that it goes back with the partner")
+    -- the next joint save (START > SAVE, lib/coop/save.lua) makes it permanent: one number again, in both batteries
+    local a, b = w.env.a, w.env.b
+    w.c.a.box:set_u8("SV_STATE", mailbox.SV.ASK)
+    w.frames(400) -- the fake stub plays the game's own save on GO: A's battery is its party and number then
+    local n = F.var(a, Coop.SAVE_VAR)
+    assert(n == 3 and b.battery.n == 3, "one joint number again, got " .. n .. " / " .. b.battery.n)
+    local id = OWN[victim]:sub(1, 8)
+    assert(party(a)[1]:sub(1, 8) == id and b.battery.party[1]:sub(1, 8) == id, "with the same Pokémon twice")
+  end
+end
+
 -- Both players chose START > SAVE: the guest's game follows from its own save message. The link drops with the "sg" on its way
 function T.a_link_cut_during_a_start_menu_save_is_saved_again_once_together()
   for _, dropped in ipairs({ "a", "b" }) do
@@ -1816,103 +2317,6 @@ function T.a_load_nobody_answered_is_not_asked_of_another_guest()
   assert(F.var(w.envA, 0x20) == 5, "this game stays where it was")
 end
 
-local function loaded_back()
-  local w = pair()
-  local id = first_autosave(w)
-  local function load()
-    local life = w.a.life
-    assert(w.a:cp_load(id))
-    w.frames(30)
-    assert(w.a.life ~= life, "loaded")
-  end
-  return w, load
-end
-
-function T.a_load_forgets_the_claims_on_the_picks()
-  local w, load = loaded_back()
-  w.a:_claim({}, 0); w.b:_claim({}, 1); w.frames(5)
-  assert(w.a.claims.h == 0 and w.a.claims.g == 1 and w.b.claims.g == 1, "both hold a ball")
-  load()
-  w.a:_claim({}, 1); w.frames(3)
-  assert(w.a.claims.h == 1, "the ball the partner held before the load is free again: " .. tostring(w.a.claims.h))
-end
-
-function T.a_load_forgets_the_partners_finished_step_and_the_park()
-  local w, load = loaded_back()
-  w.a.step_peer[5], w.b.step_peer[5] = 1, 1 -- a pick's (or a scene's) finished step heard before the load
-  w.a:_pst(1).ppark = { back = 0x08000100, stand = 0x02000000 }
-  load()
-  assert(not w.a:_step_released(5, 1), "the partner has not reached it since the load")
-  assert(not w.b:_step_released(5, 1), "nor in the other game")
-  assert(not w.a:_pst(1).ppark, "no park of the undone game")
-end
-
-function T.a_load_picked_by_hand_is_not_followed_by_a_lost_battles_go_back()
-  local w, load = loaded_back()
-  w.a.wipe_due = true -- a pair battle just lost: the game is not still yet
-  load()
-  assert(not w.a.wipe_due, "the load replaced the lost battle")
-end
-
-function T.a_load_closes_the_fourth_starter_card()
-  local w, load = loaded_back()
-  w.a.fourth = { life = w.a.life, orig = {}, card = {} } -- the card is on screen; the trade session that runs it goes with the load
-  load()
-  assert(not (w.a.fourth and w.a.fourth.card), "the card is shown again, not waited for forever")
-end
-
-function T.a_slot_save_the_partner_never_answers_is_said()
-  local w = pair()
-  first_autosave(w)
-  local send = w.b.send
-  w.b.send = function(self, m) if m.t == "ky" then return true end return send(self, m) end
-  local before = #w.envA.notices
-  assert(w.a:cp_save(2))
-  w.frames(Coop.CP_REPLY + 5)
-  assert(not w.a.cp_out, "given up")
-  local said = false
-  for i = before + 1, #w.envA.notices do
-    if w.envA.notices[i] == require("lib.strings").get("note.cp_peer_busy") then said = true end
-  end
-  assert(said, "the player is told the slot was not saved")
-end
-
-function T.a_restarted_run_lets_its_old_ball_go()
-  local w = pair()
-  w.a:_claim({}, 0); w.b:_claim({}, 1); w.frames(5)
-  assert(w.a.claims.h == 0 and w.a.claims.g == 1)
-  for _, env in ipairs({ w.envA, w.envB }) do env.mem.write8(A.gPlayerPartyCount, 0) end -- NEW GAME: no starter yet
-  w.a:_new_life(); w.b:_new_life(); w.frames(10)
-  assert(w.a.claims.h == nil and w.a.claims.g == nil, "no ball held by a game with no starter: " ..
-    tostring(w.a.claims.h) .. " " .. tostring(w.a.claims.g))
-end
-
-function T.a_reload_with_the_starter_keeps_the_claim()
-  local w = pair()
-  w.b:_claim({}, 1); w.frames(5)
-  w.envB.mem.write8(A.gPlayerPartyCount, 1)
-  w.b:_new_life(); w.frames(10)
-  assert(w.a.claims.g == 1, "the pick stays the partner's")
-end
-
--- The guest asked for a load and then left the room: the question goes with them (a trio already does this)
-function T.a_load_question_goes_with_a_guest_who_left()
-  for _, how in ipairs({ "drop", "leave" }) do
-    local w = pair(3)
-    local id = first_autosave(w)
-    assert(w.b:cp_load(id))
-    w.frames(3)
-    assert(w.a.cp_req, "asked")
-    if how == "drop" then w.relay.drop(w.b.sock); w.b:disconnect() else w.b:leave() end
-    for _ = 1, 10 do
-      w.relay.pump(w.a.sock, w.b.sock or { poll = function() end })
-      w.a:on_frame(); F.stub_frame(w.envA)
-    end
-    assert(not w.a.partner_present, how .. ": the guest is gone")
-    assert(not w.a.cp_req and not w.a:saves_view().req, how .. ": no question left")
-  end
-end
-
 -- ---- three players: a load one of them missed ---------------------------------------------------------------------------------
 
 local STORY = 0x92 -- VAR_LITTLEROOT_INTRO_STATE: a story var the three games share (VAR above is each game's own)
@@ -1975,6 +2379,7 @@ local function trio_world(n)
     end
     w.frames(200)
   end
+  w.relay = relay
   return w
 end
 
@@ -2026,6 +2431,27 @@ function T.an_older_guest_brought_to_a_load_it_missed_still_joins()
   w.frames(Coop.CP_EXPECT)
   assert(w.vars() == "0 0 0", w.vars())
   for i = 1, 3 do assert(w.c[i]:_synced() and not w.c[i].must_reload and not w.c[i].cp_expect, "game " .. i) end
+end
+
+-- Three games: the two guests loaded the save and the host's link goes with their answers on the way. It stayed in the game from
+-- before the load with the other two in the loaded one, for a short cut without a word (away: how long it is cut off).
+for name, away in pairs({ short = 0, long = 900 }) do
+  T["a_host_cut_after_the_others_loaded_loads_too_" .. name] = function()
+    local w = trio_world()
+    local a, handle, lost = w.c[1], w.relay.handle, 0
+    w.relay.handle = function(s, m)
+      if m.t == "kd" and lost < 2 then lost = lost + 1; return end
+      return handle(s, m)
+    end
+    assert(a:cp_load(a.cp.idx.pairs[a.cp_pair].slots["2"].id))
+    for _ = 1, 90 do if lost == 2 then break end; w.frames(1) end
+    assert(lost == 2 and w.vars() == "6 0 0", "both loaded, unheard: " .. w.vars())
+    w.relay.drop(a.sock); a:disconnect()
+    if away > 0 then a:gate_reconnects(true); w.frames(away); a:reach(true) end
+    w.frames(1500)
+    assert(w.vars() == "0 0 0", w.vars())
+    for i = 1, 3 do assert(w.c[i]:_synced() and not w.c[i].must_reload, "game " .. i) end
+  end
 end
 
 return T

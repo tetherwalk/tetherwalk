@@ -26,6 +26,7 @@ const HANDHELD_MIN_UNITS := 320.0 # the short side of a handheld never shows few
 const DESKTOP_PX_PER_UNIT := 1.0 # a PC: one UI unit is one screen pixel at 96 dpi (x2 at 192 dpi ...): the pixel font (2x its 8 px base) is crisp
 const DESKTOP_DPI := 96.0 # the density a PC reports when it reports none
 const DESKTOP_MIN_UNITS := Vector2(1366, 768) # the UI never shows fewer units than this when the window has the pixels (so the screens fit without scrolling)
+const TV_LINES := 1080.0 # a television shows one pixel per unit at this many lines (before the "UI size" setting)
 const DESKTOP_MIN_FACTOR := 0.1 # a PC window can be 4K or more: the floor stops a broken report from making the UI microscopic
 
 # The width classes (Material 3 window size classes), by the width the screen shows in units: [name, from]. And "short" below
@@ -101,6 +102,15 @@ static func apply(window: Window, window_px: Vector2, density: float, size_mult 
 		window.content_scale_factor = f
 
 
+## At a window size that is not a whole multiple of the design, a line of text often lands exactly on half a pixel; the hard pixel filter
+## then rounds each letter by the noise of its own sum, and letters hop up or down along the line (and a box can lose its top edge). A
+## shift of the whole picture far too small to see makes every such half round the same way.
+const OFF_THE_HALF := Vector2(0.03, 0.03) # window pixels: well over the float noise, well under what a filter shows
+
+static func level_text(window: Window) -> void:
+	window.global_canvas_transform = Transform2D(0.0, OFF_THE_HALF)
+
+
 ## The device's density: Android's densityDpi / 160, which follows the user's "display size" setting too.
 static func device_density() -> float:
 	if fake.has("dpi"):
@@ -163,9 +173,46 @@ static func apply_desktop(window: Window, window_px: Vector2, density: float, si
 
 
 static func desktop_density_now() -> float:
+	var d := desktop_density(float(DisplayServer.screen_get_dpi()), DisplayServer.screen_get_scale())
 	if fake.has("dpi"):
-		return desktop_density(float(fake.dpi), float(fake.get("os_scale", 0.0)))
-	return desktop_density(float(DisplayServer.screen_get_dpi()), DisplayServer.screen_get_scale())
+		d = desktop_density(float(fake.dpi), float(fake.get("os_scale", 0.0)))
+	return maxf(d, tv_density(screen_px())) if is_tv() else d
+
+
+## The least density of a television: its dpi says how close its pixels are, not how far the sofa is, so the UI keeps the same share of
+## the picture at any resolution (one unit is one pixel at 1080 lines, two at 2160)
+static func tv_density(px: Vector2) -> float:
+	return minf(px.x, px.y) / TV_LINES
+
+
+## A television, or a monitor used as one: Steam's big picture mode (or a docked Steam Deck) on a screen bigger than the Deck's own
+static func is_tv() -> bool:
+	var px := screen_px()
+	return is_console() and minf(px.x, px.y) > 0.0 and not small_screen(px)
+
+
+static func screen_px() -> Vector2:
+	return window_px() if not fake.is_empty() else Vector2(DisplayServer.screen_get_size())
+
+
+# A PC played like a console: Steam's own mark for a Steam Deck or its big picture mode, or a whole screen no bigger than a Steam Deck's
+# (1280x800). It only decides the UI size a new player starts with; the PC rule of the scale stays. The checks force it like the one below.
+static var console_forced := -1
+
+
+static func is_console() -> bool:
+	if console_forced >= 0:
+		return console_forced == 1
+	if not fake.is_empty(): # a faked device says what it is; the real screen under it says nothing
+		return float(fake.get("console", 0)) > 0.0
+	for mark in ["SteamDeck", "SteamGamepadUI", "SteamTenfoot"]:
+		if OS.get_environment(mark) == "1":
+			return true
+	return small_screen(Vector2(DisplayServer.screen_get_size()))
+
+
+static func small_screen(px: Vector2) -> bool:
+	return px.x > 0.0 and px.y > 0.0 and maxf(px.x, px.y) <= 1280.0 and minf(px.x, px.y) <= 800.0
 
 
 # A phone or tablet: what the device can do and how its scale is computed (the hotspot, the QR scanner, the touch keys, the UI size
@@ -201,6 +248,6 @@ static func parse_fake(text: String) -> Dictionary:
 	var out := {}
 	for part in text.split(",", false):
 		var kv := part.split("=")
-		if kv.size() == 2 and kv[0].strip_edges() in ["dpi", "os_scale", "handheld", "w", "h"] and kv[1].strip_edges().is_valid_float():
+		if kv.size() == 2 and kv[0].strip_edges() in ["dpi", "os_scale", "handheld", "console", "w", "h"] and kv[1].strip_edges().is_valid_float():
 			out[kv[0].strip_edges()] = float(kv[1]) if kv[0].strip_edges() != "handheld" else int(kv[1])
 	return out

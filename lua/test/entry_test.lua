@@ -58,6 +58,16 @@ local function entry(portal)
   c.client.room, c.client.in_room, c.client.partner_present = "ABCD", true, true
   frame_cb()
   assert(#logs > 0 and logs[#logs]:find('"room":"ABCD"') and logs[#logs]:find('"partner":true'), logs[#logs])
+  -- a partner that goes quiet changes the line once, and a steady session sends none: a minute of frames
+  local before = #logs
+  for _ = 1, 3600 do c.client.last_peer = c.client.frame; frame_cb() end
+  local sent = 0
+  for i = before + 1, #logs do if logs[i]:find("^@@coop%-status ") then sent = sent + 1 end end
+  assert(sent == 0, "status lines in a quiet minute: " .. sent)
+  c.client.partner_quiet = function() return true end
+  frame_cb()
+  assert(logs[#logs]:find('"quiet":true', 1, true), logs[#logs])
+  c.client.partner_quiet = nil
   c.client.room, c.client.in_room, c.client.partner_present = nil, false, false
   frame_cb()
   -- a trio room with the pick card open outside a battle: battle is nil beside the card, and the status still goes out

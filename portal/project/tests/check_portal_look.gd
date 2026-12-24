@@ -225,6 +225,7 @@ func headings() -> void:
 	ok("join_has_no_second_heading", again.is_empty())
 	s.queue_free()
 	var box := VBoxContainer.new()
+	box.custom_minimum_size.x = 700 # with no width of its own both headings step down until their longest word fits
 	root.add_child(box)
 	var short := UI.label("Host a game", "HeadingLabel")
 	var long := UI.label("Play side by side, without internet", "HeadingLabel")
@@ -235,6 +236,11 @@ func headings() -> void:
 	var a := short.get_theme_font_size("font_size")
 	var b := long.get_theme_font_size("font_size")
 	ok("long_heading_takes_a_smaller_step", b < a, "%d and %d" % [b, a])
+	box.custom_minimum_size.x = 60
+	box.size.x = 60
+	await settle()
+	var narrow := short.get_theme_font_size("font_size")
+	ok("heading_steps_down_where_its_longest_word_does_not_fit", narrow < a, "%d and %d" % [narrow, a])
 	box.queue_free()
 	await settle()
 

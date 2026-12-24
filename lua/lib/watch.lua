@@ -8,6 +8,8 @@
 -- the last few lines of battle text, and at the end the outcome. A snapshot is complete (the next one repairs a lost one) and a trainer's
 -- party never leaves the game: only the Pokémon on the field are read, so hidden information stays hidden.
 local trade = require("lib.trade")
+local mon = require("lib.mon")
+local clip = require("lib.logline").clip
 
 local M = {}
 
@@ -41,13 +43,35 @@ function M.status_of(v)
   return nil
 end
 
---- Converts battle text in the game's charset to plain text: line breaks and scroll marks become spaces, the rest is `lib/trade.lua`'s `untext`.
+-- The engine's control codes inside a text (pret EXT_CTRL_CODE_*, after 0xFC): their length, code byte included, where it is not 2
+local CTRL_LEN = { [0x04] = 4, [0x07] = 1, [0x09] = 1, [0x0A] = 1, [0x0B] = 3, [0x0F] = 1, [0x10] = 3, [0x15] = 1, [0x16] = 1,
+  [0x17] = 1, [0x18] = 1 }
+
+-- The text up to its 0xFF end without the control codes: the battle's own lines carry pauses and music, whose arguments are
+-- not characters (a pause of 32 frames read as one is "î")
+local function printed(raw)
+  local out, i, from = {}, 1, 1
+  while i <= #raw and raw:byte(i) ~= 0xFF do
+    if raw:byte(i) == 0xFC then
+      out[#out + 1] = raw:sub(from, i - 1)
+      i = i + 1 + (CTRL_LEN[raw:byte(i + 1)] or 2)
+      from = i
+    else
+      i = i + 1
+    end
+  end
+  out[#out + 1] = raw:sub(from, i - 1)
+  return table.concat(out)
+end
+
+--- Converts battle text in the game's charset to plain text: line breaks and scroll marks become spaces, control codes are left
+--- out with their arguments, the rest is `lib/trade.lua`'s `untext`.
 ---@param raw string the game's text bytes
 ---@return string
 function M.text(raw)
-  local s = (raw:match("^[^\255]*") or ""):gsub("[\250\251\254]", "\0")
+  local s = printed(raw):gsub("[\250\251\254]", "\0")
   local t = trade.untext(s .. "\255"):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
-  return (t:sub(1, M.MAX_LINE))
+  return clip(t, M.MAX_LINE)
 end
 
 -- One battler: { n = name, sp = species, l = level, h = hp, x = max hp, st = status code } or nil when nothing stands there
@@ -59,16 +83,30 @@ local function battler(mem, A, K, b)
   local hp, mhp = mem.read16(base + (K.BM_HP or BM_HP)), mem.read16(base + (K.BM_MAXHP or BM_MAXHP))
   if mhp == 0 then return nil end
   local nick = trade.untext(mem.readRange(base + (K.BM_NICK or BM_NICK), 11))
-  return { n = nick:sub(1, M.MAX_NAME), sp = sp, l = mem.read8(base + (K.BM_LEVEL or BM_LEVEL)),
+  return { n = clip(nick, M.MAX_NAME), sp = sp, l = mem.read8(base + (K.BM_LEVEL or BM_LEVEL)),
     h = math.min(hp, mhp), x = mhp, st = M.status_of(mem.read32(base + (K.BM_STATUS1 or BM_STATUS1))) }
+end
+
+-- The same row from the parties: in the game that joined a link battle nothing fills in gBattleMons, the parties are kept up to date
+local function in_party(mem, A, K, b)
+  local slot = mem.read16(A.gBattlerPartyIndexes + 2 * b)
+  if slot >= K.PARTY_SIZE then return nil end
+  local party = mem.read8(A.gBattlerPositions + b) & 1 == 0 and A.gPlayerParty or A.gEnemyParty
+  local one = mem.readRange(party + slot * mon.BYTES, mon.BYTES)
+  local mhp = string.unpack("<I2", one, mon.HP + 3)
+  if not mon.has(one) or mhp == 0 then return nil end
+  return { n = clip(trade.untext(one:sub(9, 18) .. "\255"), M.MAX_NAME), sp = mon.species(one), l = one:byte(mon.LEVEL + 1),
+    h = math.min(mon.hp(one), mhp), x = mhp, st = M.status_of((string.unpack("<I4", one, mon.STATUS + 1))) }
 end
 
 --- The two lead Pokémon of the battle in progress (battlers 0 and 1: the player's and the foe's).
 ---@param mem table memory reader
 ---@param A table address table
 ---@param K table constants table
+---@param joined? integer[] this player's battler and the foe's in a battle this game joined (`Pair:joined`): read from the parties
 ---@return table leads { [1] = ours, [2] = the foe's }; each is { n = name, sp = species, l = level, h = hp, x = max hp, st = status code } or nil when nothing stands there
-function M.leads(mem, A, K)
+function M.leads(mem, A, K, joined)
+  if joined then return { in_party(mem, A, K, joined[1]), in_party(mem, A, K, joined[2]) } end
   return { battler(mem, A, K, 0), battler(mem, A, K, 1) }
 end
 
@@ -130,7 +168,7 @@ end
 
 local function str(v, max)
   if type(v) ~= "string" then return nil end
-  return (v:gsub("[%c]", " "):sub(1, max))
+  return clip((v:gsub("[%c]", " ")), max)
 end
 
 --- What a game keeps of a partner's `bs` message: only known kinds and bounded values, so a hostile or old client cannot make the panel misbehave. Kinds: "on" (a battle, with m, tx and maybe o), "no" (the fighter refuses to be watched), "off" (the battle is over, forget it).

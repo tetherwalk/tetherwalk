@@ -13,6 +13,7 @@ return {
       level_cap_margin = "as level_cap",
       level_cap_effect = "as level_cap",
       catch_mult = "the mode decides how hard the run is (R0 3.4)",
+      catch_min = "as catch_mult",
       ["rnd_*"] = "its own randomizer (new-game question) replaces ours; rnd_ours is off",
       hack_mode = "the hack's own new-game question decides",
       hack_rnd = "the hack's own new-game question decides",

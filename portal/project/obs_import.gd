@@ -262,7 +262,10 @@ static func _zip_entries(path: String) -> Dictionary:
 		var nlen := cd.decode_u16(pos + 28)
 		var xlen := cd.decode_u16(pos + 30)
 		var clen := cd.decode_u16(pos + 32)
-		if pos + 46 + nlen > cd.size() or (flags & 1) != 0:
+		# Only stored (0) and deflate (8) can be inflated: any other method (7-Zip's LZMA or Deflate64) reads as no bytes, and that would be
+		# reported as a picture or a stylesheet over its size limit
+		var method := cd.decode_u16(pos + 10)
+		if pos + 46 + nlen > cd.size() or (flags & 1) != 0 or (method != 0 and method != 8):
 			return _no("zip_bad")
 		entries.append({"path": cd.slice(pos + 46, pos + 46 + nlen).get_string_from_utf8(), "size": usize})
 		pos += 46 + nlen + xlen + clen

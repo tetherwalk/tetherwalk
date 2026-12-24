@@ -8,6 +8,8 @@
 #        sh portal/build.sh --linux    (Linux x86_64, the default on Linux: system gcc/g++, CMake, Ninja, Python 3, curl; the
 #                                       sources and the build go to ${XDG_CACHE_HOME:-$HOME/.cache}/coop-portal, a path without spaces)
 #        sh portal/build.sh --android  (Android arm64-v8a with the NDK: the same sources and the same CMake flow)
+#        sh portal/build.sh --linux-arm64 (Linux arm64, cross-built on a Linux host with aarch64-linux-gnu-gcc/g++/ar; the library to
+#                                       ship comes from sh portal/build-linux-portable.sh --arm64, which has them in its container)
 #        sh portal/build.sh --fetch    (only downloads and verifies the sources)
 #        sh portal/build.sh --clean    (deletes the target's build tree first; the downloads are kept)
 # On Linux runs are serialised by flock on ${BUILD_LOCK_FILE:-<cache>/build.lock} (waits up to BUILD_LOCK_WAIT s, default 3600): they
@@ -60,10 +62,11 @@ for a in "$@"; do
   case $a in
     --android) TARGET=android ;;
     --linux) TARGET=linux ;;
+    --linux-arm64) TARGET=linux-arm64 ;;
     --windows) TARGET=windows ;;
     --fetch) FETCH=1 ;;
     --clean) CLEAN=1 ;;
-    *) echo "usage: sh portal/build.sh [--linux|--windows|--android] [--fetch] [--clean]" >&2; exit 2 ;;
+    *) echo "usage: sh portal/build.sh [--linux|--linux-arm64|--windows|--android] [--fetch] [--clean]" >&2; exit 2 ;;
   esac
 done
 BUILD="$P/.build" # Windows: .build/{lua,mgba,ext}; Android: .build/android/{lua,mgba,ext}
@@ -88,6 +91,18 @@ if [ "$TARGET" = linux ]; then
   LUA_CFLAGS=-fPIC
   AR=$(command -v ar)
   CROSS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+elif [ "$TARGET" = linux-arm64 ]; then
+  [ "$(uname -s)" = Linux ] || { echo "the linux-arm64 build needs a Linux host" >&2; exit 1; }
+  for t in cmake ninja python3 curl sha256sum aarch64-linux-gnu-gcc aarch64-linux-gnu-g++ aarch64-linux-gnu-ar; do
+    command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t (apt install gcc-aarch64-linux-gnu g++-aarch64-linux-gnu cmake ninja-build python3 curl, or use sh portal/build-linux-portable.sh --arm64)" >&2; exit 1; }
+  done
+  LUA_CC=aarch64-linux-gnu-gcc
+  LUA_CFLAGS=-fPIC
+  AR=$(command -v aarch64-linux-gnu-ar)
+  CROSS="-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=aarch64 -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc"
+  CROSS="$CROSS -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++ -DCMAKE_AR=$AR -DCMAKE_FIND_ROOT_PATH=/usr/aarch64-linux-gnu"
+  CROSS="$CROSS -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY"
+  CROSS="$CROSS -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY -DCMAKE_POSITION_INDEPENDENT_CODE=ON"
 elif [ "$(uname -s)" = Linux ]; then
   # Linux host cross-building: LLVM-MinGW for the Windows DLL, the NDK's linux-x86_64 prebuilt for Android.
   for t in cmake ninja python3 curl sha256sum; do
@@ -199,15 +214,22 @@ echo "sources verified; building for $TARGET"
 # ---- Lua 5.4 as a static library: all of src/ except the interpreter and the compiler --------------------------------
 LUA_SRC="$DEPS/lua-$LUA_VERSION/src"
 LUA_LIB="$BUILD/lua/liblua54.a"
+# Windows: Lua's own file calls read a path in the system's code page; ours are UTF-8 (src/utf8_files.h)
+LUA_FILES=
+[ "$TARGET" = windows ] && LUA_FILES="-include utf8_files.h"
+if [ "$TARGET" = windows ] && ! cat "$P/src/utf8_files.h" "$P/src/utf8_files.c" | cmp -s - "$BUILD/lua/.utf8_files"; then rm -f "$LUA_LIB"; fi
 if [ ! -f "$LUA_LIB" ]; then
   mkdir -p "$BUILD/lua"
+  cp "$P/src/utf8_files.h" "$BUILD/lua/" # no spaces in the path
   for f in "$LUA_SRC"/*.c; do
     case $f in */lua.c|*/luac.c) continue ;; esac
     # eval: PATHMAP holds backslash-escaped spaces (see above); LUA_CFLAGS is a list of flags
     o="$BUILD/lua/$(basename "$f" .c).o"
-    eval "\"\$LUA_CC\" \$LUA_CFLAGS $PATHMAP -O2 -std=gnu99 -c \"\$f\" -o \"\$o\""
+    eval "\"\$LUA_CC\" \$LUA_CFLAGS $PATHMAP -I\"\$BUILD/lua\" $LUA_FILES -O2 -std=gnu99 -c \"\$f\" -o \"\$o\""
   done
+  [ "$TARGET" != windows ] || eval "\"\$LUA_CC\" \$LUA_CFLAGS $PATHMAP -O2 -std=gnu99 -c \"\$P/src/utf8_files.c\" -o \"\$BUILD/lua/utf8_files.o\""
   "$AR" rcs "$LUA_LIB" "$BUILD"/lua/*.o
+  [ "$TARGET" != windows ] || cat "$P/src/utf8_files.h" "$P/src/utf8_files.c" >"$BUILD/lua/.utf8_files"
   : >"$BUILD/lua/.pathmap"
 fi
 
@@ -284,5 +306,6 @@ sh "$P/native-stamp.sh" --write "$TARGET"
 case $TARGET in
   windows) ls -l "$P"/project/bin/*.dll ;;
   linux) ls -l "$P"/project/bin/*.linux.*.so ;;
+  linux-arm64) ls -l "$P"/project/bin/*.linux.*.arm64.so ;;
   android) ls -l "$P"/project/bin/*.android.*.so ;;
 esac

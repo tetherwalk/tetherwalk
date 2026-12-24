@@ -192,6 +192,12 @@ const frSyms = {
   // the Quest Log ("Previously on your quest...", played on CONTINUE): non-zero while it records or plays a scene. Its playback
   // replays the recorded field input, a talk to the partner included (lib/trade.lua ignores that talk)
   gQuestLogState: false,
+  // the help screen L or R opens (help_system.c): 1 from its opening until it has closed. It halts every callback of the game, the
+  // stub's too, so the client reads this byte to tell it from a game that has stopped (lib/coop/frame.lua)
+  sInHelpSystem: false,
+  // no code of ours reads this one: a single function names sInHelpSystem, and this byte, two before it and named by three, is the
+  // second witness port-syms asks for
+  gHelpSystemToggleWithRButtonDisabled: false,
   Task_ListMenuHandleInput: true, // the script list menu's input task (field_specials.c; special ShowScrollableMultichoice): the bot's list answer
   CB2_HofIdle: true, // the Hall of Fame screen's idle callback (hall_of_fame.c; Emerald's is CB2_HallOfFame): the bench's long scene
   // the Pokemon Center nurse's heal effect (field_effect.c), replayed on the partner's screen (patches/games/frlg.c svc_tick)
@@ -286,7 +292,7 @@ const swap = {
   METATILES_PRIMARY: 640, TILESET_ATTRS: 0x14, METATILE_ATTR_BYTES: 4, METATILE_BEHAVIOR_MASK: 0x1FF,
   // SaveBlock layout (pret pokefirered include/global.h, the structs' own offset comments; each one is read on the bench). The
   // unused area is SaveBlock1 unused_348C (400 bytes; Emerald's is unused_3598).
-  SB1_FLAGS: 0xEE0, SB1_VARS: 0x1000, SB1_MONEY: 0x290, SB2_KEY: 0xF20, SB1_GAME_STATS: 0x1200, SB1_BAG: 0x310,
+  SB1_FLAGS: 0xEE0, SB1_VARS: 0x1000, SB1_MONEY: 0x290, SB2_KEY: 0xF20, SB1_GAME_STATS: 0x1200, SB1_DAYCARE: 0x2F80, SB1_BAG: 0x310,
   SB1_SEEN1: 0x5F8, SB1_SEEN2: 0x3A18, SB1_UNUSED: 0x348C, SB1_UNUSED_BYTES: 400,
   // struct Bag in FireRed: 42 items, 30 key items, 13 balls, 58 TMs and HMs, 43 berries (4 bytes a slot, in that order)
   BAG_ITEMS_AT: 0, BAG_ITEMS_N: 42, BAG_KEY_AT: 0xA8, BAG_KEY_N: 30, BAG_BALLS_AT: 0x120, BAG_BALLS_N: 13,
@@ -316,7 +322,8 @@ const keyOf = (e) => (typeof e === 'string' ? e : e[0]);
 const consts = bpee.consts.filter((e) => !dropKeys.has(keyOf(e))).map((e) => (swap[keyOf(e)] !== undefined ? [keyOf(e), swap[keyOf(e)]] : e));
 consts.push(['VAR_COOP_RIVAL', swap.VAR_COOP_RIVAL],
   ['BT_GHOST', 'BATTLE_TYPE_GHOST'], ['BT_TRAINER_TOWER', 'BATTLE_TYPE_TRAINER_TOWER'], // FireRed-only flags the port needs
-  ['BT_IS_MASTER', 'BATTLE_TYPE_IS_MASTER'], ['BT_LINK_IN_BATTLE', 'BATTLE_TYPE_LINK_IN_BATTLE'], 'SPECIES_UNOWN', 'FADE_FROM_BLACK');
+  ['BT_IS_MASTER', 'BATTLE_TYPE_IS_MASTER'], ['BT_LINK_IN_BATTLE', 'BATTLE_TYPE_LINK_IN_BATTLE'], 'SPECIES_UNOWN', 'FADE_FROM_BLACK',
+  ['SB1_DAYCARE_5', 0x3C98]); // route5DayCareMon, the day care of one place on Route 5
 
 // Deliveries also given to the partner (lua/lib/gifts.lua). Drawn from FireRed's gym and key-item scripts.
 const giftConsts = ['POCKET_KEY_ITEMS', 'ITEM_HM01', 'ITEM_HM08', 'ITEM_BICYCLE',
@@ -330,6 +337,8 @@ const gifts = {
   leaderTm: ['ITEM_TM39', 'ITEM_TM03', 'ITEM_TM34', 'ITEM_TM19', 'ITEM_TM06', 'ITEM_TM04', 'ITEM_TM38', 'ITEM_TM26'],
   bikes: ['ITEM_BICYCLE'],
   ownChoice: ['SPECIES_BULBASAUR', 'SPECIES_SQUIRTLE', 'SPECIES_CHARMANDER', 'SPECIES_HITMONLEE', 'SPECIES_HITMONCHAN'],
+  // key items each player picks for themselves (the Mt. Moon fossils): neither given nor taken from the partner
+  ownItems: ['ITEM_HELIX_FOSSIL', 'ITEM_DOME_FOSSIL'],
 };
 
 const pendingConsts = [
@@ -339,11 +348,30 @@ const pendingConsts = [
   ['SPECIES_CHIKORITA, SPECIES_CYNDAQUIL, SPECIES_TOTODILE', 'absent', 'F6', 'the Emerald dex-upgrade gift list has no FireRed counterpart (gifts.ownChoice has FireRed\'s own draft)'],
 ];
 
+// The one-time gift Pokemon and eggs, each player's own (tools/games/bpee.mjs giftOnce). FireRed's hidden Eevee ball is never
+// shown again by the game
+const giftOnce = [
+  [1, 53, 'FLAG_GOT_LAPRAS_FROM_SILPH'], // Silph Co. 7F
+  [10, 11, 'FLAG_GOT_EEVEE', 'FLAG_HIDE_EEVEE_BALL'], // Celadon Condominiums roof room
+  [16, 0, 'FLAG_BOUGHT_MAGIKARP'], // Route 4 Pokemon Center
+  [3, 55, 'FLAG_GOT_TOGEPI_EGG'], // Five Island Water Labyrinth
+];
+
 // ---------------------------------------------------------------- flag and var policy (draft)
 const flags = {
   // the two Mt. Moon fossil flags too: each player keeps the fossil they picked, and Cinnabar's lab
   // and Fuchsia's warden read which one this player has
-  perPlayer: ['FLAG_SYS_POKEMON_GET', 'FLAG_SYS_POKEDEX_GET', 'FLAG_SYS_NATIONAL_DEX', 'FLAG_GOT_DOME_FOSSIL', 'FLAG_GOT_HELIX_FOSSIL'],
+  perPlayer: ['FLAG_SYS_POKEMON_GET', 'FLAG_SYS_POKEDEX_GET', 'FLAG_SYS_NATIONAL_DEX', 'FLAG_GOT_DOME_FOSSIL', 'FLAG_GOT_HELIX_FOSSIL',
+    // written when the Cable Club floor loads, from this save's own Wonder Card: synced, it held a player alone at the escalator
+    'FLAG_HIDE_MG_DELIVERYMEN'],
+  // the Fighting Dojo's and Mt. Moon's "already picked" flag and the two objects' hide flags: each player picks for themselves, so
+  // a partner who was not there still can (lib/coop/pick.lua _field_answer). Written as not synced only: the script analysis
+  // still reads them as story flags, which is what keeps the ball scripts in the one-time table and gives each pick its done flag
+  ownPick: ['FLAG_GOT_HITMON_FROM_DOJO', 'FLAG_HIDE_DOJO_HITMONLEE_BALL', 'FLAG_HIDE_DOJO_HITMONCHAN_BALL',
+    'FLAG_GOT_FOSSIL_FROM_MT_MOON', 'FLAG_HIDE_DOME_FOSSIL', 'FLAG_HIDE_HELIX_FOSSIL',
+    // the gift Pokemon and eggs (giftOnce)
+    'FLAG_GOT_LAPRAS_FROM_SILPH', 'FLAG_GOT_EEVEE', 'FLAG_HIDE_EEVEE_BALL', 'FLAG_BOUGHT_MAGIKARP', 'FLAG_GOT_TOGEPI_EGG',
+    'FLAG_NO_ROOM_FOR_TOGEPI_EGG'],
   transient: [ // session or console state, not story
     'FLAG_SYS_FLASH_ACTIVE', 'FLAG_SYS_USE_STRENGTH', 'FLAG_SYS_ON_CYCLING_ROAD', 'FLAG_SYS_SAFARI_MODE', 'FLAG_SYS_CRUISE_MODE',
     'FLAG_SYS_RESET_RTC_ENABLE', 'FLAG_SYS_MYSTERY_GIFT_ENABLED', 'FLAG_SYS_RIBBON_GET', 'FLAG_SHOWN_BOX_WAS_FULL_MESSAGE',
@@ -381,7 +409,10 @@ const vars = {
   // the story state vars of FireRed are VAR_MAP_SCENE_*; the ones below are minigames or per-player
   shared: '^VAR_MAP_SCENE_',
   notShared: ['VAR_MAP_SCENE_TRAINER_TOWER', 'VAR_MAP_SCENE_FUCHSIA_CITY_SAFARI_ZONE_ENTRANCE',
-    'VAR_MAP_SCENE_CINNABAR_ISLAND_POKEMON_LAB_EXPERIMENT_ROOM_REVIVE_STATE'],
+    'VAR_MAP_SCENE_CINNABAR_ISLAND_POKEMON_LAB_EXPERIMENT_ROOM_REVIVE_STATE',
+    'VAR_MAP_SCENE_POKEMON_CENTER_TEALA'],
+  // the Cable Club's own tutorial on the first visit upstairs: each player's own, never held for the partner
+  ownScenes: ['VAR_MAP_SCENE_POKEMON_CENTER_TEALA'],
   extraShared: ['VAR_VERMILION_CITY_TICKET_CHECK_TRIGGER'],
   unused: '^VAR_UNUSED',  // none in FireRed: the VAR_COOP_* picks are verified by a scan of pret instead
 };
@@ -495,7 +526,7 @@ const config = {
   alias, tweaks, sprites,
   syms, literals, hooks, veneer: 'LinkTestScreen',
   headers: bpee.headers.filter((h) => !['constants/battle_frontier.h', 'constants/frontier_util.h'].includes(h)),
-  giftConsts, tradeConsts, gifts, consts,
+  giftConsts, tradeConsts, gifts, giftOnce, consts,
   flags, vars, pairs, cats,
   // Oak's three balls are one exclusive pick (tools/gen-tables.mjs "exclusive picks"): the first to
   // confirm a ball has it. The host picks first, the guest waits, and the rival takes

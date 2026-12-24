@@ -63,6 +63,7 @@ func run(a: Dictionary) -> int:
 		say("settings_sent", core.run_lua(Portal.rules_call({"exp": "half", "capture": "one", "legendaries": "thrower"}))
 			and core.run_lua(Portal.options_call({"convenience": {"repel": true}, "cheats": {}, "free_mode": false})))
 		say("settings_read", core.run_lua('assert(coop.client.pair.rules.exp == "half" and coop.client.options.convenience.repel == true)'))
+		say("tune_table", core.run_lua('assert(require("lib.tweaks").tuned())')) # an original game's own difficulty table, loaded through this core's require
 		core.run_lua(Portal.connect_call(srv.host, srv.port, ""))
 		# the relay's other player (check.mjs) joins our room, stays a moment and leaves; real time, as the network needs it
 		var deadline := Time.get_ticks_msec() + 30000

@@ -37,6 +37,7 @@ func _initialize() -> void:
 	disk_fails()
 	d40()
 	d41()
+	find_words()
 	_wipe(ROOT)
 	print("G6 done (%d failed)" % failed)
 	quit(1 if failed > 0 else 0)
@@ -557,3 +558,25 @@ func d41() -> void:
 	ok("d41_apply_updates_record", SlotCopy.apply(g.st, g.lib, SHA, o3) == "" and g.st.get_slot(SHA, 6).get("kind") == "alone" and g.st.get_slot(SHA, 6).get("preset") == "pair")
 	ok("d41_bad_plans", SlotCopy.apply(g.st, g.lib, SHA, {"from": 1, "to": 1}) == "bad_request" and SlotCopy.apply(g.st, g.lib, SHA, {"from": 4, "to": 5}) == "nothing"
 		and SlotCopy.apply(g.st, g.lib, "zz", {"from": 1, "to": 2}) == "bad_request")
+
+
+## The find words (join_game.gd) let a removed player find the host again: no report carries one, and a restore keeps this device's own
+func find_words() -> void:
+	var word := "0a1b2c3d"
+	var cfg := ConfigFile.new()
+	cfg.set_value("portal", "find_words", {"11112222": word, "33334444": "4d5e6f70"})
+	cfg.set_value("portal", "lang", "pt")
+	var mine := cfg.encode_to_text()
+	var sent := ReportBundle.without_secrets(_text(mine)).get_string_from_utf8()
+	ok("no_find_word_in_a_report", mine.contains(word) and not sent.contains(word) and not sent.contains("4d5e6f70"), sent)
+	var read := ConfigFile.new()
+	ok("the_rest_still_reads", read.parse(sent) == OK and read.get_value("portal", "lang") == "pt" and read.get_value("portal", "find_words") == {}, sent)
+	ok("nor_from_a_cut_file", not ReportBundle.without_secrets(_text(mine.left(mine.find("4d5e6f70") + 8))).get_string_from_utf8().contains(word))
+	var plain := _text("[portal]\nlang=\"pt\"\nfind_words={}\n")
+	ok("without_one_byte_for_byte", ReportBundle.without_secrets(plain) == plain)
+	var report := ReportBundle.new()
+	report.config_path = ROOT.path_join("words.cfg")
+	_put(report.config_path, _text(mine))
+	var back := ConfigFile.new()
+	ok("a_restore_keeps_this_device_s_words", back.parse(report._keeping_secrets(_text(sent)).get_string_from_utf8()) == OK
+		and back.get_value("portal", "find_words") == cfg.get_value("portal", "find_words") and not back.has_section("friends"))

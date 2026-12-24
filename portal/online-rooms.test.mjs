@@ -58,10 +58,12 @@ function startProxy(target, lat, jit) {
     c.setNoDelay(true); u.setNoDelay(true);
     const pipe = (from, to) => {
       let last = 0;
+      const held = []; // two timers due in the same millisecond may fire in either order: each one sends the oldest chunk held
       from.on('data', (d) => {
         const due = Math.max(last, Date.now() + Math.max(0, lat + (Math.random() * 2 - 1) * jit));
         last = due;
-        setTimeout(() => { if (!to.destroyed) to.write(d); }, Math.max(0, due - Date.now()));
+        held.push(d);
+        setTimeout(() => { const next = held.shift(); if (!to.destroyed) to.write(next); }, Math.max(0, due - Date.now()));
       });
       from.on('close', () => setTimeout(() => to.destroy(), lat + jit + 5));
       from.on('error', () => to.destroy());

@@ -16,6 +16,7 @@ const Seats := preload("res://seats.gd")
 const ScreenStack := preload("res://screen_stack.gd")
 
 const MAX_WIDTH := 560.0 # the panel is never wider than this, in units
+const ROW_MAX := 4         # more answers than this are a list, one under the other: on a television eight of them made one row across the screen
 const MENU_WIDTH := 760.0 # ... but a long menu in two columns may grow up to this for its longest text
 const BUTTON_H := 56.0   # UITheme.MIN_BUTTON
 const GRACE_MS := 700    # opts.interrupts: a press this soon after it shows was for the game
@@ -46,6 +47,8 @@ var _seat := Seats.cur() # The seat that opened it: the deferred entrance reads 
 var _scroll_box: VBoxContainer
 var _row: Control          # the container that holds the buttons now (a VBox when compact, two columns for a long menu, a flow row otherwise)
 var _row_holder: Control
+var _button_scroll: ScrollContainer
+var _stick := 0            # the way the left stick is held over a long text (-1 up, 1 down): one push is one step
 var _primary := -1
 var _cancel := -1
 var _done := false
@@ -95,7 +98,7 @@ static func _show_next(key: int) -> void:
 	st["cur"] = null
 	var q: Array = st["q"]
 	while not q.is_empty():
-		var d: Control = q.pop_front()
+		var d: Variant = q.pop_front() # untyped: one freed while it waited cannot be put in a typed variable
 		if not is_instance_valid(d):
 			continue
 		var owner_node: Variant = d.opts.get("owner")
@@ -242,6 +245,7 @@ func _ready() -> void:
 	_scroll = ScrollContainer.new()
 	_scroll.name = "scroll"
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.follow_focus = true # a list in the body (a zip's games): the pad's focus stays in view
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.add_child(_scroll)
 	_scroll_box = VBoxContainer.new()
@@ -255,15 +259,28 @@ func _ready() -> void:
 	if content is Control:
 		_scroll_box.add_child(content)
 	UI.touch_scroll(_scroll)
+	_scroll.gui_input.connect(_read_on)
+	_scroll.focus_entered.connect(_scroll.queue_redraw)
+	_scroll.focus_exited.connect(_scroll.queue_redraw)
+	_scroll.draw.connect(_ring_text)
 	_scroll.visible = body_text != "" or content is Control
 	_scroll_box.minimum_size_changed.connect(_fit_scroll)
 	if details != "":
-		details_button = UI.button(Lang.t("Copy the details"), _copy_details)
+		details_button = UI.copies(UI.button(Lang.t("Copy the details"), func(): pass), func(): return details)
 		details_button.name = "details"
 		details_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN # a secondary button, not a loose line of text
 		col.add_child(details_button)
+	_button_scroll = ScrollContainer.new() # a long stack of buttons on a low window scrolls; the focused one is kept in view
+	_button_scroll.name = "button_scroll"
+	_button_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_button_scroll.follow_focus = true
+	_button_scroll.clip_contents = false
+	col.add_child(_button_scroll)
+	UI.touch_scroll(_button_scroll)
 	_row_holder = MarginContainer.new() # a plain slot: the container inside it follows the size class
-	col.add_child(_row_holder)
+	_row_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_button_scroll.add_child(_row_holder)
+	_row_holder.minimum_size_changed.connect(_fit_scroll)
 	for i in actions.size():
 		var a: Dictionary = actions[i]
 		var b := UI.button(str(a.get("text", "")), _press.bind(i), a.kind)
@@ -329,10 +346,66 @@ func _fit() -> void:
 func _fit_scroll() -> void:
 	if _scroll == null or not is_inside_tree():
 		return
-	var cap := get_viewport_rect().size.y * SCROLL_SHARE
+	var view := get_viewport_rect().size
+	var cap := view.y * SCROLL_SHARE
 	var want := minf(_scroll_box.get_combined_minimum_size().y, cap)
+	# a text that does not fit takes the focus, so that a keyboard or a pad can read it (a content's own controls do that otherwise)
+	var content: Variant = opts.get("content")
+	var long: bool = (content == null or content is Label) and _scroll_box.get_combined_minimum_size().y > cap + 0.5
+	_scroll.focus_mode = Control.FOCUS_ALL if long else Control.FOCUS_NONE
 	if not is_equal_approx(_scroll.custom_minimum_size.y, want):
 		_scroll.custom_minimum_size.y = want
+	if _button_scroll == null:
+		return
+	# the buttons take their own height, or what the window leaves them under the rest of the panel
+	var m := SafeFrame.current(view)
+	var need := _row_holder.get_combined_minimum_size().y
+	var rest := panel.get_combined_minimum_size().y - _button_scroll.get_combined_minimum_size().y
+	var height := minf(need, maxf(view.y - float(m[1]) - float(m[3]) - rest, BUTTON_H))
+	_button_scroll.clip_contents = height < need - 0.5 # clipping would also cut the focus ring, so only when it scrolls
+	if not is_equal_approx(_button_scroll.custom_minimum_size.y, height):
+		_button_scroll.custom_minimum_size.y = height
+	if _button_scroll.clip_contents:
+		_show_focused()
+
+
+# Up and down on a long text that has the focus: a step of it. At either end the press moves the focus on, as anywhere else.
+func _read_on(event: InputEvent) -> void:
+	if event is InputEventJoypadMotion and event.axis == JOY_AXIS_LEFT_Y and absf(event.axis_value) < 0.5:
+		_stick = 0
+	for way: int in [-1, 1]:
+		if not event.is_action_pressed("ui_up" if way < 0 else "ui_down", true):
+			continue
+		if event is InputEventJoypadMotion: # a stick reports the same push many times
+			if _stick == way:
+				_scroll.accept_event()
+				return
+			_stick = way
+		var bar := _scroll.get_v_scroll_bar()
+		var to := clampi(_scroll.scroll_vertical + way * int(maxf(_scroll.size.y * 0.6, 40.0)), 0, maxi(0, int(ceilf(bar.max_value - bar.page))))
+		if to != _scroll.scroll_vertical:
+			_scroll.scroll_vertical = to
+			_scroll.accept_event()
+
+
+# The focus ring of the text, inside its edge (the scroll clips what is outside)
+func _ring_text() -> void:
+	if not _scroll.has_focus(true):
+		return
+	var ring := UITheme.focus_box()
+	_scroll.draw_style_box(ring, Rect2(Vector2.ZERO, _scroll.size).grow(-ring.expand_margin_left))
+
+
+# The focus was given before the scroll had its height: once it is laid out, bring the focused button into it
+func _show_focused() -> void:
+	var tree := get_tree()
+	for i in 2:
+		await tree.process_frame
+	if not is_instance_valid(self) or not is_inside_tree():
+		return
+	var held := get_viewport().gui_get_focus_owner()
+	if held != null and _button_scroll.is_ancestor_of(held):
+		_button_scroll.ensure_control_visible(held)
 
 
 # The panel's width that holds every button in one row
@@ -352,7 +425,7 @@ func _row_width() -> float:
 func _must_stack(avail: float) -> bool:
 	if avail < MAX_WIDTH or UIScale.size_class(get_viewport_rect().size).width == UIScale.COMPACT:
 		return true
-	return _columns_width(avail) == 0.0 and _row_width() > avail
+	return _columns_width(avail) == 0.0 and (_row_width() > avail or buttons.size() > ROW_MAX)
 
 
 # Buttons: stacked full width with the primary on top (compact), else in a row, right-aligned, with the primary on the right
@@ -453,6 +526,10 @@ func _danger_last(order: Array) -> void:
 
 ## Where the focus starts: on the primary action, but on the cancel action when the primary is a danger action
 func start_index() -> int:
+	var start := str(opts.get("start", ""))
+	for i in actions.size():
+		if start != "cancel" and start != "" and str(actions[i].get("name", "")) == start:
+			return i
 	if _cancel >= 0 and str(opts.get("start", "")) == "cancel":
 		return _cancel
 	if _primary >= 0 and actions[_primary].kind == "danger" and _cancel >= 0:
@@ -471,6 +548,8 @@ func _focus_start() -> void:
 # The focus never leaves the dialog (a controller's D-pad would otherwise walk to the page behind the scrim)
 func _on_focus(c: Control) -> void:
 	if _done or not is_inside_tree() or c == null or self.is_ancestor_of(c) or not _is_current():
+		return
+	if get_tree().get_first_node_in_group("pad_keyboard") != null: # the pad's keyboard, typing into this dialog's field
 		return
 	_take_focus_back.call_deferred()
 
@@ -519,11 +598,6 @@ func _meant_for_the_game(event: InputEvent) -> bool:
 	return true
 
 
-func _copy_details() -> void:
-	if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
-		DisplayServer.clipboard_set(details)
-
-
 func _owner_left() -> void:
 	if _done:
 		return
@@ -531,7 +605,11 @@ func _owner_left() -> void:
 	closed.emit(-1)
 	if is_inside_tree():
 		queue_free()
-	_after_close()
+	# deferred: this runs while the screen is being removed, when its viewport takes no new child (the next question was lost)
+	var key := int(get_meta("host_key", 0))
+	if _state(key)["cur"] == self: # it stays in the tree until the frame ends: the turn is given up now
+		_state(key)["cur"] = null
+	_show_next.bind(key).call_deferred()
 
 
 func _press(i: int) -> void:
@@ -559,10 +637,20 @@ func _press(i: int) -> void:
 		confirmed.emit()
 	queue_free()
 	_after_close()
+	_hand_on(back_to, ring)
 
 
 func _after_close() -> void:
 	_show_next(int(get_meta("host_key", 0)))
+
+
+# A question asked by this one's answer (a row's menu, then "are you sure") opened while nothing had the focus: it gives it back to
+# what this one would have
+func _hand_on(back_to: WeakRef, ring: bool) -> void:
+	var next: Variant = _state(int(get_meta("host_key", 0)))["cur"]
+	if _live(next) and next._opener == null:
+		next._opener = back_to
+		next._opener_ring = ring
 
 
 ## Takes it away unanswered, showing or waiting: no action runs (newer news replaces it). The next one in line shows.

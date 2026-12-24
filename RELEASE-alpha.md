@@ -3,7 +3,7 @@
 Tetherwalk is an unofficial co-op mod for Game Boy Advance Pokémon games: two players, two games, one story. This is an **alpha** release:
 it is playable and under active development, and it has the known issues listed below.
 
-This release is version `v0.1.0-alpha.2`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
+This release is version `v0.1.0-alpha.3`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
 **Settings > About** shows the build number, the one in the download file names. That number, not the tag, tells which of two builds is newer: it only grows.
 
 ## What this alpha contains
@@ -57,7 +57,7 @@ experimental (see [Playing from two different homes](docs/guide.md#playing-from-
 - Your own ROM dump of a supported game (see "Bring your own ROM").
 - Both devices on the same Wi-Fi, one on the other's hotspot, or both on the same virtual network (experimental).
 
-This version, 0.1.0-alpha.2, was tested on Linux desktops. Its Android app was tested in an emulator, not yet on a phone, and its Windows package has only been started on Linux with Wine. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
+This version, 0.1.0-alpha.3, was tested on Linux desktops. Its Android app was tested in an emulator, not yet on a phone, and its Windows package has only been started on Linux with Wine. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
 
 ## Install
 
@@ -85,10 +85,10 @@ only after you press **Update**, verifies the file and leaves the final install 
 ## Before you uninstall: your saves
 
 **Uninstalling the Android app deletes your saved games**, their checkpoints and your settings, because they live in the app's own storage
-(clearing the app's data does the same). The app keeps automatic copies of each game's last 5 saves, but they live on the device and go with the app, and
-this version cannot export them. Keep the app installed while a game matters to you. On Windows the saves live in the app's data folder, not in the program folder.
+(clearing the app's data does the same). The app keeps automatic copies of each game's last 5 saves, but they live on the device and go with the app.
+To keep a game, copy it out first: open the menu of its card and tap **Export this save (.sav)** (see [the guide](docs/guide.md)). On Windows the saves live in the app's data folder, not in the program folder.
 
-Android refuses to update an app across different signing keys. If a later build is signed with a different key than the one installed, you have to uninstall first, which erases your games and the app's automatic copies with them. This version cannot export your games, so do not switch while a game matters to you.
+Android refuses to update an app across different signing keys. If a later build is signed with a different key than the one installed, you have to uninstall first, which erases your games and the app's automatic copies with them. Export every game you want to keep before you do it, and import it in the new one.
 
 Saves and game slots of earlier alpha builds are read by newer builds. If a build ever has to break that, its release notes say so at the top, with how to keep your game.
 
@@ -141,7 +141,7 @@ Built with AI-assisted development; every change is reviewed and tested before r
 
 ## Known issues
 
-- **No full human playthrough yet.** Every game was tested by automated co-op runs up to the credits. No person has finished a full co-op game, and
+- **No full human playthrough yet.** Every game was tested by automated co-op runs that jump from key battle to key battle up to the credits. No person has finished a full co-op game, and
   no pair has played on two real devices over a long session.
 - **Extreme+ is experimental.** It plays in pair battles only. On Radical Red 4.1 its automated checks passed twice after one defect was fixed (see [testing](docs/testing.md)), but it is the least-tried path, so a battle may still feel off.
 - **Radical Red:** arena battles were not fully tested; treat long arena fights as untried. Some options do not apply to it and are greyed with a reason. How the story follows a partner on it is not

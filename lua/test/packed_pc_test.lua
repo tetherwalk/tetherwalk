@@ -136,6 +136,16 @@ function T.the_obs_snapshot_does_not_read_a_packed_pc_as_boxed_structs()
   end)
 end
 
+-- Radical Red's Fairy is type 23: the partner's mask of primary types must survive the message
+function T.a_partner_with_a_fairy_type_keeps_its_whole_type_mask()
+  local fairy = dofile("lua/data/rr41/symbols.lua").const.AIPLUS_TYPE_FAIRY
+  local env, m = world()
+  local c = challenge.new(m, save.new(m))
+  local ty = 1 << fairy | 1 << 11
+  c:on_message({ t = "cl", from = 1, ty = ty })
+  assert(c.peer_t == ty, "the partner's types: " .. tostring(c.peer_t))
+end
+
 -- Another game loaded (a checkpoint from before the fall): what this session knew of the fallen is not true there
 function T.a_loaded_game_forgets_the_fallen_of_the_one_before()
   packed(function()

@@ -18,6 +18,8 @@ const BuildInfo := preload("res://build_info.gd")
 const CrashLog := preload("res://crash_log.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const RomHacks := preload("res://rom_hacks.gd")
+const SavePeek := preload("res://save_peek.gd")
+const PlayTime := preload("res://play_time.gd")
 const Portal := preload("res://portal.gd")
 const SlotStore := preload("res://slot_store.gd")
 
@@ -126,7 +128,9 @@ func gather() -> Dictionary:
 				var index := CpIndex.file(dir) # after a cut write the report carries the copy the game would load, under the index's name
 				if index != "":
 					_add(files, "checkpoints/%s%s/index.json" % [selected, RomLibrary.slot_tag(slot)], index)
-	files["portal.cfg"] = without_secrets(FileAccess.get_file_as_bytes(config_path)) if FileAccess.file_exists(config_path) else PackedByteArray()
+	var cfg: Variant = _read(config_path) if FileAccess.file_exists(config_path) else PackedByteArray()
+	if cfg != null: # as _add: one that cannot be read stays out
+		files["portal.cfg"] = without_secrets(cfg)
 	files["crash.txt"] = CrashLog.report(exits).to_utf8_buffer()
 	return files
 
@@ -138,12 +142,46 @@ static func _add(files: Dictionary, name: String, path: String) -> void:
 		files[name] = data
 
 
-## The settings file without the partners' secrets (friends.gd): whoever holds one can enter that pair's room. Done on the text, not on
-## parsed values, so a damaged file loses them too and one without any travels byte for byte.
+## The settings file without the partners' secrets (friends.gd): whoever holds one can enter that pair's room. Nor the find words
+## (join_game.gd): a removed player who read one in a report could find the host again. Done on the text, not on parsed values, so a
+## damaged file loses them too and one without any travels byte for byte.
 static func without_secrets(cfg: PackedByteArray) -> PackedByteArray:
-	var re := RegEx.create_from_string("(\"secret\"\\s*:\\s*)\"[^\"]*\"?")
+	var re := RegEx.create_from_string("(\"(?:secret|vk)\"\\s*:\\s*)\"[^\"]*\"?")
+	var words := RegEx.create_from_string("(?m)^(find_words\\s*=\\s*)\\{[^}]+\\}?")
 	var text := cfg.get_string_from_utf8()
-	return re.sub(text, "$1\"\"", true).to_utf8_buffer() if re.search(text) != null else cfg
+	if re.search(text) == null and words.search(text) == null:
+		return cfg
+	return words.sub(re.sub(text, "$1\"\"", true), "$1{}", true).to_utf8_buffer()
+
+
+## The bundle's settings file with this device's own partner secrets put back (a bundle carries none): matched by server and room. Its find
+## words too, all of them: without its word, a player removed from a game would find the host again
+func _keeping_secrets(bytes: PackedByteArray) -> PackedByteArray:
+	var mine := ConfigFile.new()
+	var theirs := ConfigFile.new()
+	if mine.load(config_path) != OK or theirs.parse(bytes.get_string_from_utf8()) != OK:
+		return bytes
+	var own: Variant = mine.get_value("friends", "list", [])
+	var list: Variant = theirs.get_value("friends", "list", [])
+	if not own is Array or not list is Array:
+		return bytes
+	var changed := false
+	var words: Variant = mine.get_value("portal", "find_words", {})
+	if words is Dictionary and not words.is_empty():
+		theirs.set_value("portal", "find_words", words)
+		changed = true
+	for e: Variant in list:
+		for o: Variant in own:
+			if e is Dictionary and o is Dictionary and e.get("server") == o.get("server") and e.get("room") == o.get("room"):
+				for k in ["secret", "vk"]:
+					if str(e.get(k, "")) == "" and str(o.get(k, "")) != "":
+						e[k] = o[k]
+						changed = true
+	if not changed:
+		return bytes
+	if not list.is_empty() or theirs.has_section_key("friends", "list"):
+		theirs.set_value("friends", "list", list)
+	return theirs.encode_to_text().to_utf8_buffer()
 
 
 ## The game slot a bundle path belongs to: 1 to 6 for a save or a checkpoint file (1 Together's names, 2 ".solo", 3 to 6 ".sN"), 0 for what is
@@ -455,7 +493,7 @@ func apply_restore(p: Dictionary) -> Dictionary:
 	var undo := {"sha1": sha, "cfg": null, "sidecar": null}
 	var b := _new_backup()
 	if b == "":
-		return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
+		return {"error": Lang.t("Could not keep a backup, so nothing was changed. Free some space and try again.")}
 	var todo: Array = []
 	for n in range(1, RomLibrary.MAX_SLOTS + 1):
 		if not p.slots.has(n) or not p.slots[n].restore:
@@ -489,24 +527,24 @@ func apply_restore(p: Dictionary) -> Dictionary:
 		if p.slots[n].has_save:
 			DirAccess.make_dir_recursive_absolute(save_dest.get_base_dir())
 			if Portal.write_atomic(save_dest, p.files["saves/%s%s.sav" % [sha, tag]]) != OK:
-				return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
+				return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 		if p.slots[n].checkpoints > 0:
 			_clear_checkpoints(cp_dir)
 			DirAccess.make_dir_recursive_absolute(cp_dir)
 			for path: String in p.files:
 				if path.begins_with("checkpoints/%s%s/" % [sha, tag]) and (path.ends_with(".ss") or path.ends_with("/index.json")) and path.count("/") == 2:
 					if _id_ok(path.get_file()) and Portal.write_atomic(cp_dir.path_join(path.get_file()), p.files[path]) != OK:
-						return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
+						return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 	if side.action == "write":
 		DirAccess.make_dir_recursive_absolute(side_path.get_base_dir())
 		if Portal.write_atomic(side_path, side.bytes) != OK:
-			return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
+			return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 	elif side.action == "delete":
 		if not _remove_file(side_path):
-			return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
+			return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 	if p.has_cfg:
-		if Portal.write_atomic(config_path, p.files["portal.cfg"]) != OK:
-			return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
+		if Portal.write_atomic(config_path, _keeping_secrets(p.files["portal.cfg"])) != OK:
+			return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 	_prune_backups(b.get_file())
 	return {"backup": b.get_file(), "cfg": p.has_cfg, "slots": todo}
 
@@ -556,7 +594,9 @@ static func has_saved_game(data: PackedByteArray) -> bool:
 
 
 ## What importing the file would do for the picked game, into `slot` (1 to 6; any place takes either kind):
-## {"ok", "sha1", "name", "slot", "kind", "new_record", "data", "had_save"} or {"error"}. Nothing changes. `kind` is the kind of the slot's record;
+## {"ok", "sha1", "name", "slot", "kind", "new_record", "data", "had_save", "other_game", "unsure", "about"} or {"error"}. Nothing changes.
+## "other_game" is SavePeek.family of a file from other games than the picked one ("" = the same, or one of the two is not known), "unsure"
+## says the file holds no complete saved game, "about" is what it says of itself (play time, badges, team); none of the three refuses. `kind` is the kind of the slot's record;
 ## a slot with no record yet gets `kind` as given ("together" or "alone", the player's choice for a new game; empty or unknown = the number's old
 ## kind, SlotStore.legacy_kind, the fallback for callers that name no kind) and `new_record` is true: apply_sav creates the record, so the kind is
 ## written down, never implied by the slot number. A slot that has a record keeps its own kind whatever is asked.
@@ -571,15 +611,52 @@ func plan_sav(path: String, slot := 1, kind := "") -> Dictionary:
 	var data := f.get_buffer(SAV_SIZES[-1] + 1)
 	f.close()
 	if not SAV_SIZES.has(data.size()):
-		return {"error": Lang.t("That is not a save of this game. It should be a .sav of 128 KB."), "raw": "size %d" % data.size()}
+		return {"error": Lang.t("This file cannot be brought in. It should be a .sav (or .srm) of 128 KB, made by saving in the game's own menu. A save state does not work."), "raw": "size %d" % data.size()}
 	if not has_saved_game(data):
 		return {"error": Lang.t("That file holds no saved game."), "raw": "no signature"}
 	var rec: Dictionary = _slot_store().get_slot(selected, slot, _config())
 	var k := str(rec.get("kind", kind))
 	if not SlotStore.KINDS.has(k):
 		k = SlotStore.legacy_kind(slot)
+	var hack_id := ""
+	for h in RomHacks.HACKS:
+		if h.sha1 == selected:
+			hack_id = h.id
+	var game := SavePeek.game_of(selected, hack_id)
+	var mine := SavePeek.family_of(game)
+	var theirs := SavePeek.family(data)
+	var other := theirs if mine != "" and theirs != "" and theirs != mine else ""
+	if other != "": # read with its own game's layout; Ruby and Sapphire have none here, so only their play time is said
+		game = {"frlg": "bpre", "emerald": "bpee"}.get(other, "")
+	var seen := SavePeek.peek(data, game)
+	var about := PackedStringArray()
+	if seen.minutes >= 0:
+		about.append(PlayTime.text(seen.minutes))
+	if SavePeek.text(seen) != "":
+		about.append(SavePeek.text(seen))
 	return {"ok": true, "sha1": selected, "name": game_name(), "slot": slot, "kind": k, "new_record": rec.is_empty(), "data": data,
-		"had_save": FileAccess.file_exists(library.save_path(selected, slot))}
+		"had_save": FileAccess.file_exists(library.save_path(selected, slot)), "other_game": other, "unsure": not SavePeek.whole(data),
+		"about": " · ".join(about)}
+
+
+## The question for a file from another game (plan_sav's "other_game")
+static func other_game_text(p: Dictionary) -> String:
+	match str(p.other_game):
+		"frlg":
+			return Lang.t("This save looks like one from Pokémon FireRed or LeafGreen, and this game is %s. The game would not read it well: add FireRed or LeafGreen and import it there.") % p.name
+		"emerald":
+			return Lang.t("This save looks like one from Pokémon Emerald, and this game is %s. The game would not read it well: add Emerald and import it there.") % p.name
+	return Lang.t("This save looks like one from Pokémon Ruby or Sapphire, and this game is %s. The game would not read it well. Ruby and Sapphire are not supported.") % p.name
+
+
+## The confirmation's lines about the file itself
+static func file_lines(p: Dictionary) -> Array:
+	var out: Array = []
+	if p.about != "":
+		out.append(Lang.t("In the file: %s") % p.about)
+	if p.unsure:
+		out.append(Lang.t("The app could not find a complete saved game in this file, so it may be damaged."))
+	return out
 
 
 ## The picked game's six places for the import dialog (SlotStore.list rows), [] with no game picked
@@ -608,7 +685,7 @@ func apply_sav(p: Dictionary) -> Dictionary:
 	var undo := {"sha1": p.sha1, "save": null, "checkpoints": null, "cfg": null, "save_alone": null, "checkpoints_alone": null}
 	var b := _new_backup()
 	if b == "":
-		return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
+		return {"error": Lang.t("Could not keep a backup, so nothing was changed. Free some space and try again.")}
 	var dest: String = library.save_path(p.sha1, slot)
 	undo["save" + suffix] = _backup_file(dest, b.path_join("save%s.sav" % suffix))
 	if undo["save" + suffix] == null:
@@ -625,7 +702,7 @@ func apply_sav(p: Dictionary) -> Dictionary:
 		# the record first: create refuses a place that already holds files, and the save is about to be one
 		var made := _slot_store().create(p.sha1, str(p.get("kind", SlotStore.legacy_kind(slot))), slot, {}, {"origin": "imported"}, _config())
 		if made.has("error"):
-			return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
+			return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 	DirAccess.make_dir_recursive_absolute(dest.get_base_dir())
 	if Portal.write_atomic(dest, p.data) != OK:
 		if new_record: # nothing came of it: the sidecar goes back as it was
@@ -633,7 +710,7 @@ func apply_sav(p: Dictionary) -> Dictionary:
 				Portal.write_atomic(side_path, FileAccess.get_file_as_bytes(b.path_join("slots.json")))
 			else:
 				DirAccess.remove_absolute(side_path)
-		return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
+		return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 	_prune_backups(b.get_file())
 	return {"backup": b.get_file(), "cfg": false}
 
@@ -688,7 +765,7 @@ static func _remove_file(path: String) -> bool:
 # A backup that could not be completed: it is removed (it must not count as one of the kept ones) and nothing has been touched
 func _abort_backup(backup: String) -> Dictionary:
 	_remove_tree(backup)
-	return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
+	return {"error": Lang.t("Could not keep a backup, so nothing was changed. Free some space and try again.")}
 
 
 # A restore replaces the checkpoint store: the index and the states go, anything else (pair statistics) stays
@@ -748,7 +825,7 @@ func undo_last() -> Dictionary:
 	var undo: Variant = JSON.parse_string(FileAccess.get_file_as_string(b.path_join("undo.json")))
 	if not undo is Dictionary or not RegEx.create_from_string(SHA_RE).search(str(undo.get("sha1", ""))):
 		return {"error": Lang.t("There is nothing to undo.")}
-	var failed := {"error": Lang.t("Could not write the restored files."), "backup": name}
+	var failed := {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": name}
 	var sha: String = undo.sha1
 	var writes := {} # destination -> the backup file that goes there
 	var removes: Array = []
@@ -795,6 +872,8 @@ func undo_last() -> Dictionary:
 		DirAccess.make_dir_recursive_absolute(dest.get_base_dir())
 		if Portal.write_atomic(dest, data[dest]) != OK:
 			return failed
+		if dest == config_path:
+			failed["cfg"] = true # back already, also if a file further on cannot be removed: the screen loads it
 	for path: String in removes:
 		if not _remove_file(path):
 			return failed

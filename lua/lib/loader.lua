@@ -67,6 +67,11 @@ for _, e in ipairs(onetime) do if M.is_service_entry(e) then service[e[1]] = tru
 ---@return boolean
 function M.is_service(p) return service[p] == true end
 
+-- A one-time gift Pokemon or egg is each player's own (syms.gift_once, its done flag): its script is never a shared scene, so the
+-- stub gets it as kind 3 (held by the gate, not by the story lock-step), or the one who joins later would wait for the partner.
+local gift_done = {}
+for _, g in ipairs(syms.gift_once or {}) do gift_done[g[3]] = true end
+
 --- One-time script table: 8 bytes per entry { u32 address, u16 flag, u8 type, u8 0 }, sorted by address.
 ---@return string bytes
 function M.table_image()
@@ -75,7 +80,7 @@ function M.table_image()
     assert(e[1] > last, "onetime.lua is not sorted by address at entry " .. i)
     last = e[1]
     if not M.is_service_entry(e) then -- a service is no one-time script at all: the stub never holds it
-      local kind = e[3] -- kind 3 (a legendary): held by the gate like a story script, but never a shared scene for the story lock-step
+      local kind = e[3] == 2 and gift_done[e[2]] and 3 or e[3] -- kind 3 (a legendary, a gift): held by the gate like a story script, but never a shared scene for the story lock-step
       parts[#parts + 1] = string.pack("<I4I2BB", e[1], e[2], kind, 0)
     end
   end
@@ -335,6 +340,7 @@ end
 -- Checks the ROM and works out everything that lives in the ROM copy (stub, one-time table, BACK scripts, hooks): the plan, or
 -- nil and the reason.
 local function prepare(env)
+  if M.blocked then return nil, "the self-test of this modified game failed" end
   local ok, rec = M.verify_rom(env)
   if not ok then return nil, rec end
   local img = M.stub_image()
@@ -358,14 +364,26 @@ local function prepare(env)
   return { img = img, entry = entry, plan = plan, tbl = tbl, count = count, back = back }
 end
 
+M.originals = {}
+
 local function apply(env, p)
   if not write_rom(env, stub.base, p.img) or not write_rom(env, expected.tableBase, p.tbl) or not write_rom(env, M.BACK_BASE, p.back) then
     return false, "could not write to the in-memory copy of the ROM"
   end
   for _, h in ipairs(p.plan) do
+    local was = env.mem.readRange(h.addr, #h.bytes)
+    if was ~= h.bytes then M.originals[h.addr] = was end
     if not write_rom(env, h.addr, h.bytes) then return false, "could not write a hook to the in-memory copy of the ROM" end
   end
   return true
+end
+
+--- Puts the game's own bytes back at every site this process patched (the stub and the tables stay in the free space, unused).
+---@param env table environment: { mem = memory accessors, ... }
+function M.unpatch(env)
+  M.uninstall(env)
+  for addr, bytes in pairs(M.originals) do write_rom(env, addr, bytes) end
+  M.originals = {}
 end
 
 --- Writes the ROM part of the patch only (nothing in RAM, anywhere in the game): true, or false and the reason. A checkpoint load

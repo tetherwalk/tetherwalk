@@ -7,8 +7,10 @@
 
 extends RefCounted
 
+const ChoiceDialog := preload("res://choice_dialog.gd")
 const CrashLog := preload("res://crash_log.gd")
 const HackCfg := preload("res://hack_cfg.gd")
+const FailSteps := preload("res://fail_steps.gd")
 const JoinGame := preload("res://join_game.gd")
 const Lang := preload("res://lang.gd")
 const LocalGame := preload("res://local_game.gd")
@@ -18,6 +20,7 @@ const SoloPlay := preload("res://screens/solo_play.gd")
 const NewGame := preload("res://new_game.gd")
 const Notices := preload("res://notices.gd")
 const DiaryPage := preload("res://diary_page.gd")
+const PlayTime := preload("res://play_time.gd")
 const SavesScreen := preload("res://saves_screen.gd")
 const Settings := preload("res://settings.gd")
 const SlotScreen := preload("res://slot_screen.gd")
@@ -26,6 +29,7 @@ const UI := preload("res://ui.gd")
 const UIScale := preload("res://ui_scale.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
+var uninstall_erases := OS.get_name() == "Android" # the saves live inside the app there: a card says when none was copied out
 
 
 func _init(main) -> void:
@@ -134,7 +138,24 @@ func _game_card(e: Dictionary, primary := false) -> Control:
 		row.vertical = not side
 		buttons.custom_minimum_size.x = 0.0 if not side else 232.0
 		buttons.size_flags_vertical = Control.SIZE_SHRINK_CENTER if side else Control.SIZE_FILL)
+	var left: int = shell.roms_ctl._slot_store().uncopied(str(e.sha1), int(e.slot), shell.cfg) if uninstall_erases else 0
+	if left > 0:
+		box.add_child(_copy_line(e, left))
 	return c[0]
+
+# Under a card whose play is nowhere but in the app: how much, and the button that writes the .sav where the player chooses
+func _copy_line(e: Dictionary, minutes: int) -> Control:
+	var v := VBoxContainer.new()
+	v.name = "CopyLine"
+	v.add_theme_constant_override("separation", 4)
+	v.add_child(UI.label(Lang.t("%s of this game exist only inside the app. Uninstalling it erases them.") % PlayTime.text(minutes), "CaptionLabel"))
+	v.get_child(0).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var b := UI.button(Lang.t("Keep a copy"), func(): _slot_helper(e).export_save(int(e.slot)))
+	b.name = "KeepCopy"
+	b.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	UI.speak(b, "%s: %s" % [b.text, e.title])
+	v.add_child(b)
+	return v
 
 # Continue: the existing way into that save file (the game is selected first: everything after it reads the selected game)
 func _continue_game(e: Dictionary) -> void:
@@ -174,6 +195,10 @@ func _select_game_of(e: Dictionary) -> void:
 # The "..." menu of a card: Rename, Rules, Copy rules, New game with the same rules, Delete (slot_screen.gd's menu, on a screen that is never
 # shown) and, on a game with a known partner, Rename partner
 func _games_menu(e: Dictionary) -> void:
+	_slot_helper(e).open_menu(int(e.slot))
+
+# The save files screen of a card's game, never shown: its menu and its export work from the lobby
+func _slot_helper(e: Dictionary) -> SlotScreen:
 	_select_game_of(e)
 	shell.roms_ctl._unavailable_of(shell.selected_rom)
 	if is_instance_valid(shell.games_helper):
@@ -184,11 +209,30 @@ func _games_menu(e: Dictionary) -> void:
 	if str(e.kind) == SlotStore.KIND_TOGETHER: # the partner's name is this device's own, whoever hosts
 		s.extra_acts = [{"text": Lang.t("Rename partner..."), "kind": "", "cancel": false, "name": "slot_rename_partner", "on": func(): _rename_partner(e)}]
 	s.setup(shell.roms_ctl._slot_store(), shell.selected_rom, str(e.game), shell.settings, shell.cfg, HackCfg.id_of_scopes(shell.settings.scopes))
+	var held: Control = shell.get_viewport().gui_get_focus_owner()
+	var at := _card_buttons().find(held) # where a controller was among the cards, to go back there (-1: it was not on them)
+	var ring: bool = at >= 0 and held.has_focus(true)
 	s.changed.connect(shell.roms_ctl._fill_roms)
+	if at >= 0:
+		s.changed.connect(func(): _back_to_cards.call_deferred(at, ring))
 	s.open_settings.connect(func(n: int): shell.play_ctl._open_slot_settings(n))
 	shell.games_helper = s
 	shell.add_child(s)
-	s.open_menu(int(e.slot))
+	return s
+
+func _card_buttons() -> Array:
+	return shell.games_box.find_children("*", "BaseButton", true, false) if is_instance_valid(shell.games_box) else []
+
+# The cards were built again and the button that opened all this is gone: once nothing is asked, the one now in its place
+# takes the focus ("Saved as" opens after the rebuild and has nothing of its own to give it back to)
+func _back_to_cards(at: int, ring: bool) -> void:
+	var asked = ChoiceDialog.current(shell)
+	if asked != null:
+		asked.closed.connect(func(_i): _back_to_cards.call_deferred(at, ring), CONNECT_ONE_SHOT)
+		return
+	var all := _card_buttons()
+	if not all.is_empty() and shell.games_box.is_visible_in_tree() and shell.get_viewport().gui_get_focus_owner() == null:
+		(all[mini(at, all.size() - 1)] as Control).grab_focus(not ring)
 
 # Rename partner: the name this device gives the other player (the slot's, and the recent partner's it is listed under). Never sent to the other device.
 func _rename_partner(e: Dictionary) -> void:
@@ -268,7 +312,7 @@ func _open_join(resume := {}, plan := {}) -> void:
 	shell.join_screen = s
 	s.my_name = shell.play_ctl._host_name()
 	s.cannot_play = shell.play_ctl._cannot_play
-	shell.play_ctl._wire_invite(s)
+	shell.play_ctl._wire_join(s)
 	s.prepare_join = _prepare_join
 	var pair: Variant = shell.cfg.get_value("portal", "local_pair", {})
 	s.setup(shell.play_ctl.start_relay, func(info: Dictionary): shell.local_info = info, str(shell.cfg.get_value("portal", "local_server", Settings.server(shell.cfg))), null, Callable(),
@@ -325,6 +369,10 @@ func _prepare_join(info: Dictionary, then: Callable) -> void:
 		then.call()
 		return
 	var sha1 := _sha1_of_game(game)
+	var mods = shell.roms_ctl.modified
+	if sha1 == "" and mods.lib.on_trial(game): # here, but not yet accepted to play together
+		mods._ask_trial(game, func(_s): _prepare_join(info, then))
+		return
 	if sha1 == "" or shell.lobby_ctl._missing_of(sha1) != "":
 		_ask_missing_game(game, info)
 		return
@@ -364,15 +412,24 @@ func _name_of_game(sha1: String) -> String:
 
 # The game is not here: the exact game and version (and the original ROM of a hack) and the button that adds it; the join resumes after
 func _ask_missing_game(game: String, info: Dictionary) -> void:
+	var mods = shell.roms_ctl.modified
+	if mods.lib.exists(game) and not mods.lib.full_coop(game): # here, but it cannot be played together: say why
+		shell.join_resume = info # the join goes on if the check under way accepts it
+		mods.say_not_together(game, Callable(), func(): shell.join_resume = {})
+		if not mods.lib.checking(game):
+			shell.join_resume = {}
+		return
 	CrashLog.note("join with a code", "game missing")
 	shell.join_resume = info
 	var c := JoinGame.catalog(game)
 	var base := JoinGame.base_sha1(game)
 	var base_here = base != "" and FileAccess.file_exists(shell.library.rom_path(base))
 	var add: Callable = shell.roms_ctl._browse_patch if (bool(c.get("hack", false)) and base_here) else shell.roms_ctl._browse
-	UI.choice(Lang.t("You do not have this game"), JoinGame.missing_text(game), [
+	var steps := FailSteps.new()
+	steps.show_steps(JoinGame.missing_steps(game))
+	UI.choice(Lang.t("You do not have this game"), "", [
 		{"text": Lang.t("Add it"), "kind": "primary", "name": "join_add", "on": add},
-		{"text": Lang.t("Cancel"), "cancel": true, "on": func(): shell.join_resume = {}}], {"name": "JoinMissing"})
+		{"text": Lang.t("Cancel"), "cancel": true, "on": func(): shell.join_resume = {}}], {"content": steps, "name": "JoinMissing"})
 
 # After a ROM or patch was added: the join that waited for it goes on from the top, once the game is whole
 func _resume_join_if_ready() -> void:
@@ -380,6 +437,14 @@ func _resume_join_if_ready() -> void:
 		return
 	var game = str(shell.join_resume.get("game", ""))
 	var sha1 := _sha1_of_game(game)
+	var mods = shell.roms_ctl.modified
+	if sha1 == "" and mods.lib.on_trial(game): # the file it waited for is here, on trial: asked, then the join goes on
+		var waiting: Dictionary = shell.join_resume
+		shell.join_resume = {}
+		mods._ask_trial(game, func(_s):
+			shell.join_resume = waiting
+			_resume_join_if_ready())
+		return
 	if sha1 != "" and shell.lobby_ctl._missing_of(sha1) == "":
 		var info = shell.join_resume
 		shell.join_resume = {}
@@ -387,6 +452,8 @@ func _resume_join_if_ready() -> void:
 			shell.join_screen.resume(info)
 		else:
 			_open_join(info)
+	elif sha1 == "" and mods.lib.exists(game) and not mods.lib.checking(game): # its check is over and it cannot be played together: say why
+		_ask_missing_game(game, shell.join_resume)
 	elif sha1 != "" or FileAccess.file_exists(shell.library.rom_path(JoinGame.base_sha1(game))): # a hack's base is here now: its patch is next
 		_ask_missing_game(game, shell.join_resume)
 
@@ -406,7 +473,7 @@ func _join_slot(info: Dictionary, server: String) -> Dictionary:
 	var made = JoinGame.join(shell.roms_ctl._slot_store(), shell.cfg, shell.selected_rom, shell.settings.game_name, found, helper.create_game)
 	helper.queue_free()
 	if made.has("error"):
-		Notices.open("N3", shell, {"text": str(made.error), "hide": ["settings"]})
+		Notices.open("D56", shell, {"text": str(made.error)})
 		return {}
 	shell.slot_pick = int(made.slot)
 	shell.roms_ctl._fill_roms()

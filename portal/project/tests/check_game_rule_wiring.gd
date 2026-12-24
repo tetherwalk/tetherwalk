@@ -80,7 +80,7 @@ func run(a: Dictionary) -> int:
 				"rules":
 					ok("rule_%s_catalog_value_is_legal" % e.id, Settings.valid(e, v), str(v))
 					ok("rules_call_%s_%s" % [e.id, str(v)], core.run_lua(Portal.rules_call(sent.rules)))
-					var want: Variant = Settings.HIDDEN_AS.get(e.id, e.default) if s.is_hidden(e.id) else v
+					var want: Variant = Settings.HIDDEN_AS.get(e.id, e.default) if s.is_hidden(e.id) else s.level_gets(e.id, v)
 					ok("client_rule_%s_%s" % [e.id, str(v)], sent.rules.get(e.id) == want and client_has_rule(e.id, want), "sent %s, the client reads another value" % str(sent.rules.get(e.id)))
 				"convenience", "cheats":
 					ok("options_call_%s_%s" % [e.id, str(v)], core.run_lua(Portal.options_call(sent.options)))
@@ -177,11 +177,19 @@ func run(a: Dictionary) -> int:
 			ok("%s_siblings_offered_sent_as_set" % h.id, not u.unavailable.has("siblings") and u.for_client().rules.get("siblings") == "mixed", str(u.for_client().rules.get("siblings")))
 		else:
 			ok("%s_siblings_unavailable_sent_as_default" % h.id, u.unavailable.has("siblings") and u.for_client().rules.get("siblings") == "same", str(u.for_client().rules.get("siblings")))
+	# Fairy as a player's type exists on Radical Red alone: listed and sent there, neither on any other game
+	for scope in [["rr41", "frlg"], ["emerald"], ["frlg", "frlg_game"]]:
+		var fy := Settings.new()
+		fy.scopes = scope
+		fy.values["mono_p1"] = "fairy"
+		var has: bool = scope.has("rr41")
+		ok("fairy_%s_listed" % scope[0], fy.offered_values(fy.entry("mono_p1")).any(func(p): return p[0] == "fairy") == has)
+		ok("fairy_%s_sent" % scope[0], fy.for_client().rules.get("mono_p1") == ("fairy" if has else "any"), str(fy.for_client().rules.get("mono_p1")))
 	var owners := {}
 	for e in s.catalog:
 		owners[e.get("owner", "")] = int(owners.get(e.get("owner", ""), 0)) + 1
 		ok("g2_%s_owner" % e.id, e.get("owner", "") == (Settings.OWNER_PORTAL if e.id.begins_with("own_") else Settings.OWNER_SLOT))
-	ok("g2_owner_counts", owners.get("slot", 0) == 121 and owners.get("portal", 0) == 8, str(owners))
+	ok("g2_owner_counts", owners.get("slot", 0) == 123 and owners.get("portal", 0) == 8, str(owners))
 	var g2_dir := "user://g2_audit_slots"
 	var lib := RomLibrary.new()
 	lib.saves_dir = g2_dir.path_join("saves")

@@ -64,6 +64,7 @@ function Extras:set_rule(k, v)
     cheats.record(self.save, kind)
   end
   self.tbl()[k] = type(v) == "number" and math.tointeger(v) or v
+  rules.touch()
   return true
 end
 

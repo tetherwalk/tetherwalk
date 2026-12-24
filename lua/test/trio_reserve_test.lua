@@ -7,6 +7,7 @@
 local F = require("test.fake")
 local Coop = require("lib.coop")
 local pair = require("lib.pair")
+local mailbox = require("lib.mailbox")
 local reserve = require("lib.reserve")
 local stub = require("data.stub")
 local syms = require("data.symbols")
@@ -503,6 +504,41 @@ function T.a_reserve_that_quits_as_its_item_is_used()
   assert(w.env[2].mem.read8(addr) == before, "the battle flag is back: " .. w.env[2].mem.read8(addr))
 end
 
+-- The reserve's connection drops as its item is used: the word that it applied reaches nobody, so it goes again when the reserve
+-- is back, and the item leaves its bag once
+function T.an_item_used_while_the_reserve_is_away_is_spent_on_its_return()
+  local w = battle()
+  local a, b, c = w.c[1], w.c[2], w.c[3]
+  local removed = 0
+  c.save.item_count = function() return 1 end
+  c.save.remove_item = function() removed = removed + 1 end
+  a.box:set_u8("RESERVE_FOR", 3)
+  w.frames(3)
+  on_field(w, 2, 2, { { 33, 35 } })
+  command(w, 2, 2, reserve.CHOOSEACTION)
+  w.frames(3)
+  assert(c:reserve_choose({ a = "item", i = 13, p = 2 }))
+  w.frames(3)
+  replied(w, 2, 2)
+  w.off[3] = true -- its connection drops, its game keeps its memory
+  w.relay.drop(c.sock)
+  w.frames(3)
+  command(w, 2, 2, reserve.OPENBAG)
+  w.frames(3)
+  b.box:set_u8("RC_RES", 1) -- the stub: applied
+  w.frames(3)
+  assert(removed == 0)
+  w.off[3] = nil
+  w.join(3, 2)
+  w.frames(40)
+  assert(removed == 1, "spent once it is back: " .. removed)
+  -- told again at a later return: nothing more leaves the bag, also with the same item chosen again meanwhile
+  c.rc_item = { i = 13, from = 1, s = c.rc_item and c.rc_item.s or b.rc.sid, q = 99 }
+  b:_rc_joined(2)
+  w.frames(5)
+  assert(removed == 1 and c.rc_item, "an old word spends no new choice: " .. removed)
+end
+
 -- The reserve's item is used and then the battle is cut: the fighters get everything back, and so does the reserve
 function T.an_item_spent_in_a_cancelled_battle_comes_back()
   local w = battle()
@@ -573,39 +609,43 @@ function T.an_item_choice_is_checked_against_the_list_and_the_pool()
   assert(not reserve.check("action", { a = "item", i = 13, p = 2 }, ctx))
 end
 
--- The reserve's connection drops as its item is used: the word that it applied reaches nobody, so it goes again when the reserve
--- is back, and the item leaves its bag once
-function T.an_item_used_while_the_reserve_is_away_is_spent_on_its_return()
+-- The main player resets or drops in the middle of the battle: the reserve gets its closing at once, not after the grace
+local function freed(w, seat, limit)
+  local c = w.c[seat]
+  w.frames(limit)
+  return c.lend == nil and not c:_lend_holds()
+end
+
+function T.the_masters_reset_closes_the_reserves_lend()
   local w = battle()
-  local a, b, c = w.c[1], w.c[2], w.c[3]
-  local removed = 0
-  c.save.item_count = function() return 1 end
-  c.save.remove_item = function() removed = removed + 1 end
-  a.box:set_u8("RESERVE_FOR", 3)
-  w.frames(3)
-  on_field(w, 2, 2, { { 33, 35 } })
-  command(w, 2, 2, reserve.CHOOSEACTION)
-  w.frames(3)
-  assert(c:reserve_choose({ a = "item", i = 13, p = 2 }))
-  w.frames(3)
-  replied(w, 2, 2)
-  w.off[3] = true -- its connection drops, its game keeps its memory
-  w.relay.drop(c.sock)
-  w.frames(3)
-  command(w, 2, 2, reserve.OPENBAG)
-  w.frames(3)
-  b.box:set_u8("RC_RES", 1) -- the stub: applied
-  w.frames(3)
-  assert(removed == 0)
-  w.off[3] = nil
-  w.join(3, 2)
-  w.frames(40)
-  assert(removed == 1, "spent once it is back: " .. removed)
-  -- told again at a later return: nothing more leaves the bag, also with the same item chosen again meanwhile
-  c.rc_item = { i = 13, from = 1, s = c.rc_item and c.rc_item.s or b.rc.sid, q = 99 }
-  b:_rc_joined(2)
-  w.frames(5)
-  assert(removed == 1 and c.rc_item, "an old word spends no new choice: " .. removed)
+  w.env[1].mem.write32(mailbox.ADDR + mailbox.OFF.MAGIC, 0)
+  assert(freed(w, 3, 120), "C is still held: " .. tostring(w.c[3].lend and w.c[3].lend.state))
+end
+
+function T.the_second_fighters_reset_closes_the_reserves_lend()
+  local w = battle()
+  w.env[2].mem.write32(mailbox.ADDR + mailbox.OFF.MAGIC, 0)
+  w.frames(30) -- the cut reaches the master, whose game leaves the battle
+  w.env[1].mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+  assert(freed(w, 3, 600), "C is still held")
+end
+
+function T.the_masters_drop_and_quit_close_the_reserves_lend()
+  for _, quit in ipairs({ false, true }) do
+    local w = battle()
+    w.relay.drop(w.c[1].sock, quit or nil)
+    w.off[1] = true
+    assert(freed(w, 3, 120), "C is still held, quit " .. tostring(quit))
+  end
+end
+
+-- the master's connection alone falls and comes back: its battle is cut there and the reserve is let go
+function T.the_masters_drop_with_rejoin_leaves_nothing_held()
+  local w = battle()
+  w.relay.drop(w.c[1].sock)
+  w.frames(120)
+  w.join(1, 0)
+  assert(freed(w, 3, 120), "C is still held")
 end
 
 return T

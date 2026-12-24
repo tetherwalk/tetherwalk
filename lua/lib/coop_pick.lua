@@ -475,7 +475,7 @@ return function(Coop, D)
             if trained(old, lo and lo.mons, b) then break end
             pair.write_party_at(m, A.gPlayerParty + (slot - 1) * pair.MON_BYTES, b)
             back = back + 1
-            if msg.won == true and b:byte(pair.MON_LEVEL) > old:byte(pair.MON_LEVEL) then evo[#evo + 1] = { slot = slot, id = b:sub(1, 8) } end
+            if msg.won == true and b:byte(pair.MON_LEVEL) > old:byte(pair.MON_LEVEL) then evo[#evo + 1] = { slot = slot, id = b } end
             break
           end
         end

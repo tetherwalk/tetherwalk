@@ -144,7 +144,8 @@ static func _seat_list(v: Variant) -> Array:
 	return out
 
 
-## The status line's `pick` snapshot: {you, phase:"open"|"reveal", challenged, kind, queue:[seats], hold:[seats], names:[..]}. Absent: no pick.
+## The status line's `pick` snapshot: {you, phase:"open"|"reveal", challenged, kind, queue:[seats], hold:[seats]}. Absent: no pick.
+## The names come from the room (set_name).
 ## The snapshot replaces what was known (a portal that reconnects mid-pick gets the card back).
 func take_status(st: Dictionary) -> void:
 	var sn: Variant = st.get("pick")
@@ -166,10 +167,6 @@ func take_status(st: Dictionary) -> void:
 	for s: int in _seat_list(sn.get("queue")):
 		if queue.size() < SEATS:
 			queue.append(s)
-	var n: Variant = sn.get("names")
-	if n is Array:
-		for i in mini(SEATS, n.size()):
-			set_name(i, str(n[i]))
 
 
 # ---- reading it back -----------------------------------------------------------------------------------------------------------

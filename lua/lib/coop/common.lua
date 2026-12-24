@@ -49,7 +49,9 @@ M.POS_EVERY = 2          -- minimum frames between two position sends
 M.SYNC_EVERY = 20        -- frames between two flag reads
 M.PING_EVERY = 1800      -- 30 s at 60 fps
 M.NOTICE_EVERY = 180     -- do not repeat a gate notice within 3 s
-M.HEARTBEAT_TIMEOUT = 720 -- frames with no beat before it is told: a save writes the cartridge for some 270 frames without one
+M.HEARTBEAT_TIMEOUT = 180 -- frames with no beat and the help screen open: told what it is
+M.HEARTBEAT_STALLED = 720 -- frames with no beat and no reason known: told. A save writes the cartridge for 270 frames without a beat
+M.HEARTBEAT_PAUSED = 20 -- frames with no beat after which this game counts as paused (Coop:_paused)
 M.AWAY_SAY = 30           -- a partner's "away" is said this much later: back before it, nothing is said
 M.AWAY_EVERY = 1800      -- at most one away / back pair of notices every 30 s
 M.PB_RETRY_EVERY = 60    -- the partner is busy: the pair battle is requested again every second...
@@ -64,6 +66,9 @@ M.PEER_SILENCE = 600     -- ...and 10 s with nothing from them during a pair bat
 M.REACH_FRESH = 300       -- a "the host answers" verdict from the portal is good for 5 s of frames (gate_reconnects)
 M.QUIET_FRAMES = 600     -- nothing from the server for 10 s: is it there? (a ping of its own)...
 M.QUIET_SECONDS = 10     -- ...and no answer for 10 s more, in frames and on the clock: the connection is dead
+M.FULL_EVERY = 180       -- "room full" while going in: asked again after 3 s, in frames...
+M.FULL_SECONDS = 3       -- ...and on the clock (fast-forward asks no faster: the relays count wrong codes, 20 a minute)
+M.FULL_TRIES = 5         -- ...this many times, longer than a Local game's relay holds the seat of a game that was closed (10 s)
 M.RECONNECT_EVERY = 300  -- the connection dropped (not "leave"): back to the same room and seat after 5 s (then slower: Coop:_retry_delay)
 M.HINT_MODES = { invite = true, always = true, never = true } -- when the partner indicator shows (a portal preference)
 local Coop = {}
@@ -120,8 +125,7 @@ end
 ---@param id integer species id
 ---@return string
 local function species_name(mem, id)
-  local s = trade.untext(mem.readRange(rnd.NAMES + id * 11, 11))
-  return s:sub(1, 1) .. s:sub(2):lower()
+  return invite.title(trade.untext(mem.readRange(rnd.NAMES + id * 11, 11)))
 end
 --- The name of the i-th starter of the ROM in force.
 ---@param mem table memory accessor

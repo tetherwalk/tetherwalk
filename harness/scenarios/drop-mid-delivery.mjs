@@ -67,12 +67,13 @@ export default async function (t, states) {
       t.check('(R9) B\'s copy is identical to A\'s in those fields and in its level', same(b, a), `A ${JSON.stringify(a)} | B ${JSON.stringify(b)}`);
     }
     const code = await lua(d.A, 'coop.client.room');
-    const queued = () => d.srv.rooms.get(code)?.q?.[1]?.length ?? -1;
+    // with a relay outside this process (COOP_SERVER) its queue cannot be read: only the two games are checked
+    const queued = () => d.srv ? d.srv.rooms.get(code)?.q?.[1]?.length ?? -1 : 'unseen';
     const before = queued();
     const r = await saveFromMenu(d, d.A);
     await d.step(60);
     t.check('the server kept it for B until a joint save said it is in B\'s game, then forgets it',
-      before === 1 && r.frames >= 0 && (await joint(d.B)) === 1 && queued() === 0 && (await lua(d.B, 'coop.client:_qin()')) === '1',
+      (!d.srv || (before === 1 && queued() === 0)) && r.frames >= 0 && (await joint(d.B)) === 1 && (await lua(d.B, 'coop.client:_qin()')) === '1',
       `queued for B before ${before}, after ${queued()}; joint save B ${await joint(d.B)}; B's last delivery in the game ${await lua(d.B, 'coop.client:_qin()')}`);
   } finally { await d.close(); }
 }

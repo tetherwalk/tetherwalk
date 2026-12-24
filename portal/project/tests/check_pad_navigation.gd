@@ -3,11 +3,14 @@
 # PADFIX headless check, run by portal/check.mjs (and alone: godot --headless --path portal/project --script res://tests/check_pad_navigation.gd):
 # 1: the lobby is usable with the pad alone, and the buttons inside a list row (a ROM's or a partner's "...") are reachable with the
 # d-pad. 2: a wheel or two-finger scroll over a slider scrolls the page and never moves the slider. 3: ticking the Controller page's
-# boxes keeps the scroll and the focus.
+# boxes keeps the scroll and the focus. 4: a shared settings code keeps the fast-forward speed, and an editor opened over the settings
+# keeps the pad to itself.
 # Prints "PADFIX name=ok|FAIL detail" and "PADFIX done failed=N". COOP_PORTAL_CFG must point to a scratch cfg and XDG_DATA_HOME to a
 # scratch folder: the lobby part expects an empty library, and user:// otherwise holds whatever ROMs other runs imported.
 extends SceneTree
 
+const ExtrasPrefs := preload("res://extras_prefs.gd")
+const Profiles := preload("res://profiles.gd")
 const Gamepad := preload("res://gamepad.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
 const UI := preload("res://ui.gd")
@@ -68,6 +71,9 @@ func _initialize() -> void:
 	await row_inner_buttons()
 	await slider_scroll()
 	await controller_page_keeps_place()
+	code_keeps_the_speed()
+	await editor_keeps_the_pad("edit_layout")
+	await editor_keeps_the_pad("edit_overlays")
 	print("PADFIX done failed=%d" % failed)
 	quit(1 if failed > 0 else 0)
 
@@ -104,10 +110,11 @@ func lobby_with_the_pad() -> void:
 		await tap(0, JOY_BUTTON_DPAD_DOWN if i % 4 != 3 else JOY_BUTTON_DPAD_RIGHT)
 		if focus() != null:
 			seen[focus()] = true
-	for i in 30:
-		await tap(0, JOY_BUTTON_DPAD_UP if i % 4 != 3 else JOY_BUTTON_DPAD_LEFT)
-		if focus() != null:
-			seen[focus()] = true
+	for turn in [JOY_BUTTON_DPAD_LEFT, JOY_BUTTON_DPAD_RIGHT]: # up lands on Help, the first of the title's two buttons; Settings is to its right
+		for i in 30:
+			await tap(0, JOY_BUTTON_DPAD_UP if i % 4 != 3 else turn)
+			if focus() != null:
+				seen[focus()] = true
 	var missing := wanted.filter(func(b): return not seen.has(b)).map(func(b): return "%s:%s" % [b.name, b.text])
 	ok("pad_lobby_every_control_reachable_with_the_dpad", missing.is_empty(), str(missing))
 	var stick := InputEventJoypadMotion.new()
@@ -311,7 +318,9 @@ func controller_page_keeps_place() -> void:
 	if all == null:
 		return
 	sc.ensure_control_visible(all)
-	sc.scroll_vertical = maxi(0, int(all.position.y + all.get_parent().position.y) - 40)
+	await process_frame # the rects follow the scroll on the next layout
+	await process_frame
+	sc.scroll_vertical += int(all.get_global_rect().position.y - sc.get_global_rect().position.y) - 40 # however deep its box puts it
 	await process_frame
 	await process_frame
 	var at := sc.scroll_vertical
@@ -337,5 +346,67 @@ func controller_page_keeps_place() -> void:
 		await process_frame
 		ok("ctrl_tick_%d_keeps_the_scroll" % i, sc.scroll_vertical == at, "%d -> %d" % [at, sc.scroll_vertical])
 		ok("ctrl_tick_%d_keeps_the_focus_on_the_box" % i, focus() != null and focus().name == "listen_1", str(focus()))
+	main.queue_free()
+	await process_frame
+
+
+# ---- 4. a shared settings code keeps the numbers; an editor over the settings keeps the pad to itself --------------------------
+func code_keeps_the_speed() -> void:
+	var from := ExtrasPrefs.new()
+	var file := ConfigFile.new()
+	file.set_value(ExtrasPrefs.SECTION, "fast_forward", 4)
+	from.load_from(file)
+	var d := {"schema": Profiles.SCHEMA, "prefs": Profiles.export_prefs({"extras": from})}
+	d["integrity"] = {"sha256": Profiles.digest(d)}
+	var got := Profiles.decode(Profiles.encode(d))
+	var to := ExtrasPrefs.new()
+	Profiles.apply_prefs({"extras": to}, got.get("config", {}))
+	ok("code_keeps_the_speed", to.values.get("fast_forward") == 4, str(to.values.get("fast_forward")))
+
+
+func pad_press(button: int) -> void:
+	for down in [true, false]:
+		var e := InputEventJoypadButton.new()
+		e.device = 0
+		e.button_index = button
+		e.pressed = down
+		Input.parse_input_event(e)
+		await process_frame
+	await process_frame
+
+
+func editor_keeps_the_pad(signal_name: String) -> void:
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	var g: Gamepad = main.gamepad
+	g.add_device(0, "Test pad", "guid-one", false)
+	g.sync_ui_buttons()
+	main._open_settings(SettingsScreen.PAGE_CONTROLLER)
+	await process_frame
+	await process_frame
+	var screen: Control = null
+	for c in main.get_children():
+		if c.get_script() != null and c.get_script().resource_path.ends_with("settings_screen.gd"):
+			screen = c
+	if screen == null:
+		ok(signal_name + "_settings_open", false)
+		return
+	var page: String = screen.current_page()
+	screen.emit_signal(signal_name)
+	await process_frame
+	await process_frame
+	var prop := "layout_editor" if signal_name == "edit_layout" else "overlay_editor"
+	var editor: Control = main.get(prop)
+	ok(signal_name + "_editor_open", editor != null)
+	if editor == null:
+		return
+	var f := root.gui_get_focus_owner()
+	ok(signal_name + "_focus_in_the_editor", f != null and editor.is_ancestor_of(f), str(f))
+	await pad_press(JOY_BUTTON_RIGHT_SHOULDER)
+	ok(signal_name + "_shoulder_turns_no_page", screen.current_page() == page, "%s -> %s" % [page, screen.current_page()])
+	await pad_press(back_button(g))
+	ok(signal_name + "_back_closes_the_editor", main.get(prop) == null)
+	ok(signal_name + "_back_keeps_the_settings", is_instance_valid(screen) and screen.is_visible_in_tree())
 	main.queue_free()
 	await process_frame
