@@ -77,6 +77,8 @@ static func start(dir: String, logs := "user://logs") -> void:
 static func last_log(dir: String) -> String:
 	var best := ""
 	var best_t := -1
+	if not DirAccess.dir_exists_absolute(dir): # a second seat keeps no logs: nothing to list, and listing would be an engine error
+		return best
 	for f in DirAccess.get_files_at(dir):
 		if f.begins_with("godot") and f.ends_with(".log") and f != "godot.log":
 			var t := FileAccess.get_modified_time(dir.path_join(f))

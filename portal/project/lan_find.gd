@@ -17,6 +17,13 @@ const EVERY_MS := 1000 # between two asks
 const TCP_AFTER_MS := 3000 # UDP alone for this long, then TCP too
 const TCP_WAIT_MS := 3000 # one TCP ask
 const TCP_REFUSED_MS := 2800 # an error sooner than this is the device saying no; a later one is nobody there
+const BACK_AFTER_MS := 3500 # a beacon quiet for longer than this was away (more than three asks unanswered)
+
+# A wait that goes on after a code found nobody: asking for the code every second would count as guessing on an awake host (lan_beacon.gd
+# stops answering that address, for minutes). So only the bare ask goes out, which never counts, and the code is asked of a host that
+# appears or comes back.
+var gentle := false
+var _heard := {} # beacon id -> {at: msec of its last answer, asks: code asks still to send it}
 
 var _udp := PacketPeerUDP.new()
 var _find_port := 0
@@ -25,7 +32,8 @@ var _next_ms := 0
 var direct := "" # the address the player gave or the last host's; "" = no TCP ask
 var direct_port := 0 # its relay port, 0 = `want`
 var tcp_state := "" # "refused" = the device answers but no game is open; "denied" = a relay answers, not for this code or pair;
-	# "old" = the relay of an app from before `find` (0.1.0-alpha.1), which takes the line for a player outside a room; "" = nothing heard
+	# "old" = the relay of an app from before `find` (0.1.0-alpha.1), which takes the line for a player outside a room; "quiet" = the line
+	# opened and nothing came back, not even its end (an app that is paused); "" = nothing heard
 var _tcp: StreamPeerTCP = null
 var _tcp_since := 0
 var _tcp_next := 0
@@ -36,6 +44,8 @@ var found_port := 0 # the TCP port of the relay at `found`: what the caller dial
 var found := "" # the first host that answered for `want`, "" while none has
 var room := "" # The room code typed (upper case): the ask names it and only the host that holds it counts; "" = any host
 var pair := "" # The pair id asked for (Continue): only the host that holds the room of that pair counts; "" = not a pair ask
+var find_word := "" # The host's find word, sent with a pair ask when the save file has one (docs/protocol.md "Removing a player")
+var found_find := "" # the find word the host that answered said, "" when it has none
 var found_room := "" # The room that host holds for the pair
 var found_game := "" # What that host said of its game (the ROM's sha1 or the hack's id) and of itself, when it answered for a room
 var found_name := ""
@@ -63,7 +73,7 @@ func poll(now := Time.get_ticks_msec()) -> String:
 		return found
 	if now >= _next_ms:
 		_next_ms = now + EVERY_MS
-		var ask := _ask().to_utf8_buffer()
+		var ask := ('{"t":"find"}' if gentle else _ask()).to_utf8_buffer()
 		for a in _to:
 			_udp.set_dest_address(a, _find_port)
 			_udp.put_packet(ask) # a network that is not there (no default route) is an error here, and nothing to act on
@@ -82,10 +92,28 @@ func _ask() -> String:
 	var pair_ask := {"t": "find", "pair": pair}
 	if alone:
 		pair_ask["alone"] = 1
+	if find_word != "":
+		pair_ask["find"] = find_word
 	return JSON.stringify(pair_ask if pair != "" else ({"t": "find", "room": room} if room != "" else {"t": "find"}))
 
 
+# An answer to the bare ask: two code asks to a host that was not heard until now (two, in case one is lost)
+func _hear(id: String, ip: String) -> void:
+	var now := Time.get_ticks_msec()
+	var h: Dictionary = _heard.get(id, {"at": -BACK_AFTER_MS - 1, "asks": 0})
+	if now - int(h.at) > BACK_AFTER_MS:
+		h.asks = 2
+	h.at = now
+	if int(h.asks) > 0:
+		h.asks = int(h.asks) - 1
+		_udp.set_dest_address(ip, _find_port)
+		_udp.put_packet(_ask().to_utf8_buffer())
+	_heard[id] = h
+
+
 func _take(msg: Dictionary, ip: String) -> void:
+	if gentle and str(msg.get("t")) == "here" and not msg.has("room") and ip != "" and _host_port(_int(msg.get("port"))) and not LanBeacon.ours(str(msg.get("id", ""))):
+		_hear(str(msg.get("id", ip)), ip)
 	if found == "" and str(msg.get("t")) == "here" and _host_port(_int(msg.get("port"))) and ip != "" and not LanBeacon.ours(str(msg.get("id", ""))) \
 			and (pair == "" or str(msg.get("pair", "")) == pair) and (room == "" or str(msg.get("room", "")).to_upper() == room):
 		found = ip
@@ -96,6 +124,7 @@ func _take(msg: Dictionary, ip: String) -> void:
 		found_key = str(msg.get("key", "")).to_upper()
 		found_pair = str(msg.get("pair", ""))
 		found_gname = str(msg.get("gname", ""))
+		found_find = str(msg.get("find", ""))
 
 
 # One TCP ask at a time. A denied one waits longer before the next: every wrong code counts towards the host's backoff.
@@ -131,7 +160,7 @@ func _poll_tcp(now: int) -> void:
 			_end_tcp(now, "refused" if now - _tcp_since < TCP_REFUSED_MS else "")
 		return
 	if now - _tcp_since > TCP_WAIT_MS:
-		_end_tcp(now, "")
+		_end_tcp(now, "quiet" if _tcp_sent and st == StreamPeerTCP.STATUS_CONNECTED else "")
 
 
 func _end_tcp(now: int, state: String) -> void:

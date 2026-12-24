@@ -20,6 +20,7 @@ static var force_android := false
 var prefs := ObsPrefs.new()
 var server := ObsServer.new()
 var status := {}
+var code_of := Callable() # main.gd's: (room) -> the code that invites into it now (screens/game_flow.gd _code_of)
 var icons := {} # species -> PNG bytes of its party icon, decoded from what the game read in the player's own ROM; memory only
 var assets := ObsAssets.new() # the pixel styles' font, badges and Gym Leaders from the player's ROM (x.ob.as); memory only
 var tints := {} # species -> "#rrggbb", the slot colour taken from the same icon
@@ -68,7 +69,11 @@ func setup(c: ConfigFile, path: String) -> void:
 
 
 func feed() -> Dictionary:
-	return ObsState.build(status, prefs, icons.keys(), tints, art_list(), guide_revealed, assets.info(), last_ach)
+	var st := status
+	if code_of.is_valid() and st.has("room"): # after "Remove player" the room keeps its own code and invites by a new one
+		st = st.duplicate()
+		st["room"] = code_of.call(str(st.room))
+	return ObsState.build(st, prefs, icons.keys(), tints, art_list(), guide_revealed, assets.info(), last_ach)
 
 
 ## The pictures the streamer put in art_dir, by their fixed names (ObsPrefs.ART); a file the server would refuse is not listed
@@ -273,9 +278,14 @@ func set_setup_format(f: String) -> void:
 	changed.emit()
 
 
-func set_theme_url(u: String) -> void:
-	prefs.theme_url = ObsPrefs.clean_theme_url(u)
+## False when the address cannot be used: the stored one stays. An empty text takes the theme away.
+func set_theme_url(u: String) -> bool:
+	var clean := ObsPrefs.clean_theme_url(u)
+	if clean == "" and u.strip_edges() != "":
+		return false
+	prefs.theme_url = clean
 	_save()
+	return true
 
 
 func _setup_options() -> Dictionary:
@@ -319,6 +329,7 @@ static func setup_message(r: Dictionary) -> Dictionary:
 		for n in r.get("notes", []):
 			if L.has("auto_note_" + str(n)):
 				body += "\n\n" + L["auto_note_" + str(n)]
+		body += "\n\n" + L.auto_note_next
 		return {"title": L.auto_done_title, "body": body}
 	var code := str(r.get("error", ""))
 	var detail := str(r.get("detail", ""))

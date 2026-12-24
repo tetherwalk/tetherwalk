@@ -3,7 +3,7 @@
 export const unlocked = true;
 import { Emu, KEY, LUA_MAIN } from '../lib/emu.mjs';
 import { Duo, NET_SLACK, checkpointsOn } from '../lib/duo.mjs';
-import { A, pos, posStr, warpVia, setVar, walk } from '../lib/game.mjs';
+import { A, pos, posStr, warpVia, setVar, walk, goTo } from '../lib/game.mjs';
 import { PLACE, K, REC } from '../lib/addr.mjs';
 
 export const title = 'RR-trio: each game draws both partners\' followers behind their ghosts (0xF3 and 0xF0), as scenery, and drops one when it is put away';
@@ -75,8 +75,8 @@ export default async function (t, states) {
   try {
     const { A: a, B: b, C: c } = d;
     const adv = (n) => d.step(n);
-    await warpVia(b, GROUP, MAP, NX + 1, NY, { adv });
-    await warpVia(c, GROUP, MAP, NX + 1, NY + 3, { adv });
+    await warpVia(b, GROUP, MAP, NX + 1, NY - 1, { adv });
+    await warpVia(c, GROUP, MAP, NX + 1, NY + 2, { adv });
     await warpVia(a, GROUP, MAP, NX, NY + 2, { adv }); // beside the tile C's follower takes (C faces down: it stands above C)
     for (const e of d.all) await setVar(e, REPEL_VAR, 250);
     await d.step(WAIT);
@@ -89,6 +89,9 @@ export default async function (t, states) {
       await e.w8(base + 5, gfx); await e.w8(base + 0x23, 0);
       await follow(e, true, s);
     }
+    await d.step(WAIT);
+    t.check('(0) nobody has stepped on this map: no follower is drawn yet', (await Promise.all(d.all.map(objects))).every((os) => !find(os, F1).length && !find(os, F2).length));
+    for (const e of [b, c]) await walk(e, 'DOWN', 1);
     const shown = await d.until(async () => (await behind(a, F1, G1, b, GFX_B)).ok && (await behind(a, F2, G2, c, GFX_C)).ok
       && (await behind(b, F2, G2, c, GFX_C)).ok && (await behind(c, F2, G2, b, GFX_B)).ok, { max: 600 });
     const r1 = [await behind(a, F1, G1, b, GFX_B), await behind(a, F2, G2, c, GFX_C)];
@@ -116,7 +119,8 @@ export default async function (t, states) {
     // (5) A walks next to C's follower and talks to it
     const cf = one(await objects(a), F2);
     if (cf) {
-      const tx = cf.x - 7 - 1, ty = cf.y - 7, at = await pos(a);
+      const tx = cf.x - 7 - 1, ty = cf.y - 7, at = await goTo(a, tx, ty, { maxSteps: 8 });
+      await d.step(20);
       await a.keys(KEY.RIGHT); await d.step(3); await a.keys(0); await d.step(20);
       const before = Number(await lua(a, 'coop.client.box:u8("TR_ACTIVE")'));
       await a.press(KEY.A, 4, 10);

@@ -5,7 +5,7 @@
 ## changes (a phone turned over, a window dragged across an edge), without rebuilding them, so what is typed or selected stays:
 ##   compact (< 600 units, a phone upright): one column, Play first, the library, partners; the page scrolls (full width, at most 720);
 ##   medium (600-839) and a short view (a phone sideways): the same one column, at most 640 / 720;
-##   expanded, large and xlarge (840 and more): two columns, Play and the partners on the left, the library on the right, centred,
+##   expanded, large and xlarge (840 and more, and TWO_ROOM free): two columns, Play and the partners on the left, the library on the right, centred,
 ##   at most 1200 units; the library's list takes the height of its rows, and past the room of the view it scrolls inside its card.
 ## The legal block and the build line are not here any more: they live in Help and about.
 extends VBoxContainer
@@ -20,6 +20,7 @@ const ONE := "one"
 const TWO := "two"
 
 const COLUMNS_MAX := 1200.0
+const TWO_ROOM := 840.0 # two columns in less than this leave a game's name and its date a strip two words wide beside Continue: one column instead
 const LIBRARY_ROOM := 400.0 # the title bar, the page's gaps, the frame and the library card's own title and buttons, in units: the list gets the rest of the view
 
 var game: Control
@@ -80,6 +81,8 @@ func room() -> float:
 ## font): then one column, which only ever needs the widest card. No language can push the lobby past the screen.
 func target(cls: Dictionary) -> String:
 	var want := plan_of(cls)
+	if want != ONE and is_inside_tree() and room() < TWO_ROOM:
+		return ONE
 	if want != ONE and need.has(want) and need[want] > room():
 		return ONE
 	return want
@@ -98,10 +101,14 @@ func _measure() -> void:
 # A window dragged within a class: the plan is tried again against the room there is now
 func _watch_view() -> void:
 	var vp := get_viewport()
-	var again := func(): arrange(UIScale.size_class(get_viewport_rect().size))
-	if not vp.size_changed.is_connected(again):
-		vp.size_changed.connect(again)
+	if not vp.size_changed.is_connected(_view_changed):
+		vp.size_changed.connect(_view_changed)
 	_measure.call_deferred()
+
+
+func _view_changed() -> void:
+	if is_inside_tree():
+		arrange(UIScale.size_class(get_viewport_rect().size))
 
 
 ## The cards in the places of the class's plan. Safe to call again for the same class (nothing moves).
@@ -233,7 +240,7 @@ func _columns(cols: Array) -> void:
 
 ## The lobby's title bar. Wide: the mark (64), the name (40) and the tagline, Settings at the right. A phone (compact, or short): one
 ## 56-unit bar, no tagline: the mark when it fits, the name at the largest size of 32/24/16 that fits beside the button.
-static func header(title: String, subtitle: String, settings: Button) -> Control:
+static func header(title: String, subtitle: String, settings: Button, help: Button) -> Control:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	var emblem := TextureRect.new()
@@ -253,8 +260,11 @@ static func header(title: String, subtitle: String, settings: Button) -> Control
 	var tagline := UI.label(subtitle, "DimLabel")
 	names.add_child(tagline)
 	row.add_child(names)
+	row.add_child(help)
 	row.add_child(settings)
 	var font: Font = UITheme.pixel_font() # the title is TitleLabel: always the pixel font
+	var name_room := func(gap: int) -> float: # what the mark and the name share
+		return row.size.x - help.get_combined_minimum_size().x - settings.get_combined_minimum_size().x - 2.0 * gap
 	var fit := func():
 		var cls := UI.class_of(row)
 		var bar := UI.is_bar(cls)
@@ -262,12 +272,24 @@ static func header(title: String, subtitle: String, settings: Button) -> Control
 		var short_text := Lang.t("Settings")
 		if settings.text != short_text:
 			settings.text = short_text
+		# Help says its word where the name fits beside it, and is a "?" where it does not (a phone upright in most languages)
+		var help_text := Lang.t("Help")
+		UI.speak(help, help_text)
+		help.text = help_text
+		var gap := 12
+		var least := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 16).x
+		if bar and least > name_room.call(12):
+			help.text = "?"
+			if least > name_room.call(12): # the longest word for Settings (Portuguese) on the narrowest phone: the gaps give way, not the name
+				gap = 8
+		if row.get_theme_constant("separation") != gap: # only on a change: setting it comes back here
+			row.add_theme_constant_override("separation", gap)
 		if not bar:
 			emblem.visible = true
 			emblem.custom_minimum_size = Vector2(64, 64)
 			UITheme.sized(name_label, 40)
 			return
-		var room := row.size.x - settings.get_combined_minimum_size().x - 12.0 # what the mark and the name share
+		var room: float = name_room.call(gap)
 		var mark := 44.0 # 32 and its gap (32 and 64 are whole multiples of the mark's 32 art pixels: sharp)
 		for opt in [[true, 32], [true, 24], [false, 24], [false, 16]]:
 			var need: float = (mark if opt[0] else 0.0) + font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, opt[1]).x

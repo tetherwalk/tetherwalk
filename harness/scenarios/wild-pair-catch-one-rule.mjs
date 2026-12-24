@@ -26,7 +26,9 @@ const { TREECKO, MUDKIP } = SPECIES, RAZOR_LEAF = 75, MASTER_BALL = K.ITEM_MASTE
 // game enables with a flag and which always throws a Poke Ball at the thrower's opponent in front (the other when it fell); in the
 // wild the game gives the Ball back after the catch, so no throw changes a bag. A refused throw is a key press without effect.
 export const SHORT = PLACE.ball?.key ? KEY[PLACE.ball.key] : 0;
-const BALL = SHORT ? PLACE.ball.item : MASTER_BALL;
+let BALL = SHORT ? PLACE.ball.item : MASTER_BALL;
+// another Ball for `balls` to put in the bag (wild-pair-catch-other-ball)
+export const useBall = (item) => { BALL = item; };
 // the bag is readable (PLACE.bag.balls placed on this game)
 const BAG = !!(K.BAG_PTR || K.SB1_BAG);
 // both games get the shortcut's flag (bench setup, as the game's own story would)

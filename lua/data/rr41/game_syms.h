@@ -340,6 +340,8 @@
 #define ADDR_CloseSaveMessageWindow 0x0806F71Du
 #define ADDR_FieldCB_WarpExitFadeFromBlack 0x0807DF7Du
 #define ADDR_gQuestLogState 0x0203ADFAu
+#define ADDR_sInHelpSystem 0x0203F177u
+#define ADDR_gHelpSystemToggleWithRButtonDisabled 0x0203F175u
 #define ADDR_Task_ListMenuHandleInput 0x080CBB29u
 #define ADDR_CB2_HofIdle 0x080F1DC1u
 #define ADDR_sMapNames 0x083F1CACu
@@ -462,6 +464,7 @@
 #define GAME_SB1_MONEY 656u
 #define GAME_SB2_KEY 3872u
 #define GAME_SB1_GAME_STATS 4608u
+#define GAME_SB1_DAYCARE 12160u
 #define GAME_SB1_SEEN1 784u
 #define GAME_SB1_SEEN2 784u
 #define GAME_SB1_UNUSED 2848u
@@ -498,6 +501,7 @@
 #define GAME_BT_LINK_IN_BATTLE 32u
 #define GAME_SPECIES_UNOWN 201u
 #define GAME_FADE_FROM_BLACK 0u
+#define GAME_SB1_DAYCARE_5 15512u
 #define GAME_POCKET_KEY_ITEMS 2u
 #define GAME_ITEM_HM01 339u
 #define GAME_ITEM_HM08 346u
@@ -598,6 +602,11 @@
 #define GAME_CFRU_EXP_TRADED 151604156u
 #define GAME_MON_PLAIN 1u
 #define GAME_GETEXP_CHOSEN_STATE 4u
+#define GAME_CFRU_PC_TABLE 152340784u
+#define GAME_CFRU_PC_BOXES 25u
+#define GAME_CFRU_PC_SLOTS 30u
+#define GAME_CFRU_PC_SIZE 58u
+#define GAME_CFRU_PC_SPECIES 28u
 #define GAME_CFRU_PAYDAY_NEWBS 33808440u
 #define GAME_CFRU_PAYDAY_OFF 248u
 #define GAME_CFRU_SENT_IN_OFF 210u

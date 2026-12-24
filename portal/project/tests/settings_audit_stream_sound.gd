@@ -165,7 +165,11 @@ func sound() -> void:
 					a.ok("sound_%s_%d_sets_its_bus" % [e.id, percent], is_equal_approx(_db(buses[e.id]), SoundPrefs.volume_db(percent)),
 						"%s at %f dB" % [buses[e.id], _db(buses[e.id])])
 		await a.put(page, e, e.default)
-	a.ok("sound_game_plays_on_the_game_volume_bus", main.audio_player != null and str(main.audio_player.bus) == SoundPrefs.GAME_BUS,
+	# with a phone added on an earlier page the player sounds on the seat's own bus, which goes on to the game's
+	var bus: String = str(main.audio_player.bus) if main.audio_player != null else ""
+	if bus.begins_with("Seat"):
+		bus = str(AudioServer.get_bus_send(AudioServer.get_bus_index(bus)))
+	a.ok("sound_game_plays_on_the_game_volume_bus", bus == SoundPrefs.GAME_BUS,
 		str(main.audio_player.bus) if main.audio_player != null else "no player")
 
 

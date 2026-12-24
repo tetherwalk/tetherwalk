@@ -10,6 +10,7 @@ import { KEY } from '../lib/emu.mjs';
 import { A, MON, givePokemon, PLAYER_PARTY, inOverworld } from '../lib/game.mjs';
 import { sym, PLACE } from '../lib/addr.mjs';
 import { teleport } from '../lib/story-case.mjs';
+import { msgRe } from '../lib/msg.mjs';
 import { synced, lua, saveFromMenu } from './joint-save.mjs';
 import { continueGame } from './reset-without-saving.mjs';
 
@@ -42,11 +43,14 @@ export default async function (t, states) {
     await d.step(60);
     t.check('both in the pair battle, at the first turn', at >= 0 && (await pair(B)) === 'battle', `${at} frames; A ${await pair(d.A)}, B ${await pair(B)}`);
 
+    const fromReset = B.logs.length;
     await B.reset();
     const on = await continueGame(d, B);
     await d.step(600);
     t.check('B resets and picks CONTINUE: in the world, no pair battle left', on >= 0 && (await pair(B)) === 'nil', `${on} frames; B ${await pair(B)}`);
     t.check('B has the party of its save, not the one copied before the battle', (await hp()) === hp0, `HP ${await hp()} (saved ${hp0}, 50 when the battle began)`);
+    t.check('B is not told its partner chose CONTINUE: B picked it', !B.hasLog(msgRe('note.cont_same'), fromReset),
+      B.logs.slice(fromReset).filter((l) => msgRe('note.cont_same').test(l)).join(' | ') || 'not told');
     t.check('and its save\'s money', (await money()) === m0, `money ${await money()} (saved ${m0})`);
     for (let i = 0; i < 200 && !(await inOverworld(d.A)); i++) { await d.A.press(KEY.A, 4, 4); await d.step(20); }
     await d.step(300);

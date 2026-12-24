@@ -36,3 +36,14 @@ test('a phone takes a seat of the shell: pair, play, lose, disconnect, quit (che
   assert.ok(lines.some((l) => l.startsWith('PS done failed=0')), text.slice(-2500));
   assert.equal(r.status, 0, text.slice(-1500));
 });
+
+test('a phone that waits or was lost is reached from player 1\'s page again (check_phone_seat_back.gd)', { skip, timeout: 200000 }, () => {
+  const env = { ...scratch.env, ...ownPorts() };
+  delete env.COOP_PORTAL_CFG;
+  const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_phone_seat_back.gd'], { encoding: 'utf8', timeout: 180000, windowsHide: true, env });
+  const text = `${r.stdout}\n${r.stderr}`;
+  assert.ok(!/SCRIPT ERROR|Parse Error/.test(text), text.slice(-2500));
+  assert.deepEqual(text.split('\n').filter((l) => /^PS .*=FAIL/.test(l)), [], text.slice(-2500));
+  assert.ok(text.includes('PS done failed=0'), text.slice(-2500));
+  assert.equal(r.status, 0, text.slice(-1500));
+});

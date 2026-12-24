@@ -50,29 +50,59 @@ static func paced(clock: float, delta: float, queued: int, rate: int, audio_aliv
 	return {"frames": n, "clock": clock - n / GBA_FPS}
 
 
-## The one-tap speed button's cycle: x1 -> x2 -> x3 -> x4 -> x1
+## The fast-forward factors there are; anything else from a setting or a status line is not one of them
+const SPEEDS: Array[int] = [1, 2, 3, 4, 8]
+
+## The one-tap speed button's cycle: x1 -> x2 -> x3 -> x4 -> x8 -> x1
 static func next_speed(choice: int) -> int:
-	return choice % 4 + 1 if choice >= 1 and choice <= 4 else 1
+	return SPEEDS[(SPEEDS.find(choice) + 1) % SPEEDS.size()] # not one of them: find gives -1, so x1
 
 
-## The fast-forward factor in force: the player's choice (1-4) only while the client says it is safe
+## The fast-forward factor in force: the player's choice (SPEEDS) only while the client says it is safe
 ## (status.x.ff: no shared scene, lock-step, pair battle, trade, save or wait of the partner) and no panel covers the game; else 1.
 ## While the players see each other it is never above x.fm, the slower player's choice.
 static func fast_factor(choice: int, x: Variant, covered: bool) -> int:
 	if choice > 1 and not covered and x is Dictionary and x.get("ff", false) == true:
-		return mini(clampi(choice, 1, 4), _speed_cap(x))
+		return mini(_speed_of(choice), _speed_cap(x))
 	return 1
 
 
 ## Whether the players in view are what holds the chosen factor down right now (nothing else is)
 static func speed_held(choice: int, x: Variant, covered: bool) -> bool:
-	return choice > 1 and not covered and x is Dictionary and x.get("ff", false) == true and _speed_cap(x) < mini(choice, 4)
+	return choice > 1 and not covered and x is Dictionary and x.get("ff", false) == true and _speed_cap(x) < _speed_of(choice)
 
 
-## x.fm, the limit the client reports (a JSON number), 4 without one
+## The factor a number stands for: 8 is 8, anything else stays within 1-4
+static func _speed_of(n: int) -> int:
+	return n if n == SPEEDS[-1] else clampi(n, 1, 4)
+
+
+## x.fm, the limit the client reports (a JSON number), no limit without one
 static func _speed_cap(x: Dictionary) -> int:
 	var m: Variant = x.get("fm")
-	return clampi(int(m), 1, 4) if m is int or m is float else 4
+	return _speed_of(int(m)) if m is int or m is float else SPEEDS[-1]
+
+
+const BRAKE_WINDOW_S := 3.0 # seconds of continuous x8 play that are judged together
+const BRAKE_HOLDS := 0.85 # the share of the frames due that a device holding x8 runs
+const BRAKE_TICK_S := 0.1 # one tick counts for this much time at most: a single hiccup does not decide
+
+
+## The brake of the top factor: one tick at the running factor `fast` that lasted `delta` and ran `ran` frames, added to the
+## window so far ({} to start). Returns the new window; its "slow" is true once, when a whole window of continuous x8 ran
+## fewer than BRAKE_HOLDS of the frames that were due. Any other running factor (partner, scene, panel) starts it over.
+static func speed_window(win: Dictionary, fast: int, delta: float, ran: int) -> Dictionary:
+	var out := {"s": 0.0, "due": 0.0, "ran": 0, "slow": false}
+	if fast != SPEEDS[-1]:
+		return out
+	var step := minf(delta, BRAKE_TICK_S)
+	var s: float = win.get("s", 0.0) + step
+	var due: float = win.get("due", 0.0) + step * GBA_FPS * fast
+	var done: int = win.get("ran", 0) + ran
+	if s < BRAKE_WINDOW_S:
+		return {"s": s, "due": due, "ran": done, "slow": false}
+	out.slow = done < due * BRAKE_HOLDS
+	return out
 
 
 ## the client, unchanged. In an export: the lua/ folder shipped next to the executable (libmgba opens scripts by plain file
@@ -268,6 +298,7 @@ static func rnd_log_reset(st_lines: Lines = null) -> void: # the checks start fr
 # turns each into a dialog or a reworded notice (notices.gd); the client's own English sentences stop being the user interface.
 # The contract (code: payload) is EVENT_CODES; the Lua lines that emit them are in lua/.
 const EVENT_PREFIX := "@@coop-event "
+const PAIR_PREFIX := "@@coop-pair " # the pair key of an online duo (friends.gd): a secret, never logged
 const EVENT_CODES := {
 	"no_room": ["room"], "room_full": ["room"], "server_full": [], "server_refused": ["reason"], "lost_server": [],
 	"peer_busy": ["slot"], "load_failed": ["why", "id"], "lost_no_save": ["fail"], "saves_differ": ["mine", "theirs"],
@@ -432,13 +463,13 @@ static func one_view_lua(on: bool) -> String:
 
 
 ## What to show for the partner. had_partner: someone was in this room before (so "gone" is not "not here yet").
-static func partner_state(st: Dictionary, had_partner: bool) -> String:
+static func partner_state(st: Dictionary, had_partner: bool, in_menu := false) -> String:
 	if not st.get("in_room", false):
 		return Lang.t("offline")
 	if st.get("partner", false):
 		if st.get("away", false): # its app is in the background (it said so): that explains the silence that would follow
 			return Lang.t("away")
-		if st.get("silent", false):
+		if st.get("silent", false) or (in_menu and st.get("quiet", false)):
 			return Lang.t("not responding")
 		return Lang.t("paused") if st.get("paused", false) else Lang.t("connected")
 	if had_partner:
@@ -469,6 +500,11 @@ static func honor_call(lines: Array) -> String:
 	for l in lines:
 		out.append('"%s"' % rx.sub(str(l), "", true))
 	return "coop.client:set_honor({ %s })" % ", ".join(out)
+
+
+## The named challenge the game holds, for the run record its achievements read (Coop:set_preset); "" is none.
+static func preset_call(id: String) -> String:
+	return "coop.client:set_preset(%s)" % to_lua(id)
 
 
 ## A GDScript Dictionary / Array / bool / int / float / String as Lua source. Keys that are not plain identifiers are dropped. A string
@@ -698,7 +734,17 @@ static func _is_tunnel(iface: Dictionary) -> bool:
 				or TUNNEL_WORDS.any(func(w: String) -> bool: return n.contains(w)):
 			return true
 	var dir := sys_net.path_join(str(iface.get("name", "")).validate_filename())
-	return FileAccess.file_exists(dir.path_join("tun_flags")) or FileAccess.get_file_as_string(dir.path_join("uevent")).contains("DEVTYPE=wireguard")
+	return FileAccess.file_exists(dir.path_join("tun_flags")) or _system_text(dir.path_join("uevent")).contains("DEVTYPE=wireguard")
+
+
+## A file of /sys, read line by line: its length on record is a whole page whatever it holds, and reading it whole filled the rest with
+## leftover memory, one engine error per byte. "" when it cannot be read.
+static func _system_text(path: String) -> String:
+	var f := FileAccess.open(path, FileAccess.READ)
+	var out := ""
+	while f != null and not f.eof_reached() and out.length() < 4096:
+		out += f.get_line() + "\n"
+	return out
 
 
 ## An interface's names, lower case: Linux's or Windows' GUID, Windows' connection name and its driver's description (win_adapters.gd)
@@ -832,9 +878,26 @@ static func virtual_name(ifaces: Array) -> String:
 	return ""
 
 
-## Why a join at `host` failed, one sentence with what to do. `seen` is what a TCP line to it did (lan_find.gd tcp_state);
-## `pair`: a Continue, which asked for a saved game and no code.
-static func far_fail_text(host: String, seen: String, ifaces: Array, pair := false) -> String:
+const SITE_NAME := "tetherwalk.com" # where the newest version is; the same site as InviteLink.SITE (check_ui_fail_steps.gd)
+
+static func newest_line() -> String:
+	return Lang.t("The newest version is at %s.") % SITE_NAME
+
+
+## A host whose app is paused (behind another app, or the screen off): its port still takes the connection, the system does that, and
+## nothing answers. The relay never does that to a guess: a refused `look` gets an error, a refused `find` a closed line.
+static func asleep_title() -> String:
+	return Lang.t("The host's app is asleep")
+
+
+static func asleep_step() -> String:
+	return Lang.t("Ask your partner to open Tetherwalk and leave it on the screen: a phone pauses an app that is behind another one, or with its screen off.")
+
+
+## Why a join at `host` failed, as {title ("" keeps the screen's own), steps}. `seen` is what a TCP line to it did (lan_find.gd tcp_state);
+## `pair`: a Continue, which asked for a saved game and no code. `button`: the words of the screen's button that tries again.
+static func far_fail(host: String, seen: String, ifaces: Array, pair := false, button := "", shown := "") -> Dictionary:
+	var at := shown if shown != "" else host # what the sentences print: dots while the codes are hidden (code_cover.gd)
 	var nets := lan_networks_of(ifaces).filter(func(n: Dictionary) -> bool: return n.name != "")
 	var name := network_name({}, host) if is_virtual_ipv4(host) else (str(nets[0].name) if not nets.is_empty() else "VPN")
 	if host.begins_with("100."): # several programs share this range: the one this device runs says more than the address
@@ -844,20 +907,29 @@ static func far_fail_text(host: String, seen: String, ifaces: Array, pair := fal
 				break
 	if name == "VPN":
 		name = Lang.t("your virtual network")
+	var again := Lang.t("Choose %s.") % (button if button != "" else Lang.t("Try again"))
+	if seen == "quiet":
+		return {"title": asleep_title(), "steps": [asleep_step(), again]}
 	if seen == "refused":
-		return Lang.t("The device at %s answers, but no game is open on it. Ask your partner to open the game, then try again.") % host
+		return {"title": Lang.t("No game is open there"), "steps": [Lang.t("Ask your partner to open the game on the device at %s.") % at, again]}
+	if seen == "denied" and pair:
+		return {"title": Lang.t("That device is not hosting this saved game"), "steps": [Lang.t("Ask your partner to choose Continue on the device at %s.") % at, again]}
 	if seen == "denied":
-		if pair:
-			return Lang.t("The device at %s answers, but it is not hosting this saved game. Ask your partner to tap Continue, then try again.") % host
-		return Lang.t("A new game, or reopening the app, makes a new code: ask your partner for the one on their screen now.") + " " + Lang.t("The device at %s answers, but not with this code. Check the code on the host's screen; after several wrong tries, wait a few minutes.") % host
+		return {"title": Lang.t("The code was not accepted"), "steps": [Lang.t("Check the code on the host's screen: the device at %s answers, but not with this code.") % at,
+			Lang.t("After several wrong tries, wait a few minutes."), again]}
 	if seen == "old":
-		return Lang.t("The device at %s answers, but its Tetherwalk is an older version. Update the app on both devices, then try again.") % host
+		return {"title": Lang.t("The other device has an older version"), "steps": [Lang.t("Update the app on the device at %s.") % at + " " + newest_line(),
+			Lang.t("Update the app on this device too."), again]}
 	# no address here in the host's range: the program is off, or another VPN is on in its place
 	var range_start := host.get_slice(".", 0) + "."
 	if is_virtual_ipv4(host) and not nets.any(func(n: Dictionary) -> bool: return Array(n.addresses).any(func(a: String) -> bool: return a.begins_with(range_start))):
-		var other := "" if nets.is_empty() else Lang.t("Turn off any other VPN on this device, if one is on.") + " "
-		return other + Lang.t("Turn on %s on this device, then try again.") % name
-	return Lang.t("No answer from %s. Check that %s is on at your partner's end, that you are both in the same network there, and that no firewall blocks the game. On a Windows host, search Windows for \"Allow an app through Windows Firewall\" and tick Tetherwalk under both Private and Public.") % [host, name]
+		var off := [Lang.t("Turn on %s on this device.") % name, again]
+		if not nets.is_empty():
+			off.insert(0, Lang.t("Turn off any other VPN on this device, if one is on."))
+		return {"title": Lang.t("This device is not on the virtual network"), "steps": off}
+	return {"title": Lang.t("No answer from %s") % at, "steps": [Lang.t("Check that %s is on at your partner's end, and that you are both in the same network there.") % name,
+		Lang.t("Check that no firewall blocks the game."),
+		Lang.t("On a Windows host, search Windows for \"Allow an app through Windows Firewall\" and tick Tetherwalk under both Private and Public.")]}
 
 
 ## What the Local game screen tells the player on this device (os_name: OS.get_name; "this device" because the screen
@@ -866,7 +938,7 @@ static func far_fail_text(host: String, seen: String, ifaces: Array, pair := fal
 static func local_help(os_name: String) -> String:
 	match os_name:
 		"Android":
-			return Lang.t("You create the game: tap Create a local game. This device opens its own Wi-Fi (it uses no mobile data) and shows the steps for the other player.")
+			return Lang.t("You create the game: choose Create a local game. This device opens its own Wi-Fi (it uses no mobile data) and shows the steps for the other player.")
 		"iOS":
 			return Lang.t("With an Android: let the Android create the game, scan its QR code with the Camera app to join its Wi-Fi, then type the server and the room code it shows. With another iPhone or a Mac: Multipeer (allow Local Network access).")
 		_:
@@ -888,7 +960,7 @@ static func local_help_two_homes(os_name: String) -> String:
 
 
 static func _two_homes() -> String:
-	return Lang.t("Playing from two homes? Both join the same virtual network. The player's guide explains it: Playing from two different homes.")
+	return Lang.t("Playing from two homes? Both join the same virtual network: How to play from two homes shows the steps.")
 
 
 ## The fold's title, here with the other help texts (the public export bans device names outside this file and the tables).

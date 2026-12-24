@@ -40,6 +40,7 @@ func start(h: String, p: int, room_code: String, seat_no: int, publish: bool, se
 	room = room_code
 	seat = seat_no
 	pub = publish
+	_pending = "" # a frame of the battle before is not this one's first
 	error_code = ""
 	_stopped = false
 	_next_try = 0

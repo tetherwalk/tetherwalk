@@ -63,7 +63,7 @@ func _confirm() -> void:
 	confirmed = true
 	_clear()
 	_head()
-	var copy := UI.button(Lang.t("Copy the log"), func(): DisplayServer.clipboard_set(text))
+	var copy := UI.copies(UI.button(Lang.t("Copy the log"), func(): pass), func(): return text)
 	copy.name = "spoiler_copy"
 	box.add_child(copy)
 	log_view = TextEdit.new() # read-only but selectable

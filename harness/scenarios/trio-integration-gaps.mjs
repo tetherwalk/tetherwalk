@@ -14,7 +14,7 @@ export const unlocked = true;
 import { A as SYM, pos, posStr, givePokemon, flag, inOverworld, BATTLERS_COUNT } from '../lib/game.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { PLACE, SPECIES, sym } from '../lib/addr.mjs';
-import { msgRe } from '../lib/msg.mjs';
+import { msgAny } from '../lib/msg.mjs';
 import { start as startPick, openCard, pressAll, pairState, hasPick, queue, lua, running, route, STRONG, fight } from './trio-trainer-battle-fighters.mjs';
 import { start as startWild, toGrass, settle, pairOf, mv } from './trio-wild-double-battle.mjs';
 import { chooseMove, waitTurn, strong } from './pair-battle-switches.mjs';
@@ -94,7 +94,7 @@ export default async function (t, states) {
       const from = A.logs.length;
       await route(d, A, T.sight); await d.step(60);
       t.check(`(2) ${T.name} does not see A (blocked, kind trainer), no pick card`, !(await running(A)) && (await boxb(A, 'BLOCKED_KIND')) === 1
-        && (await box(A, 'BLOCKED_COUNT')) > 0 && !(await hasPick(A)) && A.hasLog(msgRe('note.trainer_together'), from), await snap(A));
+        && (await box(A, 'BLOCKED_COUNT')) > 0 && !(await hasPick(A)) && A.hasLog(msgAny(['note.trainer_together', 'note.trainer_at']), from), await snap(A));
       await route(d, A, AWAY); await d.step(30);
       await A.lua('coop.client:_handle({ t = "bb", on = false, from = 2 }); return "ok"');
       await d.step(30);
@@ -115,7 +115,7 @@ export default async function (t, states) {
       const from = A.logs.length;
       await route(d, A, T.sight); await d.step(60);
       t.check(`(3) ${T.name} does not see A (blocked, kind trainer)`, !(await running(A)) && (await boxb(A, 'BLOCKED_KIND')) === 1 && !(await hasPick(A))
-        && A.hasLog(msgRe('note.trainer_together'), from), await snap(A));
+        && A.hasLog(msgAny(['note.trainer_together', 'note.trainer_at']), from), await snap(A));
       await route(d, A, AWAY); await d.step(30);
       const back = await rejoin(d, C);
       await d.step(60);

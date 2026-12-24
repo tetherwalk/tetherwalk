@@ -198,6 +198,8 @@ export const consts = {
   SB1_VARS: { enc: 'InitEventData' },
   SB1_MONEY: { enc: 'ScrCmd_checkmoney' },
   SB1_GAME_STATS: { enc: 'GetGameStat' },
+  SB1_DAYCARE: { enc: 'GetDaycareState' },
+  SB1_DAYCARE_5: { pool: 'PutMonInRoute5Daycare', ref: 0x3C98, value: (w) => w },
   SB2_KEY: { enc: 'GetGameStat' },
   // the national dex switch (EnableNationalPokedex)
   NAT_FLAG: { enc: 'EnableNationalPokedex' }, NAT_VAR: { pool: 'EnableNationalPokedex', ref: 16462, value: (w) => w },
@@ -455,6 +457,47 @@ function cfruCaughtMon(img) {
   if (img.bl(g + 2) !== img.bl(d + 2)) return `CFRU's givecaughtmon and trysetcaughtmondexflags call 0x${img.bl(g + 2).toString(16)} and 0x${img.bl(d + 2).toString(16)}, not one function`;
   return img.bl(g + 2);
 }
+// CFRU's packed PC: CopyMonToPC (SendMonToPC) jumps to CFRU's own, whose loop over the slots and the boxes (cmp r5, #slots;
+// cmp r4, #boxes, after it stores the mon) calls accessors that all take their box out of one table of pointers, a word per box, and
+// step by the size of a record. The table's run of EWRAM pointers one box apart must begin it and every box must have its pointer
+function cfruPc(img) {
+  const ref = img.ref('CopyMonToPC');
+  if (!ref) return 'CopyMonToPC is not in the reference build';
+  if (img.u16(ref.at) !== 0x4900 || img.u16(ref.at + 2) !== 0x4708) return `SendMonToPC (0x${ref.at.toString(16)}) is not CFRU's ldr/bx hook`;
+  const fn = img.ldr(ref.at) & ~1, calls = [];
+  let boxes = 0, slots = 0;
+  for (let a = fn; a < fn + 0x80; a += 2) {
+    const to = img.bl(a), h = img.u16(a);
+    if (to != null) { calls.push(to); a += 2; } else if ((h & 0xFF00) === 0x2D00) slots ||= h & 0xFF; else if ((h & 0xFF00) === 0x2C00) boxes ||= h & 0xFF;
+  }
+  // the box size a table tells, 0 when it is no table: `boxes` different EWRAM pointers, the first two one box apart
+  const step = (t) => {
+    if (!(t >= 0x08000000 && t + boxes * 4 <= 0x0A000000) || t & 3) return 0;
+    const at = [];
+    for (let i = 0; i < boxes; i++) at.push(img.u32(t + i * 4));
+    const n = at[1] - at[0];
+    return n > 0 && new Set(at).size === boxes && at.every((p) => p >= 0x02000000 && p + n <= 0x02040000) ? n : 0;
+  };
+  const hit = new Map();
+  for (const c of boxes > 1 && slots ? calls : []) {
+    const seen = new Set();
+    let n = 0;
+    for (let a = c; a < c + 0x60; a += 2) {
+      const h = img.u16(a);
+      seen.add(h);
+      const t = (h & 0xF800) === 0x4800 ? img.ldr(a) : 0, by = step(t);
+      if (by) { hit.set(t, by); n = by; }
+    }
+    // the accessor's own bounds: cmp r0, #boxes - 1; cmp r1, #slots - 1
+    if (n && !(seen.has(0x2800 | (boxes - 1)) && seen.has(0x2900 | (slots - 1)))) return `CFRU's box accessor 0x${c.toString(16)} is not bound by ${boxes} boxes of ${slots}`;
+  }
+  if (hit.size !== 1) return `CFRU's SendMonToPC (0x${fn.toString(16)}, ${boxes} boxes of ${slots}) reaches ${hit.size} box tables, not one`;
+  const [[table, bytes]] = hit;
+  const size = bytes / slots;
+  if (!Number.isInteger(size)) return `a box of CFRU's PC takes ${bytes} bytes, not ${slots} records`;
+  return { table, size, boxes, slots };
+}
+const cfruPcOf = (key) => (img) => { const p = cfruPc(img); return typeof p === 'string' ? p : p[key]; };
 // CFRU's forcerandomswitch (row 0x8F; Roar, Whirlwind, Dragon Tail). In the link multi it counts monsCount = 3 and draws
 // Random() % 3 + firstMonId from the party range, which the pair battle widens to 6: only the master's own three slots are ever drawn, so
 // the draw spins forever when those cannot go in. Its first 8 bytes (push {r4-r7, lr}; ldr r3, =gBattlescriptCurrInstr;
@@ -961,6 +1004,12 @@ export const extraConsts = {
   CFRU_EXP_MAX_BL: { witness: { image: cfruExpMaxBl, what: "the bl of max(1, amount) at the end of CFRU's getexp's amount (the stub's cfru_exp bl hook: the pair's EXP rules)" } },
   CFRU_EXP_TRADED: { witness: { image: cfruTraded, what: "CFRU getexp's one pool word of IsTradedMon (the stub's cfru_traded word hook: traded relative to the owner)" } },
   MON_PLAIN: 1, GETEXP_CHOSEN_STATE: 4,
+  // the PC as CFRU keeps it, read by lib/mon.lua (personality +0, OT id +4, nickname +8 as in a BoxPokemon, the species at +28)
+  CFRU_PC_TABLE: { witness: { image: cfruPcOf('table'), what: "the table of box pointers CFRU's SendMonToPC reaches its boxes through" } },
+  CFRU_PC_BOXES: { witness: { image: cfruPcOf('boxes'), what: "the boxes CFRU's SendMonToPC looks through" } },
+  CFRU_PC_SLOTS: { witness: { image: cfruPcOf('slots'), what: "the places of a box CFRU's SendMonToPC looks through" } },
+  CFRU_PC_SIZE: { witness: { image: cfruPcOf('size'), what: "the bytes of a record of CFRU's PC" } },
+  CFRU_PC_SPECIES: 28,
   CFRU_PAYDAY_NEWBS: { witness: { image: cfruPaydayBs, what: "the EWRAM pointer to CFRU's dynamic battle struct that CFRU's givepaydaymoney reads the Pay Day uses from (one byte per party index at +0xF8, the Lua pair's Pay Day split reads it)" } },
   CFRU_PAYDAY_OFF: 0xF8,
   CFRU_SENT_IN_OFF: 0xD2, // the Exp. Share pass reads the participants' bits (one per party index) at +0xD2 of the same struct (CFRU_PAYDAY_NEWBS)
@@ -1088,13 +1137,23 @@ export default {
       { id: 'fun_min_grinding_clear', group: 'Fu', shown: 'hidden', rule: 'S', mode: 'min_grinding', steady: true, edge: true },
     ],
   },
-  extStory: { flags: { first: 0x900, count: 0x1000, own: ['RR_FLAG_'], exclude: [{ id: 0x900, why: 'the engine\'s own flag, read by 33 byte patterns and set by scripts around battles: synced, the first rival battle in Oak\'s lab never ended' }, { id: 0x915, why: 'set by 44 scripts and cleared by 11 around trainer battles, read by none: the engine\'s own battle toggle; synced, it kept a pair battle from ending' }, { id: 0x104E, why: 'set by 11 scripts right before a trainerbattle or a battle special and cleared by 10, checked by none, read by 7 literals of the engine: a battle toggle; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x90E, why: 'set by 32 scripts before a boss trainerbattle (15 of them right after 0x915), cleared and checked by none, read by 3 literals of the engine: a battle toggle; synced, the Whitney and Bugsy rows ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x104F, why: 'set by 3 scripts right before a trainerbattle (the Cinnabar quiz and the like), cleared and checked by none, read by 2 literals of the engine: a battle toggle like 0x104E; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x926, why: 'set by 17 script commands and cleared by 11, checked by none, read by 5 literals of the engine: a battle toggle like 0x915; synced, the two games ended Archer and Ariana\'s Heatran battle with it different (found by the story sweep)' }, { id: 0x1054, why: 'hides the follower placeholder (lid 20) in the Viridian PC; synced, a player taking his follower made the partner\'s game spawn a stray placeholder there' }, { id: 0x1055, why: '"a follower is out", read by the engine\'s map-load code to rebuild the follower; synced, the partner\'s next map change built a phantom follower (flags 0) from his own party lead that CFRU treats as blocking the Bike, Fly and Escape Rope' }] }, vars: { first: 0x5000, count: 0x200 } },
+  extStory: { flags: { first: 0x900, count: 0x1000, own: ['RR_FLAG_'], exclude: [...[0x952, 0x953, 0x954].map((id) => ({ id, why: 'the Fighting Dojo\'s "already picked" flag and its balls\' own: each player picks for themselves (bpre\'s per-player dojo flags)' })), { id: 0x1043, why: 'Celadon\'s Pokémon Center: the hide flag its arrival script toggles for the aide; synced, a player alone was held at the door' }, { id: 0x900, why: 'the engine\'s own flag, read by 33 byte patterns and set by scripts around battles: synced, the first rival battle in Oak\'s lab never ended' }, { id: 0x915, why: 'set by 44 scripts and cleared by 11 around trainer battles, read by none: the engine\'s own battle toggle; synced, it kept a pair battle from ending' }, { id: 0x104E, why: 'set by 11 scripts right before a trainerbattle or a battle special and cleared by 10, checked by none, read by 7 literals of the engine: a battle toggle; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x90E, why: 'set by 32 scripts before a boss trainerbattle (15 of them right after 0x915), cleared and checked by none, read by 3 literals of the engine: a battle toggle; synced, the Whitney and Bugsy rows ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x104F, why: 'set by 3 scripts right before a trainerbattle (the Cinnabar quiz and the like), cleared and checked by none, read by 2 literals of the engine: a battle toggle like 0x104E; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x926, why: 'set by 17 script commands and cleared by 11, checked by none, read by 5 literals of the engine: a battle toggle like 0x915; synced, the two games ended Archer and Ariana\'s Heatran battle with it different (found by the story sweep)' }, { id: 0x1054, why: 'hides the follower placeholder (lid 20) in the Viridian PC; synced, a player taking his follower made the partner\'s game spawn a stray placeholder there' }, { id: 0x1055, why: '"a follower is out", read by the engine\'s map-load code to rebuild the follower; synced, the partner\'s next map change built a phantom follower (flags 0) from his own party lead that CFRU treats as blocking the Bike, Fly and Escape Rope' }] }, vars: { first: 0x5000, count: 0x200,
+    // the ground floor scenes of four Pokémon Centers on the first visit: an aide's gifts and talk, each player's own. As shared
+    // story they held a player alone in Viridian's center without one step
+    own: [{ id: 0x513B, why: 'Viridian: an aide\'s items' }, { id: 0x5128, why: 'Celadon: an egg' }, { id: 0x5149, why: 'Fuchsia: an egg' },
+      { id: 0x513D, why: 'Indigo Plateau: the challenge rules' }] } },
   // Radical Red's own one-off wild encounters (a setwildbattle of a legendary or mythical species in an event script, e.g.
   // Victory Road 2F's Suicune) are unique legendaries too: their flags join the legend list. National numbers: the never-drawn list
   // of the randomizer below plus the Gen 9 Paradox "Treasures" the hack stages as one-offs (Gouging Fire, Raging Bolt, Iron Boulder,
   // Iron Crown); the species id maps to its number through the same table the randomizer reads
   wildLegend: { national: 0x098218F0, dex: [...LEGEND_CFRU, 772, 773, 793, 794, 795, 796, 797, 798, 799, 803, 804, 805, 806, 808, 809, 888, 889, 890, 891, 892, 893, 894,
     895, 896, 897, 898, 905, 1001, 1002, 1003, 1004, 1007, 1008, 1009, 1010, 1014, 1015, 1016, 1017, 1020, 1021, 1022, 1023, 1024, 1025] },
+  imageTrainers: true, // the hack's own trainers have no FireRed row: without one a player alone could battle them
+  // the hack's bosses that talk before the battle: the four League rooms and Giovanni (one trainer per difficulty, so FireRed's id is
+  // never there), then its own people of the routes. Each flag is the one the script sets on winning
+  imageBosses: { '1.75:o0': 0x4B8, '1.76:o0': 0x4B9, '1.77:o0': 0x4BA, '1.78:o0': 0x4BB, '5.1:o7': 0x827, '1.73:o17': 0x1024, '1.95:o9': 0x93D,
+    '1.97:o20': 0x93E, '1.124:o4': 0x1053, '3.26:o16': 0x102C, '3.29:o14': 0x933, '3.33:o15': 0x102F, '3.38:o13': 0x96C, '3.44:o13': 0x931,
+    '3.45:o29': 0x1019, '8.2:o6': 0x1003, '10.19:o4': 0x102E, '10.19:o5': 0x102E, '12.1:o2': 0x96E },
   legendAnyStart: true, // the one-time table pairs a legendary by its done flag even when the image's script starts with other commands
   // ownChoice: Oak's lab's three (FireRed's ids) and the Fighting Dojo's two Tauros (the givemon of its ball scripts,
   // checked by layoutCheck), each player's own pick, never sent to the partner
@@ -1207,6 +1266,7 @@ export default {
         rnd_metronome: "it edits the level-up lists (rnd_moves), absent here",
         rnd_tm_moves: "the TMs' moves are CFRU's own table (IsMoveHm is a thunk) and are not measured",
         rnd_statics: "Radical Red's gifts and static encounters are its own scripts (CFRU), not FireRed's sites",
+        rnd_evolved: "Radical Red's trainers, levels and evolution table are its own (CFRU): the mod does not evolve its teams",
         rnd_shops: "Radical Red's marts are CFRU's own (pokemart lists not measured)",
         rnd_trades: "Radical Red's in-game trades are not measured (CFRU's trade table)",
       },

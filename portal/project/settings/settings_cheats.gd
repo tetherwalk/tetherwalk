@@ -4,6 +4,7 @@
 # Created by settings_screen.gd, which keeps the state and delegates here.
 extends RefCounted
 
+const Gamepad := preload("res://gamepad.gd")
 const HackCfg := preload("res://hack_cfg.gd")
 const Lang := preload("res://lang.gd")
 const Notices := preload("res://notices.gd")
@@ -41,6 +42,7 @@ func _fill_cheats(box: VBoxContainer) -> void:
 		return
 	box.add_child(scr._rows._note(Lang.t("Cheats create resources or break rules, and they mark the save permanently. To turn them on, type exactly: %s") % Settings.cheat_phrase()))
 	var edit := UI.edit(Settings.cheat_phrase()) # the hint is the phrase to type, in the portal's language (the one the note above shows)
+	edit.name = "cheat_phrase"
 	UI.speak(edit, Lang.t("Cheat mode phrase"))
 	edit.accessibility_description = Settings.cheat_phrase()
 	UI.placeholder_or_nothing(edit) # on a narrow field it would be cut: the note above says it
@@ -57,7 +59,7 @@ func _fill_cheats(box: VBoxContainer) -> void:
 			scr.changed.emit("", null)}))
 
 
-# The card at the top of the slot's Common page on a hack that has systems of its own. "Portal configuration": the mod's rules decide, and the
+# The card at the top of the slot's Common page on a hack that has systems of its own. "App configuration": the mod's rules decide, and the
 # slot sets the hack's difficulty mode and its own randomizer's switches, which the client writes until the starter. "Hack configuration": the
 # hack decides its overlapping systems (the rows it owns are greyed with the reason); the pair and challenge rules stay ours. The choice is
 # fixed once the game has started (hack_config is LOCKED in lib/rules.lua). null on every other game.
@@ -67,8 +69,8 @@ func _hack_card() -> Control:
 		return null
 	var editable = scr.scope != scr.SCOPE_LOBBY and not scr.in_game and not scr.read_only
 	var on_hack = scr.settings.hack_config_on()
-	var card := VBoxContainer.new()
-	card.name = "hack_card"
+	var card := UI.option_box() # one box: the hack's configuration, its mode and its switches
+	card.get_parent().name = "hack_card"
 	card.add_theme_constant_override("separation", 6)
 	card.add_child(UI.label(Lang.t("Configuration"), "HeadingLabel"))
 	var e = scr.settings.entry("hack_config")
@@ -86,7 +88,7 @@ func _hack_card() -> Control:
 	pick.disabled = not editable
 	pick.item_selected.connect(func(i: int):
 		scr._change("hack_config", e.values[i][0])
-		scr._later(scr._refill_page.bind(Settings.PAGE_COMMON)))
+		scr._later(_refill_common))
 	card.add_child(pick)
 	var what := Lang.t("The hack decides what overlaps with the mod: difficulty, randomizer, level caps and experience. Those options are greyed below; the pair and challenge rules stay the mod's.") if on_hack \
 		else Lang.t("The mod's rules decide the difficulty and the randomizer. You can still set the hack's difficulty mode and the switches of its own randomizer here.")
@@ -98,7 +100,7 @@ func _hack_card() -> Control:
 		fixed.name = "hack_card_fixed"
 		card.add_child(fixed)
 	if on_hack or scr.in_game:
-		return card
+		return card.get_parent()
 	# the mode the hack's new-game question gets
 	var mode_pick := OptionButton.new()
 	UI.scroll_popup(mode_pick)
@@ -117,7 +119,7 @@ func _hack_card() -> Control:
 	mode_pick.select(at)
 	mode_pick.disabled = not editable
 	mode_pick.item_selected.connect(func(i: int): scr._change("hack_mode", "ask" if i == 0 else modes[i - 1][0]))
-	card.add_child(scr._rows._labelled(UI.label(Lang.t("Hack difficulty mode"), "DimLabel"), mode_pick))
+	card.add_child(scr._rows._named(VBoxContainer.new(), UI.label(Lang.t("Hack difficulty mode"), "DimLabel"), mode_pick))
 	# the hack's own randomizer: ask in the game, or the switches set here
 	var names := HackCfg.rnd_names(h)
 	var rv = int(scr.settings.values.hack_rnd)
@@ -135,7 +137,7 @@ func _hack_card() -> Control:
 	rnd_pick.item_selected.connect(func(i: int):
 		scr._change("hack_rnd", -1 if i == 0 else 0)
 		_rebuild_hack_card())
-	card.add_child(scr._rows._labelled(UI.label(Lang.t("The hack's own randomizer"), "DimLabel"), rnd_pick))
+	card.add_child(scr._rows._named(VBoxContainer.new(), UI.label(Lang.t("The hack's own randomizer"), "DimLabel"), rnd_pick))
 	if rv >= 0:
 		for i in names.size():
 			var cb := CheckBox.new()
@@ -163,7 +165,15 @@ func _hack_card() -> Control:
 		var ours = scr._rows._note(Lang.t("The mod's randomizer is on: the hack's own is not used."))
 		ours.name = "hack_rnd_ours"
 		card.add_child(ours)
-	return card
+	return card.get_parent()
+
+
+# The whole page again after another configuration was chosen, with the focus still on the control that chose it
+func _refill_common() -> void:
+	var old: Node = scr.find_child("hack_card", true, false)
+	var focus_back: Callable = Gamepad.keep_focus(old.get_parent() as Control) if old != null else func(): pass
+	scr._refill_page(Settings.PAGE_COMMON)
+	focus_back.call()
 
 
 # The card again, in place, after one of its choices changed what it offers
@@ -173,12 +183,14 @@ func _rebuild_hack_card() -> void:
 		return
 	var at := old.get_index()
 	var parent := old.get_parent()
+	var focus_back := Gamepad.keep_focus(parent as Control) # a pad or the keyboard stays on the switch it just flipped
 	parent.remove_child(old)
 	old.queue_free()
 	var card := _hack_card()
 	if card != null:
 		parent.add_child(card)
 		parent.move_child(card, at)
+	focus_back.call()
 
 
 func _cheats_on() -> bool:
@@ -213,7 +225,8 @@ func _open_spoiler(log_text: String) -> void:
 	if host == null:
 		host = scr.get_window()
 	host.add_child(screen)
-	scr.tree_exiting.connect(func(): if is_instance_valid(screen): screen.queue_free())
+	# a method of the log and not a lambda that captured it: closed before the settings, the log takes this connection with it
+	scr.tree_exiting.connect(screen.queue_free)
 
 
 # A game with its own randomizer and the mod's turned off (the randomizer-only profiles wait for it)
@@ -449,6 +462,9 @@ func _see_profile(id: String, name_text: String, p: Dictionary) -> void:
 
 # Every change of a plan, the way a change on the page would go: a guest's shared ones become requests
 func apply_changes(changes: Array) -> void:
+	# a profile that randomizes shows the randomizer's options, which the Basic level hides
+	if scr.level == "basic" and changes.any(func(c): return Settings.is_rnd(c.id) and c.to != scr.settings.entry(c.id).get("default")):
+		scr.set_level("advanced")
 	for c: Dictionary in changes:
 		scr._change(c.id, c.to)
 		if scr.rows.has(c.id):

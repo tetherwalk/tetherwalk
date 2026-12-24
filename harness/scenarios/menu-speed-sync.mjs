@@ -5,7 +5,8 @@
 // (1) A chooses x4 and B x1: A is held to x1, B (who chose the lowest) reports no limit;
 // (2) B chooses x4 too: the limit is gone; B goes back to x1: it is in force again;
 // (3) A warps to the grass spot, out of B's view: after the calm neither game holds A back;
-// (4) B warps beside A: the limit is back.
+// (4) B warps beside A: the limit is back;
+// (5) A at x8 beside B at x4 is held to x4; (6) B at x8 too: no limit; (7) B at x4 and A out of view: each at its own.
 export const unlocked = true;
 import { PLACE } from '../lib/addr.mjs';
 import { warpVia } from '../lib/game.mjs';
@@ -43,5 +44,17 @@ export default async function (t, states) {
     await warpVia(d.B, G.group, G.map, G.x - 1, G.y, { adv: (n) => d.step(n) });
     const back = await both('1', 'nil');
     t.check('(4) B warps beside A: the limit is back', back >= 0, await seen());
+
+    await speed(d.A, 8);
+    await speed(d.B, 4);
+    const top = await both('4', 'nil');
+    t.check('(5) A at x8 beside B at x4: A is held to x4', top >= 0, await seen());
+    await speed(d.B, 8);
+    const eight = await both('nil', 'nil');
+    t.check('(6) B chooses x8 too: no limit', eight >= 0, await seen());
+    await speed(d.B, 4);
+    await warpVia(d.A, G.group, G.map, G.x, G.y, { adv: (n) => d.step(n) });
+    const own = await both('nil', 'nil');
+    t.check('(7) A at x8 out of view of B at x4: each at its own', own >= 0, await seen());
   } finally { await d.close(); }
 }

@@ -108,7 +108,9 @@ end
 
 function M.title(s)
   s = s:gsub("^%s+", ""):gsub("%s+$", ""):lower():gsub("\195([\128-\158])", function(c) if c ~= "\151" then return "\195" .. string.char(c:byte() + 32) end end)
-  return (s:gsub("^%l", string.upper):gsub("([%s%.%-])(%l)", function(a, b) return a .. b:upper() end))
+  local function up(sep, c) return c ~= "\183" and sep .. "\195" .. string.char(c:byte() - 32) or nil end
+  s = s:gsub("^()\195([\160-\190])", function(_, c) return up("", c) end):gsub("([%s%.%-&])\195([\160-\190])", up)
+  return (s:gsub("^%l", string.upper):gsub("([%s%.%-&])(%l)", function(a, b) return a .. b:upper() end))
 end
 
 --- The outdoor place a position on a non-outdoor map belongs to: the escape warp of this game's save (the door the player went

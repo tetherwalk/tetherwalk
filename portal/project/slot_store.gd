@@ -22,6 +22,7 @@ const Portal := preload("res://portal.gd")
 const Settings := preload("res://settings.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const Lang := preload("res://lang.gd")
+const PlayTime := preload("res://play_time.gd")
 
 const FORMAT := 1 # bumps stay additive: unknown fields of a record or of the file are kept as they are on every write
 const SUFFIX := ".slots.json"
@@ -36,12 +37,13 @@ const SECTION_FIELDS: Array = ["preset", "profile", "cheats_activated", "cheats_
 const ROOM_KEYS: Array = ["rnd_room"]
 # The type of each field this version reads. One of another type (a damaged or hand-edited file) is dropped, and its reader takes the default.
 const FIELD_TYPES := {"created": TYPE_INT, "updated": TYPE_INT, "played": TYPE_INT, "origin": TYPE_STRING, "preset": TYPE_STRING, "profile": TYPE_STRING,
-	"name": TYPE_STRING, "partner": TYPE_STRING, "role": TYPE_STRING, "pair": TYPE_STRING, "hack_config": TYPE_STRING, "hack_mode": TYPE_STRING,
+	"name": TYPE_STRING, "partner": TYPE_STRING, "role": TYPE_STRING, "pair": TYPE_STRING, "find": TYPE_STRING, "hack_config": TYPE_STRING, "hack_mode": TYPE_STRING,
 	"cheats_activated": TYPE_BOOL, "seed_random": TYPE_BOOL, "alone_ok": TYPE_BOOL, "addr": TYPE_STRING, "hotspot": TYPE_BOOL,
-	"repaired": TYPE_BOOL, "recovered": TYPE_BOOL, "provisional": TYPE_BOOL, "reset": TYPE_INT, "cheats_log": TYPE_ARRAY, "settings": TYPE_DICTIONARY}
+	"repaired": TYPE_BOOL, "recovered": TYPE_BOOL, "provisional": TYPE_BOOL, "reset": TYPE_INT, "copied": TYPE_INT, "cheats_log": TYPE_ARRAY, "settings": TYPE_DICTIONARY}
 # A name (a slot's "name", its "partner") is at most NAME_MAX characters: letters of any language, digits, spaces and NAME_PUNCT. clean_name and
 # name_problem are the one place the rules live, for what the player types and for what the other device sends.
 const NAME_MAX := 24
+const UNCOPIED_MIN := 120 # minutes of play with no exported copy before a card says so
 const NAME_PUNCT := ".,'-_!?&():"
 const MARK_RANGES: Array = [[0x0300, 0x036F], [0x0591, 0x05C7], [0x064B, 0x065F], [0x0900, 0x0DFF], [0x0E31, 0x0E3A], [0x0E47, 0x0E4E], [0x3099, 0x309A],
 	[0x1AB0, 0x1AFF], [0x1DC0, 0x1DFF]] # the accents and vowel signs that follow a letter; never the emoji joiners or selectors
@@ -84,7 +86,7 @@ func load_store(sha1: String, cfg: ConfigFile = null) -> Dictionary:
 		return store
 	var path := sidecar_path(sha1)
 	var fresh := true
-	if FileAccess.file_exists(path):
+	if FileAccess.file_exists(path) and FileAccess.open(path, FileAccess.READ) != null: # one that cannot be opened is not a damaged one: it stays
 		var read := _read(path)
 		if read.is_empty():
 			DirAccess.rename_absolute(path, path + ".bad") # kept for support, never read again; the slots are rebuilt from their files
@@ -275,6 +277,15 @@ func update(sha1: String, slot: int, patch: Dictionary, cfg: ConfigFile = null) 
 	return "" if _write(sha1, store) == OK else "cannot_write"
 
 
+## The minutes of play in this save that no exported copy holds, 0 while they are fewer than UNCOPIED_MIN or the save does not say.
+## "copied" is the play time the save had when it was last exported; more than it has now means another game took the place since.
+func uncopied(sha1: String, slot: int, cfg: ConfigFile = null) -> int:
+	var now := PlayTime.of_file(lib.save_path(sha1, slot))
+	var copied := int(get_slot(sha1, slot, cfg).get("copied", 0))
+	var left := now - (copied if copied <= now else 0)
+	return left if left >= UNCOPIED_MIN else 0
+
+
 ## Delete: the slot's battery save, checkpoints and record all go; the slot is free again. The ROM or patch, its cover, the backups
 ## and the other slots stay. A slot that was never configured and has no files is nothing to delete ("unknown_slot").
 func delete(sha1: String, slot: int, cfg: ConfigFile = null) -> String:
@@ -315,6 +326,7 @@ func reset(sha1: String, slot: int, cfg: ConfigFile = null) -> String:
 	if why != "":
 		return why
 	rec.settings = _unseed(rec.settings, rec.get("seed_random", true) == true)
+	rec.erase("copied") # the exported copy was of the game that goes
 	rec.updated = _now()
 	rec.reset = int(rec.get("reset", 0)) + 1
 	return "" if _write(sha1, store) == OK else "cannot_write"
@@ -386,7 +398,7 @@ func restore_backup(sha1: String, slot: int, name: String, kind := "", cfg: Conf
 	if not store.slots.has(str(slot)):
 		store.slots[str(slot)] = _restored_record(slot, kind)
 		commit = func() -> bool: return _write(sha1, store) == OK
-	return lib.restore_backup(sha1, slot, name, commit)
+	return _restored(sha1, slot, lib.restore_backup(sha1, slot, name, commit), cfg)
 
 
 ## A deleted game back into the slot, with its checkpoints and the record it was deleted with. Without one (an older build deleted it) the
@@ -411,7 +423,15 @@ func restore_deleted(sha1: String, slot: int, name: String, kind := "", cfg: Con
 		rec.updated = _now()
 		store.slots[str(slot)] = rec
 		commit = func() -> bool: return _write(sha1, store) == OK
-	return lib.restore_deleted(sha1, slot, name, commit)
+	return _restored(sha1, slot, lib.restore_deleted(sha1, slot, name, commit), cfg)
+
+
+# A save that is older than the last exported copy was put back: that copy holds nothing of what is played from here on, so
+# "copied" must not be counted against it once the play time passes it again (uncopied)
+func _restored(sha1: String, slot: int, why: String, cfg: ConfigFile) -> String:
+	if why == "" and int(get_slot(sha1, slot, cfg).get("copied", 0)) > PlayTime.of_file(lib.save_path(sha1, slot)):
+		update(sha1, slot, {"copied": 0}, cfg)
+	return why
 
 
 ## A save file from outside into the slot (rom_library.gd import_save). A free place becomes a slot of `kind` with origin "imported"; a
@@ -426,7 +446,10 @@ func import_save(sha1: String, slot: int, data: PackedByteArray, kind := "", cfg
 		rec.origin = "imported"
 		store.slots[str(slot)] = rec
 		commit = func() -> bool: return _write(sha1, store) == OK
-	return lib.import_save(sha1, slot, data, commit)
+	var why := lib.import_save(sha1, slot, data, commit)
+	if why == "": # the player has this save as a file already (uncopied)
+		update(sha1, slot, {"copied": maxi(0, PlayTime.minutes(data))}, cfg)
+	return why
 
 
 func _restored_record(slot: int, kind: String) -> Dictionary:
@@ -526,6 +549,8 @@ static func _read(path: String) -> Dictionary:
 
 func _write(sha1: String, store: Dictionary) -> Error:
 	DirAccess.make_dir_recursive_absolute(lib.saves_dir)
+	if FileAccess.file_exists(sidecar_path(sha1)) and FileAccess.open(sidecar_path(sha1), FileAccess.READ) == null:
+		return ERR_CANT_OPEN # what it holds was never read: not written over
 	return Portal.write_atomic(sidecar_path(sha1), JSON.stringify(store, "\t", true).to_utf8_buffer())
 
 

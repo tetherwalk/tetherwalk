@@ -2,6 +2,8 @@
 
 extends "res://tests/ui/ui_base.gd"
 
+const FAKE_PAD := 15 # the last of Godot's 0-15: a real device 0 on the test machine would pass its "silent" state to the fake pad
+
 var main: Node
 
 
@@ -88,7 +90,7 @@ func desktop() -> void:
 
 	main.gamepad.set_game_key("A", KEY_J)
 	main.gamepad.speed_key = "F"
-	main.gamepad.add_device(0, "Test pad", "guid-list", false, 0)
+	main.gamepad.add_device(FAKE_PAD, "Test pad", "guid-list", false, 0)
 	main.gamepad.maps[main.gamepad.guid_key("guid-list")] = {"Speed": "b:3"}
 	await reopen()
 	ok("remapped_keys", shown("keyboard", "A") == "J" and shown("keyboard", "Speed") == "F", "%s %s" % [shown("keyboard", "A"), shown("keyboard", "Speed")])
@@ -128,7 +130,7 @@ func phone() -> void:
 	main.shortcuts_page.back()
 	await frames()
 	main.touch_prefs.values.menu_double_tap = false
-	main.gamepad.add_device(0, "Test pad", "guid-list", false, 0)
+	main.gamepad.add_device(FAKE_PAD, "Test pad", "guid-list", false, 0)
 	main._open_shortcuts()
 	await frames()
 	ok("phone_option_off", not main.shortcuts_page.rows.any(func(r): return r[2] == "Double tap on the game picture"))

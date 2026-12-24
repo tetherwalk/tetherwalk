@@ -12,8 +12,8 @@
 --
 -- Talks (design section 4): the talker's game sends "nt" when a talk to an object starts and "ne" when its script ends. The
 -- partner's game puts its copy on the talker's tile, faces it to the talker's ghost and holds it busy (the stub's busy list:
--- re-asserted every frame, so a release there cannot free it) until "ne", a map change, the partner leaving or BUSY_TIMEOUT
--- frames. A talk to a busy NPC is refused by the stub (no script) and shown as the `npc.busy` notice. Only the talked NPC
+-- re-asserted every frame, so a release there cannot free it) until "ne", a map change, the partner leaving, the talker saying
+-- it is free for FREE_GRACE frames (`bz` f: its "ne" was lost) or BUSY_TIMEOUT frames. A talk to a busy NPC is refused by the stub (no script) and shown as the `npc.busy` notice. Only the talked NPC
 -- stops; crossed talks both go on.
 --
 -- Field obstacles: a tree cut, a rock smashed or a boulder pushed by this player is seen as the held
@@ -37,6 +37,7 @@ M.SEND_EVERY = 4       -- an "nm" batches what changed over this many frames
 M.SNAP_EVERY = 120     -- frames between two whole snapshots ("ns"): heals anything lost
 M.RUN_MAX = 8          -- run steps up to this many tiles behind, then one placement
 M.BUSY_TIMEOUT = 3600  -- frames a busy hold lasts without news (a lost "ne")
+M.FREE_GRACE = 120     -- frames the talker must have been free, since the hold began, to end it without its "ne"
 M.HANDOVER_FRESH = 600 -- frames a partner's report of an object is good for a spawn hand-over
 M.QUEUE_MAX = 32       -- targets kept per object (older ones are dropped: only the newest matter)
 M.PLACE_WAIT = 30      -- frames a shared scene waits for its actors' placements at most (zq.o, zg.n)
@@ -266,28 +267,39 @@ function M.ring_push(box, lid, e)
 end
 
 --- The graphics id of the CFRU follower this player's game holds (the lower byte at +5, CFRU's upper byte at
---- +0x23), or nil when no follow is in progress or its object is not live. The partner's game draws it behind his ghost.
+--- +0x23), or nil when no follow is in progress or its object is not live or not shown. The partner's game draws it behind his ghost.
 ---@param mem table memory accessor
 ---@return integer|nil
 function M.follower_gfx(mem)
   local slot = follower_slot(mem)
   if not slot or slot >= M.OBJ_COUNT then return nil end
+  return M.object_gfx(mem, slot)
+end
+
+--- The graphics id of the object in that slot, or nil when it is not live or the game does not show it (ObjectEvent
+--- `invisible`: a follower in its ball after a warp, or put away on a bike or on water).
+---@param mem table memory accessor
+---@param slot integer
+---@return integer|nil
+function M.object_gfx(mem, slot)
   local a = A.gObjectEvents + slot * M.OBJ_SIZE
-  if mem.read8(a + O_FLAGS) & 1 == 0 then return nil end
+  if mem.read8(a + O_FLAGS) & 1 == 0 or mem.read8(a + O_FLAGS + 1) & 0x20 ~= 0 then return nil end
   return mem.read8(a + 5) | (mem.read8(a + 0x23) << 8)
 end
 
 --- Every object of map (g, m) the game holds now: lid -> { slot, x, y, d, px, py, type, stepping }. Not the player, not the
---- partner's ghost, not a follower.
+--- partner's ghost, not a follower. The same table (READ ONLY) while the object table, the follower and the map are the same.
 ---@param mem table memory accessor
 ---@param g integer map group
 ---@param m integer map number
 ---@return table<integer, table>
+local read = {} -- the last parse: what it was made from, and the answer
 function M.read_objects(mem, g, m)
-  local out = {}
   local fslot = follower_slot(mem)
   -- the whole table in one read: every emulator read is a script call that allocates, and this runs every frame
   local all = mem.readRange(A.gObjectEvents, M.OBJ_COUNT * M.OBJ_SIZE)
+  if read.all == all and read.fslot == fslot and read.g == g and read.m == m then return read.out end
+  local out = {}
   for i = 0, M.OBJ_COUNT - 1 do
     local at = i * M.OBJ_SIZE + 1
     local f = all:byte(at + O_FLAGS)
@@ -302,6 +314,7 @@ function M.read_objects(mem, g, m)
         act = all:byte(at + O_ACT), done = f & 0x80 ~= 0 } -- the held action, and whether it has finished
     end
   end
+  read.all, read.fslot, read.g, read.m, read.out = all, fslot, g, m, out
   return out
 end
 
@@ -356,7 +369,10 @@ end
 --- A new life (a load: a save file or an emulator state): everything this state knew is stale (the objects, the ring and the busy
 --- list come back from the load), so the next tick starts over on its map; copies the load brought back held by our movement
 --- types get their own back first.
-function S:healed() self.heal, self.key = true, nil end
+function S:healed()
+  self.heal, self.key, self.left = true, nil, nil
+  self.refused_seen = nil -- the stub's refusal counter is that of the loaded game: its value is no new refusal
+end
 
 -- Forget everything about the current map (its objects are gone or will be re-created).
 function S:_reset(g, m)
@@ -387,7 +403,10 @@ function S:tick(ctx)
   if key ~= self.key then
     if self.talk then sends[#sends + 1] = self:_talk_end() end
     self:_svc_stop(box, true) -- the map changed: the effect's task is gone with it, the controls come back at once
+    local left, now = self.left, { key = self.key, orig = self.orig }
+    for lid, t in pairs(self.given) do if now.orig[lid] == nil and M.ring_waits(box, lid) then now.orig[lid] = t end end
     self:_reset(pos.group, pos.map)
+    self.left, self.back = now, left and left.key == key and left.orig or nil
     self.tpl = M.templates(mem, ctx.per_player, ctx.own_script)
     box:set_u8("NPC_MAP", pos.map); box:set_u8("NPC_GROUP", pos.group)
     box:set_u8("NPC_FLUSH", 1)
@@ -396,8 +415,12 @@ function S:tick(ctx)
   local objs = M.read_objects(mem, pos.group, pos.map)
   self:_refused(ctx, box)
   if self.heal then self:_heal(ctx, objs) end
-  for lid, b in pairs(self.busy) do -- a lost "ne"
-    if not b.own and ctx.frame - b.at > M.BUSY_TIMEOUT then self:_unbusy(ctx, lid, objs) end
+  if self.back then self:_came_back(objs) end
+  for lid, b in pairs(self.busy) do -- a lost "ne": the talker says it is free, or nothing at all for a minute
+    local free = not b.own and ctx.free and ctx.free(b.from)
+    if not b.own and (ctx.frame - b.at > M.BUSY_TIMEOUT or free and ctx.frame - math.max(free, b.at) >= M.FREE_GRACE) then
+      self:_unbusy(ctx, lid, objs)
+    end
   end
   self:_talk_tick(ctx, objs, sends)
   self:_svc_scan(ctx, sends)
@@ -418,6 +441,7 @@ function S:tick(ctx)
     self:_release_all(ctx, objs)
     self.prev, self.out, self.host_set, self.q, self.peer, self.want_snap, self.ask = {}, {}, {}, {}, {}, true, true
     self.sets = {}
+    self.ended = {} -- a partner that restarted its game counts its talks from 1 again
     return sends
   end
   if ctx.lower then self:_keep_sets(ctx.lower) end
@@ -430,8 +454,9 @@ function S:tick(ctx)
   self:_fo_scan(ctx, objs, sends)
   self:_fo_tick(ctx, objs)
   self:_report(ctx, objs, sends)
-  -- a trio's lowest seat drives nothing, but gives the copies it replayed before (a lower seat left) their own movement back
-  if not ctx.host or (ctx.lower and next(self.orig)) then self:_drive(ctx, objs) end
+  -- the host (a trio's lowest seat) drives nothing, but gives back what is still owed: the copies it replayed before a lower seat left,
+  -- a held NPC whose own type did not get through the ring
+  if not ctx.host or next(self.orig) then self:_drive(ctx, objs) end
   return sends
 end
 
@@ -635,12 +660,24 @@ function S:_heal(ctx, objs)
   end
 end
 
+-- Back on the map it came from: over a connection (a town's edge) its objects stayed alive with our FACE types on, and what they had
+-- before is noted again. After a door they were built anew from their templates and have their own.
+function S:_came_back(objs)
+  for lid, t in pairs(self.back) do
+    local o = objs[lid]
+    if o and IS_FACE[o.type] and o.type ~= t then self.orig[lid] = t end
+  end
+  self.back = nil
+end
+
 -- A save may happen now: every changed object's byte carries the type it had (the save stores the byte; on Continue the game
 -- builds each object's callback from it). The live callback stays ours; once the window closes the copies are taken over again
 -- with the native call. The busy list is emptied meanwhile (the stub would put the face type back) and the ring dropped.
 function S:_save_window(ctx, objs)
   if not self.saving then
     self.saving = true
+    -- a type given back and still in the ring goes with the flush: owed again
+    for lid, t in pairs(self.given) do if self.orig[lid] == nil and M.ring_waits(ctx.box, lid) then self.orig[lid] = t end end
     ctx.box:set_u8("NPC_FLUSH", 1)
   end
   if self.busy_key ~= "" then
@@ -964,13 +1001,12 @@ function S:_tw_tick(ctx, objs)
         e = { kind = NPC.FACE, arg = r.d }
       elseif not r.typed then
         e = { kind = NPC.TYPE, arg = M.FACE_TYPE[r.d] }
-        r.typed = true
       else
         self.tw[lid] = nil
       end
       if e and M.ring_push(box, lid, e) then
         self.stats.tw_run = self.stats.tw_run + 1
-        r.at = ctx.frame
+        r.at, r.typed = ctx.frame, e.kind == NPC.TYPE
       end
     end
   end

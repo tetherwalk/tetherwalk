@@ -53,6 +53,33 @@ func dialogs() -> int:
 	return (1 if ChoiceDialog.current() != null else 0) + ChoiceDialog.pending().size()
 
 
+func button(n: String) -> Button:
+	return null if ChoiceDialog.current() == null else ChoiceDialog.current().find_child(n, true, false)
+
+
+func press(n: String) -> void:
+	var b := button(n)
+	if b != null:
+		b.pressed.emit()
+
+
+func shown_text() -> String:
+	var d := ChoiceDialog.current()
+	return "" if d == null else str(d.body_text)
+
+
+func user_files(folder := "user://") -> Array:
+	var out: Array = []
+	for f in DirAccess.get_files_at(folder):
+		if not folder.path_join(f).begins_with("user://logs"):
+			out.append(folder.path_join(f))
+	for d in DirAccess.get_directories_at(folder):
+		if d != "logs":
+			out.append_array(user_files(folder.path_join(d)))
+	out.sort()
+	return out
+
+
 ## The app at launch: main.gd starts the check from its own _ready, while the root window is still adding its children
 class BootHost:
 	extends FakeHost
@@ -363,6 +390,78 @@ func _run() -> void:
 	for i in 20:
 		await process_frame
 	ok("flow_cancel_is_quiet", not flow.busy and dialogs() == 0 and plugin.calls.is_empty(), "busy=%s dialogs=%d" % [flow.busy, dialogs()])
+	ChoiceDialog.reset()
+
+	# ---- Linux: the same check, but the card only sends the player to the download page; nothing is downloaded or written
+	var page := "https://tetherwalk.com/#download"
+	ok("linux_platform_named", OS.get_name() != "Linux" or UC.platform_id() == "linux", UC.platform_id())
+	ok("linux_newer_without_a_file", UC.decide(parsed, 5, "linux").state == UC.NEWER and not parsed.files.has("linux"), str(UC.decide(parsed, 5, "linux")))
+	ok("linux_same_and_older_none", UC.decide(parsed, 2410, "linux").state == UC.NONE and UC.decide(parsed, 3000, "linux").state == UC.NONE)
+	ok("linux_offline_and_broken", UC.decide({"unreachable": true}, 5, "linux").state == UC.OFFLINE and UC.decide({"ok": false, "error": "x"}, 5, "linux").state == UC.BROKEN)
+	ok("unshipped_platform_quiet", UC.decide(parsed, 5, "macos").state == UC.DISABLED)
+	var opened: Array = []
+	var files_before := user_files()
+	host.running = false
+	var linux := func(manifest_base: String, build := 5, answer := OK) -> RefCounted:
+		ChoiceDialog.reset()
+		host.cfg.set_value("portal", "update_url", manifest_base + "/manifest.json")
+		var f := UpdateFlow.new(host)
+		f.build_override = build
+		f.platform_override = "" if OS.get_name() == "Linux" else "linux" # on a Linux PC, the app's own answer
+		f.set("shell_open", func(u: String) -> int:
+			opened.append(u)
+			return answer)
+		return f
+	flow = linux.call(base + "/good")
+	await flow.start()
+	await process_frame
+	ok("linux_card", button("update_page") != null and button("update_later") != null and button("update_now") == null, str(ChoiceDialog.current()))
+	ok("linux_card_writes_the_address", shown_text().contains(page) and shown_text().contains("99999"), shown_text())
+	press("update_page")
+	await process_frame
+	ok("linux_opens_the_download_page", opened == [page] and dialogs() == 0, "%s dialogs=%d" % [opened, dialogs()])
+	flow.offer()
+	ok("linux_not_offered_again_after_opening", dialogs() == 0)
+
+	opened.clear()
+	flow = linux.call(base + "/good", 5, FAILED)
+	await flow.start()
+	await process_frame
+	press("update_page")
+	await process_frame
+	ok("linux_no_browser_shows_the_address", button("update_ok") != null and shown_text().contains(page), shown_text())
+
+	flow = linux.call(base + "/good")
+	await flow.start()
+	await process_frame
+	press("update_later")
+	await process_frame
+	flow.offer()
+	ok("linux_later_is_kept", dialogs() == 0 and flow.declined == "99999", flow.declined)
+
+	host.running = true
+	flow = linux.call(base + "/good")
+	await flow.start()
+	ok("linux_never_during_a_game", dialogs() == 0 and not flow.pending.is_empty())
+	host.running = false
+	flow.offer()
+	await process_frame
+	ok("linux_offered_back_in_the_lobby", button("update_page") != null)
+
+	for c in [["same", base + "/same", 99999, "You have the latest version."], ["older", base + "/good", 100000, "You have the latest version."],
+			["offline", closed + "/good", 5, "Could not check for updates. Try again later."], ["unsigned", base + "/unsigned", 5, "Could not check for updates. Try again later."],
+			["badly_signed", base + "/wrongkey", 5, "Could not check for updates. Try again later."]]:
+		flow = linux.call(c[1], c[2])
+		await flow.start()
+		ok("linux_%s_quiet_at_launch" % c[0], dialogs() == 0, shown_text())
+		await flow.manual()
+		await process_frame
+		ok("linux_%s_manual_answers" % c[0], button("update_ok") != null and shown_text().contains(c[3]), shown_text())
+	flow = linux.call(base + "/good")
+	await flow.manual()
+	await process_frame
+	ok("linux_manual_newer", button("update_page") != null)
+	ok("linux_writes_nothing", user_files() == files_before, "%s -> %s" % [files_before, user_files()])
 	ChoiceDialog.reset()
 
 	var fl := UC.flatten(["Tetherwalk/", "Tetherwalk/Tetherwalk.exe", "Tetherwalk/data/a.bin"])

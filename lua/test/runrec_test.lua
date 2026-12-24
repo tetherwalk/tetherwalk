@@ -259,7 +259,7 @@ function T.an_easier_option_sets_easier()
     assert(not w:ledger().easier, rec.fam .. " defaults are not easier")
     w.rr.battle(w.save, setmetatable({ ai_level = "extreme", exp_mult = 50, level_cap = "boss", permadeath = true }, { __index = defaults }))
     assert(not w:ledger().easier, rec.fam .. " harder options")
-    for k, v in pairs({ friendly_fire = false, catch_mult = 150, exp_mult = 200, evs = "double", money_loss = 25, shop_price = 50,
+    for k, v in pairs({ friendly_fire = false, catch_mult = 150, catch_min = "90", exp_mult = 200, evs = "double", money_loss = 25, shop_price = 50,
       held_restore = true, wipe = "retry", conv_heal = true, conv_pc = true, conv_repel = true, conv_candies = true }) do
       local x = world(rec)
       x:starter(false); x:run(setmetatable({ ai_level = "extreme" }, { __index = defaults }))
@@ -282,7 +282,7 @@ function T.the_pairs_rules_are_not_easier_without_a_room()
       assert(w.rr.easier(r) == true, rec.fam .. " room unknown: " .. k .. " counts (as before)")
     end
     -- every other easier option counts alone
-    for k, v in pairs({ friendly_fire = false, catch_mult = 150, exp_mult = 200, evs = "double", shop_price = 50, held_restore = true,
+    for k, v in pairs({ friendly_fire = false, catch_mult = 150, catch_min = "90", exp_mult = 200, evs = "double", shop_price = 50, held_restore = true,
       conv_heal = true }) do
       assert(w.rr.easier(rules_of(k, v), false) == true, rec.fam .. " no room: " .. k .. " still counts")
     end
@@ -299,6 +299,22 @@ function T.the_pairs_rules_are_not_easier_without_a_room()
     local duo = world(rec); duo:starter(false); duo:run({ ai_level = "extreme" })
     duo.rr.battle(duo.save, rules_of("exp_pair", 200), true, false)
     assert(duo:ledger().easier, rec.fam .. " a pair battle implies a partner")
+  end)
+end
+
+-- a battle in which Extreme+ failed: both games say so once, and the run keeps the key (the fault is not the players')
+function T.a_battle_that_lost_extreme_plus_keeps_the_key_and_says_so()
+  require("lib.coop")
+  local C = require("lib.coop.common")
+  local strings = require("lib.strings")
+  with_data({ fam = "rr41", dir = DATA .. "rr41/" }, function()
+    local w = world({ id = "BPRE_rr41", fam = "rr41" })
+    w:run({ ai_level = "extreme", ai_plus = true })
+    local c = setmetatable({ save = w.save, said = {} }, { __index = C.Coop })
+    function c:notify(t) self.said[#self.said + 1] = t end
+    c:_aiplus_heard()
+    assert(#c.said == 1 and c.said[1] == strings.get("note.aiplus_counts"), "said once")
+    assert(w:ledger().plus == 1 and not w:ledger().plus_dropped, "the key stays")
   end)
 end
 
@@ -438,6 +454,24 @@ function T.the_ledger_setters_write_their_fields()
     assert(not w.rr.note_measured(w.save, "nonsense"), rec.fam .. " unknown option")
     w.rr.set_leaders(w.save, 2)
     eq(w:ledger().leaders, 4, rec.fam .. " leaders")
+  end)
+end
+
+-- a won pair battle marks the gym leader it was against, and nobody else
+function T.a_leader_beaten_as_a_pair_is_marked()
+  each(function(w, rec)
+    local K = require("data.symbols").const
+    assert(not w.rr.pair_leader(w.save, K.GYM_LEADER_1), rec.fam .. " no record yet")
+    w:starter(false); w.rr.ensure(w.save)
+    assert(not w.rr.pair_leader(w.save, nil) and not w.rr.pair_leader(w.save, 1), rec.fam .. " a wild battle, another trainer")
+    eq(w:ledger().leaders, 0, rec.fam .. " none")
+    local all = 0
+    for n = 1, 8 do
+      assert(w.rr.pair_leader(w.save, K["GYM_LEADER_" .. n]), rec.fam .. " leader " .. n)
+      assert(not w.rr.pair_leader(w.save, K["GYM_LEADER_" .. n]), rec.fam .. " once " .. n)
+      all = all | 1 << (n - 1)
+      eq(w:ledger().leaders, all, rec.fam .. " bits " .. n)
+    end
   end)
 end
 

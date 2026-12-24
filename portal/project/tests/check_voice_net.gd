@@ -13,6 +13,7 @@ extends SceneTree
 
 const Chat := preload("res://voice_chat.gd")
 const Line := preload("res://voice_line_tcp.gd")
+const SoundPrefs := preload("res://sound_prefs.gd")
 
 const BURST_EVERY := 0.6
 const BURST_LEN := 0.12
@@ -138,8 +139,7 @@ func _start_voice(joined_msg: Dictionary) -> void:
 	fake.stream = g
 	fake.bus = chat.mic_bus_name()
 	root.add_child(fake)
-	fake.play()
-	fake_pb = fake.get_stream_playback()
+	fake_pb = SoundPrefs.play_generated(fake)
 
 
 func _write(file: String, text: String) -> void:

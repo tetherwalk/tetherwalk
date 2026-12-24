@@ -34,6 +34,7 @@ M.defaults = {
   encounter_rate = 100,     -- percent of the original encounter rate
   wild_even = false,        -- every slot of a wild table equally likely
   catch_mult = 100,         -- percent of each species' catch rate (at most 255)
+  catch_min = "off",        -- "off", "90", "150", "255": no species' catch rate is below this (after catch_mult)
   wild_level = 0,           -- levels added to the wild tables' levels (1-100)
   exp_share = "held",       -- "held" (Exp. Share as in Emerald); "none": it does nothing; "party": every Pokemon in battle gains as a holder
   exp_mult = 100,           -- percent of the EXP of every battle
@@ -157,6 +158,7 @@ M.VALUES = {
   shiny = { "gen3", "gen6", "charm" },
   encounter_rate = { min = 25, max = 300, step = 25 },
   catch_mult = { min = 100, max = 200, step = 50 },
+  catch_min = { "off", "90", "150", "255" },
   wild_level = { min = -5, max = 10, step = 1 },
   exp_share = { "held", "none", "party" },
   exp_mult = { min = 25, max = 200, step = 25 },
@@ -199,9 +201,10 @@ for _, c in ipairs({ "route", "gym", "leader", "rival", "evil", "elite", "post" 
 end
 -- the types, in the game's order (TYPE_MYSTERY, 9, left out)
 M.TYPES = { [0] = "normal", "fighting", "flying", "poison", "ground", "rock", "bug", "ghost", "steel", "mystery", "fire", "water",
-  "grass", "electric", "psychic", "ice", "dragon", "dark" }
+  "grass", "electric", "psychic", "ice", "dragon", "dark", [23] = "fairy" } -- 23: CFRU's Fairy, only where the game has it (type_ok)
 M.VALUES.mono_p1 = { "any" }
 for i = 0, 17 do if i ~= 9 then M.VALUES.mono_p1[#M.VALUES.mono_p1 + 1] = M.TYPES[i] end end
+M.VALUES.mono_p1[#M.VALUES.mono_p1 + 1] = "fairy"
 M.VALUES.mono_p2 = M.VALUES.mono_p1
 for _, k in ipairs(rnd.SAVED) do M.defaults[k], M.VALUES[k] = "off", rnd.VALUES[k] end -- with 's hidden ones
 M.VALUES.rnd_seed = { min = 0, max = rnd.SEED_MAX, step = 1 }
@@ -302,6 +305,14 @@ local function hack_ok(k, v)
   return v == -1 or (v ~= nil and h ~= nil and rnd.cfg_rnd_ok(h, v))
 end
 
+-- Fairy as a player's type: only on a game whose data have the type (Radical Red). Elsewhere no Pokémon is one, so the run could catch
+-- nothing: the value is refused and the rules play "any". Before a ROM is routed the union stands (as hack_ok).
+local function type_ok(v)
+  if v ~= "fairy" or here_id() == nil then return true end
+  local syms = package.loaded["data.symbols"] or require("data.symbols")
+  return syms.const.AIPLUS_TYPE_FAIRY ~= nil
+end
+
 --- Is v a value setting k may take? (an unknown key never is)
 ---@param k string
 ---@param v any
@@ -318,7 +329,10 @@ function M.valid(k, v)
     return k ~= "hack_rnd" or hack_ok(k, v)
   end
   for _, a in ipairs(allowed) do
-    if a == v then return k ~= "hack_mode" or hack_ok(k, v) end
+    if a == v then
+      if k == "mono_p1" or k == "mono_p2" then return type_ok(v) end
+      return k ~= "hack_mode" or hack_ok(k, v)
+    end
   end
   return false
 end
@@ -346,6 +360,13 @@ local function build(t)
   return out
 end
 
+local epoch, entered = 0, false
+function M.enter() epoch, entered = epoch + 1, true end
+function M.leave() entered = false end
+--- A rules table was written in place: compare it again, even within this entry
+function M.touch() epoch = epoch + 1 end
+---@param t table?
+---@return table? held what t holds now, for M.held
 function M.hold(t)
   if t == nil then return nil end
   local was, n = {}, 0
@@ -358,12 +379,15 @@ end
 ---@return boolean
 function M.held(t, held)
   if t == nil or held == nil then return t == nil and held == nil end
+  if entered and held.at == epoch and held.of == t then return true end
   local was, n = held.was, 0
   for k, v in pairs(t) do
     if was[k] ~= v then return false end
     n = n + 1
   end
-  return n == held.n
+  if n ~= held.n then return false end
+  if entered then held.of, held.at = t, epoch end
+  return true
 end
 
 local NOTHING = {}

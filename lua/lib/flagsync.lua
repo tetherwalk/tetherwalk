@@ -118,10 +118,11 @@ end
 function M.mark(fch, vch, io)
   local m = { f = {}, v = {}, sf = {}, sv = {}, wf = {}, wv = {} }
   for _, c in ipairs(type(fch) == "table" and fch or {}) do
-    if type(c) == "table" and is_int(c[1]) then m.f[c[1]] = io.read_flag(c[1]); m.sf[c[1]] = m.f[c[1]] end
+    -- the ids come from the wire: one outside this game's flags or vars is never applied, so it is not read either
+    if type(c) == "table" and is_int(c[1]) and c[1] >= 0 and c[1] < policy.FLAGS_COUNT then m.f[c[1]] = io.read_flag(c[1]); m.sf[c[1]] = m.f[c[1]] end
   end
   for _, c in ipairs(type(vch) == "table" and vch or {}) do
-    if type(c) == "table" and is_int(c[1]) then m.v[c[1]] = io.read_var(c[1]); m.sv[c[1]] = m.v[c[1]] end
+    if type(c) == "table" and is_int(c[1]) and c[1] >= 0 and c[1] < policy.VARS_COUNT then m.v[c[1]] = io.read_var(c[1]); m.sv[c[1]] = m.v[c[1]] end
   end
   return m
 end

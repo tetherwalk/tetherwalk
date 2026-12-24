@@ -62,6 +62,11 @@ export default async function (t, states) {
     t.check('(2) B\'s party is full, so it goes to their PC byte for byte (hatch counter kept), and it leaves A\'s party',
       pcSame(box, egg) && (await d.B.r8(PARTY_COUNT)) === 6 && (await d.A.r8(PARTY_COUNT)) === 1,
       `in B's PC: ${box ? [...box].map((v, i) => (v !== egg.raw[i] ? `r${i}:${egg.raw[i]}>${v}` : '')).filter(Boolean).join(' ') || 'same' : 'no'}; counts A ${await d.A.r8(PARTY_COUNT)} B ${await d.B.r8(PARTY_COUNT)}`);
+    // after a cut or a checkpoint the mod asks the game itself who has the Pokémon: a gift that is in the PC must be found there
+    const finds = (e) => e.lua(`local raw = ("${egg.raw.toString('hex')}"):gsub("..", function(h) return string.char(tonumber(h, 16)) end)
+      return tostring(coop.client.trade:_in_pc(raw))`);
+    const seen = [await finds(d.A), await finds(d.B)];
+    t.check('(2) the mod finds the Egg in B\'s PC, and not in A\'s', seen.join() === 'false,true', `A ${seen[0]}, B ${seen[1]}`);
     dexT(t, '(2) an Egg is not registered in the Pokédex', dex0[1] === 0 && (await dexOwned(d.B, WURMPLE_NAT)) === 0, 'Wurmple not owned');
 
     // (3) an item: "Give item", the native bag (first item: the Potion)

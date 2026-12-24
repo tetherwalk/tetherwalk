@@ -63,11 +63,11 @@ static func build_screens(device_kinds: Array, key_map: Dictionary, online_rooms
 		{"id": "welcome", "title": Lang.t("Welcome"), "lines": [Lang.t("Two players, two copies of the game, one adventure.")]},
 		{"id": "game", "title": Lang.t("Your ROM"), "lines": [Lang.t("Use your own dump of a cartridge you own. The app keeps a private copy and never changes it.")]},
 		{"id": "rooms", "title": Lang.t("Rooms") if online_rooms else Lang.t("How to play"), "lines": rooms_lines if online_rooms else [
-			Lang.t("Your games are under My games: tap Continue to go back into one. Tap New game to start one, alone or with a partner. A partner joins with Join with a code, on the same Wi-Fi or with no internet at all. A game played alone is yours only, and its story waits for nobody.")]},
+			Lang.t("Your games are under My games: choose Continue to go back into one. Choose New game to start one, alone or with a partner. A partner joins with Join with a code, on the same Wi-Fi or with no internet at all. A game played alone is yours only, and its story waits for nobody.")]},
 		{"id": "family", "title": Lang.t("Family"), "lines": [Lang.t("Player 2 and Player 1 are siblings and co-protagonists: same home, same journey. Player 2 is drawn a little smaller.")]},
 		{"id": "menu", "title": Lang.t("The menu"), "lines": menu},
 		{"id": "keys", "title": Lang.t("Game keys"), "lines": game_keys},
-		{"id": "together", "title": Lang.t("Together"), "lines": [together]},
+		{"id": "together", "title": Lang.t("Together"), "lines": [Lang.t("Each of you has your own team, PC boxes, bag and money. Badges and the story move forward for both."), together]},
 		{"id": "decides", "title": Lang.t("Who decides"), "lines": [Lang.t("Player 1 sets the shared rules (Settings > Rules). Player 2 can ask for a change from the same screen, and Player 1 accepts or refuses it.")]},
 		{"id": "settings", "title": Lang.t("Settings and cheats"), "lines": [Lang.t("Rules and Convenience never mark your save."),
 			Lang.t("Cheats do, for good, and ask you to type a phrase first.")]},
@@ -76,8 +76,8 @@ static func build_screens(device_kinds: Array, key_map: Dictionary, online_rooms
 
 
 ## The keyboard line, from the keys the game reads (gamepad.gd key_masks: the player's map): while the four directions are the arrows they are
-## one phrase, otherwise each key names the GBA button it presses, like the others
-static func key_line(key_map: Dictionary) -> String:
+## one phrase, otherwise each key names the GBA button it presses, like the others. with_menu: Esc closes the list (always the menu)
+static func key_line(key_map: Dictionary, with_menu := false) -> String:
 	var arrows := true
 	for code in ARROWS:
 		arrows = arrows and (int(key_map.get(code, 0)) & ARROWS[code]) != 0
@@ -90,6 +90,8 @@ static func key_line(key_map: Dictionary) -> String:
 			if key_map[code] & mask == 0 or (arrows and mask >= 16 and mask <= 128):
 				continue
 			parts.append(Lang.t("%s is %s") % [key_name(code), key])
+	if with_menu:
+		parts.append(Lang.t("Esc opens the menu"))
 	return Lang.t("Keyboard: %s.") % ", ".join(parts)
 
 

@@ -27,16 +27,18 @@ local M = {}
 -- The options (all "off" by default) and their values, in this order (the save keeps the index of each)
 M.KEYS = { "rnd_wild", "rnd_starters", "rnd_trainers", "rnd_abilities", "rnd_types", "rnd_moves", "rnd_tms", "rnd_evos",
   "rnd_stats", "rnd_items", "rnd_wild_style", "rnd_legend", "rnd_leaders", "rnd_held", "rnd_start_moves", "rnd_ban_moves",
-  "rnd_metronome", "rnd_evo_type", "rnd_evo_stages", "rnd_evo_change", "rnd_trades", "rnd_tm_moves", "rnd_statics", "rnd_shops" }
+  "rnd_metronome", "rnd_evo_type", "rnd_evo_stages", "rnd_evo_change", "rnd_trades", "rnd_tm_moves", "rnd_statics", "rnd_shops",
+  "rnd_evolved" }
 -- Keys of M.KEYS that build no table of their own: they change how another key's table is drawn (D and E added more).
 -- They count in the plan's signature. A configuration with only the pure ones on plans nothing (M.any is false); M.HOSTS are the
 -- modifiers that do plan alone, in the table they edit (themed leaders in the trainers' parties, held items in the items' table, the
 -- move rules in the level-up lists): an original stays as it is except where the key acts.
 M.MODIFIERS = { rnd_wild_style = true, rnd_legend = true, rnd_leaders = true, rnd_held = true, rnd_start_moves = true,
   rnd_ban_moves = true, rnd_metronome = true, rnd_evo_type = true, rnd_evo_stages = true, rnd_evo_change = true,
+  rnd_evolved = true,
   rnd_ours = true } -- rnd_ours only lets the others run on a hack with its own randomizer; on its own it randomizes nothing
 M.HOSTS = { rnd_leaders = "rnd_trainers", rnd_held = "rnd_items", rnd_start_moves = "rnd_moves", rnd_ban_moves = "rnd_moves",
-  rnd_metronome = "rnd_moves" }
+  rnd_metronome = "rnd_moves", rnd_evolved = "rnd_trainers" }
 M.VALUES = {
   rnd_wild = { "off", "total", "similar", "scaled" }, -- each species of a wild table becomes another (similar: base stat total within 10 %;
                                                     -- scaled: one whose base stat total fits the table's level band)
@@ -67,12 +69,13 @@ M.VALUES = {
   rnd_statics = { "off", "gifts", "all" },         -- gift and static encounters
   rnd_shops = { "off", "on" },                     -- shop contents
   rnd_ours = { "off", "on" },                      -- the mod's randomizer instead of the hack's own
+  rnd_evolved = { "off", "level", "30", "40", "50" }, -- trainers' Pokémon evolve with their level (a number: fully evolved from it on)
 }
 -- Every key the save keeps, in a fixed order that never changes (the save keeps the index of each value): append, never insert
 M.SAVED = { "rnd_wild", "rnd_starters", "rnd_trainers", "rnd_abilities", "rnd_types", "rnd_moves", "rnd_tms", "rnd_evos",
   "rnd_stats", "rnd_items", "rnd_wild_style", "rnd_legend", "rnd_leaders", "rnd_held", "rnd_start_moves", "rnd_ban_moves",
   "rnd_metronome", "rnd_evo_type", "rnd_evo_stages", "rnd_evo_change", "rnd_trades", "rnd_tm_moves", "rnd_statics", "rnd_shops",
-  "rnd_ours" }
+  "rnd_ours", "rnd_evolved" }
 M.BANNED_MOVES = { [12] = true, [32] = true, [90] = true, [329] = true, -- the one-hit KOs (Guillotine, Horn Drill, Fissure, Sheer Cold)
   [82] = true, [49] = true } -- Dragon Rage, Sonic Boom: fixed damage that ignores everything
 M.METRONOME = 118
@@ -503,6 +506,21 @@ end
 M.MART_MAX = 64
 local MART_OP, PRICE_AT = 0x86, 16 -- struct Item's price (u16 at +16, as lib/tweaks.lua's shop_price)
 M.POKE_BALL = KC.ITEM_POKE_BALL or 4
+M.EVO_ITEM = 7 -- gEvolutionTable's method "use an item on it": its parameter is the item
+
+--- The evolution stones: every item the evolution table evolves a species with when used on it (the originals: the randomizer
+--- only changes targets). Read from the game, so no item id is written here; empty on a game with another table layout.
+---@param mem table memory reader
+---@return table<integer, boolean> stones item id -> true
+function M.stones(mem)
+  local out = {}
+  if PK or CF or not M.EVO then return out end
+  for a = M.EVO, M.EVO + SPECIES * 40 - 8, 8 do
+    local item = mem.read16(a + 2)
+    if mem.read16(a) == M.EVO_ITEM and item > 0 and item <= ITEM_MAX then out[item] = true end
+  end
+  return out
+end
 --- ROM addresses of the item lists of the marts.
 ---@param mem table memory reader: { read8, read16, read32 } over absolute addresses
 ---@return integer[] addrs ROM addresses of the values to randomize
@@ -719,6 +737,17 @@ end
 
 -- ---- the plan --------------------------------------------------------------------------------------------------------
 
+-- rnd_evolved: the level a trainer's Pokémon needs for each kind of gEvolutionTable method (pret EVO_*). The level methods
+-- take the table's own parameter; the others need something a trainer's Pokémon has no level for, so each kind counts as one level.
+-- A method not listed is never followed (14: the Shedinja Nincada leaves behind).
+local LEVEL_METHODS = { [4] = true, [8] = true, [9] = true, [10] = true, [11] = true, [12] = true, [13] = true }
+M.EVOLVE_AT = {
+  [1] = 25, [2] = 25, [3] = 25, -- friendship (any time, by day, by night)
+  [5] = 37, [6] = 37,           -- trade, trade holding an item (the level trade_evo asks in lib/tweaks.lua)
+  [7] = 32,                     -- an item used on it (the stones)
+  [15] = 30,                    -- beauty
+}
+
 local ABILITIES = {} -- 1-77 but Wonder Guard (25) and Cacophony (76, unused)
 for a = 1, 77 do if a ~= 25 and a ~= 76 then ABILITIES[#ABILITIES + 1] = a end end
 local TYPES = {}
@@ -726,6 +755,13 @@ for t = 0, 17 do if t ~= 9 then TYPES[#TYPES + 1] = t end end
 if PK then TYPES = PK.types end -- 1.9.2: TYPE_NONE first, and Fairy
 if CF then TYPES, ABILITIES = CF.types, CF.abilities end -- CFRU: Fairy is 23; the abilities the species hold, but the banned ones
 
+-- Fewer than 5 candidates even at the widest band: ok still holds (a zone keeps its type, the 1:1 map stays 1:1).
+-- c: the fitting species of the widest band; when it is empty, every fitting one of the pool.
+local function fitting(c, ok)
+  if #c > 0 then return c end
+  for _, s in ipairs(POOL) do if ok(s) then c[#c + 1] = s end end
+  return #c > 0 and c or POOL
+end
 --- r: the rules in force; get(key) -> the originals of that table and their groups (lib/tweaks.lua); mem: the rest of the ROM
 --- (move power and type, item pockets), which nothing here changes. Returns { [key] = the new values, as many as the originals }.
 ---@param r table rules in force
@@ -767,13 +803,15 @@ function M.plan(r, get, mem)
   end
   -- ok (optional): a test every candidate must pass (the zone type and 1:1 map); without it the draws are the ones of
   local function near(R, b, not_this, ok)
+    local c
     for pct = 10, 100, 10 do
-      local c = {}
+      c = {}
       for _, s in ipairs(POOL) do
         if s ~= not_this and math.abs(BST[s] - b) * 100 <= b * pct and (not ok or ok(s)) then c[#c + 1] = s end
       end
       if #c >= 5 then return pick(R, c) end
     end
+    if ok then return pick(R, fitting(c, ok)) end
     return pick(R, POOL)
   end
   local function per_line(variant, s) return variant == "family" and root(s) or s end
@@ -1119,12 +1157,14 @@ function M.plan(r, get, mem)
     if keep_legend then for s = 1, SPECIES - 1 do if valid(s) and is_legend(s) then LEGENDS[#LEGENDS + 1] = s end end end
     -- scaled: the species of the table's level band, widening it (the floor first, then the ceiling) while fewer than 5 fit
     local function banded(R2, h, ok)
-      local hi = M.wild_top(h)
+      local hi, c = M.wild_top(h), nil
       for k = 0, 5 do
-        local lo, up, c = M.wild_floor(h) * (5 - k) // 5, hi * (5 + k) // 5, {}
+        local lo, up = M.wild_floor(h) * (5 - k) // 5, hi * (5 + k) // 5
+        c = {}
         for _, s in ipairs(POOL) do if BST[s] >= lo and BST[s] <= up and (not ok or ok(s)) then c[#c + 1] = s end end
         if #c >= 5 then return pick(R2, c) end
       end
+      if ok then return pick(R2, fitting(c, ok)) end
       return pick(R2, POOL)
     end
     -- the new species for the original s of a table whose highest level is h; ok: the zone's type and the 1:1 map's "not taken"
@@ -1221,7 +1261,9 @@ function M.plan(r, get, mem)
     P.rnd_wild = t
   end
 
-  if M.on(r, "rnd_trainers") or M.on(r, "rnd_starters") or M.on(r, "rnd_leaders") then -- the rival's starter line follows the three starters
+  local evolve = not (PK or CF) and M.EVO and M.on(r, "rnd_evolved")
+  local restage = M.on(r, "rnd_trainers") or M.on(r, "rnd_starters") or M.on(r, "rnd_leaders")
+  if restage or evolve then -- the rival's starter line follows the three starters
     local ts, owner = get("rnd_trainers")
     local R, t = rng(seed, 14), copy(ts)
     -- a leader, an Elite Four member or the Champion (lua/data/trainer_cats.lua `person`) keeps one type for the whole party;
@@ -1239,6 +1281,50 @@ function M.plan(r, get, mem)
       end
       if #ttypes == 0 then person = nil end
     end
+    -- rnd_evolved: after the species is chosen, by the game's own level (never the one trainer_level or level_scale write) and
+    -- the evolution table in force. Branched lines draw on a stream of their own (320), so no other draw moves.
+    local forms, levels, RE = {}, nil, nil
+    if evolve then
+      local ok, lv = pcall(get, "trainer_level")
+      if ok and lv and #lv == #ts then levels = lv
+      else -- a game without that row: nothing writes its levels, the byte two before each species is the original
+        levels = {}
+        for i, a in ipairs((M.trainer_addrs(mem))) do levels[i] = mem.read8(a - 2) end
+      end
+      RE = rng(seed, 320)
+      -- the k-th target of a species in the list is its k-th entry in use (the entries trade_evo adds come after the game's own)
+      local targets, at = P.rnd_evos or evo, {}
+      for i = 1, #evo do
+        local from = evo_from[i]
+        local e = at[from] or 0
+        while e < 4 and mem.read16(M.EVO + from * 40 + e * 8) == 0 do e = e + 1 end
+        local a = M.EVO + from * 40 + e * 8
+        at[from] = e + 1
+        forms[from] = forms[from] or {}
+        local method = mem.read16(a)
+        local need = M.EVOLVE_AT[method]
+        if LEVEL_METHODS[method] then need = mem.read16(a + 2) end
+        if need then forms[from][#forms[from] + 1] = { to = targets[i], need = need } end
+      end
+    end
+    -- s as far as `level` takes it: at most two steps, no species twice (random evolutions loop); a leader's type is kept
+    local function evolved(s, level, ty)
+      local full = tonumber(r.rnd_evolved)
+      local seen = { [s] = true }
+      for _ = 1, 2 do
+        local keep = ty and (tin[s * 2 + 1] == ty or tin[s * 2 + 2] == ty)
+        local c = {}
+        for _, f in ipairs(forms[s] or {}) do
+          local to = f.to
+          if (level >= f.need or (full and level >= full)) and not seen[to] and valid(to)
+            and (not keep or tin[to * 2 + 1] == ty or tin[to * 2 + 2] == ty) then c[#c + 1] = to end
+        end
+        if #c == 0 then break end
+        s = #c == 1 and c[1] or pick(RE, c)
+        seen[s] = true
+      end
+      return s
+    end
     for i = 1, #ts do
       local s = ts[i]
       local slot, stage
@@ -1249,9 +1335,11 @@ function M.plan(r, get, mem)
       end
       local who = person and not slot and valid(s) and person[owner[i]]
       if slot then
-        local n = sin[slot]
-        for _ = 1, stage do n = first_evo[n] or n end
-        t[i] = n
+        if restage then -- its own staging: rnd_evolved never moves it
+          local n = sin[slot]
+          for _ = 1, stage do n = first_evo[n] or n end
+          t[i] = n
+        end
       elseif M.on(r, "rnd_trainers") and valid(s) then
         t[i] = r.rnd_trainers == "similar" and near(R, BST[s], nil) or pick(R, POOL)
       end
@@ -1277,6 +1365,7 @@ function M.plan(r, get, mem)
         party_seen[group][n] = true
         t[i] = n
       end
+      if evolve and not slot and valid(s) then t[i] = evolved(t[i], levels[i], who and theme[who]) end
     end
     P.rnd_trainers = t
   end
@@ -1313,11 +1402,25 @@ function M.plan(r, get, mem)
     local t = copy(tb)
     local RG, RQ = rng(seed, 308), rng(seed, 309) -- the given species and the requested one on streams of their own
     local F = M.TRADE_FIELDS
+    -- what the run's wild Pokémon are (randomized or not): a request outside them could not be met. Such a one is drawn again on
+    -- a stream of its own, so every other draw of a seed stays as it was. A game with no wild table here keeps the plain draw
+    local RW, offered, wild = rng(seed, 390), {}, P.rnd_wild
+    if not wild then
+      local found, ws = pcall(get, "rnd_wild")
+      wild = found and ws
+    end
+    for _, s in ipairs(wild or {}) do offered[s] = true end
     for base = 1, #tb - F + 1, F do
       local give, ask = tb[base + 11] | tb[base + 12] << 8, tb[base + 13] | tb[base + 14] << 8
       -- both draws are made for every trade, so "given" and "both" give the same Pokémon and only "both" changes the request
       local ng = valid(give) and near(RG, BST[give], nil) or give
       local nr = valid(ask) and near(RQ, BST[ask], ng) or ask
+      if valid(ask) and not offered[nr] then
+        local function ok(s) return offered[s] and s ~= ng end
+        for _, s in ipairs(POOL) do
+          if ok(s) then nr = near(RW, BST[ask], ng, ok); break end
+        end
+      end
       t[base + 11], t[base + 12] = ng & 0xFF, ng >> 8
       if r.rnd_trades == "both" then t[base + 13], t[base + 14] = nr & 0xFF, nr >> 8 end
       if ng ~= give and M.NAMES then -- the nickname is the new species' name (the original one names the old Pokémon)
@@ -1350,17 +1453,19 @@ function M.plan(r, get, mem)
   end
 
   -- every mart's list drawn from the shop pool (stream 312), list by list in the file's order, without a repeat inside a list.
-  -- A Poké Ball a mart sold stays where it was, so no mart that sold balls stops selling them.
+  -- A Poké Ball or an evolution stone a mart sold stays where it was, so no mart that sold one stops selling it.
   local shp, shg = {}, nil
   if M.on(r, "rnd_shops") then shp, shg = get("rnd_shops") end
   if #shp > 0 then
     local R, t, pool = rng(seed, 312), copy(shp), M.shop_pool(mem)
+    local stones = M.stones(mem)
+    local function stays(it) return it == M.POKE_BALL or stones[it] end
     local i = 1
     while i <= #shp do
       local j = i
       while j < #shp and shg[j + 1] == shg[i] do j = j + 1 end
       local used, left = {}, {}
-      for k = i, j do if shp[k] == M.POKE_BALL then used[M.POKE_BALL] = true end end
+      for k = i, j do if stays(shp[k]) then used[shp[k]] = true end end
       -- FRLG: a TM mart stays a TM mart and no other mart gets a TM (M.TM_MART)
       local tm = nil
       if M.TM_MART then
@@ -1371,7 +1476,7 @@ function M.plan(r, get, mem)
         if not used[it] and (tm == nil or M.shop_is_tm(mem, it) == tm) then left[#left + 1] = it end
       end
       for k = i, j do
-        if shp[k] ~= M.POKE_BALL and #left > 0 then
+        if not stays(shp[k]) and #left > 0 then
           local n = R(#left) + 1
           t[k] = left[n]
           left[n] = left[#left]; left[#left] = nil

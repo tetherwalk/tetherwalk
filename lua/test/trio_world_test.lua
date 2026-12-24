@@ -91,6 +91,24 @@ function T.the_gate_opens_only_with_both_others_near()
   assert(a:_trio_gate(POS, 8) == 0, "not in a room: nothing to wait for")
 end
 
+-- The stop names the missing seat that is in another place, with the place
+function T.the_together_stop_names_the_missing_seat_and_its_place()
+  local strings = require("lib.strings")
+  local w = trio()
+  local a = w.a
+  for _, env in ipairs(w.env) do F.world(env) end
+  local function notice() return a:_apart_notice(POS, "note.together_on", "note.together_at") end
+  at(a, 1, 12, 10); at(a, 2, 40, 10) -- C far, in the same place
+  a:_trio_gate(POS, 8)
+  assert(notice() == strings.get("note.together_on"), notice())
+  at(a, 2, 3, 3, 18) -- C on Route 103
+  a:_trio_gate(POS, 8)
+  assert(notice() == strings.get("note.together_at"):format("Player 3", "Route 103"), notice())
+  a.peers[2].present = false
+  a:_trio_gate(POS, 8)
+  assert(notice() == strings.get("note.together_on"), "an absent seat has no place")
+end
+
 -- The same through the games' frames: the stub's gate byte in A's game follows C's position and C's battle
 function T.the_gate_byte_follows_the_third_player()
   local w = trio()
@@ -206,6 +224,23 @@ function T.bb_goes_again_on_every_hello_and_is_forgotten_when_the_seat_leaves()
   assert(to == "1" and m.on == true, "the hello to one seat carries it, addressed")
   w.a:_trio_left(2, false)
   assert(w.a.peers[2].bb == nil, "a seat that left is not in a battle any more")
+end
+
+function T.the_third_player_is_told_once_that_the_others_fight()
+  local w = trio()
+  local told = string.format(require("lib.strings").get("note.others_fighting"), "Player 1", "Player 2")
+  local function count() local n = 0 for _, t in ipairs(w.env[3].notices) do if t == told then n = n + 1 end end return n end
+  w.cc.peers[0].bb, w.cc.peers[1].bb = { with = 1 }, { with = 0 }
+  w.cc.bb_key = "off"
+  local function tick(k) for _ = 1, k do w.cc.frame = w.cc.frame + 1; w.cc:_trio_fight_note() end end
+  tick(100)
+  assert(count() == 0, "not at once")
+  tick(200)
+  assert(count() == 1, "once: " .. count())
+  w.cc.peers[0].bb = nil; tick(1)
+  w.cc.peers[0].bb, w.cc.lend = { with = 1 }, { state = "out" }
+  tick(300)
+  assert(count() == 1, "not while this game's Pokemon fight in it")
 end
 
 function T.a_duo_sends_no_bb()
@@ -610,6 +645,14 @@ function T.status_a_fighter_sends_the_battle_block()
   local b = w.a:battle_view()
   assert(b and b.on == true and b.fight == true and b.seat == 0 and b.watch == nil)
   assert(type(b.fighter) == "table" and type(b.foe) == "table" and b.fighter.hp and b.foe.max and b.fighter.name and b.foe.name)
+  w.a.pair.state, w.a.pair.o = "battle", { id = 1, sid = 1 } -- it joined another's: battler 2 is its own
+  local P = require("data.symbols").const.MULTI_PARTY_SIZE
+  m.write16(A.gBattlerPartyIndexes + 4, P); m.write8(A.gBattlerPositions + 2, 2)
+  local at = A.gPlayerParty + P * 100
+  m.write8(at + 0x13, 2); m.write16(at + 0x56, 14); m.write16(at + 0x58, 30)
+  b = w.a:battle_view()
+  w.a.pair.state = nil
+  assert(b.fighter.hp == 14 and b.fighter.max == 30, "the joined fighter's own, from the party")
 end
 
 function T.status_a_duo_has_neither_block()

@@ -197,9 +197,10 @@ static func toast_secs() -> int:
 	return clampi(int(_read("toast_secs", TOAST_DEFAULT)), TOAST_MIN, TOAST_MAX)
 
 
-## A date and time as the lists show them: the locale's own order (day first or month first, as the language reads it) or ISO 8601
+## A date and time as the lists show them, on the player's own clock: the locale's order (day first or month first, as the language
+## reads it) or ISO 8601
 static func format_date(unix: int) -> String:
-	var d := Time.get_datetime_dict_from_unix_time(unix)
+	var d := Time.get_datetime_dict_from_unix_time(unix + int(Time.get_time_zone_from_system().get("bias", 0)) * 60)
 	var hm := "%02d:%02d" % [d.hour, d.minute]
 	if date_format() == "iso":
 		return "%04d-%02d-%02d %s" % [d.year, d.month, d.day, hm]
@@ -212,6 +213,11 @@ static func format_date(unix: int) -> String:
 ## [portal] confirm_quit: ask before leaving a game
 static func confirm_quit() -> bool:
 	return not is_same(read_in("portal", "confirm_quit", true), false)
+
+
+## [ui] hide_codes: cover codes, QR codes, addresses and the Wi-Fi on screen (code_cover.gd); this device only
+static func hide_codes() -> bool:
+	return _read("hide_codes", false) == true
 
 
 ## [portal] clipboard_code: the Join row offers a room code found on the clipboard
@@ -251,6 +257,7 @@ static func _all_rows() -> Array[Dictionary]:
 			"values": [["animated", "Animated"], ["still", "Still"], ["off", "Off"]]},
 		{"id": "toast_secs", "kind": "range", "default": TOAST_DEFAULT, "min": TOAST_MIN, "max": TOAST_MAX, "step": 1, "unit": " s", "label": "How long a notice stays"},
 		{"id": "confirm_quit", "kind": "bool", "default": true, "label": "Ask before leaving a game"},
+		{"id": "hide_codes", "kind": "bool", "default": false, "label": "Hide codes on screen", "desc": "For streaming or screen sharing: dots instead of room codes, QR codes, addresses and the Wi-Fi name and password, with a Show button. The game picture is not touched."},
 		{"id": "clipboard_code", "kind": "bool", "default": true, "label": "Offer a room code from the clipboard", "desc": "The Join row fills in a code you copied."},
 		{"id": "achievement_toasts", "kind": "bool", "default": true, "label": "Achievement notices", "desc": "The record is kept either way."},
 		{"id": "default_profile", "kind": "choice", "default": "", "label": "Starting settings of a new game", "values": profiles},
@@ -271,6 +278,8 @@ static func get_value(id: String) -> Variant:
 			return toast_secs()
 		"confirm_quit":
 			return confirm_quit()
+		"hide_codes":
+			return hide_codes()
 		"clipboard_code":
 			return clipboard_code()
 		"achievement_toasts":
@@ -317,6 +326,10 @@ static func set_value(key: String, value: Variant) -> void:
 			value = _pick(value, DATE_FORMATS, "locale")
 		"reduce_motion":
 			value = value == true
+		"hide_codes":
+			_write(key, value == true)
+			load("res://code_cover.gd").refresh_all()
+			return
 		"background":
 			value = _pick(value, BACKGROUNDS, "animated")
 		"toast_secs":

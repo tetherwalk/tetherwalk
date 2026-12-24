@@ -77,7 +77,7 @@ func logic() -> void:
 	var c := s.for_client()
 	ok("defaults_rules", c.rules == {"capture": "free", "exp": "original", "legendaries": "each", "siblings": "same", "dialogue": "both", "answer_conflict": "agree", "story_follow": "auto",
 		"friendly_fire": true, "per_player": 3, "last_mon_turns": false, "items": "yes", "pair_flee": "anyone", "together_tiles": 6, "leash_tiles": 0, "leash_shape": "radius", "prize_split": 50,
-		"wild_pairs": 100, "shiny": "gen3", "encounter_rate": 100, "wild_even": false, "catch_mult": 100, "wild_level": 0, "exp_share": "held",
+		"wild_pairs": 100, "shiny": "gen3", "encounter_rate": 100, "wild_even": false, "catch_mult": 100, "catch_min": "off", "wild_level": 0, "exp_share": "held",
 		"exp_mult": 100, "level_cap": "off", "level_cap_margin": 0, "level_cap_effect": "half", "exp_pair": 175, "exp_p1": 100, "exp_p2": 100,
 		"evs": "original", "trade_evo": "trade", "traded_bonus": true, "money_mult": 100, "money_loss": 50, "shop_price": 100, "seen": "viewer",
 		"wild_scaled": "off", "tm_reusable": false, "hm_forget": false, "hm_bag": false, "both_bikes": false, "trades": "both",
@@ -93,7 +93,7 @@ func logic() -> void:
 		"rnd_wild": "off", "rnd_starters": "off", "rnd_trainers": "off", "rnd_abilities": "off", "rnd_types": "off", "rnd_moves": "off",
 		"rnd_tms": "off", "rnd_evos": "off", "rnd_stats": "off", "rnd_items": "off", "rnd_seed": 0,
 		"rnd_wild_style": "off", "rnd_legend": "off", "rnd_leaders": "off", "rnd_held": "off", "rnd_evo_type": "off", "rnd_evo_stages": "off",
-		"rnd_evo_change": "off", "rnd_ours": "off", "hack_config": "portal", "hack_mode": "ask", "hack_rnd": -1}, str(c.rules))
+		"rnd_evo_change": "off", "rnd_evolved": "off", "rnd_ours": "off", "hack_config": "portal", "hack_mode": "ask", "hack_rnd": -1}, str(c.rules))
 	ok("cheats_not_sent_before_activation", c.options.cheats.is_empty())
 	ok("phrase_exact", Settings.phrase_ok("enable cheat mode") and not Settings.phrase_ok("Enable cheat mode") and not Settings.phrase_ok(" enable cheat mode") and not Settings.phrase_ok("enable cheat mode "))
 	s.set_value("exp", "half", "t0")
@@ -127,6 +127,13 @@ func logic() -> void:
 	for i in 30:
 		f2.remember("s", "R%d" % i, "d")
 	ok("friends_cap", f2.list.size() == Friends.MAX)
+	var f3 := Friends.new()
+	for room in ["A", "B", "C"]:
+		f3.remember("s", room, "d")
+	f3.forget(2) # "Partner 1"
+	f3.remember("s", "D", "d")
+	f3.remember("s", "E", "d")
+	ok("friends_no_name_twice", f3.list.map(func(e: Dictionary) -> String: return e.name) == ["Partner 4", "Partner 1", "Partner 3", "Partner 2"], str(f3.list))
 
 func library_logic() -> void:
 	var lib := RomLibrary.new()
@@ -388,7 +395,12 @@ func save_slots() -> void:
 # The one-tap speed button. The cycle, the pill on the pad, the badge, the same preference the Extras page edits, and the fallback
 # to x1 in a shared scene (shown by the badge).
 func speed_button() -> void:
-	ok("speed_cycle", [1, 2, 3, 4].map(func(n): return Portal.next_speed(n)) == [2, 3, 4, 1] and Portal.next_speed(0) == 1 and Portal.next_speed(9) == 1)
+	ok("speed_cycle", [1, 2, 3, 4, 8].map(func(n): return Portal.next_speed(n)) == [2, 3, 4, 8, 1] and Portal.next_speed(0) == 1 and Portal.next_speed(5) == 1 and Portal.next_speed(9) == 1)
+	var free := {"ff": true}
+	ok("speed_x8_runs_and_only_the_factors_there_are", Portal.fast_factor(8, free, false) == 8 and Portal.fast_factor(7, free, false) == 4 and Portal.fast_factor(9, free, false) == 4
+		and Portal.fast_factor(8, {"ff": true, "fm": 4.0}, false) == 4 and Portal.fast_factor(8, {"ff": true, "fm": 8.0}, false) == 8 and Portal.fast_factor(8, {"ff": true, "fm": 6.0}, false) == 4)
+	ok("speed_x8_held_by_the_partner", Portal.speed_held(8, {"ff": true, "fm": 4.0}, false) and not Portal.speed_held(8, free, false) and not Portal.speed_held(4, {"ff": true, "fm": 8.0}, false))
+	speed_brake_logic()
 	var prefs := TouchPrefs.new()
 	var made: Array = await make_pad(prefs, Vector2(800, 480))
 	var pad: TouchPad = made[1]
@@ -429,7 +441,8 @@ func speed_button() -> void:
 	var after_new: int = main.extras_prefs.value("fast_forward")
 	main.gamepad.speed_key = "Tab"
 	ok("speed_key_follows_the_binding", after_tab != before and after_old == after_tab and after_new != after_old, "%d %d %d %d" % [before, after_tab, after_old, after_new])
-	main._cycle_speed() # x4 -> x1 -> x2, where the next checks expect it
+	main._cycle_speed() # x4 -> x8 -> x1 -> x2, where the next checks expect it
+	main._cycle_speed()
 	main._cycle_speed()
 	ok("speed_badge_appears", main.speed_badge.visible and main.speed_badge.text == "x1" and main.speed_badge.modulate.a < 1.0, main.speed_badge.text)
 	main.status["x"] = {"ff": true}
@@ -437,7 +450,14 @@ func speed_button() -> void:
 	ok("speed_badge_shows_the_running_factor", main.speed_badge.text == "x2" and main.speed_badge.modulate.a == 1.0, main.speed_badge.text)
 	main._cycle_speed()
 	main._cycle_speed()
-	ok("speed_reaches_x4_then_off", main.extras_prefs.value("fast_forward") == 4 and (main._cycle_speed() == null) and main.extras_prefs.value("fast_forward") == 1)
+	ok("speed_reaches_x4", main.extras_prefs.value("fast_forward") == 4)
+	main._cycle_speed()
+	main.status["x"] = {"ff": true}
+	main._process(0.016)
+	ok("speed_x8_on_the_pill_and_the_badge", main.extras_prefs.value("fast_forward") == 8 and main.pad.controls["Speed"].text == "x8" and main.speed_badge.text == "x8", "%s %s" % [main.pad.controls["Speed"].text, main.speed_badge.text])
+	ok("speed_x8_fits_the_pill", main.pad.controls["Speed"].get_minimum_size().x <= main.pad.controls["Speed"].size.x)
+	main._cycle_speed()
+	ok("speed_x8_then_off", main.extras_prefs.value("fast_forward") == 1)
 	main._process(0.016)
 	ok("speed_badge_hidden_at_x1", not main.speed_badge.visible)
 	main.status["x"] = {"ff": false}
@@ -465,9 +485,65 @@ func speed_button() -> void:
 	main._process(0.016)
 	ok("speed_drop_said_once", not main.notice.text.contains(said), main.notice.text)
 	await speed_hold(main)
+	speed_brake(main)
 	await quick_signals(main)
 	main.queue_free()
 	await process_frame
+
+# The pure brake: a window of continuous x8 judged as a whole
+func speed_brake_logic() -> void:
+	var run := func(ticks: Array, fast: int) -> int:
+		var win := {}
+		var slow := 0
+		for t in ticks:
+			win = Portal.speed_window(win, fast, t[0], t[1])
+			slow += int(win.slow)
+		return slow
+	var good := [] # 30 ticks a second, all 16 frames due are run
+	good.resize(100)
+	good.fill([1.0 / 30.0, 16])
+	var half := []
+	half.resize(100)
+	half.fill([1.0 / 30.0, 8])
+	ok("brake_leaves_a_device_that_holds_x8", run.call(good, 8) == 0)
+	ok("brake_fires_on_a_device_that_does_not", run.call(half, 8) == 1)
+	ok("brake_needs_three_seconds", run.call(half.slice(0, 80), 8) == 0)
+	ok("brake_forgives_one_hiccup", run.call(good.slice(0, 40) + [[1.5, 32]] + good.slice(0, 60), 8) == 0)
+	ok("brake_only_at_x8", run.call(half, 4) == 0 and run.call(half, 1) == 0)
+	var win := {}
+	for t in half.slice(0, 80):
+		win = Portal.speed_window(win, 8, t[0], t[1])
+	win = Portal.speed_window(win, 4, 1.0 / 30.0, 4) # the partner, or a scene
+	ok("brake_starts_over_after_a_hold", win.s == 0.0 and win.ran == 0)
+
+# The brake in the game: ticks of 0.1 s can run 32 of their 48 frames at x8
+func speed_brake(main: Node) -> void:
+	var slow := func(ticks: int):
+		for i in ticks:
+			main._process(0.1)
+	main.extras_prefs.values.fast_forward = 8
+	main.notice.text = ""
+	main.status["x"] = {"ff": true, "fm": 4}
+	slow.call(45)
+	ok("brake_never_for_a_partner_holding", main.extras_prefs.value("fast_forward") == 8)
+	main.status["x"] = {"ff": false}
+	slow.call(45)
+	ok("brake_never_in_a_shared_scene", main.extras_prefs.value("fast_forward") == 8)
+	main.status["x"] = {"ff": true}
+	for i in 240:
+		main._process(1.0 / 60.0)
+	ok("brake_not_on_a_device_that_holds_it", main.extras_prefs.value("fast_forward") == 8)
+	main.core.lua.clear()
+	main.notice.text = ""
+	slow.call(45)
+	ok("brake_goes_back_to_x4_and_saves", main.extras_prefs.value("fast_forward") == 4 and main.cfg.get_value("extras", "fast_forward", 0) == 4)
+	ok("brake_tells_the_client", main.core.lua.any(func(l): return l.contains("ff=4")))
+	ok("brake_says_so", main.notice.text.contains("x8"), main.notice.text)
+	main.notice.text = ""
+	main.extras_prefs.values.fast_forward = 8
+	slow.call(45)
+	ok("brake_again_without_a_second_notice", main.extras_prefs.value("fast_forward") == 4 and not main.notice.text.contains("x8"), main.notice.text)
+	main.extras_prefs.values.fast_forward = 2
 
 # Hold to fast-forward: the top factor the state allows while the key or button is down, the chosen speed back on release, never written
 func speed_hold(main: Node) -> void:
@@ -503,6 +579,12 @@ func speed_hold(main: Node) -> void:
 	main.gamepad.handle(trigger)
 	main._process(0.016)
 	ok("hold_trigger_release", main.speed_badge.text == "x2", main.speed_badge.text)
+	main.extras_prefs.values.fast_forward = 8
+	main.core.lua.clear()
+	hold.call(true)
+	ok("hold_never_slows_x8_down", main.speed_badge.text == "x8" and main.core.lua.any(func(l): return l.contains("ff=8")), main.speed_badge.text)
+	hold.call(false)
+	main.extras_prefs.values.fast_forward = 2
 	var mine := Gamepad.new()
 	var cfg := ConfigFile.new()
 	cfg.set_value("keyboard", "map", {"A": "k:%d" % KEY_SPACE})
@@ -825,6 +907,40 @@ func hacks_in_the_lobby() -> void:
 		ok("hack_%s_delete_drops_the_cache" % tag, not FileAccess.file_exists(main.hacks.cache_path(out_sha)))
 		ok("hack_%s_delete_keeps_the_original" % tag, main.hacks.list().is_empty() and not FileAccess.file_exists(patch_file) and main.selected_rom == ""
 			and FileAccess.file_exists(base_file) and FileAccess.file_exists(main.library.save_path(out_sha)))
+		# the file of the game already patched is taken as it is: neither the original nor the patch is asked for
+		main.library.delete(base_sha)
+		main.library.validator = func(d): return "" if RomLibrary.sha1_of(d) == base_sha else "not an original" # as the real one does
+		write_bytes("user://check_ui_pick/%s_whole.gba" % tag, patched)
+		main._picked_rom("user://check_ui_pick/%s_whole.gba" % tag)
+		await process_frame
+		ok("hack_%s_patched_file_is_taken" % tag, main.selected_rom == out_sha and main._missing_of(out_sha) == "" and main._has_rom()
+			and has_label(main.roms_box, h.name) and dlg_named("D4") == null and main.library.list().is_empty(), "%s %s" % [main.selected_rom, main._missing_of(out_sha)])
+		ok("hack_%s_patched_file_starts" % tag, main.hacks.image(main.library, out_sha).get("data", PackedByteArray()) == patched)
+		ok("hack_%s_patched_file_is_named_in_the_setup" % tag, main.lobby_ctl._setup_rom_name() == h.name)
+		clear_dialogs()
+		# its own copy damaged: said so, asking for the file and not for a patch nobody added; the file again repairs it
+		write_bytes(main.hacks.cache_path(out_sha), base_bytes)
+		var spoilt: Dictionary = main.hacks.image(main.library, out_sha)
+		ok("hack_%s_damaged_patched_file" % tag, spoilt.get("reason", "") == "no_image" and main._missing_of(out_sha) == "no_image", str(spoilt.get("reason", "")))
+		main._hack_problem(spoilt, out_sha)
+		await process_frame
+		ok("hack_%s_damaged_patched_file_asks_d2" % tag, dlg_named("D2") != null)
+		clear_dialogs()
+		main._picked_rom("user://check_ui_pick/%s_whole.gba" % tag)
+		await process_frame
+		ok("hack_%s_patched_file_again_repairs_it" % tag, main.hacks.image(main.library, out_sha).has("data"))
+		# the original and the patch added later join it; without them it still plays
+		main._picked_rom("user://check_ui_pick/%s_base.gba" % tag)
+		main._picked_patch("user://check_ui_pick/%s.ips" % tag)
+		await process_frame
+		ok("hack_%s_pieces_added_later" % tag, main.hacks.list().size() == 1 and main.hacks.status(main.library, out_sha).has_patch)
+		main.library.delete(base_sha)
+		ok("hack_%s_plays_without_the_pieces" % tag, main._missing_of(out_sha) == "" and main.hacks.image(main.library, out_sha).has("data"))
+		main.roms_ctl._delete_rom(out_sha)
+		ok("hack_%s_patched_file_deleted" % tag, main.hacks.list().is_empty() and not FileAccess.file_exists(main.hacks.cache_path(out_sha))
+			and FileAccess.file_exists(main.library.save_path(out_sha)))
+		main.library.validator = func(_d): return ""
+		clear_dialogs()
 	# the two originals the shipped hacks use are named for the player; any other is named by its record
 	var hl := HackLibrary.new()
 	ok("hack_base_labels", hl.base_label("f3ae088181bf583e55daf962a92bb46f4f1d07b7").contains("Emerald") and hl.base_label("41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc").contains("FireRed")
@@ -954,6 +1070,19 @@ func extreme_run() -> void:
 	opt.item_selected.emit(hard)
 	await process_frame
 	ok("hard_on_emerald_is_plain", open_dialogs().is_empty() and es.values.ai_level == "hard" and why_sent(es, "ai_level") == "hard", str(es.values.ai_level))
+	# "Opponent AI" away from the original replaces the opponent level: its rows say so at once, and stop saying it on the way back
+	var quiet: Label = sc.rows["ai_level"].silent
+	var quiet_before := quiet.visible
+	var ai: OptionButton = ctl(sc, "trainer_ai")
+	ai.select(1)
+	ai.item_selected.emit(1)
+	await process_frame
+	ok("opponent_level_says_when_it_does_nothing", not quiet_before and quiet.visible and quiet.text.contains("Opponent AI") and quiet.text.contains("Smart")
+		and sc.rows["ai_cat_gym"].silent.visible and sc.rows["ai_plus"].silent.visible and not sc.rows["battle_style"].silent.visible, "%s: %s" % [es.values.trainer_ai, quiet.text])
+	ai.select(0)
+	ai.item_selected.emit(0)
+	await process_frame
+	ok("opponent_level_note_goes_away", es.values.trainer_ai == "original" and not quiet.visible and not sc.rows["ai_cat_gym"].silent.visible)
 	sc.queue_free()
 	var gset := why_settings(by_name["emerald"])
 	var gsc = await profile_screen(gset, true, {"guest": true, "shared": {"ai_level": "original"}, "reqs": [], "mine": []})
@@ -1547,6 +1676,39 @@ func joint_checkpoints() -> void:
 	empty.free()
 	wipe(dir)
 
+func own_saves() -> void:
+	clear_dialogs()
+	var s := SavesScreen.new()
+	root.add_child(s)
+	var sent: Array = []
+	s.load_pressed.connect(func(id): sent.append(id))
+	s.setup({"together": false, "can_solo": true, "auto": [], "slots": [false, false, false],
+		"solo": {"id": "solo-2", "t": 1791636000}, "hand": {"id": "solo-4", "t": 1791635000},
+		"before": [{"id": "solo-7", "t": 1791634000, "apart": true}, {"id": "solo-6", "t": 1791633000}]})
+	await process_frame
+	var heads: Array = find_all(s, "Label", []).map(func(l): return l.text).filter(func(t): return t.begins_with("Your ") and t.contains(" · "))
+	ok("own_saves_rows", heads.map(func(t): return t.get_slice(" · ", 0)) == ["Your own save", "Your own autosave", "Your game while your partner was away", "Your game before a load"], str(heads))
+	var load_of := func(id): return s.find_child("Load " + id, true, false) as Button
+	ok("own_saves_load_alone", ["solo-2", "solo-4", "solo-7", "solo-6"].all(func(id): return load_of.call(id) != null and not load_of.call(id).disabled))
+	for answer in ["cancel", "confirm"]:
+		if load_of.call("solo-7") != null:
+			load_of.call("solo-7").pressed.emit()
+		await process_frame
+		var ask: Node = dlg_named("load_own_ask")
+		ok("own_saves_asks_" + answer, ask != null and sent.is_empty()
+			and find_all(ask, "Label", []).any(func(l): return l.text == "Load this save?")
+			and find_all(ask, "Label", []).any(func(l): return l.text == "Your game goes back to %s. The game as it is now stays in this list if you are walking around freely." % SavesScreen.date_text(1791634000)), str(sent))
+		if ask != null:
+			(ask.find_child(answer, true, false) as Button).pressed.emit()
+		for i in 30:
+			await process_frame
+		ok("own_saves_" + answer, sent == ([] if answer == "cancel" else ["solo-7"]), str(sent))
+	s.refresh({"together": true, "auto": [], "slots": [false, false, false], "solo": false, "hand": false, "before": [{"id": "solo-7", "t": 1791634000}]})
+	ok("own_saves_wait_with_a_partner", load_of.call("solo-7") != null and load_of.call("solo-7").disabled)
+	s.queue_free()
+	clear_dialogs()
+	await process_frame
+
 # A page's title is sized against its own row: one line beside Back where it fits at 48, 40 or 32, and Back keeps its height
 func page_headers() -> void:
 	for w: int in [560, 640, 760, 1200]:
@@ -1581,6 +1743,7 @@ func _initialize() -> void:
 	await page_headers()
 	await saves_and_return()
 	await joint_checkpoints()
+	await own_saves()
 	finish_run()
 
 

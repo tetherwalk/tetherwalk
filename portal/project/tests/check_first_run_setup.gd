@@ -366,6 +366,29 @@ func size_default_checks() -> void:
 	# a PC window keeps Small
 	UIScale.fake = UIScale.parse_fake("dpi=96,handheld=0")
 	ok("b3_size_pc_default_stays_small", Settings.ui_size(ConfigFile.new()) == "small" and Settings.ui_size_factor(ConfigFile.new()) == 0.75)
+	# a PC played like a console starts at Normal: Small there is letters of 1.2 mm
+	UIScale.fake = UIScale.parse_fake("dpi=96,handheld=0,console=1")
+	ok("b3_size_console_default_is_normal", Settings.ui_size(ConfigFile.new()) == "normal")
+	var own := ConfigFile.new()
+	own.set_value("portal", "ui_size", "small")
+	ok("b3_size_console_keeps_a_pick", Settings.ui_size(own) == "small")
+	# a television in Steam's big picture mode is read from the sofa: Large, and as many pixels per unit as its resolution asks for
+	for tv in [Vector2(1920, 1080), Vector2(3840, 2160), Vector2(1280, 720)]:
+		UIScale.fake = UIScale.parse_fake("dpi=96,handheld=0,console=1,w=%d,h=%d" % [tv.x, tv.y])
+		var fresh := ConfigFile.new()
+		var small_tv: bool = tv.y <= 800.0
+		ok("b3_size_tv_default_%d" % tv.y, Settings.ui_size(fresh) == ("normal" if small_tv else "large"), Settings.ui_size(fresh))
+		var ppu := UIScale.desktop_px_per_unit(tv, UIScale.desktop_density_now(), Settings.ui_size_factor(fresh))
+		ok("b3_size_tv_text_%d" % tv.y, small_tv or 16.0 * ppu / tv.y >= 0.02, "%.4f of the height" % (16.0 * ppu / tv.y))
+	UIScale.fake = UIScale.parse_fake("dpi=96,handheld=0,w=3840,h=2160")
+	ok("b3_size_big_monitor_keeps_its_density", UIScale.desktop_density_now() == 1.0 and Settings.ui_size(ConfigFile.new()) == "small")
+	UIScale.fake = {}
+	for mark in ["SteamDeck", "SteamGamepadUI", "SteamTenfoot"]:
+		OS.set_environment(mark, "1")
+		ok("b3_console_by_%s" % mark, UIScale.is_console())
+		OS.unset_environment(mark)
+	ok("b3_console_by_screen", UIScale.small_screen(Vector2(1280, 800)) and UIScale.small_screen(Vector2(640, 480)) and UIScale.small_screen(Vector2(800, 1280))
+		and not UIScale.small_screen(Vector2(1366, 768)) and not UIScale.small_screen(Vector2(1920, 1080)) and not UIScale.small_screen(Vector2.ZERO))
 	UIScale.fake = saved_fake
 
 

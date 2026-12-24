@@ -29,6 +29,13 @@ func start() -> bool:
 	if ext_db.is_valid() and ext_db.call() != null:
 		running = true
 		return true
+	_open_mic()
+	running = true
+	return true
+
+
+func _open_mic() -> void:
+	db = -180.0 # nothing heard on this bus yet: the bar does not keep the chat's last level
 	var idx := AudioServer.get_bus_index(BUS)
 	if idx < 0:
 		AudioServer.add_bus()
@@ -46,14 +53,17 @@ func start() -> bool:
 	_player.bus = BUS
 	add_child(_player)
 	_player.play()
-	running = true
-	return true
 
 
 func stop() -> void:
 	running = false
 	db = -180.0
+	_close_mic()
+
+
+func _close_mic() -> void:
 	if _player != null:
+		_player.stop()
 		_player.queue_free()
 		_player = null
 	var idx := AudioServer.get_bus_index(BUS)
@@ -73,8 +83,12 @@ func _process(_delta: float) -> void:
 	if not is_nan(fake_level_db):
 		db = fake_level_db
 	elif ext_db.is_valid() and ext_db.call() != null:
+		if _player != null: # the chat started during the test: it has the microphone now
+			_close_mic()
 		db = float(ext_db.call())
-	elif _capture != null:
+	else:
+		if _player == null: # the test was reading the chat's level and the chat has stopped: the microphone is free now
+			_open_mic()
 		var n := _capture.get_frames_available()
 		if n > 0:
 			var buf := _capture.get_buffer(n)

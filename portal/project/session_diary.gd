@@ -146,6 +146,8 @@ static func entry(before: Dictionary, after: Dictionary, minutes: int, t: int, t
 
 ## Adds an entry, dropping the oldest past MAX. `again`: this session wrote one before (a pause), so this takes its place.
 static func append(path: String, e: Dictionary, again := false) -> Error:
+	if FileAccess.file_exists(path) and FileAccess.open(path, FileAccess.READ) == null: # not damaged, just not readable now
+		return ERR_FILE_CANT_OPEN
 	var all := read(path)
 	if all.is_empty() and FileAccess.file_exists(path): # a damaged diary: what it held is set aside, not written over
 		DirAccess.remove_absolute(path + DAMAGED)

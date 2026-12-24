@@ -13,6 +13,7 @@ const BetaScope := preload("res://beta_scope.gd")
 const Lang := preload("res://lang.gd")
 const ModCheck := preload("res://mod_check.gd")
 const JoinGame := preload("res://join_game.gd")
+const BuildInfo := preload("res://build_info.gd")
 
 const BASE := "user://check_modified"
 
@@ -277,6 +278,14 @@ func _initialize() -> void:
 	await frames(2)
 	ok("menu_says_why", shown.menu.visible and shown.menu.find_child("Why", true, false).text == mods.coop_line(sha1))
 	ok("save_path_own", mods.save_path(sha1) == main.library.save_path(sha1, 1) and mods.save_path(sha1).begins_with(BASE + "/saves/modified/" + sha1))
+	main.picture_dir = BASE + "/pictures"
+	shown.save_picture()
+	var first: int = shown._said_n
+	shown.save_picture()
+	shown._unsay(first) # the first notice's time is up while the second one is on the screen
+	ok("later_notice_stays", shown.said.visible and shown._said_n == first + 1, str(shown._said_n))
+	shown._unsay(shown._said_n)
+	ok("notice_goes_in_its_time", not shown.said.visible)
 	shown.close()
 	await frames(3)
 	ok("back_to_lobby", main.lobby.visible and not is_instance_valid(shown))
@@ -400,6 +409,363 @@ func broken_entry() -> void:
 
 
 # Playing together: what the check's verdict opens, and what it keeps apart
+func open_menu(sha1: String) -> Control:
+	if row_of(sha1) != null:
+		row_of(sha1).pressed.emit()
+	return ChoiceDialog.current(main.get_window())
+
+
+# Level B: offered on trial, asked once per verdict, and never started before the yes
+func trial(flash: PackedByteArray) -> void:
+	var data := levelled(2)
+	var sha := RomLibrary.sha1_of(data)
+	main.roms_ctl._picked_rom(write("Trial.gba", data))
+	await settle()
+	await close_dialogs()
+	ok("trial_offered", mods.on_trial(sha) and badge_of(sha) == "On trial" and not mods.full_coop(sha) and main.library.modified_record(sha) == ""
+		and mods.coop_line(sha).contains("You can try playing it together"), badge_of(sha))
+	var menu := open_menu(sha)
+	var together: Button = null if menu == null else menu.find_child("PlayTogether", true, false)
+	ok("trial_menu", together != null and together.text == "Play together (on trial)" and menu.find_child("JoinModified", true, false) != null, dialog_name())
+	await close_dialogs()
+	await start(sha)
+	ok("trial_not_started_unasked", main.core == null and dialog_name() == "modified_problem", dialog_name())
+	await close_dialogs()
+	open_menu(sha)
+	press("JoinModified")
+	await frames(3)
+	ok("trial_join_asks", dialog_name() == "modified_trial", dialog_name())
+	press("alone")
+	await frames(10)
+	ok("trial_alone", not mods.full_coop(sha) and main.library.modified_record(sha) == "")
+	var alone: Variant = main.screens.top().get("screen")
+	ok("trial_alone_plays", alone != null and alone.has_method("close"))
+	if alone != null:
+		alone.close()
+	await frames(5)
+	await close_dialogs()
+	main.roms_ctl._fill_roms()
+	await settle()
+	open_menu(sha)
+	press("PlayTogether")
+	await frames(3)
+	ok("trial_asks", dialog_name() == "modified_trial", dialog_name())
+	press("try")
+	await frames(5)
+	ok("trial_accepted", mods.full_coop(sha) and main.library.modified_record(sha) == "bpee" and badge_of(sha) == "On trial"
+		and main.games_ctl._sha1_of_game(sha) == sha, badge_of(sha))
+	await close_dialogs()
+	var own: String = main.library.save_path(sha, 1)
+	Portal.write_atomic(own, flash)
+	await start(sha)
+	ok("trial_starts_with_copy", base_seen() == "bpee" and FileAccess.get_file_as_bytes(own.get_base_dir().path_join("before-coop").path_join(own.get_file())) == flash, base_seen())
+	await leave()
+	open_menu(sha)
+	press("PlayTogether")
+	await frames(3)
+	ok("trial_asked_once", dialog_name() != "modified_trial", dialog_name())
+	await close_dialogs()
+	# a second yes (the check changed its verdict in between) copies the game as it is now, and leaves the first copy alone
+	var first: String = own.get_base_dir().path_join("before-coop").path_join(own.get_file())
+	var second: String = own.get_base_dir().path_join("before-coop-2").path_join(own.get_file())
+	var later: PackedByteArray = flash.duplicate()
+	later[later.size() - 1] = later[later.size() - 1] ^ 0xFF
+	Portal.write_atomic(own, later)
+	ok("trial_same_yes_keeps_no_new_copy", mods.before_coop(sha).get("copied") == false and not FileAccess.file_exists(second))
+	ok("trial_new_yes_copies_again", mods.accept_trial(sha) == "" and mods.before_coop(sha).get("copied") == true
+		and FileAccess.get_file_as_bytes(second) == later and FileAccess.get_file_as_bytes(first) == flash)
+	ok("trial_new_yes_copies_once", mods.before_coop(sha).get("copied") == false)
+	Portal.write_atomic(own, flash)
+	var cfg := ConfigFile.new()
+	var path: String = mods._cfg_path(sha)
+	cfg.load(path)
+	cfg.set_value("coop", "manifest", "stale")
+	cfg.save(path)
+	main.roms_ctl._fill_roms()
+	await settle()
+	await close_dialogs()
+	ok("trial_asked_again", mods.on_trial(sha) and not main.library.trial_accepted(sha) and not mods.full_coop(sha))
+	await trial_answers(sha, path)
+
+
+func close_screens() -> void:
+	for i in 6:
+		if main.screens.top().is_empty():
+			return
+		main.screens.back()
+		await frames(5)
+
+
+# Deleted and added again: the copies made before stay, a join that waited asks the trial, a check left without answer is asked again
+func added_again(sha: String) -> void:
+	var own: String = main.library.save_path(sha, 1)
+	var first: String = own.get_base_dir().path_join("before-coop").path_join(own.get_file())
+	var good := FileAccess.get_file_as_bytes(first)
+	var damaged: PackedByteArray = good.duplicate()
+	damaged[0] = damaged[0] ^ 0xFF
+	Portal.write_atomic(own, damaged)
+	mods.delete(sha)
+	main.join_resume = {"game": sha, "server": "", "room": "ABCD"}
+	main.roms_ctl._picked_rom(write("Trial.gba", levelled(2)))
+	await settle()
+	ok("waiting_join_asks_trial", dialog_name() == "modified_trial", dialog_name())
+	press("cancel")
+	await close_dialogs()
+	main.join_resume = {}
+	ok("again_keeps_old_copy", mods.accept_trial(sha) == "" and mods.before_coop(sha).get("copied") == true
+		and FileAccess.get_file_as_bytes(first) == good)
+	# a saved place that cannot be read is not "no saved game": the start is refused, and trying again leaves no half copy behind
+	var place: String = main.library.save_path(sha, 2)
+	var before := DirAccess.get_directories_at(own.get_base_dir()).size()
+	Portal.write_atomic(place, good)
+	FileAccess.set_unix_permissions(place, 0)
+	var again: bool = mods.accept_trial(sha) == ""
+	var told: bool = mods.before_coop(sha).has("error") and mods.before_coop(sha).has("error")
+	FileAccess.set_unix_permissions(place, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+	DirAccess.remove_absolute(place)
+	ok("unreadable_place_is_said", again and told, "%s %s" % [again, told])
+	ok("failed_copy_leaves_no_folder", DirAccess.get_directories_at(own.get_base_dir()).size() == before)
+	var data := rom("BPEE", 88)
+	data[0x1002] = 1
+	var gone := RomLibrary.sha1_of(data)
+	main.roms_ctl._picked_rom(write("Gone.gba", data))
+	mods.delete(gone) # before the check answers
+	for i in 600:
+		if not mods.checking(gone):
+			break
+		await process_frame
+	main.roms_ctl._picked_rom(write("Gone.gba", data))
+	await settle()
+	ok("added_again_is_checked", not mods.verdict(gone).is_empty())
+	await close_dialogs()
+	mods.delete(gone)
+	# two versions of one mod come with the same file name: the list must tell them apart, and a long name keeps its number
+	var long_name := "A name that fills the row" # 25 characters: one more than fits
+	var made: Array[String] = []
+	for pair in [["Same mod", 91], ["same mod", 92], ["Same mod", 93], [long_name, 94], [long_name, 95]]:
+		made.append(str(mods.keep(rom("BPEE", int(pair[1])), str(pair[0]), "").get("sha1", "")))
+	var names := made.map(func(one): return str(mods.entry(one).get("name", "")))
+	ok("same_names_told_apart", names == ["Same mod", "same mod (2)", "Same mod (3)", "A name that fills the ro", "A name that fills th (2)"], str(names))
+	for one in made:
+		mods.delete(one)
+
+
+# The question itself: Back only closes it, and who joins (a code, a QR, a link) is asked it too, not told the game is missing
+func trial_answers(sha: String, path: String) -> void:
+	await close_screens()
+	open_menu(sha)
+	press("PlayTogether")
+	await frames(3)
+	ChoiceDialog.back(main.get_window())
+	await frames(10)
+	ok("trial_back_starts_nothing", main.screens.top().is_empty() and dialog_name() == "" and not mods.full_coop(sha), dialog_name())
+	await close_screens()
+	var went := [0]
+	main.games_ctl._prepare_join({"game": sha, "server": "", "room": "ABCD"}, func(): went[0] += 1)
+	await frames(3)
+	ok("trial_code_join_asks", dialog_name() == "modified_trial", dialog_name())
+	press("try")
+	await frames(5)
+	ok("trial_code_join_goes_on", mods.full_coop(sha) and (went[0] > 0 or not main.screens.top().is_empty()), str(went))
+	main.screens.back()
+	await frames(5)
+	await close_dialogs()
+	var cfg := ConfigFile.new()
+	cfg.load(path)
+	cfg.set_value("coop", "manifest", "stale")
+	cfg.save(path)
+	main.roms_ctl._fill_roms()
+	await settle()
+	await close_dialogs()
+	var taken: bool = main.play_ctl._invite_game({"game": sha, "room": "ABCD", "relay": ""})
+	await frames(3)
+	ok("trial_invite_asks", not taken and dialog_name() == "modified_trial", dialog_name())
+	press("try")
+	await frames(5)
+	ok("trial_invite_selects", mods.full_coop(sha) and main.selected_rom == sha, main.selected_rom.left(8))
+	await close_dialogs()
+	main.roms_ctl.modified._say_first("0".repeat(40)) # deleted while its first check ran
+	await frames(3)
+	ok("deleted_entry_says_nothing", dialog_name() == "", dialog_name())
+	await close_dialogs()
+	await added_again(sha)
+
+
+func dialog_says(text: String) -> bool:
+	var d := ChoiceDialog.current(main.get_window())
+	return d != null and d.find_children("*", "Label", true, false).any(func(l: Node) -> bool: return l.text == text)
+
+
+func forget_verdict(sha1: String) -> void:
+	var cfg := ConfigFile.new()
+	var path: String = mods._cfg_path(sha1)
+	cfg.load(path)
+	cfg.erase_section("coop")
+	cfg.save(path)
+
+
+# Joined or invited while the check is still running: it says so, and goes on with the answer
+func still_checking(sha: String) -> void:
+	forget_verdict(sha)
+	main.games_ctl._ask_missing_game(sha, {"game": sha})
+	ok("checking_join_says_so", dialog_name() == "modified_no_coop" and dialog_says(Lang.t("Checking whether you can play it together...")) and not main.join_resume.is_empty(), dialog_name())
+	await settle()
+	await frames(3)
+	ok("checking_join_answers", dialog_says(mods.coop_line(sha)) and mods.verdict(sha).get("level", "") == "C" and main.join_resume.is_empty(), dialog_name())
+	await close_dialogs()
+	forget_verdict(sha)
+	main.play_ctl._invite_game({"game": sha})
+	ok("checking_invite_says_so", dialog_says(Lang.t("Checking whether you can play it together...")), dialog_name())
+	await settle()
+	await frames(3)
+	ok("checking_invite_answers", dialog_says(mods.coop_line(sha)) and mods.verdict(sha).get("level", "") == "C", dialog_name())
+	await close_dialogs()
+	forget_verdict(sha)
+	main.play_ctl._invite_game({"game": sha})
+	main.roms_ctl.modified._waiting = {"sha1": "another", "dialog": null, "then": Callable()}
+	ChoiceDialog.current(main.get_window()).cancel()
+	await frames(3)
+	ok("checking_two_games_keep_their_waits", main.roms_ctl.modified._waiting.get("sha1", "") == "another")
+	main.roms_ctl.modified._waiting = {}
+	await settle()
+	var how: Callable = mods.checker
+	forget_verdict(sha)
+	mods.checker = func(_data: PackedByteArray) -> Dictionary: return {}
+	main.play_ctl._invite_game({"game": sha})
+	await settle()
+	await frames(3)
+	ok("unchecked_says_so", dialog_says(Lang.t("The app could not check this version, so you play it alone.")), dialog_name())
+	await close_dialogs()
+	mods.checker = how
+	mods._failed.erase(sha)
+	mods.check_later(sha)
+	await settle()
+	await close_dialogs()
+
+
+# Going back to a copy of the saved places. Starts with before-coop/ holding `flash` in place 1, and leaves a later save there
+func restored(sha: String, flash: PackedByteArray) -> void:
+	var own: String = mods.lib.save_path(sha, 1)
+	var second: String = mods.lib.save_path(sha, 2)
+	var folder := own.get_base_dir()
+	var copy := folder.path_join("before-coop").path_join(own.get_file())
+	var later := flash.duplicate()
+	later[0] = 9
+	Portal.write_atomic(own, later)
+	var other := flash.duplicate()
+	other[0] = 3
+	Portal.write_atomic(folder.path_join("before-coop").path_join(second.get_file()), other)
+	var cp: String = mods.lib.checkpoints_path(sha, 1)
+	DirAccess.make_dir_recursive_absolute(cp)
+	Portal.write_atomic(cp.path_join("mark"), flash)
+	var list: Array = mods.copies(sha)
+	ok("copies_listed", list.size() == 1 and list[0].name == "before-coop" and list[0].places.size() == 2 and list[0].time > 0, str(list))
+
+	var backups: String = str(mods.lib.backups_dir)
+	var files := tree(folder)
+	var saved := tree(backups)
+	var untouched := func(was: Dictionary) -> bool:
+		return tree(folder) == was and tree(backups) == saved and FileAccess.file_exists(cp.path_join("mark"))
+	Portal.write_atomic(copy, PackedByteArray([1]))
+	var damaged := tree(folder)
+	ok("restore_damaged_copy", mods.restore_copy(sha, "before-coop") != "" and tree(folder) == damaged and tree(backups) == saved)
+	Portal.write_atomic(copy, flash)
+	FileAccess.set_unix_permissions(own, 0)
+	var unread: String = mods.restore_copy(sha, "before-coop")
+	FileAccess.set_unix_permissions(own, 384) # 0600
+	ok("restore_unreadable_save", unread != "" and untouched.call(files), unread)
+	var block := own + RomLibrary.RESTORING + ".tmp" # the staged file cannot be written
+	DirAccess.make_dir_recursive_absolute(block)
+	Portal.write_atomic(block.path_join("x"), flash)
+	files = tree(folder)
+	ok("restore_unwritable", mods.restore_copy(sha, "before-coop") != "" and untouched.call(files))
+	DirAccess.remove_absolute(block.path_join("x"))
+	DirAccess.remove_absolute(block)
+
+	await start(sha)
+	var mid := tree(backups)
+	var refused: String = mods.restore_copy(sha, "before-coop")
+	ok("restore_refused_running", refused == Lang.t("A save cannot be put back while a game or a room is open on this device.") and tree(backups) == mid and FileAccess.get_file_as_bytes(copy) == flash, refused)
+	await leave()
+	Portal.write_atomic(own, later)
+
+	open_menu(sha)
+	await frames(3)
+	ok("menu_earlier", press("CopiesModified"))
+	await frames(3)
+	ok("list_shown", dialog_name() == "modified_copies" and press("Copy_before-coop"), dialog_name())
+	await frames(3)
+	ok("asks_first", dialog_name() == "modified_restore" and FileAccess.get_file_as_bytes(own) == later, dialog_name())
+	press("restore_ok")
+	await frames(3)
+	ok("restored", dialog_says(Lang.t("Your saved games were put back.")) and FileAccess.get_file_as_bytes(own) == flash and FileAccess.get_file_as_bytes(second) == other, dialog_name())
+	await close_dialogs()
+	var now := folder.path_join("before-coop-2").path_join(own.get_file())
+	ok("present_kept", FileAccess.get_file_as_bytes(now) == later and FileAccess.get_file_as_bytes(copy) == flash and mods.copies(sha).size() == 2)
+	ok("checkpoints_kept_aside", not FileAccess.file_exists(cp.path_join("mark")) and tree(backups).keys().any(func(k: String) -> bool: return k.ends_with("/checkpoints/mark")))
+	ok("restore_undone", mods.restore_copy(sha, "before-coop-2") == "" and FileAccess.get_file_as_bytes(own) == later)
+
+
+# The status line as lua/coop_main.lua writes it once the self-test is settled ("" = the key is absent)
+func said_by_client(state: String) -> void:
+	var st := {"v": 1, "room": "", "host": false, "connected": false, "in_room": false, "partner": false, "silent": false, "paused": false, "reconnecting": false}
+	if state != "":
+		st["selftest"] = state
+	main._on_core_line(Portal.STATUS_PREFIX + JSON.stringify(st))
+
+
+# A try that ended on the client's self-test is said on the game's row until a try works, another app version or a new check
+func failed_try(sha: String, manifests: String) -> void:
+	var words := Lang.t("The last try at playing together stopped because this game behaved differently. You can try again.")
+	var usual: String = mods.coop_line(sha)
+	main.roms_ctl._select_rom(sha)
+	main.status = {}
+	said_by_client("") # a partner who left, a lost connection: nothing of the test in the line
+	ok("other_failures_not_kept", mods.coop_line(sha) == usual, mods.coop_line(sha))
+	said_by_client("failed")
+	await frames(3)
+	var caption: Label = null if row_of(sha) == null else row_of(sha).find_child("caption", true, false)
+	ok("failed_try_is_said", mods.coop_line(sha) == words and caption != null and caption.text == words, mods.coop_line(sha))
+	ok("failed_try_can_try_again", mods.full_coop(sha) and main.games_ctl._sha1_of_game(sha) == sha)
+	BuildInfo._cached = {"build": 7, "hash": "abc1234", "dev": false}
+	ok("another_version_forgets_it", mods.coop_line(sha) == usual, mods.coop_line(sha))
+	BuildInfo._cached = {}
+	main.status = {}
+	said_by_client("passed")
+	ok("working_try_clears_it", mods.coop_line(sha) == usual, mods.coop_line(sha))
+	said_by_client("failed")
+	var f := FileAccess.open(manifests + "bpee.bin", FileAccess.WRITE)
+	f.store_buffer("manifest three, then twenty bytes of checksum 3".to_ascii_buffer())
+	f.close()
+	main.roms_ctl._fill_roms()
+	await settle()
+	ok("new_check_forgets_it", mods.full_coop(sha) and mods.coop_line(sha) == usual, mods.coop_line(sha))
+	main.status = {}
+
+
+# Accepted by an earlier version, and played together in the third place: the way to that save does not go with the verdict
+func places_of_an_earlier_check(sha: String, flash: PackedByteArray) -> void:
+	var third: String = main.library.save_path(sha, 3)
+	DirAccess.make_dir_recursive_absolute(third.get_base_dir())
+	Portal.write_atomic(third, flash)
+	main.roms_ctl._fill_roms()
+	await settle()
+	var more: Array = [] if row_of(sha) == null else row_of(sha).find_children("*", "Button", true, false)
+	if not more.is_empty():
+		more[0].pressed.emit()
+	var d := ChoiceDialog.current(main.get_window())
+	ok("not_accepted_now_save_files", d != null and d.find_child("OpenSlots", true, false) != null and d.find_child("PlayTogether", true, false) == null)
+	if d != null and d.find_child("OpenSlots", true, false) != null:
+		press("OpenSlots")
+		await frames(3)
+		ok("not_accepted_now_save_seen", main.slots_screen != null and main.slots_screen.sha1 == sha and main.slots_screen.lib.slot_has_game(sha, 3))
+		await close_screens()
+	await close_dialogs()
+	DirAccess.remove_absolute(third)
+	main.roms_ctl._fill_roms()
+	await settle()
+
+
 func coop(sha_a: String, flash: PackedByteArray) -> void:
 	var manifests := BASE + "/manifests/"
 	DirAccess.make_dir_recursive_absolute(manifests)
@@ -409,8 +775,8 @@ func coop(sha_a: String, flash: PackedByteArray) -> void:
 	ModCheck.manifest_dir = manifests
 
 	var said := {}
-	for level in [2, 3, 4, 5]:
-		var name: String = ["B", "C", "S", "R"][level - 2]
+	for level in [3, 4, 5]:
+		var name: String = ["C", "S", "R"][level - 3]
 		var data := levelled(level)
 		var sha := RomLibrary.sha1_of(data)
 		main.roms_ctl._picked_rom(write(name + ".gba", data))
@@ -423,12 +789,24 @@ func coop(sha_a: String, flash: PackedByteArray) -> void:
 		if not more.is_empty():
 			more[0].pressed.emit()
 		var d := ChoiceDialog.current(main.get_window())
-		ok("level_%s_menu" % name, d != null and d.find_child("PlayModified", true, false) != null and d.find_child("PlayTogether", true, false) == null)
+		ok("level_%s_menu" % name, d != null and d.find_child("PlayModified", true, false) != null and d.find_child("PlayTogether", true, false) == null
+			and d.find_child("OpenSlots", true, false) == null)
 		await close_dialogs()
+		if name == "C":
+			await places_of_an_earlier_check(sha, flash)
 		await start(sha)
 		ok("level_%s_no_start" % name, main.core == null and dialog_name() == "modified_problem", dialog_name())
 		await close_dialogs()
-	ok("each_level_says_why", said.size() == 4 and not said.has(""), str(said.keys()))
+		main.games_ctl._ask_missing_game(sha, {"game": sha}) # joining with its code: the true reason, not "You do not have this game"
+		await frames(2)
+		ok("level_%s_join_says_why" % name, dialog_name() == "modified_no_coop" and dialog_says(mods.coop_line(sha)) and main.join_resume.is_empty(), dialog_name())
+		await close_dialogs()
+		ok("level_%s_invite_says_why" % name, not main.play_ctl._invite_game({"game": sha}) and dialog_name() == "modified_no_coop" and dialog_says(mods.coop_line(sha)), dialog_name())
+		await close_dialogs()
+		if name == "C":
+			await still_checking(sha)
+	ok("each_level_says_why", said.size() == 3 and not said.has(""), str(said.keys()))
+	await trial(flash)
 
 	var data := levelled(1)
 	var sha := RomLibrary.sha1_of(data)
@@ -445,8 +823,14 @@ func coop(sha_a: String, flash: PackedByteArray) -> void:
 	var menu := ChoiceDialog.current(main.get_window())
 	ok("level_A_menu", menu != null and menu.find_child("PlayTogether", true, false) != null and menu.find_child("JoinModified", true, false) != null
 		and menu.find_child("PlayModified", true, false) != null, dialog_name())
+	ok("level_A_menu_save_files", menu != null and menu.find_child("OpenSlots", true, false) != null)
+	press("OpenSlots")
+	await frames(3)
+	var slots: Variant = main.slots_screen
+	ok("save_files_of_this_entry", slots != null and slots.sha1 == sha and slots.lib.save_path(sha, 1) == mods.save_path(sha))
+	await close_screens()
 	await close_dialogs()
-	ok("same_file_needed", JoinGame.missing_text(sha).contains("Both players need the same file"), JoinGame.missing_text(sha))
+	ok("same_file_needed", str(JoinGame.missing_steps(sha)).contains("get the same file your partner plays"), str(JoinGame.missing_steps(sha)))
 
 	var before: int = checks[0]
 	main.roms_ctl._fill_roms()
@@ -459,6 +843,7 @@ func coop(sha_a: String, flash: PackedByteArray) -> void:
 	main.roms_ctl._fill_roms()
 	await settle()
 	ok("new_manifest_rechecked", checks[0] > before and mods.full_coop(sha), "%d %d" % [before, checks[0]])
+	await failed_try(sha, manifests)
 
 	# saves apart, and a copy made once before the first start together
 	var own: String = main.library.save_path(sha, 1)
@@ -476,6 +861,7 @@ func coop(sha_a: String, flash: PackedByteArray) -> void:
 	await start(sha)
 	ok("backup_once", FileAccess.get_file_as_bytes(kept) == flash and base_seen() == "bpee")
 	await leave()
+	await restored(sha, flash)
 	await start(sha_a)
 	ok("clean_game_no_base", base_seen() == "nil", base_seen())
 	await leave()

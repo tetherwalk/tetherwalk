@@ -40,7 +40,8 @@ body:
     attributes:
       label: How you were playing
       options:
-        - Together with a partner, each on their own device
+        - Together with a partner, side by side, each on their own device
+        - With a partner in another home, over a virtual network (for example Tailscale or Radmin)
         - Alone
         - Two players in one window on one PC
         - Phone used as a controller (experimental)

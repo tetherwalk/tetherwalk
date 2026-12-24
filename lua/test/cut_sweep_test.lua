@@ -19,16 +19,16 @@ local NOISE = { pos = true, ns = true, ov = true, bz = true, ff = true, sc = tru
 
 local TAKE = { kq = true, ky = true, kg = true } -- an autosave of both: the timer's never end
 
--- The journal of exchanges (lib/trade.lua) is a room of three's: with two its file is never touched, whatever happens
-local function pair_file(p) assert(not p:find("trades.json", 1, true), "a room of two touched the journal: " .. p); return p end
+-- The journal of exchanges (lib/trade.lua) is a room of three's: two who never were three may look for its file and never write it
+local function pair_file(p) assert(not p:find("trades.json", 1, true), "a room of two wrote the journal: " .. p); return p end
 
 local function memfs()
   local files = {}
   return { files = files,
-    read = function(p) local v = files[pair_file(p)]; return type(v) == "string" and v or nil end,
+    read = function(p) local v = files[p]; return type(v) == "string" and v or nil end,
     write = function(p, d) files[pair_file(p)] = d; return true end,
     remove = function(p) files[p] = nil end,
-    rename = function(a, b) if files[a] == nil then return false end files[b], files[a] = files[a], nil; return true end,
+    rename = function(a, b) pair_file(b); if files[a] == nil then return false end files[b], files[a] = files[a], nil; return true end,
     exists = function(p) return files[p] ~= nil end }
 end
 

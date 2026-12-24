@@ -5,6 +5,9 @@
 # Created by settings_screen.gd, which keeps the state and delegates here.
 extends RefCounted
 
+const LinkHandler := preload("res://link_handler.gd")
+const CodeCover := preload("res://code_cover.gd")
+var _cover := CodeCover.new() # the server fields
 const Lang := preload("res://lang.gd")
 const Notices := preload("res://notices.gd")
 const OptionRow := preload("res://option_row.gd")
@@ -20,13 +23,20 @@ func _init(screen) -> void:
 	scr = screen
 
 
-# A name with its choice under it, as wide as the longest of the two (two of them share a line only where the page is wide)
+# A name with its choice under it, in a box of its own, as wide as the longest of the two (two of them share a line only where the
+# page is wide). Returns the column: its parent is the box, which is what goes on the page.
 func _labelled(caption: Control, control: Control) -> BoxContainer:
-	var row := VBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
+	var row := UI.option_box()
+	row.get_parent().size_flags_horizontal = Control.SIZE_FILL
+	return _named(row, caption, control)
+
+
+# The name in bold and its choice under it, in a column the caller has (inside a box that holds more than one)
+func _named(row: BoxContainer, caption: Control, control: Control) -> BoxContainer:
 	row.add_child(caption)
 	row.add_child(control)
 	var words: Label = caption if caption is Label else caption.find_children("*", "Label", false, false)[0]
+	words.theme_type_variation = "OptionName"
 	if control is OptionButton:
 		UI.speak_option(control, words.text)
 	else:
@@ -38,7 +48,8 @@ func _labelled(caption: Control, control: Control) -> BoxContainer:
 func _fill_general(box: VBoxContainer) -> void:
 	box.add_child(_note(Lang.t("How this device looks and speaks. Only this device: nothing here is sent to your partner.")))
 	var row := HFlowContainer.new()
-	row.add_theme_constant_override("h_separation", 32)
+	row.add_theme_constant_override("h_separation", 16)
+	row.add_theme_constant_override("v_separation", 10)
 	row.add_child(_language_row())
 	var size_row := _ui_size_row()
 	row.add_child(size_row)
@@ -53,7 +64,9 @@ func _fill_general(box: VBoxContainer) -> void:
 	row.add_child(style)
 	scr._nav._reg("ui/style", style, Lang.t("Style"), scr.PAGE_GENERAL)
 	box.add_child(row)
-	scr._controls._pref_rows(box, UiPrefs.rows(["density", "date_format", "reduce_motion", "background", "toast_secs", "confirm_quit"]), UiPrefs.get_value, UiPrefs.set_value, "ui/", scr.PAGE_GENERAL)
+	scr._controls._pref_rows(box, UiPrefs.rows(["density", "date_format", "reduce_motion", "background", "toast_secs", "confirm_quit", "hide_codes"]), UiPrefs.get_value, UiPrefs.set_value, "ui/", scr.PAGE_GENERAL)
+	if not scr.in_game and LinkHandler.supported(LinkHandler.env()):
+		_fill_link_row(box)
 	if scr.scope == scr.SCOPE_LOBBY and not scr.in_game: # the first-run assistant, again (the lobby's Settings only: never inside a game or a save file's page)
 		var again = UI.button(Lang.t("Run setup again"), func(): scr.setup_requested.emit())
 		again.name = "about_setup_again"
@@ -65,6 +78,30 @@ func _fill_general(box: VBoxContainer) -> void:
 		perf.name = "perf_toggle"
 		perf.pressed.connect(func(): perf.text = Lang.t("Hide performance") if scr.perf_on else Lang.t("Show performance"))
 		box.add_child(perf)
+
+
+# Desktop, an exported copy only (link_handler.gd): the switch shows what the system says, never what was last pressed
+func _fill_link_row(box: VBoxContainer) -> void:
+	var note := _note("")
+	note.name = "link_handler_note"
+	var holder := {}
+	var show := func(problem: String):
+		var now := LinkHandler.state(LinkHandler.env())
+		holder.h.show.call(now == "on")
+		var other := Lang.t("Invitation links now open another copy of Tetherwalk, or another program. Turn this on to open them with this one.") if now == "other" else ""
+		note.text = problem if problem != "" else other
+		note.visible = note.text != ""
+	var spec := {"id": "open_links", "kind": "bool", "label": Lang.t("Open invitation links with Tetherwalk"), "default": false,
+		"desc": Lang.t("A clicked invitation link opens this app with the room filled in; joining is still up to you. Only for your user on this computer.")}
+	spec.commit = func(v: Variant):
+		var e := LinkHandler.env()
+		show.call(LinkHandler.register(e) if v == true else LinkHandler.unregister(e))
+	var h: Dictionary = OptionRow.build(spec)
+	holder.h = h
+	box.add_child(h.node)
+	box.add_child(note)
+	show.call("")
+	scr._nav._reg("open_links", h.node, Lang.t("Open invitation links with Tetherwalk"), scr.PAGE_GENERAL)
 
 
 # Network: the online server and the local game's address (the server field is not offered inside a game: it is read when one starts)
@@ -99,17 +136,20 @@ func _local_server_row() -> Control:
 			scr.cfg.set_value("portal", "local_server", t.strip_edges())
 			preload("res://portal.gd").save_cfg(scr.cfg, scr.config_path))
 	var col := _labelled(UI.label(Lang.t("Local game server"), "DimLabel"), edit)
+	_cover.secret(edit)
+	col.add_child(_cover.button())
 	col.add_child(_note(Lang.t("For games on your own network with a server of your own. Most people leave it as it is.")))
 	col.add_child(err)
-	return col
+	return col.get_parent()
 
 
 # My game: the achievements switch (and, inside a game, the list)
 func _fill_mygame(box: VBoxContainer) -> void:
 	box.add_child(_note(Lang.t("Your own game. The text and play rules that belong to a save file are under Rules.")))
+	box.add_child(_badge_line("badge_page", Lang.t("This device")))
 	var on: bool = is_same(scr.cfg.get_value("achievements", "on", true), true)
 	var holder := {}
-	var spec := {"id": "own_achievements", "kind": "bool", "label": Lang.t("Achievements"), "default": true, "scope": Lang.t("This device"),
+	var spec := {"id": "own_achievements", "kind": "bool", "label": Lang.t("Achievements"), "default": true,
 		"desc": Lang.t("Track the achievements while you play (the list is in the menu).")}
 	spec.commit = func(v: Variant):
 		scr.cfg.set_value("achievements", "on", v == true)
@@ -155,9 +195,11 @@ func _server_row() -> Control:
 		if why == "":
 			preload("res://portal.gd").save_cfg(scr.cfg, scr.config_path))
 	var col := _labelled(UI.label(Lang.t("Game server"), "DimLabel"), edit)
+	_cover.secret(edit)
+	col.add_child(_cover.button())
 	col.add_child(_note(Lang.t("Where games over the internet meet. Most people leave it as it is.")))
 	col.add_child(err)
-	return col
+	return col.get_parent()
 
 
 # The portal language (docs/settings.md "Language"): Automatic follows the system, a language overrides it. Takes effect at
@@ -187,7 +229,7 @@ func _language_row() -> Control:
 	var col := _labelled(head, pick)
 	if Lang.is_machine(Lang.code):
 		col.add_child(UI.machine_tag(Lang.t(scr.MACHINE_NOTE)))
-	return col
+	return col.get_parent()
 
 
 # The "UI size" (on phones and tablets too): Small / Normal / Large multiply the scale of ui_scale.gd. Live:
@@ -201,7 +243,7 @@ func _ui_size_row() -> Control:
 		pick.add_item(Settings.ui_size_label(Settings.UI_SIZES[i][0]), i)
 	pick.select(Settings.UI_SIZES.find_custom(func(e): return e[0] == Settings.ui_size(scr.cfg)))
 	pick.item_selected.connect(func(i: int): scr.set_ui_size(Settings.UI_SIZES[i][0]))
-	return _labelled(UI.label(Lang.t("UI size"), "DimLabel", false), pick)
+	return _labelled(UI.label(Lang.t("UI size"), "DimLabel", false), pick).get_parent()
 
 
 # The theme (set on the General page of the options menu): System follows the device, Dark and Light
@@ -215,7 +257,7 @@ func _theme_row() -> Control:
 		pick.add_item(UiPrefs.theme_label(UiPrefs.THEMES[i]), i)
 	pick.select(UiPrefs.THEMES.find(UiPrefs.theme()))
 	pick.item_selected.connect(func(i: int): scr.choose_theme(UiPrefs.THEMES[i]))
-	return _labelled(UI.label(Lang.t("Theme"), "DimLabel", false), pick)
+	return _labelled(UI.label(Lang.t("Theme"), "DimLabel", false), pick).get_parent()
 
 
 func choose_theme(id: String) -> void:
@@ -234,7 +276,7 @@ func _contrast_row() -> Control:
 	pick.item_selected.connect(func(i: int):
 		UiPrefs.load_from(scr.cfg, scr.config_path)
 		UiPrefs.set_contrast(UiPrefs.CONTRASTS[i]))
-	return _labelled(UI.label(Lang.t("Contrast"), "DimLabel", false), pick)
+	return _labelled(UI.label(Lang.t("Contrast"), "DimLabel", false), pick).get_parent()
 
 
 # The type's style: Modern is Atkinson Hyperlegible Next everywhere, Pixel keeps the portal's pixel face on the wordmark and
@@ -250,7 +292,7 @@ func _style_row() -> Control:
 	pick.item_selected.connect(func(i: int):
 		UiPrefs.load_from(scr.cfg, scr.config_path)
 		UiPrefs.set_value("style", UiPrefs.STYLES[i]))
-	return _labelled(UI.label(Lang.t("Style"), "DimLabel", false), pick)
+	return _labelled(UI.label(Lang.t("Style"), "DimLabel", false), pick).get_parent()
 
 
 func set_ui_size(id: String) -> void:
@@ -278,11 +320,18 @@ func _fill_catalog(page: String, box: VBoxContainer) -> void:
 	if _entries(page).is_empty():
 		box.add_child(_note(Lang.t("No options here yet.")))
 		return
+	var sections: Array = scr.settings.sections_of(page, _owner())
+	var all: Array = []
+	for sec in sections:
+		all.append_array(sec.entries)
+	var page_badge := _common_badge(all) # said once at the top where every row of the page carries it
+	if page_badge != "":
+		box.add_child(_badge_line("badge_page", page_badge))
 	var list := VBoxContainer.new()
 	list.add_theme_constant_override("separation", 10)
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_child(list)
-	for sec in scr.settings.sections_of(page, _owner()):
+	for sec in sections:
 		var node := VBoxContainer.new()
 		node.name = "section_" + sec.id
 		var header = UI.button("", func(): scr._toggle_section(page, sec.id))
@@ -296,16 +345,28 @@ func _fill_catalog(page: String, box: VBoxContainer) -> void:
 		body.add_theme_constant_override("h_separation", 16)
 		body.add_theme_constant_override("v_separation", 14)
 		body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var said := page_badge
+		if said == "":
+			said = _common_badge(sec.entries)
+		var badge_line: Label = null
+		if said != "" and page_badge == "":
+			badge_line = _badge_line("badge_section_" + sec.id, said)
+			node.add_child(badge_line)
 		node.add_child(body)
 		list.add_child(node)
-		scr.secs["%s|%s" % [page, sec.id]] = {"page": page, "id": sec.id, "node": node, "header": header, "body": body, "title": sec.title, "entries": sec.entries}
+		var s := {"page": page, "id": sec.id, "node": node, "header": header, "body": body, "title": sec.title, "entries": sec.entries,
+			"badge": badge_line, "door": null}
+		scr.secs["%s|%s" % [page, sec.id]] = s
 		for e in sec.entries:
 			if e.get("stand_in", false):
 				var card := _stand_in_row()
 				scr.rows[e.id] = {"page": page, "entry": e, "node": card, "busy": true} # busy: _sync_row has nothing to show
 				body.add_child(card)
 			else:
-				body.add_child(_option(page, e))
+				body.add_child(_option(page, e, said == ""))
+		if sec.entries.any(func(e): return Settings.is_rnd(e.id)):
+			s.door = _randomizer_door(page, sec)
+			node.add_child(s.door) # not in the body: a section the player finds closed still names it
 	var empty := _none_here("no_match")
 	empty.hide()
 	box.add_child(empty)
@@ -364,13 +425,21 @@ func _apply_filter(page: String) -> void:
 			hit = hit and not _mode_hidden(e)
 			scr.rows[e.id].node.visible = hit
 			n += 1 if hit else 0
+		var doored := false
+		if s.door != null: # the level hides every randomizer option: the section still shows that there is one, and the way to it
+			var theirs: Array = s.entries.filter(func(e): return Settings.is_rnd(e.id) and not _mode_hidden(e))
+			doored = not theirs.is_empty() and theirs.all(func(e): return not scr.rows[e.id].node.visible)
+			s.door.visible = doored
 		var open: bool = not scr._collapsed(page, s.id)
-		s.node.visible = n > 0
-		s.body.visible = open
+		s.header.visible = n > 0 # a section with nothing but the door has no heading: the door carries the name
+		s.node.visible = n > 0 or doored
+		s.body.visible = open and n > 0
+		if s.badge != null:
+			s.badge.visible = open
 		s.header.text = "%s (%d)" % [Lang.t(s.title).substr(3), n] # without the letter of docs/settings.md: a page shows some of them only
 		s.header.icon = UITheme.chevron(open) # a chevron, down when open and right when closed
 		s.header.set_meta("open", open)
-		any = any or n > 0
+		any = any or n > 0 or doored
 	var empty: Control = scr.pages[page].empty
 	if empty != null:
 		empty.visible = not any
@@ -400,18 +469,18 @@ func _set_columns(page: String) -> void:
 
 # One option: the label (or the switch) with its Default button, the control, a one-line description, the shared marker and the
 # pending-request line. Controls are named ctl_<id>; what they show is _sync_row's job.
-func _option(page: String, e: Dictionary) -> Control:
+func _option(page: String, e: Dictionary, badged: bool) -> Control:
 	var kind := Settings.kind_of(e)
 	var sup = scr.settings.support_of(e.id)
 	var grey: bool = scr.settings.show_unsupported and sup.template != "" # the game cannot take it: greyed, with the game's name
 	var owned: bool = scr.settings.is_owned(e.id) # hack configuration: the hack decides it
-	var spec := {"id": e.id, "kind": kind, "label": Lang.t(e.label), "default": e.default, "scope": _scope_text(e, owned)}
+	var spec := {"id": e.id, "kind": kind, "label": Lang.t(e.label), "default": e.default, "scope": _scope_text(e, owned) if badged else ""}
 	if e.get("desc", "") != "":
 		spec.desc = Lang.t(e.desc)
 	if e.get("shared", false):
 		spec.scope_name = "shared_" + e.id
 	if kind == "choice":
-		spec.values = e.values.map(func(pair): return [pair[0], Lang.t(pair[1])])
+		spec.values = scr.settings.offered_values(e).map(func(pair): return [pair[0], Lang.t(pair[1])])
 	elif kind == "number":
 		spec.min = e.min
 		spec.max = e.max
@@ -428,8 +497,8 @@ func _option(page: String, e: Dictionary) -> Control:
 	r.entry = e
 	r.locked = grey or owned or scr.read_only
 	r.grey = grey or owned
-	var card: VBoxContainer = r.node
-	card.set_meta("opt_id", str(e.id))
+	var card: VBoxContainer = r.body
+	r.node.set_meta("opt_id", str(e.id))
 	if e.has("experimental") and not grey: # a setting still experimental (Extreme+) carries the mark under its control
 		card.add_child(scr._controls._experimental(e.experimental))
 	if grey:
@@ -444,10 +513,50 @@ func _option(page: String, e: Dictionary) -> Control:
 	pending.hide()
 	card.add_child(pending)
 	r.pending = pending
+	var silent := _note("") # another option is in force instead of this one: the row still answers, and says so
+	silent.name = "silent_" + e.id
+	silent.hide()
+	card.add_child(silent)
+	r.silent = silent
 	scr.rows[e.id] = r
 	if r.locked: # the controls stay where they are but do not answer; the reason line says why (no dimming)
 		OptionRow.lock(r)
-	return card
+	return r.node
+
+
+# The badge every one of these rows carries, "" when they differ (or there is only one: it stays on its row)
+func _common_badge(entries: Array) -> String:
+	var seen: Array = entries.filter(func(e): return not e.get("stand_in", false)).map(func(e): return _scope_text(e, scr.settings.is_owned(e.id)))
+	return seen[0] if seen.size() > 1 and seen.all(func(t): return t == seen[0]) else ""
+
+
+func _badge_line(node_name: String, text: String) -> Label:
+	var l := UI.label(text, "DimLabel", true)
+	l.name = node_name
+	return l
+
+
+# "Randomizer" in the Basic level, where every one of its options is an Advanced one: pressing it shows them, at their place
+func _randomizer_door(page: String, sec: Dictionary) -> Control:
+	var card := UI.option_box()
+	card.get_parent().name = "randomizer_door"
+	card.add_child(UI.option_name(Lang.t("Randomizer")))
+	var go := UI.button(Lang.t("Show the Advanced options"), func(): _open_randomizer(page, sec))
+	go.name = "open_randomizer"
+	go.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	UI.speak(go, "%s: %s" % [Lang.t("Randomizer"), Lang.t("Show the Advanced options")])
+	card.add_child(go)
+	return card.get_parent()
+
+
+func _open_randomizer(page: String, sec: Dictionary) -> void:
+	scr.set_level("advanced")
+	for e in sec.entries:
+		if Settings.is_rnd(e.id) and not _mode_hidden(e):
+			scr._nav._go_to(e.id)
+			var ctl: Control = scr.rows[e.id].node.find_child("ctl_" + e.id, true, false)
+			UI.focus_soon(ctl if ctl != null else scr.level_pick)
+			return
 
 
 # The badge of a row: whose the option is (spec (c): This device, Only you, Save file, Host decides, Hack decides)
@@ -473,6 +582,10 @@ func _sync_row(r: Dictionary) -> void:
 	var asked: Variant = scr._pending(e.id) if e.get("shared", false) else null # the host's change of a locked rule waits too (5b)
 	r.pending.visible = asked != null
 	r.pending.text = "" if asked == null else (Lang.t("Pending: you asked for \"%s\". Waiting for the host to answer.") if scr.is_guest() else Lang.t("Pending: you asked for \"%s\". Waiting for your partner to answer.")) % scr.settings.value_text(e.id, asked)
+	var ai: Dictionary = scr.settings.entry("trainer_ai")
+	var by: String = "" if ai.is_empty() or r.get("grey", false) else scr.settings.silenced_by(e.id, _shown(ai))
+	r.silent.visible = by != ""
+	r.silent.text = "" if by == "" else Lang.t("No effect while \"%s\" is set to \"%s\".") % [Lang.t(ai.label), scr.settings.value_text(by, _shown(ai))]
 
 
 func _differs(e: Dictionary, v: Variant) -> bool:
@@ -486,6 +599,9 @@ func _commit(r: Dictionary, v: Variant) -> void:
 		return # greyed (unsupported, the hack's, or a started slot's view): a control that was disabled cannot get here, a check can
 	scr._change(r.entry.id, v)
 	_sync_row(r) # a guest's request leaves the host's value on show until the host answers
+	if r.entry.id == "trainer_ai": # the rows it leaves without effect say so at once
+		for id in scr.rows:
+			_sync_row(scr.rows[id])
 	if scr.profile_grey.is_valid():
 		scr.profile_grey.call() # the card's "In force" line follows a change made by hand
 	_explain_pick(r.entry, v)
@@ -566,11 +682,9 @@ func _why_title(name_text: String) -> String:
 
 # The row for the mod's randomizer where the game has its own: a name and a tag that opens the game's reason
 func _stand_in_row() -> Control:
-	var card := VBoxContainer.new()
-	card.name = "opt_randomizer"
-	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	card.add_theme_constant_override("separation", 4)
-	card.add_child(UI.label(Lang.t("Randomizer")))
+	var card := UI.option_box()
+	card.get_parent().name = "opt_randomizer"
+	card.add_child(UI.option_name(Lang.t("Randomizer")))
 	var tag = UI.button(Lang.t("This game's own"), func(): _open_why_text(_why_title(Lang.t("Randomizer")), scr.settings.why("rnd_seed")))
 	tag.name = "why_randomizer"
 	tag.flat = true
@@ -578,7 +692,7 @@ func _stand_in_row() -> Control:
 	tag.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	tag.theme_type_variation = "QuietButton"
 	card.add_child(tag)
-	return card
+	return card.get_parent()
 
 
 func _open_why_text(title_text: String, body_text: String) -> void:

@@ -352,6 +352,8 @@ function T.modified_and_honor_checked_in_the_partner_snapshot()
   for i = 1, 30 do many[i] = ("x"):rep(300) end
   local m = obs.valid({ honor = many })
   assert(#m.honor == 12 and #m.honor[1] == 140)
+  local cut = obs.valid({ honor = { ("a"):rep(139) .. "ñ" } }).honor[1]
+  assert(utf8.len(cut) == 139, "a line is not cut inside a letter")
   assert(obs.valid_honor({}) == nil)
 end
 

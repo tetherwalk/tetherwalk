@@ -31,6 +31,10 @@ export const PROFILES = [
   { name: 'pc-1920x1080-14in-win125', w: 1920, h: 1080, inches: 14, dpi: 120, os_scale: 1.25, touch: false, handheld: false, os: 'windows' },
   { name: 'monitor-2560x1440-27in', w: 2560, h: 1440, inches: 27, dpi: 96, os_scale: 1.0, touch: false, handheld: false, os: 'windows' },
   { name: 'monitor-3840x2160-27in-win150', w: 3840, h: 2160, inches: 27, dpi: 144, os_scale: 1.5, touch: false, handheld: false, os: 'windows' },
+  // only when named on the command line, so the full sweep of the gate costs the same: a handheld PC (a Steam Deck's screen) and a television
+  { name: 'deck-1280x800-7in', w: 1280, h: 800, inches: 7, dpi: 96, os_scale: 1.0, touch: true, handheld: false, os: 'linux', console: true, extra: true },
+  { name: 'handheld-640x480-3.5in', w: 640, h: 480, inches: 3.5, dpi: 96, os_scale: 1.0, touch: false, handheld: false, os: 'linux', console: true, extra: true }, // the Linux handhelds people ask for
+  { name: 'tv-1920x1080-43in', w: 1920, h: 1080, inches: 43, dpi: 96, os_scale: 1.0, touch: false, handheld: false, os: 'linux', console: true, extra: true },
 ];
 export const LANGS = ['es', 'en', ...CODES.slice(1)]; // es first, as the shots always had it
 
@@ -42,7 +46,7 @@ export function sweepCounts(m) {
 }
 
 export function fakeOf(p) {
-  return `dpi=${p.dpi},handheld=${p.handheld ? 1 : 0}${p.os_scale ? `,os_scale=${p.os_scale}` : ''}`;
+  return `dpi=${p.dpi},handheld=${p.handheld ? 1 : 0}${p.os_scale ? `,os_scale=${p.os_scale}` : ''}${p.console ? ',console=1' : ''}`;
 }
 
 // One run's verdict, shared by its own PASS/FAIL line and the final exit code: it finished, exited 0 and printed no script errors.
@@ -120,7 +124,7 @@ async function main() {
   if (!['dark', 'light', 'both'].includes(themeArg)) { console.error('--theme is dark, light or both'); process.exit(2); }
   const themes = themeArg === 'both' ? ['dark', 'light'] : [themeArg];
   const picks = args.filter((a) => !a.startsWith('--'));
-  const profiles = PROFILES.filter((p) => picks.length === 0 || picks.some((s) => p.name.includes(s)));
+  const profiles = PROFILES.filter((p) => (picks.length === 0 && !p.extra) || picks.some((s) => p.name.includes(s)));
   const langs = LANGS.filter((l) => !langOnly || l === langOnly);
   if (!existsSync(GODOT)) { console.error(`missing Godot: ${GODOT} (set GODOT)`); process.exit(2); }
   // Godot registers the emulator extension during the project import (as check.mjs): without it the game screen gets the pattern

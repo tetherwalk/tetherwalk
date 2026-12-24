@@ -39,6 +39,7 @@ var _kinds: BoxContainer # the two ways to play
 var _snapshot := ""
 var _done := false
 var _names: NameStep # the naming step of a together game, over the wizard
+var _made_by_create := false # the save file under the naming step was made by Create, not by Change
 
 
 func setup(p_store: SlotStore, p_cfg: ConfigFile, p_settings: Settings, p_games: Array, p_prepare: Callable) -> void:
@@ -271,8 +272,10 @@ func _create() -> void:
 		message = Lang.t("Choose how you will play first.")
 		_draw()
 		return
+	var fresh := slot == 0
 	if not _make_slot():
 		return
+	_made_by_create = fresh
 	if kind == SlotStore.KIND_TOGETHER: # a co-op game is named, with its partner, before its first start
 		_open_names()
 		return
@@ -288,7 +291,9 @@ func _open_names() -> void:
 	_names.setup(true, game_name, "")
 	_names.back.connect(_close_names)
 	_names.done.connect(func(g: String, w: String):
-		store.update(sha1, slot, {"name": g, "partner": w}, cfg)
+		if store.update(sha1, slot, {"name": g, "partner": w}, cfg) != "":
+			_names.hint.text = Lang.t("The change could not be saved on this device.") # a full disk: the names would be lost silently
+			return
 		_done = true
 		started.emit(sha1, slot, kind))
 	add_child(_names)
@@ -298,6 +303,10 @@ func _close_names() -> void:
 	if is_instance_valid(_names):
 		_names.queue_free()
 		_names = null
+		if _made_by_create: # nobody saw that file: it goes again, or the other way would stay locked
+			store.delete(sha1, slot, cfg)
+			slot = 0
+			_draw()
 
 
 ## Back: a save file this wizard made and nobody played goes again; then one step up (the game list when there is one) or out

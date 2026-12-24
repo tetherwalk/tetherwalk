@@ -94,13 +94,18 @@ async function floorWorks(d, B) {
 
 // One battle. warpAt: the frame B goes into the center (null: B stays beside A). Returns { ask: the frame of A's request, met }
 // stuck: B's game never finds its wireless task listening, so it never asks it to end; then the battle is cancelled and asked for again
-// late: the cancel comes after the game's own link error screen in A's game (it was up for good, or the world came back frozen)
+// late: the cancel comes after the game's own link error screen in A's game (it was up for good, or the world came back frozen).
+// The game puts that screen up 300 frames into the wait in the English editions and FireRed, but 480 in the translated Emeralds, so
+// there the mod's "partner left the battle" rule (600 frames) would cancel first: it is pushed back to 900 for this case.
 async function start(states, warpAt, { mons = 1, fight = false, stuck = false, late = false } = {}) {
   const d = await Duo.start({ stateA: states.route102, stateB: states.route102 });
   const r = { ask: -1, met: false, at: '', back: null };
   try {
     await d.connect();
     for (const e of [d.A, d.B]) await giveOwn(e, strong);
+    // Radical Red: the aide of Viridian's center talks on each player's first visit (var 0x513B at 0) and would hold B, who presses
+    // nothing here; the scene is counted as seen
+    if (PLACE.extVars) for (const e of [d.A, d.B]) await e.w16(PLACE.extVars + (0x513B - 0x5000) * 2, 1);
     if (mons > 1) {
       const one = await d.B.rr(PLAYER_PARTY, MON.bytes);
       for (let k = 1; k < mons; k++) for (let i = 0; i < MON.bytes; i++) await d.B.w8(PLAYER_PARTY + k * MON.bytes + i, one[i]);
@@ -110,7 +115,10 @@ async function start(states, warpAt, { mons = 1, fight = false, stuck = false, l
     const listening = (v) => d.B.lua(`local u = require("lib.pair").UNION_ROOM; local was = u.LISTENING; u.LISTENING = ${v}; return tostring(was)`);
     const home = await pos(d.B);
     const was = stuck ? await listening(0xFF) : null;
-    if (late) await d.B.lua('require("lib.pair").ROOM_WAIT = 1e9; return ""');
+    if (late) {
+      await d.B.lua('require("lib.pair").ROOM_WAIT = 1e9; return ""');
+      for (const e of [d.A, d.B]) await e.lua('require("lib.pair").STUCK_FRAMES = 900; return ""');
+    }
     const walk = (PAIR.sight?.walk ?? PLACE.trainer.sight).flatMap(([dir, n]) => Array(n * 16).fill(KEY[dir]));
     let battle = -1, menu = -1, began = false;
     for (let f = 0; f < 2400 && !(!stuck && battle >= 0 && f - battle > UNMET); f++) {

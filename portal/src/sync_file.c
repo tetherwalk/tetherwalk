@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -24,7 +25,15 @@ bool coopSyncFile(const char *path) {
 		return false;
 	}
 #ifdef _WIN32
-	HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	// the path is UTF-8 (Godot's and Lua's); CreateFileA would read it in the system's code page and miss any folder with an accent
+	int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+	wchar_t *wide = len > 0 ? malloc(len * sizeof(*wide)) : NULL;
+	if (!wide) {
+		return false;
+	}
+	MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, len);
+	HANDLE h = CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	free(wide);
 	if (h == INVALID_HANDLE_VALUE) {
 		return false;
 	}

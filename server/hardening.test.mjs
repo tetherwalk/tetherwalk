@@ -37,9 +37,16 @@ async function connect(s) {
   sock.on('close', () => { c.closed = true; });
   sock.on('error', () => {});
   c.send = (m) => sock.write(typeof m === 'string' ? m : JSON.stringify(m) + '\n');
+  // generous limits, for a loaded machine; cleared, so that they never keep a finished test waiting
+  const within = (ms, what, arm) => new Promise((res, rej) => {
+    const timer = setTimeout(() => rej(new Error(what)), ms);
+    arm((v) => { clearTimeout(timer); res(v); });
+  });
   c.next = () => c.msgs.length ? Promise.resolve(c.msgs.shift())
-    : new Promise((res, rej) => { c.waiters.push(res); setTimeout(() => rej(new Error('timed out waiting for a message')), 2000); });
-  c.waitClosed = () => c.closed ? Promise.resolve() : new Promise((res, rej) => { sock.once('close', res); setTimeout(() => rej(new Error('not closed')), 3000); });
+    : within(30_000, 'timed out waiting for a message', (done) => c.waiters.push(done));
+  c.waitClosed = () => c.closed ? Promise.resolve() : within(30_000, 'not closed', (done) => sock.once('close', done));
+  // the relay has read everything this client said once its pong is back
+  c.heard = async () => { c.send({ t: 'ping' }); while ((await c.next()).t !== 'pong'); };
   await new Promise((r) => sock.once('connect', r));
   s.clients.push(c);
   return c;
@@ -157,7 +164,8 @@ test('message size: a line over the cap closes the connection, one under it pass
   await s.stop();
 });
 
-test('an idle room (seats connected, only pings) disconnects them after roomIdleMs, tells them and keeps the room; a busy one is not', async () => {
+test('an idle room (seats connected, only pings) disconnects them after roomIdleMs, tells them and keeps the room; a busy one is not', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() }); // the relay's clock and sweeps are the test's
   const s = await start({ roomIdleMs: 400 });
   const mk = async () => {
     const a = await connect(s);
@@ -170,17 +178,21 @@ test('an idle room (seats connected, only pings) disconnects them after roomIdle
   };
   const idle = await mk();
   const busy = await mk();
-  const t0 = Date.now();
-  while (Date.now() - t0 < 1200 && !idle.a.closed) {
+  for (let ms = 0; ms < 1200 && !idle.a.closed; ms += 100) {
     idle.a.send({ t: 'ping' }); // keepalives do not count as play
     busy.a.send({ t: 'pos', x: 1 });
-    await sleep(100);
+    assert.equal((await busy.b.next()).t, 'pos');
+    await busy.a.heard();
+    t.mock.timers.tick(100);
+    await sleep(10); // what a sweep closed reaches the client
   }
   await idle.a.waitClosed();
   await idle.b.waitClosed();
   assert.ok(idle.a.msgs.concat(idle.b.msgs).some((m) => m.code === 'room_idle'));
   assert.ok(s.rooms.has(idle.code), 'kept, empty, for its players');
   assert.ok(s.rooms.has(busy.code));
+  await busy.a.heard();
+  await busy.b.heard();
   assert.ok(!busy.a.closed && !busy.b.closed);
   await s.stop();
 });
@@ -497,6 +509,7 @@ test('homes that share a carrier address fit: 64 rooms, 256 connections, 20 wron
 });
 
 test('a connection in no room and watching none is closed after noRoomMs, pings or not, without a word', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() }); // the relay's clock and sweeps are the test's
   const s = await start({ noRoomMs: 300 });
   const host = await connect(s);
   host.send({ t: 'create', v: 4 });
@@ -505,14 +518,25 @@ test('a connection in no room and watching none is closed after noRoomMs, pings 
   viewer.send({ t: 'view', room: h.room, seat: 0 });
   assert.equal((await viewer.next()).t, 'viewing');
   const loose = await connect(s);
-  const beat = setInterval(() => { for (const c of [host, viewer, loose]) if (!c.closed) c.send({ t: 'ping' }); }, 50);
-  t.after(() => clearInterval(beat));
+  const pong = async (c) => { c.send({ t: 'ping' }); await sleep(10); }; // no reply awaited: it may be closed by now
+  const step = async (ms) => { t.mock.timers.tick(ms); await sleep(10); };
+  for (let ms = 0; ms < 300; ms += 50) { // every ping is answered, and none of them earns more time
+    for (const c of [host, viewer, loose]) { c.send({ t: 'ping' }); await sleep(10); }
+    await step(50);
+  }
+  for (let ms = 0; ms < 300 && !loose.closed; ms += 50) await step(50);
   await loose.waitClosed();
   assert.ok(loose.msgs.length && loose.msgs.every((m) => m.t === 'pong'), 'no error: the client has nothing to show');
-  await sleep(300);
+  for (let ms = 0; ms < 300; ms += 50) await step(50);
+  host.msgs.length = 0;
+  viewer.msgs.length = 0;
+  await host.heard();
+  await viewer.heard();
   assert.ok(!host.closed && !viewer.closed);
   const left = Date.now();
   host.send({ t: 'leave' }); // out of the room on purpose: the time counts from now
+  await host.heard();
+  while (!host.closed && Date.now() - left < 1000) { await pong(host); await step(50); }
   await host.waitClosed();
   assert.ok(Date.now() - left >= 250);
   await s.stop();

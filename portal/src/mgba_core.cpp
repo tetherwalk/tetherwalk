@@ -12,6 +12,7 @@
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -499,6 +500,14 @@ static void initialize(ModuleInitializationLevel level) {
 		return;
 	}
 	SocketSubsystemInit(); // Windows: WSAStartup, without it Lua's sockets fail (error 10093)
+#ifndef _WIN32
+	// mGBA sends with write(): on a connection the other side has closed that raises SIGPIPE, which ends the whole app. Ignored, the
+	// write fails (EPIPE), as on Windows, and the script reconnects. A handler somebody else set stays.
+	void (*before)(int) = signal(SIGPIPE, SIG_IGN);
+	if (before != SIG_DFL && before != SIG_ERR) {
+		signal(SIGPIPE, before);
+	}
+#endif
 	mLogSetDefaultLogger(&MgbaCore::logger);
 	GDREGISTER_CLASS(MgbaCore);
 	GDREGISTER_CLASS(ClipShot);

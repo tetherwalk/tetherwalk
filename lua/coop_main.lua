@@ -55,6 +55,8 @@ local c = Coop.new({
   -- is a "@@coop-event {json}" line the portal turns into a dialog (portal.gd EVENT_CODES), not a notice. Bare mGBA, the bench: no event, the
   -- player reads the notice in the game's own console (Coop:event)
   event = type(coop_sync_file) == "function" and function(payload) console:log("@@coop-event " .. require("lib.json").encode(payload)) end or nil,
+  -- the pair key of an online duo (docs/protocol.md "Pair key and meet"): a secret, on its own line that the portal takes and never logs
+  pair = type(coop_sync_file) == "function" and function(payload) console:log("@@coop-pair " .. require("lib.json").encode(payload)) end or nil,
   -- the screen sync's presses (lib/screen.lua): added on the game's own read of the keys, released on the next frame
   keys = {
     get = function() return emu:getKeys() end,
@@ -111,11 +113,12 @@ local function emit_status(force)
   local room, host, connected = c.room and tostring(c.room) or "", c.is_host == true, c.sock ~= nil
   local in_room, partner, silent = c.in_room == true, c.partner_present == true, c.peer_silent == true
   local paused, reconnecting = c.seen ~= nil and c.synced ~= true, c.reconnect_at ~= nil
-  local away = c.partner_away == true
+  local away, quiet = c.partner_away == true, c:partner_quiet()
   local waiting = c.screen ~= nil and c.screen.waiting == true
+  local test = c:selftest_state()
   -- runs every frame: the JSON is built only when a field changed (it was a quarter of the client's remaining frame cost)
-  local key = string.format("%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%d|%d|%d|%d|%d|%d|%s", room, host, connected, in_room, partner, silent, paused,
-    reconnecting, c.rules_rev or 0, waiting, c.view_rev or 0, c.cp_rev or 0, c.x and c.x.rev or 0, c.ov_rev or 0, c.leash_rev or 0, c:watch_key(), away)
+  local key = string.format("%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%d|%d|%d|%d|%d|%d|%s|%s|%s", room, host, connected, in_room, partner, silent, paused,
+    reconnecting, c.rules_rev or 0, waiting, c.view_rev or 0, c.cp_rev or 0, c.x and c.x.rev or 0, c.ov_rev or 0, c.leash_rev or 0, c:watch_key(), away, quiet, test)
   -- a trio room: the room card and the battle picture; a duo room has neither, key and line as before
   local trio, battle, pick, rc
   if c.trio then
@@ -131,10 +134,10 @@ local function emit_status(force)
   local view, log_lines = c:status_settings()
   for _, l in ipairs(log_lines or {}) do console:log(l) end
   local s = json.encode({
-    v = 1, room = room, host = host, connected = connected, in_room = in_room, partner = partner, silent = silent, away = away,
+    v = 1, room = room, host = host, connected = connected, in_room = in_room, partner = partner, silent = silent, away = away, quiet = quiet,
     paused = paused, reconnecting = reconnecting, waiting = waiting, settings = view,
     invite = c.view and c.view.invite, hint = c.view and c.view.hint, saves = c:saves_view(), x = c:x_view(),
-    trio = trio, battle = battle, pick = pick, rc = rc, al = c:alone_view(), ov = c:ov_view(), leash = c:leash_view(), watch = c:watch_view(),
+    trio = trio, battle = battle, pick = pick, rc = rc, al = c:alone_view(), ov = c:ov_view(), leash = c:leash_view(), watch = c:watch_view(), selftest = test,
   })
   if force or s ~= last_status then
     last_status = s

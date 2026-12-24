@@ -135,6 +135,7 @@ return {
       rnd_metronome = "it edits the level-up lists (rnd_moves), absent here",
       rnd_tm_moves = "the TMs' moves are CFRU's own table (IsMoveHm is a thunk) and are not measured",
       rnd_statics = "Radical Red's gifts and static encounters are its own scripts (CFRU), not FireRed's sites",
+      rnd_evolved = "Radical Red's trainers, levels and evolution table are its own (CFRU): the mod does not evolve its teams",
       rnd_shops = "Radical Red's marts are CFRU's own (pokemart lists not measured)",
       rnd_trades = "Radical Red's in-game trades are not measured (CFRU's trade table)",
     },

@@ -6,6 +6,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Emu, KEY, LOCAL } from './emu.mjs';
+import { freshStates } from './fresh-states.mjs';
 import { pos, posStr, walk, goTo, cb2, inOverworld, warpVia, flag } from './game.mjs';
 import { romSym, romSymOr, sym, fn, PLACE, REC, K, dataFile, inHome, flagId } from './addr.mjs';
 
@@ -206,7 +207,7 @@ export async function bootRadicalRed(e) {
 const BOOT = { bpee: bootNewGame, bpes: bootNewGame, bpef: bootNewGame, bped: bootNewGame, bpei: bootNewGame, bpre: bootFireRed, bpge: bootFireRed, bpre1: bootFireRed, bprs: bootFireRed, bprf: bootFireRed, bprd: bootFireRed, bpri: bootFireRed, bpgi: bootFireRed, bpgd: bootFireRed, bpgf: bootFireRed, bpgs: bootFireRed, bpge1: bootFireRed, rr41: bootRadicalRed }[REC.id];
 
 // Guarantees the saved states in .local/states/: littleroot (new game up to Littleroot Town) and the derived ones.
-// Returns the paths. An existing state is not regenerated (delete .local/states/ to redo them).
+// Returns the paths. An existing state is regenerated only when this file changed since it was made (fresh-states.mjs).
 // Route 102 (map 0:17): Calvin is at (33,14) facing south and sees up to 3 tiles (33,15)-(33,17). Leave to the east, along
 // the y=16 corridor, and walk left until entering his line of sight.
 export const ROUTE102_CALVIN = PLACE.trainer; // the active ROM's trainer spot (FireRed: Route 3, east of Youngster Ben)
@@ -216,6 +217,8 @@ export const ROUTE102_CALVIN = PLACE.trainer; // the active ROM's trainer spot (
 // (per ROM: PLACE.busy; FireRed's is Viridian City between its two walkers)
 export const BUSY_MAPS = PLACE.busy ?? [];
 export async function ensureStates() {
+  const old = freshStates(STATES, ['intro', 'littleroot', 'route102', ...BUSY_MAPS.map((b) => b.name)], new URL(import.meta.url));
+  if (old.length) say(`the boot changed since these states were made, made again: ${old.join(', ')}`);
   if (!existsSync(state('littleroot'))) {
     say('creating states (new game by script)...');
     const e = await Emu.start({ name: 'boot' });

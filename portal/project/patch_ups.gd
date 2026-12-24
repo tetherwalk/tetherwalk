@@ -52,12 +52,10 @@ static func apply(src: PackedByteArray, patch: PackedByteArray) -> Dictionary:
 				return Util.fail("truncated", Lang.t("The patch file is cut short."))
 			var b := patch[pos]
 			pos += 1
-			if at >= out_size:
-				if b == 0:
-					at += 1
-					break
+			if at < out_size:
+				out[at] ^= b
+			elif b != 0 and at >= in_size: # a shorter result: its hunks still carry the input's cut-off tail, which is not written
 				return Util.fail("corrupt", Lang.t("The patch file is damaged (writes past the end of the result)."))
-			out[at] ^= b
 			at += 1
 			if b == 0:
 				break

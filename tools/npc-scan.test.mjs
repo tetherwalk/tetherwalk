@@ -146,14 +146,14 @@ const counts = (inv) => ({
 const EMERALD = {
   static: 1929, look: 517, lookTrainers: 125, wander: 231, wanderTrainers: 0, rotate: 22, shuttle: 42, sequence: 31, copy: 7, balls: 162,
   total: 2941, maps: 518, moverMaps: 141, hist: { 1: 70, 2: 35, 3: 13, '4-5': 15, '6-10': 8, '11+': 0 },
-  policy: { none: 1790, 0: 142, 1: 360, 2: 487 }, walkerPolicy: { none: 204, 0: 6, 1: 0, 2: 21 },
+  policy: { none: 1790, 0: 161, 1: 360, 2: 468 }, walkerPolicy: { none: 204, 0: 6, 1: 0, 2: 21 },
 };
 // The design counted FireRed's 0x50 as an Emerald in-place type (static 938, wander 184); it is WANDER_AROUND_SLOWER: one object
 // (FuchsiaCity local id 2) moves from static to wander
 const FIRERED = {
   static: 937, look: 318, lookTrainers: 96, wander: 185, wanderTrainers: 42, rotate: 1, shuttle: 17, sequence: 22, copy: 0, balls: 168,
   total: 1648, maps: 425, moverMaps: 134, hist: { 1: 81, 2: 41, 3: 2, '4-5': 6, '6-10': 4, '11+': 0 },
-  policy: { none: 1043, 0: 187, 1: 0, 2: 250 }, walkerPolicy: { none: 158, 0: 0, 1: 0, 2: 27 },
+  policy: { none: 1043, 0: 211, 1: 0, 2: 226 }, walkerPolicy: { none: 158, 0: 0, 1: 0, 2: 27 },
 };
 for (const [id, want] of [['bpee', EMERALD], ['bpes', EMERALD], ['bpre', FIRERED], ['bpge', FIRERED]]) {
   const romPath = romOf(id);

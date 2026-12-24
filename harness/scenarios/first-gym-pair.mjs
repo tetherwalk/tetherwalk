@@ -184,6 +184,10 @@ export default async function (t, states) {
     t.check(`${LEADER} ends up defeated in both (and ${GYM_TRAINER} too: the gym script marks all the gym's trainers, as in the original)`,
       (await flag(d.A, TFLAG + ROXANNE)) === 1 && (await flagSet(d, d.B, TFLAG + ROXANNE)) === 1 && (await flag(d.A, TFLAG + MARC)) === 1 && (await flagSet(d, d.B, TFLAG + MARC)) === 1,
       `${LEADER} A ${await flag(d.A, TFLAG + ROXANNE)} B ${await flag(d.B, TFLAG + ROXANNE)}; ${GYM_TRAINER} A ${await flag(d.A, TFLAG + MARC)} B ${await flag(d.B, TFLAG + MARC)}`);
+    // the run record of each save marks the leader as beaten together (lib/runrec.lua: the achievement of the eight leaders counts them)
+    const marks = [];
+    for (const e of [d.A, d.B]) marks.push(await lua(e, 'local L = require("lib.achieve").ledger(coop.client.env.mem); return L and tostring(L.leaders)'));
+    t.check(`${LEADER} is marked as beaten together in both run records`, marks[0] === '1' && marks[1] === '1', `A ${marks[0]} B ${marks[1]}`);
     const m1 = [await money(d.A), await money(d.B)];
     t.check(`prize: ${G.prize} for each`, m1[0] - money0[0] === G.share && m1[1] - money0[1] === G.share, `A ${money0[0]} -> ${m1[0]}, B ${money0[1]} -> ${m1[1]}`);
     const p1 = [await party(d.A), await party(d.B)];

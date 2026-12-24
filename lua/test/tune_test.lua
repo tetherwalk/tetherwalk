@@ -649,6 +649,25 @@ function T.custom_plays_each_categorys_own_level()
   assert(r3.t == nil and (r3.v == nil), "an Original category plays its own flags: nothing written")
 end
 
+-- A solo double against two trainers (Emerald): the game reads both flag words, so under Custom the second trainer's
+-- category has to reach the second trainer's word
+function T.custom_reaches_the_second_trainer_of_a_solo_double()
+  local lv = { [246] = "extreme" }
+  local ctx = { level = "custom", level_of = function(id) return lv[id] or "original" end, hook = true }
+  local r, mem, A = runner_env(TUNED, {})
+  local flags = sym.const.BT_TRAINER | sym.const.BT_DOUBLE | sym.const.BT_TWO_OPPONENTS
+  start_battle(mem, A, flags, 0x101)
+  mem.write16(sym.addr.gTrainerBattleOpponent_B, 246)
+  local rec = A.trainers + 246 * tune.TR.bytes + tune.TR.ai
+  mem.write32(rec, 0x1)
+  turns(r, mem, A, 2, ctx)
+  assert(mem.read32(rec) == 0x7, "trainer B is in an Extreme category")
+  assert(mem.read32(A.trainers + 245 * tune.TR.bytes + tune.TR.ai) == 0x101, "trainer A's is Original: untouched")
+  mem.write8(sym.addr.gMain + tune.GMAIN_INBATTLE, 0)
+  r:frame(ctx)
+  assert(mem.read32(rec) == 0x1, "and put back")
+end
+
 function T.extreme_plus_keeps_todays_flags_on_a_tuned_table_and_is_idle_on_a_placeholder()
   local writes = {}
   local r, mem, A = runner_env(TUNED, writes)

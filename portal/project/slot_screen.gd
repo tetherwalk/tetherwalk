@@ -32,6 +32,7 @@ const SavePeek := preload("res://save_peek.gd")
 const ReportBundle := preload("res://report_bundle.gd")
 const CrashLog := preload("res://crash_log.gd")
 const UITheme := preload("res://ui_theme.gd")
+const GamesMove := preload("res://games_move.gd")
 
 signal closed
 signal play_slot(slot: int, kind: String) # "Play" on a slot (a new game when it holds none)
@@ -62,6 +63,8 @@ var chosen := 0 # The slot marked as the one to play (preselect)
 var _lead := 0 # The one slot whose button is the main action (refresh)
 var save_picker: Callable # where an exported save goes, (file_name, on_path); unset = the system's dialog (the checks set their own)
 var open_picker: Callable # which save file is imported, (filter text, on_path); unset = the system's dialog
+var config_path := "user://portal.cfg" # where `cfg` is saved (a move of all games writes into it)
+var ach_store: RefCounted # the app's live achievements, joined with an imported file's; null = read them from disk
 
 
 func setup(p_store: SlotStore, p_sha1: String, p_name: String, p_settings: Settings, p_cfg: ConfigFile, p_hack_id := "") -> void:
@@ -180,6 +183,8 @@ func refresh() -> void:
 		var none := UI.empty_state(Lang.t("No save file is free for this kind"), Lang.t("Delete one in Save files first."))
 		none.name = "slot_none"
 		box.add_child(none)
+	if for_play == "":
+		box.add_child(GamesMove.buttons(self))
 
 
 # The one line of help under the ROM's name; the full explanation is behind the ⓘ
@@ -478,7 +483,7 @@ func _create_card(n: int) -> Control:
 		conf.name = "ctl_hack_config"
 		UI.speak_option(conf, Lang.t("Configuration"))
 		UI.fit_option(conf)
-		conf.add_item(Lang.t("Portal configuration"))
+		conf.add_item(Lang.t("App configuration"))
 		conf.add_item(Lang.t("Hack configuration"))
 		conf.selected = 1 if pick_config == HackCfg.CONFIG_HACK else 0
 		conf.item_selected.connect(func(i: int):
@@ -749,6 +754,8 @@ func write_save(n: int, path: String) -> void:
 	var data := FileAccess.get_file_as_bytes(lib.save_path(sha1, n))
 	# never open one of the app's own saves or copies for writing
 	if not data.is_empty() and not _inside_library(path) and _write_export(path, data) == OK:
+		store.update(sha1, n, {"copied": maxi(0, PlayTime.minutes(data))}, cfg) # the card stops asking for a copy (SlotStore.uncopied)
+		changed.emit()
 		_info("export_done_dialog", Lang.t("Export this save (.sav)"), Lang.t("Saved as %s.") % _shown_path(path))
 	else:
 		_info("export_error_dialog", Lang.t("Export this save (.sav)"), Lang.t("Could not save the file there. Try another location."))
@@ -776,14 +783,7 @@ func _inside_library(path: String) -> bool:
 
 # The system's save dialog (on Android, the document picker), as the achievements export uses
 func _native_save(file_name: String, on_path: Callable) -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.current_file = file_name
-	d.use_native_dialog = true
-	d.file_selected.connect(on_path)
-	add_child(d)
-	d.popup_centered_ratio(0.7)
+	UI.native_save(self, file_name, on_path)
 
 
 # ---- import -------------------------------------------------------------------------------------------------------------------
@@ -804,8 +804,9 @@ func _import_busy() -> bool:
 
 
 ## The picked file is checked (report_bundle.gd plan_sav, the one set of rules for a .sav from outside), then a new place asks who plays
-## it (`kind`), then the confirmation says what is replaced. Nothing changes before that.
-func import_from(n: int, path: String, kind := "") -> void:
+## it (`kind`), then the confirmation says what is replaced. Nothing changes before that. A file from another game is asked about before
+## anything else (`anyway`: that question was answered).
+func import_from(n: int, path: String, kind := "", anyway := false) -> void:
 	if _import_busy():
 		return
 	var checker := ReportBundle.new(lib)
@@ -815,17 +816,20 @@ func import_from(n: int, path: String, kind := "") -> void:
 		CrashLog.note("saves", "sav refused: " + str(p.get("raw", "")))
 		_info("import_refused_dialog", Lang.t("Import a save (.sav)"), p.error)
 		return
+	if p.other_game != "" and not anyway:
+		ask_other_game(p, "import_other_dialog", self, import_save.bind(n), import_from.bind(n, path, kind, true))
+		return
 	var rec := store.get_slot(sha1, n, cfg)
 	if rec.is_empty() and kind == "":
 		UI.choice(Lang.t("How will you play?"), "", [
-			{"text": Lang.t("Together with a partner"), "kind": "", "cancel": false, "name": "import_together", "on": func(): import_from(n, path, SlotStore.KIND_TOGETHER)},
-			{"text": Lang.t("Alone"), "kind": "", "cancel": false, "name": "import_alone", "on": func(): import_from(n, path, SlotStore.KIND_ALONE)},
+			{"text": Lang.t("Together with a partner"), "kind": "", "cancel": false, "name": "import_together", "on": func(): import_from(n, path, SlotStore.KIND_TOGETHER, anyway)},
+			{"text": Lang.t("Alone"), "kind": "", "cancel": false, "name": "import_alone", "on": func(): import_from(n, path, SlotStore.KIND_ALONE, anyway)},
 			{"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"}], {"name": "import_kind", "owner": self})
 		return
 	var slot_kind := str(rec.get("kind", kind))
 	var has_game := lib.slot_has_game(sha1, n)
 	var together := slot_kind == SlotStore.KIND_TOGETHER
-	if not has_game and not together: # nothing is replaced and nobody else has to do anything
+	if not has_game and not together and not p.unsure: # nothing is replaced, nobody else has to do anything and the file is complete
 		_import(n, p.data, slot_kind)
 		return
 	var lines: Array = []
@@ -834,12 +838,22 @@ func import_from(n: int, path: String, kind := "") -> void:
 	lines.append((Lang.t("Together: the save of %s.") if together else Lang.t("Alone: the save of %s.")) % game_name)
 	if has_game:
 		lines.append(Lang.t("The current one is kept in a copy, so you can undo it."))
+	lines.append_array(ReportBundle.file_lines(p))
 	if together:
 		lines.append("")
 		lines.append(Lang.t("If you play with a partner, your partner must import their save too, or the two stories will not match."))
 	UI.choice(Lang.t("Import a save (.sav)"), Lang.t("This replaces, on this device:") if has_game else "", [
 		{"text": Lang.t("Import"), "kind": "primary", "cancel": false, "name": "ok", "on": func(): _import(n, p.data, slot_kind)},
 		{"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"}], {"name": "import_plan_dialog", "content": UI.label("\n".join(lines)), "owner": self})
+
+
+## The question both import doors ask about a save of another game (report_bundle.gd plan_sav): `again` opens the picker once more,
+## `anyway` goes on to the usual steps.
+static func ask_other_game(p: Dictionary, node_name: String, owner_node: Node, again: Callable, anyway: Callable) -> void:
+	UI.choice(Lang.t("Import a save (.sav)"), ReportBundle.other_game_text(p), [
+		{"text": Lang.t("Choose another file..."), "kind": "primary", "cancel": false, "name": "other_file", "on": again},
+		{"text": Lang.t("Import anyway"), "kind": "", "cancel": false, "name": "anyway", "on": anyway},
+		{"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"}], {"name": node_name, "owner": owner_node})
 
 
 func _import(n: int, data: PackedByteArray, kind: String) -> void:
@@ -853,7 +867,7 @@ func _import(n: int, data: PackedByteArray, kind: String) -> void:
 		CrashLog.note("saves", "imported a save (slot %d, %s)" % [n, kind])
 		changed.emit()
 	else:
-		message = Lang.t("Could not keep a backup, so nothing was changed.") if why == "cannot_keep" else _why(why)
+		message = Lang.t("Could not keep a backup, so nothing was changed. Free some space and try again.") if why == "cannot_keep" else _why(why)
 	refresh()
 	if why != "":
 		_info("import_error_dialog", Lang.t("Import a save (.sav)"), message)

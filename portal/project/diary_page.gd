@@ -79,11 +79,8 @@ func setup(path: String, save: String, game_name: String) -> void:
 		card.name = "diary_entry_%d" % cards.size()
 		box.add_child(card)
 		cards.append(card)
-	var copy := UI.button(Lang.t("Copy"), func(): pass)
+	var copy := UI.copies(UI.button(Lang.t("Copy"), func(): pass), func(): return as_text(entries, game_name))
 	copy.name = "diary_copy"
-	copy.pressed.connect(func():
-		DisplayServer.clipboard_set(as_text(entries, game_name))
-		copy.text = Lang.t("Copied"))
 	top.add_child(copy)
 	var picture := UI.button(Lang.t("Save as picture"), func(): DiaryCard.save(get_parent(), entries, game_name))
 	picture.name = "diary_picture"

@@ -10,6 +10,7 @@ extends RefCounted
 const BgThemes := preload("res://bg_themes.gd")
 const CrashLog := preload("res://crash_log.gd")
 const FileGuess := preload("res://file_guess.gd")
+const GameFile := preload("res://game_file.gd")
 const Lang := preload("res://lang.gd")
 const ModifiedScreen := preload("res://screens/modified_screen.gd")
 const Notices := preload("res://notices.gd")
@@ -26,6 +27,7 @@ const UiPrefs := preload("res://ui_prefs.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
 var modified: ModifiedScreen # games whose content the app does not know: played alone (modified_library.gd)
+var _unzip_run := 0 # the unpacking in progress; a newer pick or Cancel makes an older one's answer be thrown away
 
 
 func _init(main) -> void:
@@ -40,27 +42,28 @@ func _button(text: String, on_press: Callable, kind := "") -> Button:
 	return UI.button(text, on_press, kind)
 
 func _browse() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	if not OS.has_feature("android"): # Android's picker filters by MIME type, and a .gba has none
-		d.filters = PackedStringArray(["*.gba ; " + Lang.t("GBA ROM")])
-	d.use_native_dialog = true
-	d.file_selected.connect(_picked_rom)
-	shell.add_child(d)
-	d.popup_centered_ratio(0.7)
+	UI.native_open(shell, "*.gba,*.zip ; " + Lang.t("GBA ROM"), _picked_rom)
 
 # The picked file (a path, or a content:// URI on Android: libmgba opens plain paths only) is copied into the library, so the
 # original is never used in place; a file that is not the supported Emerald is refused and nothing is kept.
 func _picked_rom(p: String) -> void:
+	if GameFile.is_zip(p):
+		_open_zip(p, "rom")
+	else:
+		_take_rom(p, p)
+
+# `p` is what is read (the picked file, or the copy unpacked from the picked zip), `picked` what the player chose
+func _take_rom(p: String, picked: String) -> void:
 	var r = shell.library.import_file(p)
 	if r.has("error"):
+		if str(r.get("reason", "")) == "unsupported" and _take_patched(p, picked):
+			return
 		if str(r.get("reason", "")) != "unsupported" or not modified.take_rom(p):
-			_rom_problem(r, p)
+			_rom_problem(r, p, picked)
 		return
 	shell.info_label.hide()
 	var save = shell.library.save_path(r.sha1)
-	var old = "%s/%s.sav" % [shell.library.saves_dir, _picked_name(p).get_basename()] # saves made before the library were named after the file
+	var old = "%s/%s.sav" % [shell.library.saves_dir, _picked_name(picked).get_basename()] # saves made before the library were named after the file
 	if r.new and not FileAccess.file_exists(save) and FileAccess.file_exists(old) and shell.library.looks_like_save(FileAccess.get_file_as_bytes(old)): # a file that is not a Gen 3 save is never taken for this game's
 		DirAccess.copy_absolute(old, save)
 	_select_rom(r.sha1)
@@ -69,30 +72,42 @@ func _picked_rom(p: String) -> void:
 		shell.setup_screen.set_rom(shell.lobby_ctl._setup_rom_name()) # the assistant's ROM step shows the game just added
 	shell.games_ctl._resume_join_if_ready()
 
+# A ROM hack brought already patched: false when the file is not the exact game of a hack the app plays
+func _take_patched(p: String, picked: String) -> bool:
+	var r = shell.hacks.add_image(p)
+	if r.has("error"):
+		_rom_problem(r, p, picked)
+	elif not r.is_empty():
+		_hack_added(r)
+	return not r.is_empty()
+
 # A ROM hack: the player picks the hack's own IPS/UPS/BPS patch; it is applied to the original ROM in memory and the result must
 # be a hack the mod knows. Nothing is written unless it is. The hack then has its own card in the library, and its start goes
 # through hacks.image() and MgbaCore.load_rom_bytes (_play).
 func _browse_patch() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	if not OS.has_feature("android"):
-		d.filters = PackedStringArray(["*.ips,*.ups,*.bps ; " + Lang.t("ROM hack patch")])
-	d.use_native_dialog = true
-	d.file_selected.connect(_picked_patch)
-	shell.add_child(d)
-	d.popup_centered_ratio(0.7)
+	UI.native_open(shell, "*.ips,*.ups,*.bps,*.zip ; " + Lang.t("ROM hack patch"), _picked_patch)
 
 func _picked_patch(p: String) -> void:
+	if GameFile.is_zip(p):
+		_open_zip(p, "patch")
+	else:
+		_take_patch(p, p)
+
+func _take_patch(p: String, picked: String) -> void:
 	var r = shell.hacks.add_patch(shell.library, p)
 	if r.has("error"):
 		if str(r.get("reason", "")) != "unsupported_hack" or not modified.take_patch(p):
-			_patch_problem(r, p)
+			_patch_problem(r, picked)
 		return
+	_hack_added(r)
+
+func _hack_added(r: Dictionary) -> void:
 	_select_rom(r.sha1)
 	_fill_roms()
 	shell.info_label.text = Lang.t("%s added.") % r.record.name
 	shell.info_label.show()
+	if is_instance_valid(shell.setup_screen):
+		shell.setup_screen.set_rom(shell.lobby_ctl._setup_rom_name())
 	shell.games_ctl._resume_join_if_ready()
 	var carry = shell.hacks.carry_candidates(shell.library, r.sha1) # an older version of this hack has a saved game
 	if not carry.is_empty():
@@ -104,31 +119,112 @@ func _carry_save(from: Dictionary, to: String) -> void:
 	shell.info_label.show()
 	_fill_roms()
 
-func _rom_problem(r: Dictionary, path: String) -> void:
+# A zip is opened here, so that nobody has to extract anything: its only game (or patch) is taken, several are offered as a list
+func _open_zip(path: String, want: String) -> void:
+	_unzip_run += 1
+	var got := GameFile.entries(path)
+	if got.has("error"):
+		if got.error == "unreadable":
+			_refused("D5", {}, {"other": _browse if want == "rom" else _browse_patch})
+		else:
+			_zip_problem(got.error, want)
+		return
+	var found := GameFile.candidates(got.entries, want)
+	if found.is_empty():
+		_zip_problem(GameFile.holds(got.entries), want, GameFile.names(got.entries))
+	elif found.size() == 1:
+		_unzip(path, found[0], want)
+	else:
+		_ask_entry(path, found, want)
+
+func _ask_entry(path: String, found: Array, want: String) -> void:
+	var box := VBoxContainer.new()
+	var title := Lang.t("This zip file holds several games. Which one?") if want == "rom" else Lang.t("This zip file holds several patches. Which one?")
+	var dialog := UI.choice(title, "", [{"text": Lang.t("Cancel"), "cancel": true, "name": "cancel"}], {"name": "zip_entries", "owner": shell, "content": box})
+	for i in found.size():
+		var entry: Dictionary = found[i]
+		var b := _button(GameFile.shown_name(entry.name), func():
+			dialog.dismiss()
+			_unzip(path, entry, want))
+		b.name = "entry_%d" % i
+		b.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED # a file's name
+		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		box.add_child(b)
+
+# Unpacks on a worker thread (a 16 MB game takes a while on a phone), with Cancel on screen
+func _unzip(path: String, entry: Dictionary, want: String) -> void:
+	_unzip_run += 1
+	var run := _unzip_run
+	var ext := GameFile.shown_name(entry.name).get_extension().to_lower()
+	if want == "rom":
+		ext = "gba"
+	# a folder per unpacking: a cancelled one, cleaning up late, cannot take the next one's copy away
+	var folder := "user://unzip%s-%d" % [preload("res://seats.gd").tmp_suffix(), run]
+	var dest := folder.path_join(GameFile.temp_name(_picked_name(path), ext))
+	var wait := UI.choice(Lang.t("Opening the zip file..."), "", [{"text": Lang.t("Cancel"), "cancel": true, "name": "cancel", "on": func(): _unzip_run += 1}],
+		{"name": "zip_opening", "owner": shell})
+	var wait_id := wait.get_instance_id() # Cancel frees the question before the thread is done
+	var task := []
+	var done := func(why: String):
+		WorkerThreadPool.wait_for_task_completion(task[0])
+		if run == _unzip_run:
+			if is_instance_id_valid(wait_id):
+				instance_from_id(wait_id).dismiss()
+			if why == "save_failed":
+				Notices.open("D6", shell, {}, {"retry": _unzip.bind(path, entry, want)})
+			elif why != "":
+				_zip_problem(why, want)
+			elif want == "rom":
+				_take_rom(dest, path)
+			else:
+				_take_patch(dest, path)
+		DirAccess.remove_absolute(dest)
+		DirAccess.remove_absolute(folder)
+	task.append(WorkerThreadPool.add_task(func(): done.call_deferred(GameFile.extract(path, entry, dest))))
+
+func _zip_problem(what: String, want: String, names := "") -> void:
+	var p := {"why": FileGuess.zip_sentence(what, want, names)}
+	if want == "rom":
+		_refused("D4", p, {"other": _browse, "list": _show_supported})
+	else:
+		_refused("D7", p, {"other": _browse_patch})
+
+# The notice of a refused file or patch, with a door to Help's topic about it; Back there brings the notice again, on that button
+func _refused(id: String, p: Dictionary, handlers: Dictionary, from_help := false) -> void:
+	var with_help := handlers.duplicate()
+	with_help["help"] = _help_on_file.bind(func(): _refused(id, p, handlers, true))
+	Notices.open(id, shell, p.merged({"start": "help"}) if from_help else p, with_help)
+
+# Help at its topic about refused files, over the lobby or the setup assistant; `back` runs once the page is gone
+func _help_on_file(back: Callable) -> void:
+	var over: Control = shell.setup_screen if is_instance_valid(shell.setup_screen) else null
+	shell.lobby_ctl._show_topic("file", over, back)
+
+func _rom_problem(r: Dictionary, path: String, picked := "") -> void:
 	var raw := str(r.get("error", ""))
 	match str(r.get("reason", "")):
 		"unsupported":
-			Notices.open("D4", shell, {"why": FileGuess.sentence(FileGuess.of_file(path))}, {"other": _browse, "list": _show_supported})
+			_refused("D4", {"why": FileGuess.why(path)}, {"other": _browse, "list": _show_supported})
 		"save_failed":
-			Notices.open("D6", shell, {"details": raw}, {"retry": _picked_rom.bind(path)})
+			Notices.open("D6", shell, {"details": raw}, {"retry": _picked_rom.bind(path if picked == "" else picked)})
 		_:
-			Notices.open("D5", shell, {"details": raw}, {"other": _browse})
+			_refused("D5", {"details": raw}, {"other": _browse})
 
 func _patch_problem(r: Dictionary, path: String) -> void:
 	var raw := str(r.get("error", ""))
 	match str(r.get("reason", "")):
 		"unreadable":
-			Notices.open("D5", shell, {"details": raw}, {"other": _browse_patch})
+			_refused("D5", {"details": raw}, {"other": _browse_patch})
 		"save_failed":
 			Notices.open("D6", shell, {"details": raw}, {"retry": _picked_patch.bind(path)})
 		"no_rom":
-			Notices.open("D8", shell, {}, {"add": _browse})
+			_refused("D8", {}, {"add": _browse})
 		"other_rom":
-			Notices.open("D9", shell, {}, {"add": _browse, "other": _browse_patch})
+			_refused("D9", {}, {"add": _browse, "other": _browse_patch})
 		"unsupported_hack":
-			Notices.open("N1", shell, {"text": raw}, {"other": _browse_patch})
+			_refused("N1", {"text": raw}, {"other": _browse_patch})
 		_:
-			Notices.open("D7", shell, {}, {"other": _browse_patch})
+			_refused("D7", {}, {"other": _browse_patch})
 
 func _show_supported() -> void:
 	var names := PackedStringArray()
@@ -200,7 +296,7 @@ func _select_rom(sha1: String) -> void:
 
 # One list row per saved ROM and per stored hack: the cover, the real name, a check on the selected one, the save files as the caption
 # and an overflow with "Save files" and "Delete". A hack missing its original ROM or its patch says what is missing and cannot be used
-# until it is added again (it keeps its Delete).
+# until it is added again (it keeps its Delete). One brought already patched needs only its own file.
 func _fill_roms() -> void:
 	for c in shell.roms_box.get_children():
 		shell.roms_box.remove_child(c)
@@ -211,12 +307,15 @@ func _fill_roms() -> void:
 	for h in shell.hacks.list():
 		var st = shell.hacks.status(shell.library, h.sha1)
 		var caption := _save_summary(h.sha1, true)
-		if not st.has_base:
+		if st.whole:
+			if not st.ok:
+				caption = Lang.t("The game could not be started. The file may be damaged: add it again.")
+		elif not st.has_base:
 			caption = Lang.t("Missing the original ROM: %s") % shell.hacks.base_label(st.base)
 		elif not st.has_patch:
 			caption = Lang.t("Missing the patch file. Add it again.")
 		shell.roms_box.add_child(_rom_row(h.sha1, h.name, shell.library.cover_path(h.sha1) if shell.library.has_cover(h.sha1) else "", caption, st.ok,
-			func(): _ask_delete(h.sha1, h.name, true)))
+			func(): _ask_delete(h.sha1, h.name, st.has_patch)))
 	modified.fill(shell.roms_box)
 	shell.lobby_ctl._refresh_play()
 	_refresh_backdrop()

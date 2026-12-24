@@ -237,6 +237,155 @@ function T.nothing_is_said_under_the_cap()
   end
 end
 
+-- Both picked the same Pokemon of the team: the game throws out the later choice and shows that player's action menu again,
+-- with nothing said. The controller commands of this player's battler: 18 action menu, 22 party screen, 34 its answer (the slot)
+function T.a_choice_the_partner_took_first_says_so()
+  local w = duo()
+  local env = w.envA
+  w.a.pair.state, w.a.pair.o = "battle", { id = 0, sid = 1 }
+  local bufA, bufB = A.gBattleBufferA, A.gBattleBufferB
+  put(env, A.gPlayerParty + 3 * mon.BYTES, a_mon(31, 20, 8000, 30))
+  put(env, A.gPlayerParty + 3 * mon.BYTES + 8, string.char(0xC7, 0xCF, 0xBE, 0xC5, 0xC3, 0xCA, 0xFF)) -- "MUDKIP"
+  local function cmd(c) env.mem.write8(bufA, c); w.a.pair:_switch_tick() end
+  local function answer(slot) env.mem.write8(bufB, 34); env.mem.write8(bufB + 1, slot); w.a.pair:_switch_tick() end
+  local text = note("note.switch_taken", "Player 2", "MUDKIP")
+
+  cmd(18); cmd(22); answer(3); cmd(53) -- accepted: the game goes on to "Link standby..."
+  cmd(18)
+  assert(count(env, text) == 0, "nothing on a choice that was taken")
+  cmd(22); answer(6); cmd(18) -- the player closed the party screen
+  assert(count(env, text) == 0, "nothing on a cancelled screen, even with an earlier answer in the buffer")
+  cmd(22); answer(3); cmd(18)
+  assert(count(env, text) == 1, "the later choice is told why it was undone")
+  cmd(18)
+  assert(count(env, text) == 1, "once")
+  cmd(22); answer(3); answer(6); cmd(56); cmd(18) -- the host's game overwrites its own answer before the menu comes back
+  assert(count(env, text) == 2, "told on the host too")
+  cmd(10); cmd(22); answer(3); cmd(18) -- a replacement after a faint: no action menu before the party screen
+  assert(count(env, text) == 2, "not for a party screen that was not a switch from the menu")
+end
+
+-- The partner (battler 2 for player 0) choosing a replacement, or choosing to run: said once each time.
+function T.what_the_partner_is_doing_is_said()
+  local w = duo()
+  local env = w.envA
+  w.a.pair.state, w.a.pair.o = "battle", { id = 0, sid = 1, wild = true }
+  local bufA, bufB = A.gBattleBufferA + 0x400, A.gBattleBufferB + 0x400
+  -- its Pokemon is in the second slot of its half, both games know; gBattleMons is stale: only the battle's own game fills it in
+  local slot = K.MULTI_PARTY_SIZE + 1
+  local function hp(n) put(env, A.gPlayerParty + slot * mon.BYTES, a_mon(31, 20, 8000, n)) end
+  local stale = A.gBattleMons + 2 * require("lib.pair").BM_BYTES + (K.BM_HP or 0x28)
+  env.mem.write16(A.gBattlerPartyIndexes + 4, slot)
+  local function cmd(c) env.mem.write8(bufA, c); w.a.pair:_partner_tick() end
+  local function answer(action) env.mem.write8(bufB, 33); env.mem.write8(bufB + 1, action); w.a.pair:_partner_tick() end
+  local choosing, ran = note("note.partner_choosing", "Player 2"), note("note.partner_ran", "Player 2")
+
+  hp(40); env.mem.write16(stale, 0)
+  cmd(18); answer(0); cmd(22)
+  assert(count(env, choosing) == 0, "a switch from the menu is not a faint")
+  hp(0); env.mem.write16(stale, 40)
+  cmd(22); cmd(22)
+  assert(count(env, choosing) == 1, "the replacement after a faint is said once")
+  cmd(18); cmd(56); answer(3); cmd(56)
+  assert(count(env, ran) == 1, "choosing Run is said once, with the empty command after the answer")
+  w.a.pair.o.wild = false
+  answer(0); answer(3)
+  assert(count(env, ran) == 1, "not in a trainer battle, where nobody can run")
+end
+
+-- The partner's item, this player's team all down, and the wild one the partner caught: a line each, once.
+function T.the_partners_item_is_named()
+  local w = duo()
+  local env = w.envA
+  local pair = w.a.pair
+  pair.state, pair.o, pair.base = "battle", { id = 0, sid = 1 }, 0
+  pair.items_recv = 0
+  local guide = require("lib.guide")
+  local real = guide.item_name
+  guide.item_name = function(_, id) return id == 13 and "POTION" or nil end
+  local p = string.rep("00", K.MULTI_PARTY_SIZE * mon.BYTES)
+  pair:on_iu({ t = "iu", s = 1, base = K.MULTI_PARTY_SIZE, p = p, it = 13 })
+  pair:on_iu({ t = "iu", s = 1, base = K.MULTI_PARTY_SIZE, p = p })
+  guide.item_name = real
+  assert(count(env, note("note.partner_used", "Player 2", "POTION")) == 1)
+end
+
+function T.a_team_all_down_is_told_once_while_the_partner_stands()
+  local w = duo()
+  local env = w.envA
+  local pair = w.a.pair
+  pair.state, pair.o, pair.base = "battle", { id = 0, sid = 1 }, 0
+  local text = note("note.all_down", "Player 2")
+  put(env, A.gPlayerParty, a_mon(31, 20, 8000, 0))
+  put(env, A.gPlayerParty + K.MULTI_PARTY_SIZE * mon.BYTES, a_mon(31, 20, 8000, 30))
+  pair:_down_tick(); pair:_down_tick()
+  assert(count(env, text) == 1, "once: " .. count(env, text))
+  pair.down_said = false
+  put(env, A.gPlayerParty + K.MULTI_PARTY_SIZE * mon.BYTES, a_mon(31, 20, 8000, 0))
+  pair:_down_tick()
+  assert(count(env, text) == 1, "not when both are down: the battle is over")
+end
+
+-- The joined game: gBattleMons still holds an earlier battle's HP and never changes, the party does
+function T.the_guest_is_told_all_down_whatever_its_gbattlemons_says()
+  local w = duo()
+  local env = w.envA
+  local pair = w.a.pair
+  pair.state, pair.o, pair.base = "battle", { id = 1, sid = 1 }, K.MULTI_PARTY_SIZE
+  put(env, A.gPlayerParty, a_mon(31, 20, 8000, 30))
+  put(env, A.gPlayerParty + K.MULTI_PARTY_SIZE * mon.BYTES, a_mon(31, 20, 8000, 12))
+  env.mem.write16(A.gBattleMons + 2 * require("lib.pair").BM_BYTES + (K.BM_HP or 0x28), 25)
+  local text = note("note.all_down", "Player 2")
+  pair:_down_tick()
+  assert(count(env, text) == 0, "not while its last one stands")
+  put(env, A.gPlayerParty + K.MULTI_PARTY_SIZE * mon.BYTES, a_mon(31, 20, 8000, 0))
+  pair:_down_tick(); pair:_down_tick()
+  assert(count(env, text) == 1, "told " .. count(env, text) .. " times")
+end
+
+-- The guest at the battle's start: its Pokemon are in slots 0-2 until the games trade parties, gBattleMons still empty
+function T.the_guest_is_not_told_all_down_before_the_parties_are_traded()
+  local w = duo()
+  local env = w.envA
+  local pair = w.a.pair
+  pair.state, pair.o, pair.base = "battle", { id = 1, sid = 1 }, K.MULTI_PARTY_SIZE
+  put(env, A.gPlayerParty, a_mon(31, 20, 8000, 30))
+  env.mem.write16(A.gBattleMons + 2 * require("lib.pair").BM_BYTES + (K.BM_HP or 0x28), 0)
+  pair:_down_tick()
+  assert(count(env, note("note.all_down", "Player 2")) == 0 and not pair.down_said, "told before the battle began")
+end
+
+-- A partner's item use with entries that are no tables is ignored, not an error
+function T.an_item_use_with_odd_entries_is_ignored()
+  local w = duo()
+  local pair = w.a.pair
+  pair.state, pair.o, pair.base = "battle", { id = 0, sid = 1 }, 0
+  pair.items_recv = 0
+  local p = string.rep("00", K.MULTI_PARTY_SIZE * mon.BYTES)
+  pair:on_iu({ t = "iu", s = 1, base = K.MULTI_PARTY_SIZE, p = p, st = { 1, "x" }, ip = { 1, "x" } })
+  assert(pair.items_recv == 1)
+end
+
+function T.a_trainers_sight_is_told_once_per_stay()
+  local w = duo()
+  local env = w.envA
+  local c = w.a
+  local box = mailbox.new(env.mem)
+  local text = note("note.trainer_together")
+  env.mem.write8(A.sLockFieldControls, 0)
+  c.real_gate = 1
+  local n = box:u32("BLOCKED_COUNT")
+  local function stop() n = n + 1; box:set_u32("BLOCKED_COUNT", n); c.frame = c.frame + Coop.NOTICE_EVERY; c:_stub_blocked({}) end
+  local function walk(k) for _ = 1, k do c:_stub_blocked({}) end end
+  box:set_u8("BLOCKED_KIND", 1); box:set_u32("BLOCKED_ARG", 0x520)
+  stop(); stop(); stop()
+  assert(count(env, text) == 1, "once while in sight: " .. count(env, text))
+  walk(40); stop()
+  assert(count(env, text) == 2, "again after leaving the sight")
+  c.real_gate = 0; walk(1); c.real_gate = 1; stop()
+  assert(count(env, text) == 3, "again after the partner was back")
+end
+
 -- A soft reset while parked: the script is gone without a release, and the next pick must park again
 function T.a_park_whose_script_is_gone_is_forgotten()
   local w = duo()

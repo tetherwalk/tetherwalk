@@ -38,10 +38,10 @@ No game or feature is labelled Stable yet.
 | Extreme+, randomizer | Experimental |
 | OBS view and streamer panel, achievements, game controllers, one-window view | Experimental |
 | Voice chat (PC only for now), Android build | Experimental |
-| Windows build, from the release after 0.1.0-alpha.1 | Experimental |
+| Windows build, from 0.1.0-alpha.2 on | Experimental |
 | Online rooms | Not offered |
 
-**Windows.** 0.1.0-alpha.1 was tried on one Windows PC. The package of the release after it has only been started on Linux with Wine, so
+**Windows.** 0.1.0-alpha.1 was tried on one Windows PC. The packages from 0.1.0-alpha.2 on have only been started on Linux with Wine, so
 the app on a real Windows PC, and playing from two homes there, are still to be tried. If you use it and something fails, please report it.
 
 A label moves up only with evidence of the kind its criteria name, mainly real pairs finishing games on real devices.

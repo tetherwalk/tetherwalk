@@ -6,7 +6,8 @@
 // showed up as partner and then left, and leaving the room and loading a second game both worked.
 // Usage: node portal/check.mjs        (needs sh portal/build.sh once; variables: COOP_ROM, GODOT, COOP_PORTAL_FRAMES)
 // It emulates the game: on a shared machine, hold the bench lock while it runs. No window.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn as rawSpawn, spawnSync as rawSpawnSync } from 'node:child_process';
+import { unexpected } from './engine-errors.mjs';
 import net from 'node:net';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -25,7 +26,7 @@ process.env.COOP_PORTAL_LANG = 'en'; // the checks find controls by their Englis
 const UI_ONLY = process.argv[2] === 'ui'; // node portal/check.mjs ui: only the UI logic check, no ROM, no emulation, no lock
 // node portal/check.mjs pages draws under a virtual screen: without xvfb-run it is skipped before anything else is asked for
 const PAGES = process.argv[2] === 'pages';
-if (PAGES && spawnSync('which', ['xvfb-run'], { windowsHide: true }).status !== 0) { console.log('SKIP  settings pages audit (needs xvfb-run)'); process.exit(0); }
+if (PAGES && rawSpawnSync('which', ['xvfb-run'], { windowsHide: true }).status !== 0) { console.log('SKIP  settings pages audit (needs xvfb-run)'); process.exit(0); }
 for (const [what, p, fix] of [['Godot', GODOT, 'set GODOT'], ...(UI_ONLY ? [] : [['ROM', ROM, 'set COOP_ROM'], ['extension', DLL, 'run sh portal/build.sh']])]) {
   if (!existsSync(p)) { console.error(`missing ${what}: ${p} (${fix})`); process.exit(2); }
 }
@@ -43,6 +44,32 @@ mkdirSync(join(RUN, 'data'), { recursive: true });
 process.env.XDG_DATA_HOME = join(RUN, 'data');
 process.env.APPDATA = join(RUN, 'data');
 process.on('exit', () => rmSync(RUN, { recursive: true, force: true }));
+
+// Every Godot run's output is kept and read for engine errors at the end (engine-errors.mjs): they fail the check even when
+// its own lines pass.
+const ran = [];
+const keep = (args) => { const run = { check: args.join(' '), stdout: '', stderr: '' }; ran.push(run); return run; };
+const spawn = (cmd, args, opts) => {
+  const p = rawSpawn(cmd, args, opts);
+  if (cmd !== GODOT) return p;
+  const run = keep(args);
+  p.stdout.on('data', (d) => { run.stdout += d; });
+  p.stderr.on('data', (d) => { run.stderr += d; });
+  return p;
+};
+const spawnSync = (cmd, args, opts) => {
+  const r = rawSpawnSync(cmd, args, { maxBuffer: 1 << 28, ...opts }); // the default 1 MB killed a check that prints a lot
+  if (cmd === GODOT) Object.assign(keep(args), { stdout: r.stdout ?? '', stderr: r.stderr ?? '' });
+  return r;
+};
+process.on('exit', () => {
+  for (const run of ran) {
+    const bad = [...unexpected(run.check, run.stdout), ...unexpected(run.check, run.stderr)];
+    if (!bad.length) continue;
+    process.exitCode = 1;
+    console.log(`FAIL  engine errors in ${run.check.match(/res:\/\/\S+/)?.[0] ?? run.check}\n${[...new Set(bad)].slice(0, 20).join('\n')}`);
+  }
+});
 
 // async spawn so the relay in this process keeps serving; windowsHide: no window opens
 const godot = (args) => new Promise((res) => {
@@ -265,10 +292,11 @@ const ui = { stdout: '', stderr: '', error: null, signal: null };
 let uiDone = uiGroups.length > 0;
 for (const g of uiGroups) {
   const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', `res://tests/ui/${g}`],
-    { windowsHide: true, encoding: 'utf8', timeout: 1_800_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, `portal-${g}.cfg`) } }); // 900 s was cut short on a loaded machine since the languages went from five to ten
+    { windowsHide: true, encoding: 'utf8', timeout: 1_800_000, maxBuffer: 1 << 28, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, `portal-${g}.cfg`) } }); // 900 s was cut short on a loaded machine since the languages went from five to ten
   ui.stdout += r.stdout ?? ''; ui.stderr += r.stderr ?? '';
   if (!(r.stdout ?? '').split('\n').some((l) => l.startsWith('UI done'))) uiDone = false;
-  if (r.error?.code === 'ETIMEDOUT' || r.signal) { ui.error = r.error; ui.signal = r.signal; console.log(`FAIL portal UI logic ${g}: killed (${r.error?.code ?? r.signal}) after the 1800 s limit, no "UI done" line; the machine was probably overloaded, run it again`); }
+  if (r.error?.code === 'ENOBUFS') console.log(`FAIL portal UI logic ${g}: stopped because it printed over 256 MB; look for a line it repeats`);
+  else if (r.error?.code === 'ETIMEDOUT' || r.signal) { ui.error = r.error; ui.signal = r.signal; console.log(`FAIL portal UI logic ${g}: killed (${r.error?.code ?? r.signal}), no "UI done" line; ${r.error?.code === 'ETIMEDOUT' ? 'the 1800 s limit: the machine was probably overloaded, run it again' : 'not the time limit: read what it printed'}`); }
 }
 const uiLines = ui.stdout.split('\n').filter((l) => l.startsWith('UI '));
 const uiBad = [...uiLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${ui.stdout}\n${ui.stderr}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))]; // a check function that aborted must not pass
@@ -486,6 +514,7 @@ const checks = [
   ["the client's first message (create) reached the relay", created !== null && serverLog.filter((l) => l === 'a room was created').length === 1, serverLog.join(' | ') || 'relay saw nothing'],
   ['the status channel reported no room before connecting', kv.first_status === 'in_room=false room=', kv.first_status],
   ['the settings reached the client (rules and the 6b options table)', kv.settings_sent === 'true' && kv.settings_read === 'true', `sent ${kv.settings_sent}, read back ${kv.settings_read}`],
+  ["the game's own difficulty table is loaded in the app's core", kv.tune_table === 'true', kv.tune_table],
   ['the status channel reported the room code and that we host it', kv.room && kv.room === created && kv.status_host === 'true', `client ${kv.room}, relay ${created}, host ${kv.status_host}`],
   ['the second player joined and the portal saw "connected"', kv.seen_partner === 'true' && kv.partner_state === 'connected' && /"joined"/.test(partnerSaw), `${kv.partner_state}`],
   ['the second player left and the portal saw "disconnected"', kv.seen_gone === 'true' && kv.gone_state === 'disconnected', `${kv.gone_state}`],

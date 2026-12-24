@@ -27,7 +27,7 @@ import { startBattle, strong, fightToEnd } from './pair-battle-switches.mjs';
 export const title = 'damage oracle: the game\'s own damage matrix in singles and doubles matches the Gen 3 formula, and the battle goes on untouched';
 export const unlocked = true;
 export function skip() {
-  if (!K.ORACLE) return `no damage oracle on ${REC.id} (vanilla Emerald and FireRed rev 0 only)`;
+  if (!K.ORACLE) return `no damage oracle on ${REC.id} (the original games only)`;
   return undefined;
 }
 

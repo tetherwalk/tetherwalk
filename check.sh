@@ -125,19 +125,25 @@ if command -v node >/dev/null 2>&1; then
   if [ -d web/test ]; then
     if [ ! -d web/node_modules ]; then echo "WARNING: web/node_modules missing (npm ci in web/), skipping the site's tests"
     else
-      quiet node --test web/test/logic.test.mjs web/test/site.test.mjs web/test/prelaunch.test.mjs web/test/reveal.test.mjs web/test/downloads-closed.test.mjs || { echo "FAIL: site tests (npm run test:logic, test:site in web/)"; fail=1; }
+      quiet node --test web/test/logic.test.mjs web/test/site.test.mjs web/test/prelaunch.test.mjs web/test/reveal.test.mjs web/test/downloads-closed.test.mjs web/test/alone.test.mjs web/test/find.test.mjs web/test/help-find.test.mjs web/test/next-release.test.mjs web/test/expiring-texts.test.mjs web/test/home-copy.test.mjs web/test/scene.test.mjs web/test/scene-christmas.test.mjs web/test/season.test.mjs web/test/site-guides.test.mjs web/test/site-pages-content.test.mjs || { echo "FAIL: site tests (npm run test:logic, test:site in web/)"; fail=1; }
+      # a browser, but each on a port of its own
+      quiet node --test --test-concurrency=1 web/test/network-guard.test.mjs web/test/site-addresses.test.mjs web/test/site-languages.test.mjs web/test/join.test.mjs || { echo "FAIL: site address, language and invitation tests (web/test/site-addresses, site-languages, join, network-guard)"; fail=1; }
+      for f in web/test/*.test.mjs; do grep -qF "$f" check.sh || { echo "FAIL: $f is on no line of check.sh, so no gate runs it"; fail=1; }; done
       web_db=""
       PATH="$PATH:$HOME/.local/bin" supabase status --workdir web >/dev/null 2>&1 && web_db="web/test/security.test.mjs web/test/e2e.test.mjs"
       if [ -n "$web_db" ]; then quiet env PATH="$PATH:$HOME/.local/bin" node --test web/test/rls.test.mjs || { echo "FAIL: site access rules (web/test/rls)"; fail=1; }; fi # needs no port
       [ -n "$web_db" ] || echo "WARNING: the local Supabase stack is not running, skipping the site's database tests"
+      node web/test/alone.mjs # another copy's browser tests end first: they hold the port too
       if node -e 'require("net").connect(5173,"127.0.0.1").on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))'; then echo "WARNING: port 5173 is busy, skipping the site's browser tests (site-e2e, security, e2e)"
       else
         # shellcheck disable=SC2086  # a list of files
-        quiet env PATH="$PATH:$HOME/.local/bin" node --test --test-concurrency=1 web/test/site-e2e.test.mjs $web_db || { echo "FAIL: site browser and database tests (web/test/site-e2e, security, e2e)"; fail=1; }
+        quiet env PATH="$PATH:$HOME/.local/bin" node --test --test-concurrency=1 web/test/site-e2e.test.mjs web/test/find-browser.test.mjs web/test/season-page.test.mjs $web_db || { echo "FAIL: site browser and database tests (web/test/site-e2e, security, e2e)"; fail=1; }
       fi
     fi
   fi
   quiet node --test tools/*.test.mjs || { echo "FAIL: tool tests (node --test tools/*.test.mjs; with COOP_ROM they include the BPEE port-syms self-test)"; fail=1; }
+  # the tools the public export leaves out: where they are not in the tree there is nothing to run
+  git ls-files -- '*/tools/*/*.test.mjs' | grep -v '^tools/' | while read -r f; do quiet node --test "$f" || { echo "FAIL: $f"; exit 1; }; done || fail=1
   quiet node --test harness/lib/*.test.mjs || { echo "FAIL: route finder tests (node --test harness/lib/*.test.mjs)"; fail=1; }
   quiet node harness/test-chain.mjs || { echo "FAIL: credits chain tests (node harness/test-chain.mjs: the play-to-credits detector and summary)"; fail=1; }
   node tools/address-guard.mjs || { echo "FAIL: new hard-coded GBA address (node tools/address-guard.mjs; tools/address-allowlist.txt)"; fail=1; }
@@ -153,11 +159,16 @@ if command -v lua >/dev/null 2>&1 && command -v luac >/dev/null 2>&1; then
   for f in $lua_files; do
     luac -p "$f" || { echo "FAIL: luac -p $f"; fail=1; }
   done
+  for f in lua/test/*_test.lua; do
+    name=$(basename "$f" _test.lua)
+    grep -qF "\"$name\"" lua/test/run.lua || { echo "FAIL: $f is not in the list of lua/test/run.lua, so no gate runs it"; fail=1; }
+  done
   lua_pids=""
   for part in 1 2 3 4; do quiet lua lua/test/run.lua "$part/4" & lua_pids="$lua_pids $!"; done # four parts at the same time
   lua_bad=0
   for pid in $lua_pids; do wait "$pid" || lua_bad=1; done
   [ "$lua_bad" -eq 0 ] || { echo "FAIL: Lua tests (lua lua/test/run.lua)"; fail=1; }
+  if command -v node >/dev/null 2>&1; then quiet node --test lua/test/*.test.mjs || { echo "FAIL: the mod's network code against the relay (node --test lua/test/*.test.mjs)"; fail=1; }; fi
 else
   echo "WARNING: lua/luac 5.4 not installed, skipping the Lua checks"
 fi

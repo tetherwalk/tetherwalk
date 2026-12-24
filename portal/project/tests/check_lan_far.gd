@@ -175,7 +175,7 @@ func wrong_code() -> void:
 	far(s, "127.0.0.1:%d" % host.relay.port())
 	s.room_edit.text = "ZZZZ"
 	s._join_typed()
-	ok("wrong_code_is_said", await pump([host], func(): return s.wait_note.text.contains("not with this code")), s.wait_note.text)
+	ok("wrong_code_is_said", await pump([host], func(): return s.fail.text().contains("not with this code")), s.fail.text())
 	await drop(s, host)
 
 
@@ -186,7 +186,7 @@ func refused() -> void:
 	far(s, "127.0.0.1:%d" % deaf_port()) # nothing listens: the device answers, no game is open
 	s.room_edit.text = "ABCD"
 	s._join_typed()
-	ok("no_game_open_is_said", await pump([host], func(): return s.wait_note.text.contains("no game is open")), s.wait_note.text)
+	ok("no_game_open_is_said", await pump([host], func(): return s.wait_title.text.contains("No game is open")), s.fail.text())
 	await drop(s, host)
 
 
@@ -205,14 +205,14 @@ func older_app() -> void:
 		if old.is_connection_available():
 			lines.append(old.take_connection())
 			lines[-1].put_data('{"t":"error","code":"not_in_room","msg":"join a room first"}\n'.to_utf8_buffer())
-		return s.wait_note.text.contains("older version"), 12000), s.wait_note.text)
+		return s.wait_title.text.contains("older version"), 12000), s.fail.text())
 	old.stop()
 	await drop(s, host)
 
 
 func silent() -> void:
 	# NetBird shares Tailscale's range: the sentence names the one this device runs
-	var line := Portal.far_fail_text("100.92.0.9", "silent", [HOME, {"name": "wt0", "addresses": ["100.92.0.1"]}])
+	var line := str(Portal.far_fail("100.92.0.9", "silent", [HOME, {"name": "wt0", "addresses": ["100.92.0.1"]}]))
 	ok("silent_names_netbird", line.contains("NetBird") and not line.contains("Tailscale"), line)
 	var host: Lan.Host = await a_host()
 	var s := joiner(host, deaf_port())
@@ -221,12 +221,12 @@ func silent() -> void:
 	far(s, "100.64.0.9")
 	s.room_edit.text = "ABCD"
 	s._join_typed()
-	ok("silent_names_the_program", await pump([host], func(): return s.wait_note.text.begins_with("No answer from 100.64.0.9.") and s.wait_note.text.contains("Tailscale") and s.wait_note.text.contains("Private and Public"), 10000), s.wait_note.text)
+	ok("silent_names_the_program", await pump([host], func(): return s.wait_title.text.begins_with("No answer from 100.64.0.9") and s.fail.text().contains("Tailscale") and s.fail.text().contains("Private and Public"), 10000), s.fail.text())
 	s._cancel_wait()
 	s.ifaces_of = func() -> Array: return [HOME]
 	far(s, "100.64.0.9")
 	s._join_typed()
-	ok("no_virtual_network_here_is_said", await pump([host], func(): return s.wait_note.text.begins_with("Turn on Tailscale on this device"), 10000), s.wait_note.text)
+	ok("no_virtual_network_here_is_said", await pump([host], func(): return s.fail.text().begins_with("Turn on Tailscale on this device"), 10000), s.fail.text())
 	await drop(s, host)
 
 
@@ -241,7 +241,7 @@ func code_alone() -> void:
 		s.room_edit.text = "ABCD"
 		s._join_typed()
 		var ended := await pump([host], func(): return s.wait_title.text.contains("No game with the code"))
-		ok("code_alone_%s" % ("names_the_network" if on else "says_nothing_more"), ended and s.wait_note.text.contains("Playing over Tailscale?") == on and s.wait_note.text.contains("same Wi-Fi"), s.wait_note.text)
+		ok("code_alone_%s" % ("names_the_network" if on else "says_nothing_more"), ended and s.fail.text().contains("Playing over Tailscale?") == on and s.fail.text().contains("same Wi-Fi"), s.fail.text())
 		await drop(s, host)
 
 
@@ -297,21 +297,21 @@ func newcomer_old_code() -> void:
 	s.far_edit.text = "127.0.0.1:%d" % host.relay.port()
 	s.room_edit.text = "ZZZZ"
 	s._join_typed()
-	var ended := await pump([host], func(): return s.wait_note.text.contains("not with this code"))
-	ok("far_old_code_says_codes_change", ended and s.wait_note.text.contains(NEW_CODE), s.wait_note.text)
+	var ended := await pump([host], func(): return s.fail.text().contains("not with this code"))
+	ok("far_old_code_says_codes_change", ended and s.fail.text().contains(NEW_CODE), s.fail.text())
 	s._cancel_wait()
 	s.far_edit.text = ""
 	s.find_limit_s = 0.5
 	s._join_typed() # on the same Wi-Fi: nobody holds it
 	ended = await pump([host], func(): return s.wait_title.text.contains("No game with the code"))
-	ok("wifi_old_code_says_codes_change", ended and s.wait_note.text.contains(NEW_CODE), s.wait_note.text)
-	ok("no_network_here_points_to_the_other_home", s.wait_note.text.contains("Playing from another home?"), s.wait_note.text)
+	ok("wifi_old_code_says_codes_change", ended and s.fail.text().contains(NEW_CODE), s.fail.text())
+	ok("no_network_here_points_to_the_other_home", s.fail.text().contains("Playing from another home?"), s.fail.text())
 	s._cancel_wait()
 	s.wait_limit_s = 1.0
 	s.join_only = false # the Local game page: the old room is still there, with nobody playing in it
 	s._join("127.0.0.1:%d" % host.relay.port(), "ZZZZ")
-	ended = await pump([host], func(): return s.wait_note.text.contains("not in the game yet"))
-	ok("waiting_on_a_typed_code_says_codes_change", ended and s.wait_note.text.contains(NEW_CODE), "%s | %s" % [s.wait_title.text, s.wait_note.text])
+	ended = await pump([host], func(): return s.wait_title.text.contains("not in the game yet"))
+	ok("waiting_on_a_typed_code_says_codes_change", ended and s.fail.text().contains(NEW_CODE), "%s | %s" % [s.wait_title.text, s.fail.text()])
 	await drop(s, host)
 
 
@@ -321,17 +321,17 @@ func newcomer_network() -> void:
 	var s := joiner(host, deaf_port())
 	s.ifaces_of = func() -> Array: return [HOME, {"name": "tun0", "addresses": ["10.8.0.2"]}]
 	await process_frame
-	(s.find_child("far_box", true, false) as Control).show()
+	(s.find_child("far_box", true, false) as Control).show() # a folded box is not in use
 	s.far_edit.text = "100.64.0.9"
 	s.room_edit.text = "ABCD"
 	s._join_typed()
-	var ended := await pump([host], func(): return s.wait_note.text.contains("Turn on"), 10000)
-	ok("another_vpn_is_not_the_network", ended and s.wait_note.text.contains("Turn off any other VPN"), "%s | %s" % [s.wait_title.text, s.wait_note.text])
+	var ended := await pump([host], func(): return s.wait_title.text == "This device is not on the virtual network", 10000)
+	ok("another_vpn_is_not_the_network", ended and s.fail.text().contains("Turn off any other VPN"), "%s | %s" % [s.wait_title.text, s.fail.text()])
 	s._cancel_wait()
 	s.ifaces_of = func() -> Array: return [HOME, VPN]
 	s._join_typed()
-	ended = await pump([host], func(): return s.wait_note.text.begins_with("No answer"), 10000)
-	ok("no_answer_asks_about_the_same_network", ended and s.wait_note.text.contains("same network"), s.wait_note.text)
+	ended = await pump([host], func(): return s.wait_title.text.begins_with("No answer"), 10000)
+	ok("no_answer_asks_about_the_same_network", ended and s.fail.text().contains("same network"), s.fail.text())
 	await drop(s, host)
 
 
@@ -364,14 +364,14 @@ func continue_new_address() -> void:
 	var host: Lan.Host = await a_host()
 	var s := _continuer(host, "100.64.0.9:%d" % host.relay.port())
 	var field := func() -> LineEdit: return s.find_child("new_address", true, false) as LineEdit
-	ok("continue_asks_for_the_new_address", await pump([host], func(): return field.call() != null and field.call().is_visible_in_tree(), 10000) and s.wait_note.text.contains("address has changed"), s.wait_note.text)
+	ok("continue_asks_for_the_new_address", await pump([host], func(): return field.call() != null and field.call().is_visible_in_tree(), 10000) and s.fail.text().contains("address has changed"), s.fail.text())
 	if field.call() != null:
 		await process_frame
 		await process_frame
 		var row: Control = s.wait_box.find_child("address_row", true, false)
-		var below_note: bool = row.get_global_rect().position.y >= s.wait_note.get_global_rect().end.y
+		var below_note: bool = row.get_global_rect().position.y >= s.fail.get_global_rect().end.y
 		var above_retry: bool = row.get_global_rect().end.y <= s.look_again.get_global_rect().position.y
-		ok("continue_address_under_the_note_over_the_retry", below_note and above_retry, "row %s note %s retry %s" % [row.get_global_rect(), s.wait_note.get_global_rect(), s.look_again.get_global_rect()])
+		ok("continue_address_under_the_note_over_the_retry", below_note and above_retry, "row %s note %s retry %s" % [row.get_global_rect(), s.fail.get_global_rect(), s.look_again.get_global_rect()])
 		field.call().text = "127.0.0.1:%d" % host.relay.port()
 		field.call().text_submitted.emit(field.call().text)
 		ok("continue_at_the_new_address", await pump([host], func(): return s.host_ready), "%s | %s" % [s.wait_title.text, s.wait_note.text])

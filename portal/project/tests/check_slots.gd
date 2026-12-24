@@ -125,6 +125,10 @@ func damaged_offer() -> void:
 	ok("do_zero_length_is_damaged", lib.damaged_save_offer(sha, 1) == "200-0.sav")
 	_put(save, _whole_sav(9).slice(0, 0x6000)) # the write was cut
 	ok("do_cut_write_is_damaged", lib.damaged_save_offer(sha, 1) == "200-0.sav")
+	FileAccess.set_unix_permissions(save, 0) # held by another program or closed to this one: nothing says it is damaged
+	if FileAccess.open(save, FileAccess.READ) == null:
+		ok("do_unreadable_save_is_not_damaged", lib.damaged_save_offer(sha, 1) == "", lib.damaged_save_offer(sha, 1))
+	FileAccess.set_unix_permissions(save, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
 	DirAccess.make_dir_recursive_absolute(dir.path_join("deleted-0000000400-00")) # New game: the file starts blank again
 	_put(save, blank)
 	ok("do_blank_save_after_new_game_is_not", lib.damaged_save_offer(sha, 1) == "")

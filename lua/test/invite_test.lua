@@ -21,7 +21,8 @@ function T.zone_names_come_from_the_rom_in_title_case()
   assert(g:zone({ group = 1, map = 0, x = 3, y = 3 }, { group = 0, map = 9, x = 12, y = 8 }) == "Littleroot Town", "indoors: the town's")
   assert(g:zone({ group = 5, map = 5, x = 0, y = 0 }) == "", "no such map: no name")
   assert(invite.title("MT. CHIMNEY") == "Mt. Chimney" and invite.title("S.S. TIDAL") == "S.S. Tidal")
-  assert(invite.title("VILLA RA\195\141Z") == "Villa Ra\195\173z" and invite.title("\195\145U\195\145O") == "\195\177u\195\177o", "UTF-8 capitals lowercased")
+  assert(invite.title("VILLA RA\195\141Z") == "Villa Ra\195\173z" and invite.title("\195\145U\195\145O") == "\195\145u\195\177o", "UTF-8 capitals lowercased, the first kept")
+  assert(invite.title("TATE&LIZA") == "Tate&Liza" and invite.title("SAN \195\137LAN") == "San \195\137lan")
   assert(trade.untext(trade.text("POKé CENTER") .. "\255junk") == "POKé CENTER")
 end
 
@@ -102,6 +103,36 @@ local function block(w, n, ptr)
   w.frames(4)
 end
 
+-- A stop by the together rule says where the partner is, when that is another named place
+function T.the_together_stop_says_where_the_partner_is()
+  local strings = require("lib.strings")
+  local w = pair()
+  local a, pos = w.a, w.a.save:position()
+  local far = { group = 0, map = 18, x = 3, y = 3 } -- Route 103
+  local function stop(kind, n)
+    a.last_notice = -1e9
+    local box = mailbox.new(w.envA.mem)
+    box:set_u32("BLOCKED_ARG", 0x081E811F); box:set_u8("BLOCKED_KIND", kind); box:set_u32("BLOCKED_COUNT", n)
+    a:_stub_blocked(pos)
+    return w.envA.notices[#w.envA.notices]
+  end
+  a.remote = far
+  local text = stop(2, 1)
+  assert(text == strings.get("note.together_at"):format("Player 2", "Route 103"), text)
+  text = stop(1, 2)
+  assert(text == strings.get("note.trainer_at"):format("Player 2", "Route 103"), text)
+  a.last_notice = -1e9
+  a:_moment_hit(pos, 0x081E811F, nil)
+  assert(w.envA.notices[#w.envA.notices] == strings.get("note.together_at"):format("Player 2", "Route 103"), "a held story warp")
+  a.remote = { group = 0, map = 9, x = 4, y = 18 } -- far, in the same place
+  assert(stop(2, 3) == strings.get("note.together_on"))
+  assert(stop(1, 4) == strings.get("note.trainer_together"))
+  a.remote = { group = 5, map = 5, x = 0, y = 0 } -- a place with no name
+  assert(stop(2, 5) == strings.get("note.together_on"))
+  a.remote, a.partner_present = far, false -- not connected
+  assert(stop(2, 6) == strings.get("note.together_on"))
+end
+
 function T.a_stopped_story_moment_invites_the_partner_once()
   local w = pair()
   local logs = {}
@@ -146,6 +177,35 @@ function T.walking_away_or_later_clears_the_invitation()
   assert(w.b:invite_answer(false)); w.frames(3)
   assert(w.a.invite_out == nil and w.b.invite_in == nil, "Later clears both")
   assert(w.envA.notices[#w.envA.notices]:find("Player 2 can't come now"))
+end
+
+-- Each player stopped at a story moment of their own (two doors): both only read "Waiting for...", so both are told once
+function T.two_moments_at_once_tell_both_players_to_meet()
+  local w = pair()
+  local text = require("lib.strings").get("note.invite_crossed")
+  local function told(env, who)
+    local n = 0
+    for _, t in ipairs(env.notices) do if t == text:format(who) then n = n + 1 end end
+    return n
+  end
+  block(w, 1); w.frames(4)
+  assert(told(w.envA, "Player 2") == 0 and told(w.envB, "Player 1") == 0, "one waiting: nothing is crossed")
+  w.b:_invite_send(w.b.save:position(), 0x081E8200); w.frames(200)
+  assert(w.a.invite_out and w.a.invite_in and w.b.invite_out and w.b.invite_in, "both wait")
+  assert(told(w.envA, "Player 2") == 1, "A is told once, not " .. told(w.envA, "Player 2"))
+  assert(told(w.envB, "Player 1") == 1, "B is told once, not " .. told(w.envB, "Player 1"))
+end
+
+-- ...and in two places with names of their own, each notice says where the other one waits
+function T.two_moments_in_two_places_name_the_place()
+  local w = pair()
+  local text = require("lib.strings").get("note.invite_crossed_at")
+  F.place_player(w.envB, 0, 18, 10, 11, 1); w.frames(4)
+  block(w, 1); w.frames(4)
+  w.b:_invite_send(w.b.save:position(), 0x081E8200); w.frames(200)
+  local a, b = table.concat(w.envA.notices, "|"), table.concat(w.envB.notices, "|")
+  assert(a:find(text:format("Player 2", "Route 103"), 1, true), a)
+  assert(b:find(text:format("Player 1", "Littleroot Town"), 1, true), b)
 end
 
 function T.the_indicator_modes()

@@ -54,6 +54,7 @@ function Coop:_npc_tick(pos)
   local ctx = {
     frame = self.frame, host = host, lower = lower, pos = pos, mem = mem, box = self.box, on = on, here = here,
     per_player = function(f) return policy.base(f) == 0 end,
+    free = function(from) return self:_free_since(from) end,
     own_script = function(a) return OWN_SCRIPT[a] == true end,
     -- a shared scene runs (both games run the same script), or one is about to start here
     paused = self.scene ~= nil or (i ~= nil and i.state ~= nil),
@@ -195,7 +196,7 @@ end
 local function same_scene(r, p, g, m, x, y, lt)
   if not r or r.g ~= g or r.m ~= m then return false end
   if r.p == p then return true end
-  return lt == 0 and r.lt == 0 and r.x and x and math.abs(r.x - x) + math.abs(r.y - y) <= M.SCENE_ROW or false
+  return lt == 0 and r.lt == 0 and r.x and r.y and x and y and math.abs(r.x - x) + math.abs(r.y - y) <= M.SCENE_ROW or false
 end
 
 --- The stub stopped story script p here (kind 4): ask the partner
@@ -290,6 +291,7 @@ function Coop:_on_ls(t, msg, from)
     self:notify(say("note.cant_go_on", (self.trio and from) and say("note.player", from + 1) or self:_partner_name()))
   elseif t == "zu" and s then -- the partner finished its per-player step n of shared scene s (the barrier)
     if not msg.c then
+      self:_field_answer(s)
       local done = self.step_done and self.step_done[s]
       if done and done >= (int(msg.n) or 1) then self:send({ t = "zu", s = s, n = done, c = 1, to = from }) end
     end

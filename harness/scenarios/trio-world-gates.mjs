@@ -5,7 +5,7 @@ import { Emu, KEY, LUA_MAIN } from '../lib/emu.mjs';
 import { Duo, checkpointsOn } from '../lib/duo.mjs';
 import { A as SYM, pos, posStr, setVar, goTo, warpVia, givePokemon } from '../lib/game.mjs';
 import { sym, PLACE, FAMILY } from '../lib/addr.mjs';
-import { msgRe, playerName } from '../lib/msg.mjs';
+import { playerName, msgAny } from '../lib/msg.mjs';
 
 export const title = 'Three hosts, the story gate, a trigger and a door wait for the third player; split play pairs those together';
 
@@ -68,7 +68,7 @@ export default async function (t, states) {
     const from = A.logs.length;
     await route(d, A, T.sight); await d.step(60);
     t.check(`(1) with C away ${T.name} does not see A (blocked, kind trainer) although B is next to A`, !(await running(A)) && (await boxb(A, 'BLOCKED_KIND')) === 1
-      && (await box(A, 'BLOCKED_COUNT')) > 0 && A.hasLog(msgRe('note.trainer_together'), from), await snap(A));
+      && (await box(A, 'BLOCKED_COUNT')) > 0 && A.hasLog(msgAny(['note.trainer_together', 'note.trainer_at']), from), await snap(A));
     await route(d, A, AWAY); await d.step(30);
     await warpVia(C, T.group, T.map, start0.x, start0.y, { adv: (n) => d.step(n) });
     const open = await d.until(async () => (await boxb(A, 'GATE_CLOSED')) === 0 && (await boxb(C, 'GATE_CLOSED')) === 0, { max: 600 });
@@ -96,7 +96,7 @@ export default async function (t, states) {
       await d.step(90);
       const pa = await pos(A);
       t.check(`(2) C far: the scene at (${SX},${SY}) is held (story kind) and A is stepped back, B next to A`, pa.x === SX && pa.y === SY + 1 && !(await running(A))
-        && (await boxb(A, 'BLOCKED_KIND')) === 2 && A.hasLog(msgRe('note.together_on'), fromA), `A ${await snap(A)}; B ${posStr(await pos(B))}; C ${posStr(await pos(C))}`);
+        && (await boxb(A, 'BLOCKED_KIND')) === 2 && A.hasLog(msgAny(['note.together_on', 'note.together_at']), fromA), `A ${await snap(A)}; B ${posStr(await pos(B))}; C ${posStr(await pos(C))}`);
       await d.until(async () => (await view(C)).startsWith('in:'), { max: 180 });
       const vb = await view(B), vc = await view(C), va = await view(A);
       t.check('(2) the invitation goes to C alone, and A waits for Player 3', vc.startsWith('in:') && vb === '-' && va === `out:${playerName(3)}`, `A ${va}; B ${vb}; C ${vc}`);
@@ -131,7 +131,7 @@ export default async function (t, states) {
       await A.keys(KEY.UP); await d.step(60); await A.keys(0); await d.step(30);
       const pa = await pos(A), vc = await view(C);
       t.check('(3) C off the screen: A is held at the story door, with the notice; C is invited', pa.group === 0 && pa.y === 9
-        && A.hasLog(msgRe('note.together_on'), fromA) && vc.startsWith('in:'), `A ${posStr(pa)}; B ${posStr(await pos(B))}; C ${posStr(far)} ${vc}`);
+        && A.hasLog(msgAny(['note.together_on', 'note.together_at']), fromA) && vc.startsWith('in:'), `A ${posStr(pa)}; B ${posStr(await pos(B))}; C ${posStr(far)} ${vc}`);
       await goTo(C, 6, 10, { maxSteps: 30 });
       await d.step(30);
       await A.keys(KEY.UP);

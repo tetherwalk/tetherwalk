@@ -216,14 +216,26 @@ void show_intro_text(u16 id)
     u8 who = (*(volatile u8 *)ADDR_gActiveBattler >> 1) & 1;
     u8 swap = PAIR_ON && id == GAME_STRINGID_PLAYERUSEDITEM && who != (MB8(MB_OFF_VL_ID) & 1);
 
+    volatile u16 *idx = (volatile u16 *)ADDR_gBattlerPartyIndexes;
+    u8 empty = 0;
+    u16 kept = 0;
+
     if (PAIR_ON && MB8(MB_OFF_PB_LONE)
-        && (id == GAME_STRINGID_INTROMSG || (id == GAME_STRINGID_INTROSENDOUT && (*(volatile u8 *)ADDR_gActiveBattler & 1))))
+        && (id == GAME_STRINGID_INTROMSG || (id == GAME_STRINGID_INTROSENDOUT && (*(volatile u8 *)ADDR_gActiveBattler & 1)))) {
         *flags = saved & ~(GAME_BT_LINK | GAME_BT_MULTI | GAME_BT_TOWER_LINK_MULTI);
+        if (id == GAME_STRINGID_INTROSENDOUT && (empty = lone_empty_foe()) != 0) {
+            *flags &= ~GAME_BT_DOUBLE; /* "sent out X!", not "X and !" */
+            kept = idx[empty];
+            idx[empty] = idx[empty ^ 2];
+        }
+    }
     if (swap)
         swap_player_name(who);
     orig_buffer_string(id);
     if (swap)
         swap_player_name(who);
+    if (empty)
+        idx[empty] = kept;
     *flags = saved;
 }
 #elif COOP_PART == COOP_PART_PAL

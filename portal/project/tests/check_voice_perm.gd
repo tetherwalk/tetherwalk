@@ -11,6 +11,7 @@ const VoicePerm := preload("res://voice_perm.gd")
 const VoicePrefs := preload("res://voice_prefs.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
 const Lang := preload("res://lang.gd")
+const VoiceMeter := preload("res://voice_meter.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const KEYS := ["on", "mode", "vol_1", "vol_2", "vol_3", "privacy_seen", "mic_card_seen"]
 const FULL := "android.permission.RECORD_AUDIO"
@@ -109,6 +110,7 @@ func _init() -> void:
 	await build_shows("voice_apk", "Android", true, true)
 	await build_shows("pc", "Linux", false, true)
 	await failure_says_why()
+	await meter_outlives_the_chat()
 	fresh()
 	VoicePerm.test_platform = ""
 	print("VPERM done failed=%d" % failed)
@@ -122,6 +124,28 @@ func switch_of(s: Node) -> BaseButton:
 	for c in sec.find_children("*", "CheckBox", true, false):
 		return c # the first row of the Voice section is the Voice chat switch
 	return null
+
+
+# A microphone test started while the chat runs reads the chat's level; when the chat stops the bar must not stay where it was
+func meter_outlives_the_chat() -> void:
+	var level: Array = [-20.0] # input_level_db while the chat is on, null once it is not
+	var meter := VoiceMeter.new()
+	meter.ext_db = func(): return level[0]
+	root.add_child(meter)
+	meter.start()
+	await frames()
+	ok("meter_shows_the_chat_level", is_equal_approx(meter.db, -20.0), str(meter.db))
+	level[0] = null
+	await frames()
+	ok("meter_does_not_freeze_when_the_chat_stops", meter.db <= VoiceMeter.FLOOR_DB, str(meter.db))
+	# its own microphone is open now; a chat that starts takes it over, and the bar shows the chat's level again
+	ok("meter_opens_its_own_microphone", AudioServer.get_bus_index(VoiceMeter.BUS) >= 0)
+	level[0] = -30.0
+	await frames()
+	ok("meter_leaves_the_microphone_to_a_chat_that_starts", AudioServer.get_bus_index(VoiceMeter.BUS) < 0 and meter.running, str(meter.running))
+	ok("meter_shows_the_new_chat_level", is_equal_approx(meter.db, -30.0), str(meter.db))
+	meter.queue_free()
+	await frames()
 
 
 func frames(n := 6) -> void:
@@ -153,8 +177,10 @@ func build_shows(build: String, platform: String, declared: bool, shown: bool) -
 		ok(build + "_voice_volume_row", volume.is_empty() != shown, str(volume.size()))
 	var room := {"in_room": true, "room": "ABCD"}
 	main.status = room
+	main.menu = PanelContainer.new() # the box the page lives in: the code cover watches it
 	main.menu_box = VBoxContainer.new()
-	main.add_child(main.menu_box)
+	main.menu.add_child(main.menu_box)
+	main.add_child(main.menu)
 	main.menu_ctl._fill_room_page()
 	for part in ["VoiceStatus", "VoiceOutside"]:
 		ok(build + "_room_page_" + part, (main.menu_box.find_child(part, true, false) != null) == shown)
@@ -207,8 +233,10 @@ func failure_says_why() -> void:
 	main.status = {"in_room": true, "room": "ABCD"}
 	for why in [["blocked", "network blocks voice"], ["no_voice", "server has no voice chat"], ["idle", "Nobody spoke"], ["input_idle", "Nobody played"], ["else", "To try again"]]:
 		main.voice_failed = why[0]
+		main.menu = PanelContainer.new()
 		main.menu_box = VBoxContainer.new()
-		main.add_child(main.menu_box)
+		main.menu.add_child(main.menu_box)
+		main.add_child(main.menu)
 		main.menu_ctl._fill_room_page()
 		var label: Node = main.menu_box.find_child("VoiceWhy", true, false)
 		ok("voice_failed_%s_says_why" % why[0], label != null and label.text.contains(why[1]), "" if label == null else label.text)

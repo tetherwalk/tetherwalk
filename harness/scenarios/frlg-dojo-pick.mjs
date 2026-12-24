@@ -8,7 +8,8 @@
 // Two runs: (1) the same ball (Hitmonlee) on the same frame: one keeps it, the other is refused and takes Hitmonchan; (2) both at
 // once on the two balls.
 // Pass = both get control back within a bound with the done flag set, each has the Pokemon it picked and not the other one,
-// someone parked and both went on together, the balls' hide flags and the done flag equal in both games.
+// someone parked and both went on together, the done flag and the picked ball's hide flag set in each game (both are each player's own).
+// (3) one picks with no partner connected, the other joins afterwards and still picks; (4) the partner is on another map.
 // Invented memory setup (it does not exist in the game): two new games, each with a level 100 lead and a Repel (no wild
 // battle on the way), the dojo's var 1 (the master's trigger off) and the master beaten (the ball's script turns him to the
 // balls), warped next to the balls. Only on a game with PLACE.dojo
@@ -41,9 +42,9 @@ export async function face(d, e, [x, y, dir]) {
 }
 
 // Both new games on the place's map, connected, A at its tile for object ia and B at its tile for object ib, facing them
-export async function atThePlace(t, states, P, ia, ib, label) {
+export async function atThePlace(t, states, P, ia, ib, label, { bAway = false, late = false } = {}) {
   const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot });
-  await d.connect();
+  if (!late) await d.connect();
   for (const e of [d.A, d.B]) {
     await givePokemon(e, { level: 100, exp: 1059860, hp: 999, stat: 999 });
     await setVar(e, K.VAR_REPEL_STEP_COUNT - 0x4000, 250);
@@ -51,10 +52,10 @@ export async function atThePlace(t, states, P, ia, ib, label) {
     await setFlag(e, P.beaten);
     for (const f of [P.done, ...P.hide, ...(P.own ?? [])]) await unset(e, f);
   }
-  await warpVia(d.B, P.group, P.map, P.b[ib][0], P.b[ib][1], { adv: (n) => d.step(n) });
+  if (!bAway) await warpVia(d.B, P.group, P.map, P.b[ib][0], P.b[ib][1], { adv: (n) => d.step(n) });
   await warpVia(d.A, P.group, P.map, P.a[ia][0], P.a[ia][1], { adv: (n) => d.step(n) });
   await d.step(60);
-  await face(d, d.A, P.a[ia]); await face(d, d.B, P.b[ib]);
+  await face(d, d.A, P.a[ia]); if (!bAway) await face(d, d.B, P.b[ib]);
   const pa = await pos(d.A), pb = await pos(d.B);
   t.check(`${label} both at their objects, free`, (await free(d.A)) && (await free(d.B)), `A ${posStr(pa)} ${await st(d.A)}; B ${posStr(pb)} ${await st(d.B)}`);
   return d;
@@ -79,6 +80,7 @@ async function outcome(t, d, P, what, from, [ia, ib], label) {
   const logs = (e, k) => e.logs.slice(from[k]).filter((l) => msgAny(['note.wait_partner', 'note.wait_accept'], ['field pick']).test(l)).join(' | ');
   t.check(`${label} both get control back within ${BOUND / 60} s with the choice closed (flag 0x${P.done.toString(16)} in both)`, used >= 0,
     `${used} frames; A ${posStr(await pos(d.A))} ${await st(d.A)}; B ${posStr(await pos(d.B))} ${await st(d.B)}`);
+  await d.step(600); // a delivery to the partner arrives a few seconds after the pick: what each holds is read after it
   const ok = (await what.got(d.A, ia)) && !(await what.got(d.A, ib)) && (await what.got(d.B, ib)) && !(await what.got(d.B, ia));
   t.check(`${label} A has the ${P.names[ia]}, B the ${P.names[ib]}, and neither the other one`, ok, `A ${await what.show(d.A)}; B ${await what.show(d.B)}`);
   const went = d.A.hasLog(/field pick: both picked/, from[0]) && d.B.hasLog(/field pick: both picked/, from[1]);
@@ -86,12 +88,84 @@ async function outcome(t, d, P, what, from, [ia, ib], label) {
   t.check(`${label} the first one past the pick waits before the choice closes; both go on together (the park)`, went && parked,
     `A ${logs(d.A, 0)}; B ${logs(d.B, 1)}`);
   await d.step(120); // the flags travel every 20 frames
-  const shared = async (e) => (await Promise.all([P.done, ...P.hide].map((f) => flag(e, f)))).join('');
-  const fa = await shared(d.A), fb = await shared(d.B);
-  t.check(`${label} the shared flags (done, both objects hidden) are set and equal in both games`, fa === fb && fa === '1'.repeat(fa.length), `A ${fa}; B ${fb}`);
+  // the choice is closed in each game by its own flags (done, and the object it picked is gone): none of them travels
+  const closed = async (e, i) => (await Promise.all([P.done, P.hide[i]].map((f) => flag(e, f)))).join('');
+  const fa = await closed(d.A, ia), fb = await closed(d.B, ib);
+  t.check(`${label} each game has the choice closed and its own object gone`, fa === '11' && fb === '11', `A ${fa}; B ${fb}`);
 }
 
-// The two runs of frlg-dojo-pick / frlg-fossil-pick on place P; what = { got(e, i): this game has object i's gift, show(e): a failure's detail }
+// `e` picks object i and nobody else does anything: true when its yes/no opens and it gets to YES
+async function pickAlone(d, e, i) {
+  await e.press(KEY.A, 4, 4);
+  const n = await awaitConfirm(d, [[e, i]]);
+  if (n < 0) return false;
+  await d.step(30);
+  await e.press(KEY.A, 4, 40);
+  return true;
+}
+
+// A presses through `e`'s messages until it is free with the choice closed (B on a nickname's yes/no); false past BOUND
+async function playOut(d, e, P) {
+  for (let used = 0; used < BOUND; used += 18) {
+    if ((await free(e)) && (await flag(e, P.done)) === 1) return true;
+    await e.keys((await yesno(e)) && (await confirming(e)) === 'nil' ? KEY.B : KEY.A);
+    await d.step(4); await e.keys(0); await d.step(14);
+  }
+  return false;
+}
+
+// (4) the partner is in the room but on another map: the Together rule holds A's pick until they come, so neither goes without
+async function awayRun(t, states, P, what) {
+  const d = await atThePlace(t, states, P, 0, 1, '(4)', { bAway: true });
+  try {
+    await d.A.press(KEY.A, 4, 60);
+    await d.step(120);
+    t.check('(4) B on another map: A\'s pick does not open, the story waits for B',
+      (await confirming(d.A)) === 'nil' && (await flag(d.A, P.done)) === 0, `${await confirming(d.A)} ${await st(d.A)}`);
+    for (let k = 0; k < 4 && !(await free(d.A)); k++) await d.A.press(KEY.A, 4, 30);
+    await warpVia(d.B, P.group, P.map, P.b[1][0], P.b[1][1], { adv: (n) => d.step(n) });
+    await d.step(120);
+    const from = marks(d);
+    await face(d, d.A, P.a[0]); await face(d, d.B, P.b[1]);
+    await both(d, KEY.A, 4);
+    await awaitConfirm(d, [[d.A, 0], [d.B, 1]]);
+    await d.step(30);
+    await both(d, KEY.A, 40);
+    await outcome(t, d, P, what, from, [0, 1], '(4)');
+  } finally { await d.close(); }
+}
+
+// (3) A picks with no partner connected and the partner joins afterwards: they still pick their own, and neither picks twice
+async function lateRun(t, states, P, what) {
+  const d = await atThePlace(t, states, P, 0, 1, '(3)', { late: true });
+  try {
+    const alone = (await pickAlone(d, d.A, 0)) && (await playOut(d, d.A, P));
+    t.check(`(3) A, not connected, picks the ${P.names[0]}`, alone && (await what.got(d.A, 0)), await what.show(d.A));
+    await d.connect();
+    await d.step(300); // the join's flags and any delivery
+    const before = await Promise.all([P.done, P.hide[0], P.hide[1]].map((f) => flag(d.B, f)));
+    t.check('(3) B joins afterwards with the choice still open and nothing given', before.join('') === '000' && !(await what.got(d.B, 0)) && !(await what.got(d.B, 1)),
+      `B flags ${before.join('')} ${await what.show(d.B)}`);
+    const picked = await pickAlone(d, d.B, 1);
+    const used = picked && (await playOut(d, d.B, P));
+    t.check(`(3) B picks the ${P.names[1]} and gets control back`, used, `${await confirming(d.B)} ${await st(d.B)} ${d.B.logs.filter((l) => /field pick/.test(l)).join(' | ')}`);
+    await d.step(600);
+    t.check(`(3) each has its own pick and not the other one`,
+      (await what.got(d.A, 0)) && !(await what.got(d.A, 1)) && (await what.got(d.B, 1)) && !(await what.got(d.B, 0)),
+      `A ${await what.show(d.A)}; B ${await what.show(d.B)}`);
+    // pressing again where they stand gives nothing more: the choice stays closed in each game
+    for (const e of [d.A, d.B]) {
+      for (let k = 0; k < 6; k++) await e.press(KEY.A, 4, 30);
+      for (let k = 0; k < 6; k++) await e.press(KEY.B, 4, 20);
+    }
+    await d.step(600);
+    t.check('(3) asking again gives nothing more',
+      !(await what.got(d.A, 1)) && !(await what.got(d.B, 0)) && (await flag(d.A, P.done)) === 1 && (await flag(d.B, P.done)) === 1,
+      `A ${await what.show(d.A)}; B ${await what.show(d.B)}`);
+  } finally { await d.close(); }
+}
+
+// The runs of frlg-dojo-pick / frlg-fossil-pick on place P; what = { got(e, i): this game has object i's gift, show(e): a failure's detail }
 export async function pickRuns(t, states, P, what) {
   // ---- (1) the same object on the same frame: the one whose yes/no reserved it first keeps it, the other is refused and takes
   // the other object
@@ -131,6 +205,8 @@ export async function pickRuns(t, states, P, what) {
     t.check('(2) both at once on two objects: both YES go through', ca === 'nil' && cb === 'nil', `A yes/no ${ca}; B yes/no ${cb}`);
     await outcome(t, d, P, what, from, [0, 1], '(2)');
   } finally { await d.close(); }
+  await lateRun(t, states, P, what);
+  await awayRun(t, states, P, what);
 }
 
 export default async function (t, states) {

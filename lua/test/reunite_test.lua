@@ -73,6 +73,15 @@ function T.copy_makes_an_exact_story_and_leaves_the_rest()
   assert(#vch == 1 and vch[1][1] == 73 and vch[1][2] == 3)
 end
 
+function T.the_meteorite_only_until_cozmo_has_it()
+  local a, b = { f = {}, v = {} }, { f = {}, v = {} }
+  setflag(a, 0x73, true)
+  local function has() for _, id in ipairs(reunite.gifts(state(b).flags, state(a).flags)) do if id == 280 then return true end end return false end
+  assert(has(), "still to be handed over")
+  setflag(a, 0xE5, true)
+  assert(not has(), "Cozmo already has it")
+end
+
 function T.gifts_are_what_the_story_assumes()
   local a, b = { f = {}, v = {} }, { f = {}, v = {} }
   setflag(a, CUT, true); setflag(a, 0x8F, true); setflag(a, 0xBC, true); setflag(a, 0xBD, true)

@@ -50,6 +50,10 @@ export async function setFlag(e, id) {
   const a = p + K.SB1_FLAGS + (id >> 3);
   await e.w8(a, (await e.r8(a)) | (1 << (id & 7)));
 }
+export async function clearFlag(e, id) {
+  const a = ext(id) ?? (await sb1(e)) + K.SB1_FLAGS + (id >> 3);
+  await e.w8(a, (await e.r8(a)) & ~(1 << (id & 7)));
+}
 export async function varGet(e, idx) {
   return e.r16((await sb1(e)) + K.SB1_VARS + idx * 2);
 }
@@ -218,7 +222,7 @@ export async function giveOwn(e, mon) {
 
 // Battle (bench only): gBattleMons[4] (struct BattlePokemon, pret's 0x58 bytes: species +0, moves +0x0C, stages +0x18, PP +0x24,
 // HP +0x28, max HP +0x2C; where the data place it elsewhere, K.BM_*: 1.9.2's is 0x60 bytes, a rebuilt game's species is +0x14) and how many there are.
-export const BM = { species: K.BM_SPECIES ?? 0, bytes: K.BM_BYTES ?? 0x58, moves: K.BM_MOVES ?? 0x0C, stages: K.BM_STAGES ?? 0x18, pp: K.BM_PP ?? 0x24, hp: K.BM_HP ?? 0x28, maxHp: K.BM_MAX_HP ?? 0x2C };
+export const BM = { species: K.BM_SPECIES ?? 0, bytes: K.BM_BYTES ?? 0x58, moves: K.BM_MOVES ?? 0x0C, stages: K.BM_STAGES ?? 0x18, pp: K.BM_PP ?? 0x24, hp: K.BM_HP ?? 0x28, maxHp: K.BM_MAX_HP ?? 0x2C, status1: K.BM_STATUS1 ?? 0x4C };
 // a build whose battle side is not covered yet has no address for them yet: undefined, and the battle helpers are not called
 export const BATTLE_MONS = symOr('gBattleMons'), BATTLE_MON_BYTES = BM.bytes, BATTLERS_COUNT = symOr('gBattlersCount');
 // "species:HP" of each battler, e.g. "277:150 261:0 283:150 265:12"

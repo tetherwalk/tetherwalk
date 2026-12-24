@@ -98,12 +98,12 @@ func one(g: String, sha: String, pid: String) -> void:
 	var want: Dictionary = Profiles.values_of(s, pid)
 	var off: Array = want.keys().filter(func(k): return s.entry(k).size() > 0 and s.is_hidden(k) and not p.skipped.any(func(x): return x.id == k))
 	ok("lacked_listed_as_skipped_" + tag, off.is_empty(), str(off))
-	# the running client got each changed rule
+	# the running client got each changed rule, a limited opponent level as the level this game plays
 	var missing: Array = []
 	for c: Dictionary in p.changes:
 		var e: Dictionary = s.entry(c.id)
 		if s.is_shared(c.id) or (e.get("group", "") == "rules" and e.get("live", false)):
-			if not core.lua.has('coop.client:set_rule("%s", %s)' % [c.id, Portal.to_lua(c.to)]):
+			if not core.lua.has('coop.client:set_rule("%s", %s)' % [c.id, Portal.to_lua(s.level_gets(c.id, c.to))]):
 				missing.append(c.id)
 	ok("reaches_the_running_game_" + tag, missing.is_empty(), str(missing))
 	ok("preset_" + tag, s.preset == (pid if Profiles.find(pid).get("challenge", false) else ""), s.preset)

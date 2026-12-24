@@ -94,7 +94,7 @@ local function all_types()
   return sorted(set)
 end
 -- what only goes to the relay (no client takes it)
-local TO_RELAY = { create = true, join = true, leave = true, ping = true, view = true }
+local TO_RELAY = { create = true, join = true, leave = true, ping = true, view = true, meet = true }
 
 -- every type the dispatch names, read from its source (the table is local there)
 local function handled_types()
@@ -232,7 +232,9 @@ end
 
 -- structures of normal play of which the suite writes only some entries: every entry is a right place to write
 local SB1 = 0x02025000 -- test/fake.lua
+local stub = require("data.stub")
 local WHOLE = {
+  { stub.base, stub.base + stub.size - 1 }, -- the whole stub as built now: it grows with patches/ and the corpus only knows an older size
   { SB1 + save.SB1_FLAGS, SB1 + save.SB1_FLAGS + 0x12B },
   { SB1 + save.SB1_VARS, SB1 + save.SB1_VARS + 0x1FF },
   { SB1 + save.SB1_BAG, SB1 + save.SB1_BAG + save.BAG_BYTES - 1 },
@@ -244,6 +246,12 @@ local WHOLE = {
 local function spare_info(a)
   local id = (a - require("data.sprites").GFX_INFO_PTRS) // 4
   return art.applied and art.variants and art.variants[id] ~= nil
+end
+
+-- the `invisible` byte of a sprite: the icon of a partner in a menu blinks (lib/coop/ghost.lua _icon_blink, our own live icon only)
+local function sprite_flags(a)
+  local off = a - A.gSprites
+  return off >= 0 and off < 64 * 0x44 and off % 0x44 == 0x3E
 end
 
 -- what lib/ wrote outside the addresses of normal play, noted by the fake memory
@@ -258,7 +266,7 @@ local function watch_writes(env, wild)
       if a < range[1] then hi = mid - 1 elseif a > range[2] then lo = mid + 1 else ok = true; break end
     end
     for i = 1, #WHOLE do ok = ok or (a >= WHOLE[i][1] and a <= WHOLE[i][2]) end
-    if not (ok or spare_info(a)) then
+    if not (ok or spare_info(a) or sprite_flags(a)) then
       for level = 2, 6 do
         local info = debug.getinfo(level, "Sl")
         if not info then break end
@@ -308,7 +316,9 @@ local function build(r, kind, target)
       end
       env.mem.write8(A.gPlayerPartyCount, count)
     end
+    env.pair = function() end
     w.env[i], w.c[i] = env, Coop.new(env)
+    if kind ~= "trio" then w.c[i]:pair_have("") end -- an online pair: it takes the relay's pairkey
   end
   w.t, w.tenv = w.c[target], w.env[target]
   w.tenv.log = function(text) -- an error that a module caught (the fake ROM has no character art: that one is expected)

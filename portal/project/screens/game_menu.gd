@@ -7,10 +7,13 @@
 
 extends RefCounted
 
+const CodeCover := preload("res://code_cover.gd")
 const SavesScreen := preload("res://saves_screen.gd")
 const CommandCard := preload("res://command_card.gd")
 const ExtrasPrefs := preload("res://extras_prefs.gd")
 const Gamepad := preload("res://gamepad.gd")
+const SoundPrefs := preload("res://sound_prefs.gd")
+const StuckPage := preload("res://screens/stuck_page.gd")
 const Lang := preload("res://lang.gd")
 const VideoPrefs := preload("res://video_prefs.gd")
 const LayoutEditor := preload("res://touch_layout_editor.gd")
@@ -35,6 +38,8 @@ const WatchState := preload("res://watch_state.gd")
 const TouchPad := preload("res://touch_pad.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
+var cover := CodeCover.new() # the menu's codes: Show holds through its rebuilds, not once the page or the menu is left
+var line_label: Label # the connection line of the open page; null when the page has none
 
 
 var _watch_end: SceneTreeTimer = null # the running count before the card of an ended battle closes
@@ -55,11 +60,11 @@ func _open_layout_editor() -> void:
 	shell.add_child(shell.layout_editor)
 
 func _toggle_menu() -> void:
-	if shell.game_settings != null: # Esc or Back inside the settings: back to the game
-		shell.panels_ctl._close_game_settings()
-		shell.panels_ctl._back_to_menu()
-	elif shell.ach_screen != null:
+	if shell.ach_screen != null: # first: it opens over the Saves screen and over the settings
 		shell.panels_ctl._close_achievements()
+		shell.panels_ctl._back_to_menu()
+	elif shell.game_settings != null: # Esc or Back inside the settings: back to the game
+		shell.panels_ctl._close_game_settings()
 		shell.panels_ctl._back_to_menu()
 	elif shell.saves_screen != null:
 		shell.panels_ctl._close_saves()
@@ -80,10 +85,17 @@ func _toggle_menu() -> void:
 		shell.menu.show()
 		shell.gamepad.focus(shell.menu_box)
 
+# The delay changed: only the text of the line. Building the page again would swallow a tap in progress.
+func _refresh_line() -> void:
+	if is_instance_valid(line_label):
+		CodeCover.rewrite(line_label, _line_text(cover))
+
+
 # The menu in sections, top to bottom: the Resume bar; the partner's requests as one notification row with a count badge (it opens
 # its own sheet, menu_page "requests": never a card and a dialog at once); the room's status; a grid of tiles (Room, Saves, Achievements,
 # Route guide, Settings, the Convenience entries; one column on a phone upright, two elsewhere); the exit, a red ghost, last.
 func _fill_menu() -> void:
+	line_label = null
 	var kept = Gamepad.focus_key(shell.menu_box) # the list is rebuilt on every status line: a controller must not lose its place
 	for c in shell.menu_box.get_children():
 		shell.menu_box.remove_child(c)
@@ -95,6 +107,8 @@ func _fill_menu() -> void:
 		_fill_room_page()
 	elif shell.menu_page == "requests":
 		_fill_requests_page()
+	elif shell.menu_page == "stuck":
+		StuckPage.fill(self)
 	else:
 		_fill_main_page()
 	_place_menu()
@@ -114,7 +128,8 @@ func _fill_main_page() -> void:
 		var row := UI.list_row(Lang.t("Requests from your partner"), "", _open_requests_page, UI.badge(str(n), "warning"))
 		row.name = "requests_row"
 		shell.menu_box.add_child(row)
-	shell.menu_box.add_child(UI.label(shell.flow_ctl._status_text(), "DimLabel"))
+	if shell.flow_ctl._menu_status_text() != "": # playing alone: there is no connection to report
+		_add_status_line("DimLabel")
 	shell.menu_grid = GridContainer.new()
 	shell.menu_grid.columns = 2
 	shell.menu_grid.add_theme_constant_override("h_separation", 8)
@@ -122,7 +137,9 @@ func _fill_main_page() -> void:
 	shell.menu_box.add_child(shell.menu_grid)
 	_tile(Lang.t("Room"), func():
 		shell.menu_page = "room"
+		cover.reset()
 		_fill_menu())
+	_tile(StuckPage.title(shell), _open_stuck_page).name = "stuck_tile"
 	if not shell.saves_view.is_empty():
 		_tile(Lang.t("Saves"), shell.panels_ctl._open_saves)
 	_tile(Lang.t("Achievements"), shell.panels_ctl._open_achievements)
@@ -150,7 +167,11 @@ func _fill_main_page() -> void:
 	if conv.get("pc", false) == true:
 		_tile(Lang.t("Pokémon PC"), func(): _convenience("pc"))
 		_tile(Lang.t("Item PC"), func(): _convenience("items"))
-	_tile(Lang.t("Unmute this window") if shell.sound_prefs.value("mute") else Lang.t("Mute this window"), _toggle_mute)
+	var muted: bool = shell.sound_prefs.value("mute")
+	if SoundPrefs.on_phone(): # no window there: the mute silences the whole app (game, alerts and voice)
+		_tile(Lang.t("Unmute the sound") if muted else Lang.t("Mute the sound"), _toggle_mute)
+	else:
+		_tile(Lang.t("Unmute this window") if muted else Lang.t("Mute this window"), _toggle_mute)
 	_tile(Lang.t("Hide performance") if shell.show_perf else Lang.t("Show performance"), shell.panels_ctl._toggle_perf)
 	shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Quit to menu"), shell.flow_ctl._ask_quit, "danger_ghost"))
 
@@ -158,16 +179,21 @@ func _open_requests_page() -> void:
 	shell.menu_page = "requests"
 	_fill_menu()
 
+func _open_stuck_page() -> void:
+	shell.menu_page = "stuck"
+	_fill_menu()
+
 # Back from a sheet of its own: the focus is on what opened it again (for a keyboard or a pad in use)
 func _open_menu_page() -> void:
 	var from: String = shell.menu_page
 	shell.menu_page = "menu"
+	cover.reset()
 	_fill_menu()
 	if not (shell._by_keys or shell.gamepad.in_use):
 		return
 	var room := Lang.t("Room")
 	for b in shell.menu_box.find_children("*", "Button", true, false):
-		if (from == "requests" and b.name == "requests_row") or (from == "room" and b.text == room):
+		if (from == "requests" and b.name == "requests_row") or (from == "room" and b.text == room) or (from == "stuck" and b.name == "stuck_tile"):
 			b.grab_focus()
 
 # One tile of the Menu's grid: a plain button (the checks and a controller find it by its text)
@@ -177,10 +203,27 @@ func _tile(text: String, on_press: Callable) -> Button:
 	shell.menu_grid.add_child(b)
 	return b
 
+func _line_text(c: RefCounted) -> String:
+	var line: String = shell.flow_ctl._menu_status_text(c)
+	return line if line != "" else shell.flow_ctl._status_text(true, c)
+
+# The status line, with Show beside it when it names a room
+func _add_status_line(variation: String) -> void:
+	cover.watch(shell.menu)
+	line_label = UI.label("", variation)
+	cover.text(line_label, _line_text)
+	shell.menu_box.add_child(line_label)
+	if CodeCover.on() and shell.status.get("in_room", false) and shell.menu_page != "room":
+		shell.menu_box.add_child(cover.button()) # no node at all with the switch off: the menu reads as before
+
 # The requests' own sheet (menu_page "requests"): what the card held, with a way back
 func _fill_requests_page() -> void:
 	shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Back"), _open_menu_page, "ghost"))
 	shell.menu_box.add_child(UI.label(Lang.t("Requests from your partner (%d)") % _requests_count(), "HeadingLabel"))
+	add_answers()
+
+# The questions waiting for this player, each with its two answers (the Requests page and "We are stuck")
+func add_answers() -> void:
 	var iv = shell.flow_ctl._invite_asked()
 	var reqs := _requests()
 	var sq: Variant = shell.saves_view.get("req")
@@ -203,13 +246,15 @@ func _fill_requests_page() -> void:
 		row.add_child(shell.roms_ctl._button(Lang.t("Reject"), func(): _answer_request(q, false)))
 		box.add_child(row)
 	if save_asked:
-		box.add_child(UI.label(Lang.t("Your partner asks to load %s") % SavesScreen.source_text(sq.get("label"))))
+		var what: String = SavesScreen.source_text(sq.get("label"))
+		box.add_child(UI.label(Lang.t("Your partner asks to load %s") % what))
+		box.add_child(UI.label(Lang.t("If you load %s, both games, yours too, go back to that point. What you did after it is undone.") % what, "DimLabel"))
 		var row := HBoxContainer.new()
 		row.add_child(shell.roms_ctl._button(Lang.t("Accept"), func(): shell.panels_ctl._answer_save(true), "primary"))
 		row.add_child(shell.roms_ctl._button(Lang.t("Reject"), func(): shell.panels_ctl._answer_save(false)))
 		box.add_child(row)
 
-# The Menu's quick mute (the same setting as Settings > Sound and window): saved for this window, the Menu is drawn again with the new label
+# The Menu's quick mute (the same setting as Settings > Picture and sound): saved for this window, the Menu is drawn again with the new label
 func _toggle_mute() -> void:
 	shell.sound_prefs.toggle_mute()
 	shell.sound_prefs.save_to(shell.cfg)
@@ -414,7 +459,7 @@ func _trio_split(on: bool) -> void:
 	shell.roms_ctl._save_cfg()
 	shell.panels_ctl._apply_change("free_mode", on)
 
-# The invitation to this online room: copy the link, or let the partner scan it (invite_link.gd)
+# The invitation to this online room: copy the link, share it (Android), or let the partner scan it (invite_link.gd)
 func _fill_invite() -> void:
 	if not shell.online_rooms or shell.playing_local:
 		return
@@ -422,14 +467,19 @@ func _fill_invite() -> void:
 		"players": 3 if shell.trio_room.active or shell.room_seats == 3 else 2})
 	if link == "":
 		return
-	var copy = shell.roms_ctl._button(Lang.t("Copy invite link"), func(): DisplayServer.clipboard_set(link))
+	var copy := _copy_button(Lang.t("Copy invite link"), link)
 	copy.name = "CopyInvite"
 	shell.menu_box.add_child(copy)
+	if UI.share_plugin() != null: # a phone: straight to a chat app
+		var share := UI.shares(shell.roms_ctl._button(Lang.t("Share invite"), func(): pass), func(): return link)
+		share.name = "ShareInvite"
+		shell.menu_box.add_child(share)
 	var qr := TextureRect.new()
 	qr.name = "InviteQr"
 	qr.texture = ImageTexture.create_from_image(QR.image(link, 3))
 	qr.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
 	shell.menu_box.add_child(qr)
+	cover.qr(qr)
 	shell.menu_box.add_child(UI.label(Lang.t("Your partner can scan this or open the link."), "DimLabel"))
 
 const SIGNAL_EVERY_MS := 1000
@@ -445,32 +495,72 @@ func send_signal(n: int) -> void:
 	_signal_ms = Time.get_ticks_msec()
 	shell.core.run_lua("coop.signal(%d)" % n)
 
+# The host of a Local game can take a player out and keep them out (relay.gd remove_seat; docs/protocol.md "Removing a player").
+# One button per guest seat somebody holds. Online rooms have no button: only the mod talks to that relay.
+func _fill_remove() -> void:
+	var relay: Variant = shell.get("relay")
+	if relay == null or shell.status.get("host", false) != true:
+		return
+	var room := str(shell.status.room)
+	for seat: int in relay.guest_seats(room):
+		var who := _seat_name(seat)
+		var b: Button = shell.roms_ctl._button(Lang.t("Remove %s from the game") % who, _ask_remove.bind(room, seat, who))
+		b.name = "Remove%d" % seat
+		shell.menu_box.add_child(b)
+
+func _seat_name(seat: int) -> String:
+	if not shell.trio_room.active:
+		return shell.boxes_ctl._partner_name()
+	var n := str(shell.trio_room.seats[seat].name)
+	return n if n != "" else Lang.t("Player %d") % (seat + 1)
+
+func _ask_remove(room: String, seat: int, who: String) -> void:
+	UI.choice(Lang.t("Remove %s?") % who, Lang.t("They leave the game and cannot come back with the old code. Your saves stay as they are. To invite someone again, share the new code."), [
+		{"text": Lang.t("Remove"), "kind": "danger", "name": "remove_player", "on": shell.flow_ctl._remove_player.bind(room, seat)},
+		{"text": Lang.t("Cancel"), "cancel": true},
+	], {"name": "remove_player_dialog", "owner": shell})
+
 # The room's own sheet: its status and code, joining or creating another room, the quick signals and the pair statistics
 func _fill_room_page() -> void:
 	shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Back"), _open_menu_page))
 	shell.menu_box.add_child(UI.label(Lang.t("Room"), "HeadingLabel"))
-	shell.menu_box.add_child(UI.label(shell.flow_ctl._status_text()))
+	_add_status_line("")
 	if shell.trio_room.active: # a trio room: its card of three players (a duo room keeps the partner line above and nothing more)
 		shell.menu_box.add_child(TrioCard.build(shell.trio_room, _trio_go_on, _trio_split))
 	if shell.status.get("in_room", false):
-		var code = UI.label(str(shell.status.room), "CodeLabel")
+		var code = UI.label("", "CodeLabel")
+		var room: String = shell.flow_ctl._code_of(str(shell.status.room))
+		cover.text(code, func(c: RefCounted) -> String: return c.mask(room))
 		code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		shell.menu_box.add_child(code)
+		shell.menu_box.add_child(cover.button())
 		shell.menu_box.add_child(UI.label(Lang.t("Share this code with your partner."), "DimLabel"))
-		shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Copy code"), func(): DisplayServer.clipboard_set(str(shell.status.room))))
+		var copy_code := _copy_button(Lang.t("Copy code"), room)
+		copy_code.name = "CopyCode" # its text changes: the focus is kept by this name
+		shell.menu_box.add_child(copy_code)
 		_fill_invite()
+		_fill_remove()
 		shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Leave room"), shell.flow_ctl._ask_leave))
 		if VoicePerm.available(): # a build that cannot record shows nothing about voice
 			_fill_voice_room()
 	if not shell.local_info.is_empty(): # this device hosts a Local game: how the other one joins
-		var local = UI.label(Lang.t("Local game: server %s") % shell.local_info.server, "DimLabel")
+		var local = UI.label("", "DimLabel")
+		var info: Dictionary = shell.local_info
+		cover.text(local, func(c: RefCounted) -> String:
+			if info.ssid != "":
+				return Lang.t("Local game: server %s, Wi-Fi %s, password %s") % [c.mask(info.server), c.mask(info.ssid), c.mask(info.password)]
+			return Lang.t("Local game: server %s") % c.mask(info.server))
 		if shell.local_info.ssid != "":
-			local.text = Lang.t("Local game: server %s, Wi-Fi %s, password %s") % [shell.local_info.server, shell.local_info.ssid, shell.local_info.password]
 			var qr := TextureRect.new()
 			qr.texture = ImageTexture.create_from_image(QR.image(QR.wifi_text(shell.local_info.ssid, shell.local_info.password), 3))
 			qr.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
 			shell.menu_box.add_child(qr)
+			cover.qr(qr)
 		shell.menu_box.add_child(local)
+		if not shell.status.get("in_room", false):
+			shell.menu_box.add_child(cover.button())
+		if shell.local_info.ssid != "":
+			shell.menu_box.add_child(UI.label(Lang.t("The QR code above only joins the Wi-Fi."), "DimLabel"))
 	elif shell.online_rooms: # the online room entry is hidden in this alpha (BetaScope.ONLINE_ROOMS_OFFERED)
 		var join := HBoxContainer.new()
 		var edit := UI.edit(Lang.t("Room code"))
@@ -480,9 +570,13 @@ func _fill_room_page() -> void:
 		join.add_child(edit)
 		join.add_child(shell.roms_ctl._button(Lang.t("Join"), func(): shell.flow_ctl._join_from_menu(edit.text)))
 		shell.menu_box.add_child(join)
+		cover.secret(edit)
+		if not shell.status.get("in_room", false):
+			shell.menu_box.add_child(cover.button())
 		shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Create a room"), func(): shell.flow_ctl._join_from_menu("")))
 	if shell.status.get("partner", false) == true and shell.extras_prefs.value("signals"): # quick signals
 		shell.menu_box.add_child(UI.label(Lang.t("Quick signals"), "HeadingLabel"))
+		shell.menu_box.add_child(UI.label(Lang.t("Your partner sees them only with Quick signals on in their Settings."), "DimLabel"))
 		var sigs := HFlowContainer.new()
 		for si in ExtrasPrefs.SIGNALS.size():
 			sigs.add_child(shell.roms_ctl._button(Lang.t(ExtrasPrefs.SIGNALS[si]), func():
@@ -492,8 +586,16 @@ func _fill_room_page() -> void:
 	if shell.extras_prefs.value("stats") and shell.status.get("in_room", false): # the pair statistics (the client keeps them next to the checkpoints)
 		shell.menu_box.add_child(UI.label(Lang.t("Together"), "HeadingLabel"))
 		var x: Variant = shell.status.get("x")
-		for line in ExtrasPrefs.stat_lines(x.get("st") if x is Dictionary else null, shell.boxes_ctl._partner_name()):
+		for line in ExtrasPrefs.stat_lines(x.get("st") if x is Dictionary else null, _stats_partner()):
 			shell.menu_box.add_child(UI.label(line, "DimLabel"))
+
+# Who the other figures of the pair statistics are. A room of three keeps one figure for both others, so it names neither
+func _stats_partner() -> String:
+	return Lang.t("Partner") if shell.trio_room.active else shell.boxes_ctl._partner_name()
+
+# A button that puts `value` on the clipboard and says so on itself (nothing else on screen would)
+func _copy_button(text: String, value: String) -> Button:
+	return UI.copies(shell.roms_ctl._button(text, func(): pass), func(): return value)
 
 # the voice chat on the room page: where it stands, the Talk button of push to talk, and (voice off or failed) the outside apps
 func _fill_voice_room() -> void:
@@ -548,8 +650,8 @@ static func _voice_why(why: String) -> String:
 	return Lang.t("To try again, turn voice chat off and on in Settings, under Network")
 
 func _voice_outside() -> void:
-	var code = str(shell.status.get("room", ""))
-	UI.choice(Lang.t("Talk on another app"), Lang.t("Opens the app's own share screen. Nothing is sent from here: you send the invitation yourself."), [
+	var code: String = shell.flow_ctl._code_of(str(shell.status.get("room", "")))
+	UI.choice(Lang.t("Talk on another app"), Lang.t("WhatsApp opens with the invitation written; otherwise it is copied, for you to paste. You send it yourself."), [
 		{"text": Lang.t("WhatsApp"), "kind": "primary", "name": "voice_outside_whatsapp", "on": func(): VoiceFallback.open("whatsapp", code)},
 		{"text": Lang.t("Discord"), "name": "voice_outside_discord", "on": func(): VoiceFallback.open("discord", code)},
 		{"text": Lang.t("Cancel"), "cancel": true},
@@ -558,6 +660,9 @@ func _voice_outside() -> void:
 func _place_menu() -> void:
 	if shell.menu == null or shell.menu_scroll == null or shell.menu_box == null:
 		return
+	# wrapping lines report their true height only once laid out at the panel's width: place it again then
+	if not shell.menu_box.minimum_size_changed.is_connected(_place_menu):
+		shell.menu_box.minimum_size_changed.connect(_place_menu, CONNECT_DEFERRED)
 	var view = shell.get_viewport_rect().size
 	var cls := UIScale.size_class(view)
 	var safe := SafeFrame.rect(view) # the pad's safe rect, worked out from the view (the pad lags a resize)

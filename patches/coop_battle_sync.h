@@ -870,6 +870,23 @@ __attribute__((naked)) static void orig_buffer_string(u16 id, u32 battler)
 #endif
 }
 
+#define FOE_LEVEL(slot) (((volatile u8 *)(ADDR_gEnemyParty + (slot) * POKEMON_SIZE))[84]) /* struct Pokemon.level, unencrypted */
+/* A lone trainer with one Pokemon against the pair: one of the two opponent places (battlers 1 and 3) has none; which one
+ * depends on the game's party layout. Returns it and, so that a text naming the other place names the living one too, points
+ * its party index there (the caller restores it). 0: both places have a Pokemon. Read from the enemy party, which both games
+ * hold by the intro. */
+__attribute__((unused)) static u8 lone_empty_foe(void)
+{
+    volatile u16 *idx = (volatile u16 *)ADDR_gBattlerPartyIndexes;
+    u8 b;
+
+    for (b = 1; b <= 3; b += 2)
+        if (!FOE_LEVEL(idx[b]) && FOE_LEVEL(idx[b ^ 2]))
+            return b;
+    return 0;
+}
+#undef FOE_LEVEL
+
 #endif /* GAME_NO_SHARED_PARTY */
 
 #define SB2_NAME_LEN    8    /* playerName[PLAYER_NAME_LENGTH + 1], at +0 */

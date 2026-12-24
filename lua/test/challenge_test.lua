@@ -63,6 +63,35 @@ local function dex_owned(m, species, nat)
   m.write8(a, m.read8(a) | 1 << ((nat - 1) % 8))
 end
 
+-- Fairy (type 23) is Radical Red's own: a type a player may pick there, refused on a game whose data have no Fairy (it could
+-- catch nothing), where the rules play "any"
+function T.fairy_is_a_players_type_only_on_a_game_that_has_it()
+  local romselect = require("lib.romselect")
+  local was, data = romselect.current, package.loaded["data.symbols"]
+  local env, c = world({ mon(5) })
+  local mem = env.mem
+  local ok, err = pcall(function()
+    romselect.current = { id = "bpee" }
+    assert(not rules.valid("mono_p1", "fairy") and not rules.valid("mono_p2", "fairy"), "an original game refuses Fairy")
+    assert(rules.merge({ mono_p1 = "fairy" }).mono_p1 == "any" and rules.valid("mono_p1", "dark"))
+    romselect.current, package.loaded["data.symbols"] = { id = "rr41" }, require("data.rr41.symbols")
+    rules.touch()
+    local r = rules.merge({ mono_p1 = "fairy" })
+    assert(r.mono_p1 == "fairy", "Radical Red takes Fairy")
+    mem.write8(A.gSpeciesInfo + 25 * 28 + 6, 13); mem.write8(A.gSpeciesInfo + 25 * 28 + 7, 13) -- Electric
+    wild(mem, 25, 0x13); battle(mem, true)
+    local note = c:tick(r, false, true, 0)
+    assert(c.no_catch and note:find("type"), "not a Fairy: cannot be caught")
+    battle(mem, false); c:tick(r, false, true, 8)
+    mem.write8(A.gSpeciesInfo + 25 * 28 + 7, 23) -- Electric / Fairy
+    battle(mem, true); c:tick(r, false, true, 16)
+    assert(not c.no_catch, "a Fairy second type counts")
+  end)
+  romselect.current, package.loaded["data.symbols"] = was, data
+  rules.touch()
+  assert(ok, err)
+end
+
 function T.defaults_are_the_original_game()
   for _, k in ipairs({ "own_indoors", "own_text_speed", "own_text_auto", "own_battle_anim", "own_autorun", "own_repel_renew",
       "egg_hatch", "egg_rate", "safari_steps", "safari_balls", "permadeath", "first_encounter", "dupes_clause", "shiny_clause",
@@ -194,6 +223,36 @@ function T.permadeath_box_of_the_fallen()
   m.write16(A.gPlayerParty + 86, 0); m.write8(A.sGlobalScriptContextStatus, 0)
   c:tick(r, true, true, 32)
   assert(party_pids(m) == "1,3")
+end
+
+-- Nincada leaves two Pokémon with one personality and one trainer id: the fall of one is not the other's, whoever comes first
+for name, first in pairs({ ninjask = 302, shedinja = 303 }) do
+  T["ninjask_and_its_shedinja_fall_apart_" .. name .. "_first"] = function()
+    for _, falls in ipairs({ 0, 1 }) do
+      local second = 605 - first
+      local env, c = world({ mon(1, { species = first }), mon(1, { species = second }), mon(2) })
+      local m = env.mem
+      local r = rules.merge({ permadeath = true, lives = 5 })
+      c:tick(r, true, true, 0)
+      battle(m, true, true)
+      m.write16(A.gPlayerParty + falls * 100 + 86, 0)
+      c:tick(r, false, true, 200)
+      assert(c.lives == 4, "one life: " .. tostring(c.lives))
+      battle(m, false)
+      m.write16(A.gPlayerParty + falls * 100 + 86, 1) -- healed: it stays fallen, the other never was
+      c:tick(r, true, true, 400)
+      c:tick(r, true, true, 600)
+      assert(party_pids(m) == "1,2" and m.read32(LAST_BOX) == 1 and m.read32(LAST_BOX + 80) == 0, party_pids(m))
+      local stays = require("lib.mon").species(m.readRange(A.gPlayerParty, 100))
+      assert(stays == (falls == 0 and second or first), "the wrong one went: " .. stays .. " stays")
+      assert(c.lives == 4, "still one life: " .. tostring(c.lives))
+      -- and the other falls later: a life of its own
+      battle(m, true, true)
+      m.write16(A.gPlayerParty + 86, 0)
+      c:tick(r, false, true, 800)
+      assert(c.lives == 3, "two fell: " .. tostring(c.lives))
+    end
+  end
 end
 
 -- Every box full: the fallen one stays in the party, but a heal does not bring it back: it goes at the first free slot
@@ -606,24 +665,6 @@ local function client(env)
   return c
 end
 
-function T.the_last_one_to_faint_in_a_lost_pair_battle_is_seen_before_the_heal()
-  local env = world({ mon(1), mon(2) })
-  local m, c = env.mem, client(env)
-  local ch, p, r = c.challenge, c.pair, rules.merge({ permadeath = true, lives = 2 })
-  c._rules = function() return r end
-  ch:tick(r, true, true, 0)
-  -- the battle's party comes back with both fainted and the heal follows in the next frame, between two looks of the rules
-  p.o, p.sel, p.base, p.r, p.active_rules = { id = 1 }, { 1, 2 }, 0, { outcome = pair.OUTCOME.LOST, lost = true }, r
-  p.backup = pair.party_bytes(m)
-  for slot = 0, 1 do m.write16(A.gPlayerParty + slot * 100 + 86, 0) end
-  p.battle = pair.party_bytes(m)
-  p:merge()
-  assert(p.state == "heal", tostring(p.state))
-  for slot = 0, 1 do m.write16(A.gPlayerParty + slot * 100 + 86, 20) end
-  ch:tick(r, true, true, 200)
-  assert(party_pids(m) == "1" and m.read32(LAST_BOX) == 2 and ch.lives == 0, party_pids(m) .. " lives " .. tostring(ch.lives))
-end
-
 function T.a_load_forgets_the_deaths_it_undid()
   local env = world({ mon(1), mon(2) })
   local m, c = env.mem, client(env)
@@ -679,6 +720,24 @@ function T.a_last_one_that_fainted_of_poison_stays_dead_after_the_whiteout()
   m.write16(A.gPlayerParty + 86, 20); m.write8(A.sGlobalScriptContextStatus, 2) -- the whiteout healed the party
   c:tick(r, true, true, 16)
   assert(party_pids(m) == "2" and m.read32(LAST_BOX) == 1, party_pids(m))
+end
+
+function T.the_last_one_to_faint_in_a_lost_pair_battle_is_seen_before_the_heal()
+  local env = world({ mon(1), mon(2) })
+  local m, c = env.mem, client(env)
+  local ch, p, r = c.challenge, c.pair, rules.merge({ permadeath = true, lives = 2 })
+  c._rules = function() return r end
+  ch:tick(r, true, true, 0)
+  -- the battle's party comes back with both fainted and the heal follows in the next frame, between two looks of the rules
+  p.o, p.sel, p.base, p.r, p.active_rules = { id = 1 }, { 1, 2 }, 0, { outcome = pair.OUTCOME.LOST, lost = true }, r
+  p.backup = pair.party_bytes(m)
+  for slot = 0, 1 do m.write16(A.gPlayerParty + slot * 100 + 86, 0) end
+  p.battle = pair.party_bytes(m)
+  p:merge()
+  assert(p.state == "heal", tostring(p.state))
+  for slot = 0, 1 do m.write16(A.gPlayerParty + slot * 100 + 86, 20) end
+  ch:tick(r, true, true, 200)
+  assert(party_pids(m) == "1" and m.read32(LAST_BOX) == 2 and ch.lives == 0, party_pids(m) .. " lives " .. tostring(ch.lives))
 end
 
 function T.a_friendly_duel_kills_nobody()

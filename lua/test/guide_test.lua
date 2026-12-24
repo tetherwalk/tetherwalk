@@ -225,6 +225,41 @@ local function shop_world()
   return env, s
 end
 
+function T.a_rom_rewritten_by_the_settings_is_read_again()
+  local env = world()
+  local co = Coop.new(env)
+  co:set_extras({ rg = true })
+  co:_x_guide()
+  local function has(sp)
+    for _, e in ipairs(co:x_view().rg.en[1].s) do if e.s == sp then return true end end
+    return false
+  end
+  assert(has(261) and not has(129), "the originals")
+  -- the randomizer (or the level settings) rewrites the wild table after the map was read: lib/tweaks.lua notes the new rules
+  for s = 0, 11 do env.mem.write16(SLOTS + s * 4 + 2, 129) end
+  co.tweaks.last = "other rules"
+  co:_x_guide()
+  assert(has(129) and not has(261), "the guide shows what the game gives now")
+end
+
+function T.a_games_own_species_randomizer_is_told()
+  local rnd = require("lib.randomizer")
+  local sync, flags = rnd.TID_SYNC, rnd.TID_FLAGS
+  rnd.TID_SYNC, rnd.TID_FLAGS = true, { 0x940, 0x93A, 0x941, 0x942 } -- Radical Red: species, scaled species, learnsets, abilities
+  local env = world()
+  local co = Coop.new(env)
+  co:set_extras({ rg = true })
+  F.set_flag(env, 0x941)
+  co:_x_guide()
+  local plain = co:x_view().rg.own
+  F.set_flag(env, 0x93A)
+  co:_x_guide()
+  local told = co:x_view().rg.own
+  rnd.TID_SYNC, rnd.TID_FLAGS = sync, flags
+  assert(plain == nil, "learnsets alone leave the wild Pokémon as the table says")
+  assert(told == 1, "species switched by the game itself: the tables are not what you meet")
+end
+
 function T.shops_list_their_items_with_the_price_from_the_item_table()
   local env = shop_world()
   local ro = read_only(env.mem)

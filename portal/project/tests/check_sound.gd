@@ -23,6 +23,21 @@ func src(path: String) -> String:
 	return FileAccess.get_file_as_string(path)
 
 
+# Their own functions: a coroutine keeps the temporaries of its expressions, and with them a reference
+func _source_of(remote: Variant) -> WeakRef:
+	return weakref(remote.player.stream)
+
+
+func _alive(what: WeakRef) -> bool:
+	return what.get_ref() != null
+
+
+func _take_playback(remote: Variant) -> Array:
+	var held := [remote.playback]
+	remote.playback = null
+	return held
+
+
 func _send_of(bus: String) -> String:
 	var i := AudioServer.get_bus_index(bus)
 	return str(AudioServer.get_bus_send(i)) if i >= 0 else "<no bus %s>" % bus
@@ -140,6 +155,19 @@ func _initialize() -> void:
 	ok("voice_volume_leaves_per_player_volume", is_equal_approx(AudioServer.get_bus_volume_db(AudioServer.get_bus_index(remote.bus_name)), pv))
 	cat.set_value("volume_voice", 100)
 	cat.apply()
+	# a player leaves: the audio thread may still mix the end of their voice, so its stream lives as long as that playback, and no longer
+	var source := _source_of(remote)
+	var voice := _take_playback(remote)
+	chat._drop_remote(1)
+	for i in 3:
+		await process_frame
+	ok("voice_stream_outlives_the_player", not is_instance_valid(remote.player) and _alive(source))
+	voice.clear()
+	for i in 200: # the engine lets the playback go once its fade-out is mixed
+		if not _alive(source):
+			break
+		await create_timer(0.02).timeout
+	ok("voice_stream_goes_with_its_playback", not _alive(source))
 	chat.queue_free()
 
 	# devices: a saved one that is gone falls back to Default, and the saved name is kept

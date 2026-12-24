@@ -27,7 +27,7 @@ const LEVELS: Array[String] = ["basic", "advanced"]
 
 # The [ui] preferences of ui_prefs.gd (they have no catalog: the rows that edit them are built by hand)
 const UI_IDS: Array[String] = ["theme", "contrast", "text_scale", "density", "style", "date_format", "reduce_motion", "background", "toast_secs", "settings_level",
-	"confirm_quit", "clipboard_code", "default_profile", "achievement_toasts"]
+	"confirm_quit", "clipboard_code", "default_profile", "achievement_toasts", "hide_codes"]
 
 const META := {
 	"capture": {"category": "Rules", "level": "basic", "keywords": "catch ball pokeball"},
@@ -52,6 +52,7 @@ const META := {
 	"encounter_rate": {"category": "Rules", "level": "advanced", "keywords": "wild grass rate"},
 	"wild_even": {"category": "Rules", "level": "advanced", "keywords": ""},
 	"catch_mult": {"category": "Rules", "level": "advanced", "keywords": ""},
+	"catch_min": {"category": "Rules", "level": "advanced", "keywords": "catch legendary easier minimum"},
 	"wild_level": {"category": "Rules", "level": "advanced", "keywords": ""},
 	"exp_share": {"category": "Rules", "level": "basic", "keywords": "experience share split"},
 	"exp_mult": {"category": "Rules", "level": "advanced", "keywords": "experience rate multiplier"},
@@ -145,6 +146,7 @@ const META := {
 	"rnd_tm_moves": {"category": "Rules", "level": "advanced", "keywords": "randomizer random shuffle"},
 	"rnd_statics": {"category": "Rules", "level": "advanced", "keywords": "randomizer random shuffle"},
 	"rnd_shops": {"category": "Rules", "level": "advanced", "keywords": "randomizer random shuffle"},
+	"rnd_evolved": {"category": "Rules", "level": "advanced", "keywords": "randomizer trainers evolve harder"},
 	"rnd_ours": {"category": "Rules", "level": "advanced", "keywords": "randomizer random shuffle"},
 	"hack_config": {"category": "Rules", "level": "advanced", "keywords": "rom hack patch"},
 	"hack_mode": {"category": "Rules", "level": "advanced", "keywords": "rom hack patch"},
@@ -278,6 +280,7 @@ const META := {
 	"ui/text_scale": {"category": "General", "level": "basic", "keywords": "text size font bigger"},
 	"ui/density": {"category": "General", "level": "advanced", "keywords": "compact spacing"},
 	"ui/style": {"category": "General", "level": "advanced", "keywords": "pixel font typeface modern full style"},
+	"ui/hide_codes": {"category": "Streaming", "level": "basic", "keywords": "stream privacy room code qr address wifi password"},
 	"ui/date_format": {"category": "General", "level": "advanced", "keywords": "date iso"},
 	"ui/reduce_motion": {"category": "Accessibility", "level": "basic", "keywords": "animation motion"},
 	"ui/background": {"category": "Accessibility", "level": "basic", "keywords": "animation motion pixel picture still"},

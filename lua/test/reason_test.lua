@@ -71,6 +71,8 @@ function T.a_dropped_partner_is_still_waited_for()
   w.drop_b()
   w.frames(3)
   assert(has(w.envA, "note.partner_gone", from))
+  -- a dropped link is not a partner who left: they may still be playing and come back by themselves
+  assert(strings.get("note.partner_gone"):find("lost the connection", 1, true), strings.get("note.partner_gone"))
   local bytes = trade.text(strings.get("trade.away")) .. "\255"
   assert(w.envA.mem.readRange(mailbox.ADDR + mailbox.OFF.TR_TEXT, #bytes) == bytes, "the pause box says how to go on alone")
 end

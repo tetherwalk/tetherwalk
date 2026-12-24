@@ -18,15 +18,25 @@ const opts = { skip: !linux && 'needs Linux and flock' };
 const dir = mkdtempSync(join(tmpdir(), 'build-lock-test-'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const env = (extra = {}) => ({ ...process.env, BUILD_LOCK_FILE: join(dir, 'build.lock'), BUILD_LOCK_WAIT: '30', ...extra });
-const run = (script, args, extra) => new Promise((resolve) => {
-  const p = spawn('sh', [script, ...args], { env: env(extra) });
+// the promise of { code, out }; its said() is what the script has printed so far
+const run = (script, args, extra) => {
   let out = '';
-  p.stdout.on('data', (d) => { out += d; });
-  p.stderr.on('data', (d) => { out += d; });
-  p.on('close', (code) => resolve({ code, out }));
-});
+  const over = new Promise((resolve) => {
+    const p = spawn('sh', [script, ...args], { env: env(extra) });
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { out += d; });
+    p.on('close', (code) => resolve({ code, out }));
+  });
+  over.said = () => out;
+  return over;
+};
+// waits for the fact, not for a time that a loaded machine does not keep
+const until = async (what, seen) => {
+  for (const t0 = Date.now(); !seen(); await sleep(50)) assert.ok(Date.now() - t0 < 25000, `not seen in 25 s: ${what}`);
+};
+const has = (file, text) => existsSync(file) && readFileSync(file, 'utf8').includes(text);
 
-// a probe "build": takes the lock like build.sh does, logs start/end with a name, holds for HOLD seconds
+// a probe "build": takes the lock like build.sh does, logs start/end with a name, holds it until the file HOLD exists (30 s at most)
 const probe = join(dir, 'probe.sh');
 writeFileSync(probe, `#!/bin/sh
 set -eu
@@ -34,7 +44,8 @@ set -eu
 build_lock_acquire "$0" "$@"
 echo "start $1" >> "$PROBE_LOG"
 if [ "\${2:-}" = nested ]; then sh "$0" "$1-inner" >> "$PROBE_LOG.inner" 2>&1; fi
-sleep "\${HOLD:-0}"
+n=0
+while [ -n "\${HOLD:-}" ] && [ ! -e "$HOLD" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
 echo "end $1" >> "$PROBE_LOG"
 `);
 
@@ -47,9 +58,12 @@ test('build.sh takes the lock before any compile step and never the Godot lock',
 
 test('a second holder waits until the first releases', opts, async () => {
   const log = join(dir, 'serial.log');
-  const first = run(probe, ['A'], { PROBE_LOG: log, HOLD: '2' });
-  await sleep(700);
-  const second = run(probe, ['B'], { PROBE_LOG: log, HOLD: '0' });
+  const go = join(dir, 'serial.go');
+  const first = run(probe, ['A'], { PROBE_LOG: log, HOLD: go });
+  await until('A holds the lock', () => has(log, 'start A'));
+  const second = run(probe, ['B'], { PROBE_LOG: log });
+  await until('B says it waits', () => /another portal build holds/.test(second.said()));
+  writeFileSync(go, '');
   const [a, b] = await Promise.all([first, second]);
   assert.equal(a.code, 0);
   assert.equal(b.code, 0);
@@ -60,20 +74,22 @@ test('a second holder waits until the first releases', opts, async () => {
 test('an ancestor-held lock does not deadlock', opts, async () => {
   const log = join(dir, 'nested.log');
   const t0 = Date.now();
-  const r = await run(probe, ['A', 'nested'], { PROBE_LOG: log, HOLD: '0', BUILD_LOCK_WAIT: '5' });
+  const r = await run(probe, ['A', 'nested'], { PROBE_LOG: log, BUILD_LOCK_WAIT: '20' });
   assert.equal(r.code, 0, r.out);
-  assert.ok(Date.now() - t0 < 4000, 'the inner run did not sit out the wait');
+  assert.ok(Date.now() - t0 < 19000, 'the inner run did not sit out the wait');
   assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['start A', 'start A-inner', 'end A-inner', 'end A']);
   assert.match(readFileSync(`${log}.inner`, 'utf8'), /already held by an ancestor/);
 });
 
 test('a lock that cannot be taken in time fails with a message and never runs the build', opts, async () => {
   const log = join(dir, 'timeout.log');
-  const holder = run(probe, ['A'], { PROBE_LOG: log, HOLD: '3' });
-  await sleep(700);
+  const go = join(dir, 'timeout.go');
+  const holder = run(probe, ['A'], { PROBE_LOG: log, HOLD: go });
+  await until('A holds the lock', () => has(log, 'start A'));
   const waiter = await run(probe, ['B'], { PROBE_LOG: log, BUILD_LOCK_WAIT: '1' });
   assert.equal(waiter.code, 99);
   assert.match(waiter.out, /could not take .* within 1 s/);
+  writeFileSync(go, '');
   await holder;
   assert.ok(!readFileSync(log, 'utf8').includes('start B'), 'B never ran');
 });

@@ -90,6 +90,27 @@ static func hp_color(frac: float) -> Color:
 	return UITheme.picture("bar_mid") if frac > 0.2 else UITheme.picture("bar_low")
 
 
+## The client's next milestone (lua/lib/hud.lua `progress`: English around the names of the ROM) in the app's language
+static func milestone(text: String) -> String:
+	match text:
+		"Choose a starter":
+			return Lang.t("Choose a starter")
+		"The Elite Four":
+			return Lang.t("The Elite Four")
+		"The story is done":
+			return Lang.t("The story is done")
+	if not text.begins_with("Badge "):
+		return text
+	var n := text.substr(6, 1).to_int()
+	var who := text.substr(9)
+	if text.length() == 7:
+		return Lang.t("Badge %d") % n
+	var at := who.rfind(" in ")
+	if at < 0:
+		return Lang.t("Badge %d: %s") % [n, who]
+	return Lang.t("Badge %d: %s in %s") % [n, who.left(at), who.substr(at + 4)]
+
+
 ## What the overlay says: {story: [[who, percent], ...], next: [[who, text], ...], hp: [frac, ...]} from the status line's x, the
 ## progress mode (off / story / next / both) and whether the HP bars are on. Pure, so the checks read it without drawing.
 static func lines(x: Variant, mode: String, hp_on: bool, partner: String) -> Dictionary:
@@ -106,9 +127,11 @@ static func lines(x: Variant, mode: String, hp_on: bool, partner: String) -> Dic
 			if peer.has("g"):
 				out.story.append([partner, int(peer.g)])
 		if mode == "next" or mode == "both":
-			out.next.append([Lang.t("Next"), str(me.get("m", ""))])
-			if peer.has("m") and str(peer.m) != str(me.get("m", "")):
-				out.next.append([partner, str(peer.m)])
+			var mine := str(me.get("m", ""))
+			out.next.append([Lang.t("Next"), milestone(mine)])
+			# the same badge in a partner's game of another language has other names: it is still the same step
+			if peer.has("m") and str(peer.m).get_slice(":", 0) != mine.get_slice(":", 0):
+				out.next.append([partner, milestone(str(peer.m))])
 	if hp_on and peer.get("hp") is Array:
 		var hp: Array = peer.hp
 		for i in range(0, hp.size() - 1, 2):

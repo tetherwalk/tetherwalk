@@ -342,6 +342,8 @@
 #define ADDR_CloseSaveMessageWindow 0x0806F66Du
 #define ADDR_FieldCB_WarpExitFadeFromBlack 0x0807DECDu
 #define ADDR_gQuestLogState 0x0203ADFAu
+#define ADDR_sInHelpSystem 0x0203F177u
+#define ADDR_gHelpSystemToggleWithRButtonDisabled 0x0203F175u
 #define ADDR_Task_ListMenuHandleInput 0x080CBCC1u
 #define ADDR_CB2_HofIdle 0x080F2049u
 #define ADDR_sMapNames 0x083E8F68u
@@ -464,6 +466,7 @@
 #define GAME_SB1_MONEY 656u
 #define GAME_SB2_KEY 3872u
 #define GAME_SB1_GAME_STATS 4608u
+#define GAME_SB1_DAYCARE 12160u
 #define GAME_SB1_BAG 784u
 #define GAME_SB1_SEEN1 1528u
 #define GAME_SB1_SEEN2 14872u
@@ -507,6 +510,7 @@
 #define GAME_BT_LINK_IN_BATTLE 32u
 #define GAME_SPECIES_UNOWN 201u
 #define GAME_FADE_FROM_BLACK 0u
+#define GAME_SB1_DAYCARE_5 15512u
 #define GAME_POCKET_KEY_ITEMS 2u
 #define GAME_ITEM_HM01 339u
 #define GAME_ITEM_HM08 346u

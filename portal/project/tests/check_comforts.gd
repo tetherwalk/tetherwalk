@@ -72,6 +72,11 @@ func _window() -> void:
 	ok("win_second_window_not", not SoundPrefs.remembers(true, "x11", none, false, 2))
 	ok("win_phone_headless_tool_not", not SoundPrefs.remembers(false, "Android", none, false, 1) and not SoundPrefs.remembers(true, "headless", none, false, 1)
 		and not SoundPrefs.remembers(true, "x11", PackedStringArray(["--script", "res://x.gd"]), false, 1) and not SoundPrefs.remembers(true, "x11", none, true, 1))
+	ok("win_first_full_hd", SoundPrefs.first_place(Rect2i(0, 0, 1920, 1080)) == Rect2i(240, 135, 1440, 810), str(SoundPrefs.first_place(Rect2i(0, 0, 1920, 1080))))
+	var wide := SoundPrefs.first_place(Rect2i(1920, 40, 3440, 1400), Vector2i(0, 30)) # an ultrawide second monitor with a bar
+	ok("win_first_ultrawide", wide.size == Vector2i(1825, 1027) and Rect2i(1920, 70, 3440, 1370).encloses(wide), str(wide))
+	var small := SoundPrefs.first_place(Rect2i(0, 0, 800, 600))
+	ok("win_first_small", small.size == Vector2i(720, 480) and SoundPrefs.first_place(Rect2i(0, 0, 640, 480)).size == Vector2i(640, 480), str(small))
 	var at := SoundPrefs.cascade(Vector2i(460, 170), Vector2i(1000, 700), one[0], 2)
 	ok("win_second_window_steps", at == Vector2i(508, 218), str(at))
 	at = SoundPrefs.cascade(Vector2i(920, 340), Vector2i(1000, 700), one[0], 2)

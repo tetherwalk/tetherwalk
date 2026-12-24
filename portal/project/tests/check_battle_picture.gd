@@ -62,6 +62,8 @@ func _initialize() -> void:
 	ok("view_card_when_frames_stop", pic.shows_card and pic.card.visible and not pic.picture.visible)
 	pic.set_battle({"fighter": {"name": "", "hp": 0, "max": 0}, "foe": 5})
 	ok("card_survives_missing_data", "HP unknown" in " | ".join(pic.card_lines()))
+	pic.set_battle({"on": true, "fight": false, "seat": 2, "watch": 0}) # what a reserve's status holds: who fights, no names
+	ok("card_of_a_reserve_waits_for_the_picture", pic.card_lines() == ["A battle is on", "Waiting for the picture..."], str(pic.card_lines()))
 	# the slot fills with the command card: under the picture, taking room from it
 	ok("command_slot_empty_by_default", pic.command_slot.size.y == 0.0 and pic.command_slot.get_parent() == pic)
 	pic.set_command_height(100.0)

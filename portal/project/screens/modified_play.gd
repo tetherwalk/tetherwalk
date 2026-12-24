@@ -16,6 +16,7 @@ const GamePicture := preload("res://game_picture.gd")
 const Lang := preload("res://lang.gd")
 const Portal := preload("res://portal.gd")
 const SafeFrame := preload("res://safe_frame.gd")
+const SoundPrefs := preload("res://sound_prefs.gd")
 const TouchPad := preload("res://touch_pad.gd")
 const UI := preload("res://ui.gd")
 const VideoPrefs := preload("res://video_prefs.gd")
@@ -37,6 +38,7 @@ var resume_button: Button
 var speed_badge: Label
 var _holding := false # the hold-to-fast-forward key or button is down
 var said: Label
+var _said_n := 0 # the notice showing now: only its own timer takes it away
 var _playback: AudioStreamGeneratorPlayback
 var _player: AudioStreamPlayer
 var _rate := 0
@@ -120,10 +122,9 @@ func _ready() -> void:
 	gen.buffer_length = Portal.AUDIO_BUFFER_S
 	_player = AudioStreamPlayer.new()
 	_player.stream = gen
-	_player.bus = shell._player_bus()
+	_player.bus = shell._player_bus(false)
 	add_child(_player)
-	_player.play()
-	_playback = _player.get_stream_playback()
+	_playback = SoundPrefs.play_generated(_player)
 	_capacity = _playback.get_frames_available()
 	_alive_ms = Time.get_ticks_msec()
 	resized.connect(_place)
@@ -194,8 +195,15 @@ func save_picture() -> Dictionary:
 		_:
 			said.text = Lang.t("The picture was not saved: this device could not share it.")
 	said.show()
-	get_tree().create_timer(4.0).timeout.connect(said.hide)
+	_said_n += 1
+	get_tree().create_timer(4.0).timeout.connect(_unsay.bind(_said_n))
 	return got
+
+
+## The notice number `n` has had its time: it goes, unless a later one took its place.
+func _unsay(n: int) -> void:
+	if n == _said_n:
+		said.hide()
 
 
 func _input(event: InputEvent) -> void:

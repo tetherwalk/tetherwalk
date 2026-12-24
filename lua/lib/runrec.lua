@@ -130,6 +130,7 @@ end
 local EASIER = {
   friendly_fire = function(v) return v == false end,
   catch_mult = function(v) return type(v) == "number" and v > 100 end,
+  catch_min = function(v) return tonumber(v) ~= nil end,
   wild_level = function(v) return type(v) == "number" and v < 0 end,
   exp_mult = function(v) return type(v) == "number" and v > 100 end,
   exp_pair = function(v) return type(v) == "number" and v > 175 end,
@@ -375,6 +376,17 @@ function M.set_leaders(save, bit)
   local v = save.mem.read8(a + F.LEADERS)
   save.mem.write8(a + F.LEADERS, v | (1 << bit))
   return v & (1 << bit) == 0
+end
+
+--- A pair battle won: when its trainer is one of the eight gym leaders, their bit is written (the achievement of the eight counts them)
+---@param save table lib/save.lua object
+---@param id integer? the trainer's id
+---@return boolean first
+function M.pair_leader(save, id)
+  for n = 1, 8 do
+    if id and K["GYM_LEADER_" .. n] == id then return M.set_leaders(save, n - 1) end
+  end
+  return false
 end
 
 -- ---- the creation digest (version 2 and the pairing) ---------------

@@ -77,4 +77,30 @@ function T.retrain_and_ot_gender_through_the_layout()
   assert(PACKED.origins(y) == 5 | (1 << 15) and PACKED.valid(y))
 end
 
+-- A CFRU game's PC (Radical Red): records of 58 bytes, each box behind a pointer of a table, and Shedinja told from its Ninjask
+function T.a_pokemon_is_found_in_a_packed_pc()
+  local C = dofile("lua/data/rr41/symbols.lua").const
+  assert(mon.packed_pc(C) and C.CFRU_PC_BOXES == 25 and C.CFRU_PC_SLOTS == 30 and C.CFRU_PC_SIZE == 58)
+  local at = {}
+  local m = { read16 = function(a) return at[a] or 0 end, read32 = function(a) return at[a] or 0 end }
+  for b = 0, 24 do at[C.CFRU_PC_TABLE + b * 4] = 0x02010000 + b * 0x1000 end
+  local function put(b, i, pid, ot, species)
+    local a = 0x02010000 + b * 0x1000 + i * 58
+    at[a], at[a + 4], at[a + 28] = pid, ot, species
+  end
+  local x, shed = make(mon, 5, 7, { 25 }, {}, {}, {}), make(mon, 9, 7, { 303 }, {}, {}, {})
+  local ninjask = make(mon, 9, 7, { 302 }, {}, {}, {})
+  assert(not mon.in_packed_pc(m, C, x), "an empty PC")
+  put(24, 29, 5, 7, 26) -- the last place, and it has evolved
+  assert(mon.in_packed_pc(m, C, x))
+  put(24, 29, 5, 7, 0)
+  assert(not mon.in_packed_pc(m, C, x), "an emptied place")
+  put(3, 0, 5, 8, 25)
+  assert(not mon.in_packed_pc(m, C, x), "another trainer's")
+  put(0, 1, 9, 7, 302)
+  assert(mon.in_packed_pc(m, C, ninjask) and not mon.in_packed_pc(m, C, shed), "only the Ninjask is there")
+  put(0, 2, 9, 7, 303)
+  assert(mon.in_packed_pc(m, C, shed))
+end
+
 return T

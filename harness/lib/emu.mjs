@@ -19,6 +19,8 @@ export const PATCH = process.env.COOP_PATCH || null;
 const hostIn = (dir) => join(dir, 'bin', HOST_NAME);
 export const HOST_EXE = process.env.COOP_HOST ?? (existsSync(hostIn(LOCAL)) ? hostIn(LOCAL) : hostIn(join(ROOT, '.local')));
 export const LUA_MAIN = join(ROOT, 'lua', 'coop_main.lua');
+// Mixed versions: COOP_LUA_A / COOP_LUA_B = another coop_main.lua (an unpacked released package's lua/) for that one client
+const luaOf = (name, script) => (script === LUA_MAIN && process.env[`COOP_LUA_${name}`]) || script;
 // The bench-only unlock: COOP_BENCH_UNLOCK=<record id> lets the entry point run on a record that is still playable = false
 // (lua/lib/romselect.lua playable()). The host loads a one-line script setting the Lua global before the scenario's scripts; a
 // player's mGBA never loads it.
@@ -104,7 +106,7 @@ export class Emu {
       writeFileSync(as, romAsScript(BENCH_ROM_AS));
       scripts = [as, ...scripts];
     }
-    e.proc = spawn(HOST_EXE, [image ? '-' : rom, e.sav, ...scripts], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    e.proc = spawn(HOST_EXE, [image ? '-' : rom, e.sav, ...scripts.map((s) => luaOf(name, s))], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     live.add(e);
     e.proc.stdin.on('error', () => {});
     if (image) { e.proc.stdin.write(`${image.length}\n`); e.proc.stdin.write(image); }

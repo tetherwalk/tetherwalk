@@ -11,6 +11,7 @@ local art = require("lib.art")
 local follow = require("lib.follow")
 local peers = require("lib.peers")
 local bubble = require("lib.bubble")
+local sprites = require("data.sprites")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local M, Coop = C.M, C.Coop
@@ -18,28 +19,64 @@ local M, Coop = C.M, C.Coop
 -- an elevation no player ever stands on (the game never stores 15 for one): objects on it collide with nobody
 M.NO_COLLISION_ELEV = 0xF
 
---- where a partner's follower stands: one tile behind the partner's real tile `r` along the way he faces (when his ghost is drawn
---- elsewhere, the follower still keeps behind the real tile). nil: he has no follower out, or no ghost to follow. The table has no
---- avatar variant (the follower never rides or surfs). A trio uses it for each ghost (r1 or r2 of _ghost_targets).
+--- where a partner's follower stands: on the tile the partner walked off last (lib/partner.lua trail; kept behind their real tile
+--- when the ghost is drawn elsewhere), looking at them. nil: no follower out, no ghost to follow, or no step seen yet. The table
+--- has no avatar variant (the follower never rides or surfs; a game that puts it away sends no id). A trio uses it for each ghost.
 ---@param r table the partner's real position
 ---@return table? the follower's target position
 function Coop:_follower_target(r)
-  if not (r and r.fol) then return nil end
-  local a = partner.AHEAD[partner.AHEAD[r.dir] and r.dir or 1]
-  return { group = r.group, map = r.map, x = r.x - a[1], y = r.y - a[2], dir = r.dir, elev = r.elev, gender = r.gender, fol = r.fol }
+  local t = r and r.fol and r.trail
+  if not t then return nil end
+  local dx, dy = -t[1], -t[2]
+  local dir = math.abs(dx) > math.abs(dy) and (dx > 0 and 4 or 3) or (dy > 0 and 1 or 2)
+  return { group = r.group, map = r.map, x = r.x + t[1], y = r.y + t[2], dir = dir, elev = r.elev, gender = r.gender, fol = r.fol }
+end
+
+--- A trio's two ghosts as they can be drawn. The game reads a sprite's sheet by graphics id, so two ghosts with the same one
+--- (same viewer table, same gender) cannot show two avatar states: both walk then. Otherwise each keeps its own, as in a duo.
+---@param r1 table?
+---@param r2 table?
+---@param v1 string?
+---@param v2 string?
+---@return table?
+---@return table?
+function Coop:_trio_looks(r1, r2, v1, v2)
+  local function gfx(r, v) return sprites.partner_gfx[v or "host"][r.gender == 1 and 1 or 0] end
+  if not (self.trio and r1 and r2) or r1.var == r2.var or gfx(r1, v1) ~= gfx(r2, v2) then return r1, r2 end
+  local function on_foot(r)
+    local out = {}
+    for k, v in pairs(r) do out[k] = v end
+    out.var = nil
+    return out
+  end
+  return on_foot(r1), on_foot(r2)
+end
+
+--- Both players are the same character unless each keeps their own (the setting `siblings`): a partner who joins with the other one
+--- takes ours a few frames later and is drawn as ours from the first. Emerald's two characters have different colours in one palette:
+--- the other one, drawn for those frames, repainted our own character.
+---@param pos table this player's position
+---@param r table? position the ghost shows
+---@return table? r
+function Coop:_as_siblings(pos, r)
+  if not r or self.screen.mixed or not pos.gender or r.gender == pos.gender then return r end
+  local out = {}
+  for k, v in pairs(r) do out[k] = v end
+  out.gender = pos.gender
+  return out
 end
 
 --- The partner's avatar state on the ghost: the spare graphics id takes the graphics info of the variant (bike, surf,
---- dive; normal on foot) before the ghost is spawned, because the game reads the info when it creates the sprite. A duo only (a trio's
---- ghosts are not told apart by state). Without the art in place, or a variant the game has no sheet for, the normal info stays.
+--- dive; normal on foot) before the ghost is spawned, because the game reads the info when it creates the sprite (a trio: each ghost
+--- as _trio_looks says). Without the art in place, or a variant the game has no sheet for, the normal info stays.
 ---@param gfx integer graphics id of the ghost
 ---@param var string? avatar variant (bike, surf, dive), nil on foot
 ---@param viewer table the sprite's viewer table
-function Coop:_ghost_style(gfx, var, viewer)
-  if self.trio then self.ghost_var = nil; return end
-  self.ghost_var = var
+---@param slot integer? 2 for a trio's second ghost
+function Coop:_ghost_style(gfx, var, viewer, slot)
+  if slot == 2 then self.ghost2_var = var else self.ghost_var = var end
   local info = art.avatar_info(viewer, gfx, var) or art.avatar_info(viewer, gfx, nil)
-  local addr = require("data.sprites").GFX_INFO_PTRS + gfx * 4
+  local addr = sprites.GFX_INFO_PTRS + gfx * 4
   if info and self.env.mem.read32(addr) ~= info then loader.write_rom(self.env, addr, string.pack("<I4", info)) end
 end
 
@@ -86,20 +123,25 @@ local function blob_live(mem, sp, id)
 end
 M.BLOB_RETRY = 30 -- frames before a refused blob (no free sprite) is asked again
 
---- the surf blob under the duo's ghost while the partner surfs (the game's own effect, patches/coop.c CMD_BLOB), and away
---- when not. The blob is checked in the game every frame, never trusted to a remembered id: a map load or a battle frees every sprite.
+--- the surf blob under each ghost whose partner surfs (the game's own effect, patches/coop.c CMD_BLOB), and away when not. The
+--- blob is checked in the game every frame, never trusted to a remembered id: a map load or a battle frees every sprite.
 --- nil on a game whose data do not name the effect (the ghost surfs without it).
----@param obj table? the partner's ghost object
+---@param obj table? the first ghost object
+---@param obj2 table? the second (a trio)
 ---@return table? a mailbox command
-function Coop:_blob_cmd(obj)
+function Coop:_blob_cmd(obj, obj2)
   if not (A.FldEff_SurfBlob and A.UpdateSurfBlobFieldEffect and A.gSprites) then return nil end
-  local b = self.blob
-  if b and not blob_live(self.env.mem, b.sp, b.obj) then b = nil; self.blob = nil end
-  local want = obj and obj.var == "surf" and not self.trio
-  if want and not b and self.frame - (self.blob_at or -M.BLOB_RETRY) >= M.BLOB_RETRY then
-    return { cmd = mailbox.CMD.BLOB, arg = 1, obj = obj.id, x = obj.x + K.MAP_OFFSET, y = obj.y + K.MAP_OFFSET }
-  elseif b and not (want and b.obj == obj.id) then
-    return { cmd = mailbox.CMD.BLOB, arg = 0, obj = b.sp }
+  self.blobs, self.blob_at = self.blobs or {}, self.blob_at or {}
+  for slot = 1, 2 do
+    local o = slot == 1 and obj or obj2
+    local b = self.blobs[slot]
+    if b and not blob_live(self.env.mem, b.sp, b.obj) then b = nil; self.blobs[slot] = nil end
+    local want = o and o.var == "surf"
+    if want and not b and self.frame - (self.blob_at[slot] or -M.BLOB_RETRY) >= M.BLOB_RETRY then
+      return { cmd = mailbox.CMD.BLOB, arg = 1, obj = o.id, x = o.x + K.MAP_OFFSET, y = o.y + K.MAP_OFFSET, slot = slot }
+    elseif b and not (want and b.obj == o.id) then
+      return { cmd = mailbox.CMD.BLOB, arg = 0, obj = b.sp, slot = slot }
+    end
   end
   return nil
 end
@@ -113,8 +155,8 @@ end
 M.ICON_MARK = 0x4B5A -- patches/coop.c ICON_MARK
 M.ICON_RETRY = 30 -- frames before a refused icon (no free sprite) is asked again
 
---- the "busy" icon (the game's question-mark effect, patches/coop.c CMD_ICON) over each ghost whose partner is reported as
---- busy (a menu, a talk, a sign: ov_peer holds "busy"). The sender's 10-frame hysteresis (own_view) decides when that starts and ends.
+--- the icon (the game's question-mark effect, patches/coop.c CMD_ICON) over each ghost whose partner reports a kind (`bz`,
+--- lib/bubble.lua). The sender's 10-frame hysteresis (own_view) decides when that starts and ends.
 --- The icon follows its ghost in the stub and removes itself with the ghost; it is checked in the game every frame (a map load frees
 --- every sprite). nil on a game whose data do not name the effect: no icon.
 ---@param obj table? first ghost object
@@ -128,9 +170,7 @@ function Coop:_icon_cmd(obj, obj2)
   local shared = self.scene ~= nil and self.scene.state == "shared" or self.screen.sync == true -- both in the same dialogue: no bubble
   for slot = 1, 2 do
     local o = slot == 1 and obj or obj2
-    local seat
-    if self.trio and self.seat then seat = peers.ghost_seat(self.seat, slot)
-    elseif slot == 1 then seat = self.is_host and 1 or peers.HOST_SEAT end
+    local seat = self:_icon_seat(slot)
     local kind = o and not hide and seat and not shared and self.bz_peer and self.bz_peer[seat] or nil
     local want = kind and bubble.ICON[kind] or false
     local b = self.icons[slot]
@@ -142,6 +182,29 @@ function Coop:_icon_cmd(obj, obj2)
     end
   end
   return nil
+end
+
+--- The seat whose ghost carries the icon of that slot.
+function Coop:_icon_seat(slot)
+  if self.trio and self.seat then return peers.ghost_seat(self.seat, slot) end
+  if slot == 1 then return self.is_host and 1 or peers.HOST_SEAT end
+  return nil
+end
+
+--- Every frame: the icon of a partner in a menu blinks (lib/bubble.lua hidden), written on our own live sprite; no command.
+function Coop:_icon_blink()
+  if not (self.icons and A.gSprites) then return end
+  local mem = self.env.mem
+  for slot = 1, 2 do
+    local b = self.icons[slot]
+    if b and icon_live(mem, b.sp, b.obj, b.arg) then
+      local seat = self:_icon_seat(slot)
+      local at = A.gSprites + b.sp * 0x44 + 0x3E
+      local flags = mem.read8(at)
+      local want = bubble.hidden(seat and self.bz_peer and self.bz_peer[seat] or nil, self.frame) and flags | 4 or flags & ~4
+      if want ~= flags then mem.write8(at, want) end -- bit 2: the sprite's `invisible`
+    end
+  end
 end
 
 --- The ghost object with local id `lid` in the game: the live one (never a remembered slot), the extra copy to remove and the slot kept.
@@ -156,12 +219,20 @@ function Coop:_ghost_obj(lid, cur)
   local keep, extra = ids[1], nil
   for _, id in ipairs(ids) do if id == cur then keep = id end end
   for _, id in ipairs(ids) do if id ~= keep then extra = id end end
+  -- A follower is a drawing and stops nobody: a trigger that steps a player back leaves the partner's follower on the tile in
+  -- front, and as a solid object it held the player there until the partner moved. The game compares only the current elevation
+  -- for collisions and writes it again on each step, so this is kept up every frame; the drawing priority is the other nibble.
+  if keep and (lid == mailbox.FOLLOWER_LOCAL_ID or lid == mailbox.FOLLOWER2_LOCAL_ID) then
+    local at = self.save:object_addr(keep) + 0x0B
+    local b = self.env.mem.read8(at)
+    if b & 0xF ~= M.NO_COLLISION_ELEV then self.env.mem.write8(at, b | M.NO_COLLISION_ELEV) end
+  end
   local obj
   if keep then
     local o = self.save:object(keep)
     -- a movement that has ended is not one in progress: the stub releases it before running the next command
     obj = { id = keep, x = o.x, y = o.y, dir = o.dir, moving = o.moving and not o.finished, gfx = o.gfx,
-      var = lid == mailbox.PARTNER_LOCAL_ID and self.ghost_var or nil }
+      var = lid == mailbox.PARTNER_LOCAL_ID and self.ghost_var or lid == mailbox.GHOST2_LOCAL_ID and self.ghost2_var or nil }
   end
   return obj, extra, keep
 end

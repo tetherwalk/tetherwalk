@@ -36,6 +36,9 @@ func touch_prefs_logic() -> void:
 	ok("touch_prefs_hand_edited", q.value("style") == "pixel" and q.value("opacity") == 100 and q.value("haptic") == false, str(q.values))
 	ok("touch_layout_hand_edited", q.place("landscape", "A") == {"x": 1.0, "y": 0.55, "s": 1.0} and not q.layouts.landscape.has("Nope")
 		and q.place("landscape", "B") == {"x": 1.0, "y": 0.0, "s": TouchPrefs.MAX_S}, str(q.layouts))
+	cf.set_value("touch", "layout_landscape", {"A": {"x": 0, "y": 1, "s": 1}})
+	q.load_from(cf)
+	ok("touch_layout_with_whole_numbers", q.place("landscape", "A") == {"x": 0.0, "y": 1.0, "s": 1.0} and q.layouts.landscape.has("A"), str(q.layouts))
 	ok("touch_orientation", TouchPrefs.orientation(Vector2(720, 1600)) == "portrait" and TouchPrefs.orientation(Vector2(1066, 480)) == "landscape" and TouchPrefs.orientation(Vector2(500, 500)) == "landscape")
 	# the back button cannot be the only way lost: with the other two off it stays on
 	var b := TouchPrefs.new()
@@ -323,6 +326,11 @@ func touch_layout_editing() -> void:
 	ed2.setup(prefs, cf, path)
 	holder2.add_child(ed2)
 	await process_frame
+	# two editors at once: the one on top has the focus (they took it from each other for ever, and Godot fell)
+	var top_done: Control = ed2.find_child("done", true, false)
+	ed.find_child("done", true, false).grab_focus()
+	await process_frame
+	ok("the_top_editor_keeps_the_focus", root.gui_get_focus_owner() == top_done, str(root.gui_get_focus_owner()))
 	var b: Control = ed2.pad.controls["B"]
 	var landscape_a: Dictionary = prefs.place("landscape", "A").duplicate()
 	ed2.grab(b.get_global_rect().get_center())
@@ -341,6 +349,24 @@ func touch_layout_editing() -> void:
 	var reread := TouchPrefs.new()
 	reread.load_from(fresh)
 	ok("reset_is_saved", reread.layouts.landscape.is_empty() and reread.layouts.portrait.is_empty())
+	# while the reset question is up, a finger moves nothing under it
+	ed._ask_reset()
+	var tap := InputEventScreenTouch.new()
+	tap.pressed = true
+	tap.position = a.get_global_rect().get_center()
+	var slide := InputEventScreenDrag.new()
+	slide.position = Vector2(300, 200)
+	var before := a.position
+	ed._input(tap)
+	ed._input(slide)
+	ok("a_touch_on_the_reset_question_moves_nothing", ChoiceDialog.current() != null and a.position == before and prefs.layouts.landscape.is_empty(), "%s -> %s" % [before, a.position])
+	ed.release()
+	ChoiceDialog.reset()
+	ed._input(tap)
+	ed._input(slide)
+	ok("a_touch_moves_a_control_once_the_question_is_gone", a.position != before)
+	ed.release()
+	ed.reset()
 	holder.queue_free()
 	holder2.queue_free()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))

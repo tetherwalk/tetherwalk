@@ -8,7 +8,7 @@ import { Duo } from '../lib/duo.mjs';
 import { LOCAL, KEY } from '../lib/emu.mjs';
 import { A, pos, posStr, cb2, setFlag, setVar, warpVia, givePokemon } from '../lib/game.mjs';
 import { fn, PLACE } from '../lib/addr.mjs';
-import { msgAny, msgRe } from '../lib/msg.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const title = 'together rule (trainer and one-time scene, far and near)';
 // runs on a record that is not playable yet too, under the bench-only unlock (harness/run.mjs)
@@ -21,8 +21,8 @@ const CALVIN_FLAG = T.flag;                // TRAINER_FLAGS_START (0x500) + the 
 const [SX, SY] = SC?.tile ?? [0, 0];
 const OPP = { LEFT: 'RIGHT', RIGHT: 'LEFT', UP: 'DOWN', DOWN: 'UP' };
 const AWAY = T.sight.map(([dir, n]) => [OPP[dir], n]).reverse(); // out of the line of sight, the way it came
-const NOTICE_TRAINER = msgRe('note.trainer_together');
-const NOTICE_SCENE = msgRe('note.together_on');
+const NOTICE_TRAINER = msgAny(['note.trainer_together', 'note.trainer_at']);
+const NOTICE_SCENE = msgAny(['note.together_on', 'note.together_at']);
 
 const box = async (e, n) => Number(await e.lua(`return coop.client.box:u32("${n}")`));
 const boxb = async (e, n) => Number(await e.lua(`return coop.client.box:u8("${n}")`));
@@ -50,11 +50,16 @@ export default async function (t, states) {
     const c1 = await box(d.A, 'BLOCKED_COUNT');
     t.check('BLOCKED_COUNT goes up with the block', c1 > 0, `BLOCKED_COUNT=${c1}`);
     t.check('notice in the log: can only be battled with the partner nearby', d.A.hasLog(NOTICE_TRAINER, from), d.A.logs.slice(from).find((l) => NOTICE_TRAINER.test(l)) ?? 'no notice');
+    await d.step(900); // standing in his sight well past the time a notice may come again
+    const said = () => d.A.logs.slice(from).filter((l) => NOTICE_TRAINER.test(l)).length;
+    t.check('standing in his sight, the notice is said once', said() === 1, `said ${said()} times`);
     // leaves the line of sight and re-enters: another block
     await route(d, d.A, AWAY); await d.step(30);
     await route(d, d.A, T.sight); await d.step(30);
     const c2 = await box(d.A, 'BLOCKED_COUNT');
     t.check('on re-entering his line of sight BLOCKED_COUNT goes up again', c2 > c1, `${c1} -> ${c2}`);
+    await d.step(200);
+    t.check('and the notice is said again', said() === 2, `said ${said()} times`);
   } finally { await d.close(); }
 
   // ---- the same trainer with the partner nearby (B on the same route, 3 tiles away)

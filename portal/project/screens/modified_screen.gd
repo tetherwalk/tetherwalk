@@ -10,6 +10,9 @@ const ModifiedPlay := preload("res://screens/modified_play.gd")
 const CrashLog := preload("res://crash_log.gd")
 const Lang := preload("res://lang.gd")
 const NameStep := preload("res://name_step.gd")
+const PlayTime := preload("res://play_time.gd")
+const RomLibrary := preload("res://rom_library.gd")
+const SavesScreen := preload("res://saves_screen.gd")
 const Notices := preload("res://notices.gd")
 const Portal := preload("res://portal.gd")
 const UI := preload("res://ui.gd")
@@ -18,12 +21,14 @@ const UITheme := preload("res://ui_theme.gd")
 var shell
 var lib: ModifiedLibrary
 var _first := "" # the entry whose verdict the first notice waits for
+var _waiting := {} # the "cannot play together yet" dialog of an entry being checked: {"sha1", "dialog", "then"}
 
 
 func _init(main) -> void:
 	shell = main
 	lib = ModifiedLibrary.new(main.library)
 	lib.checked.connect(_on_checked)
+	lib.running = _running
 
 
 func any() -> bool:
@@ -39,9 +44,9 @@ func take_rom(path: String) -> bool:
 		"too_large":
 			_problem(Lang.t("That file is too large to be a GBA game."))
 		"damaged":
-			_problem(Lang.t("That file is damaged or incomplete."))
+			_problem(Lang.t("That file is damaged or incomplete. Copy it to this device again, then choose it."))
 		"save_failed":
-			_problem(Lang.t("Could not save the ROM inside the app."))
+			_problem(Lang.t("Could not save the ROM inside the app. Free some space and try again."), false)
 		_:
 			return false
 	return true
@@ -67,7 +72,7 @@ func take_patch(path: String) -> bool:
 func _keep_patched(c: Dictionary, path: String) -> void:
 	var r := lib.keep(c.data, _file_title(path), c.base)
 	if r.has("reason"):
-		_problem(Lang.t("Could not save the ROM inside the app."))
+		_problem(Lang.t("Could not save the ROM inside the app. Free some space and try again."), false)
 		return
 	_added(r)
 
@@ -76,8 +81,15 @@ func _file_title(path: String) -> String:
 	return shell.roms_ctl._picked_name(path).get_basename()
 
 
-func _problem(text: String) -> void:
-	UI.choice(Lang.t("This file cannot be used"), text, [{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok"}], {"name": "modified_problem", "owner": shell})
+# `refused`: the file itself is the trouble, so the notice has a door to Help (rom_screen.gd _help_on_file)
+func _problem(text: String, refused := true, from_help := false) -> void:
+	var actions: Array = [{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok"}]
+	var opts := {"name": "modified_problem", "owner": shell}
+	if refused:
+		actions.append({"text": Lang.t("Help"), "name": "help", "on": func(): shell.roms_ctl._help_on_file(func(): _problem(text, true, true))})
+	if from_help:
+		opts["start"] = "help"
+	UI.choice(Lang.t("This file cannot be used"), text, actions, opts)
 
 
 func _added(r: Dictionary) -> void:
@@ -97,6 +109,8 @@ func _added(r: Dictionary) -> void:
 
 
 func _say_first(sha1: String) -> void:
+	if not lib.exists(sha1): # deleted while its first check ran
+		return
 	UI.choice(Lang.t("Modified game"), lib.coop_line(sha1),
 		[{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok", "on": func(): _offer_carry(sha1)}], {"name": "modified_notice", "owner": shell})
 
@@ -107,20 +121,128 @@ func _on_checked(sha1: String) -> void:
 	if _first == sha1:
 		_first = ""
 		_say_first(sha1)
+	var waited := _waiting
+	if waited.get("sha1", "") == sha1:
+		_waiting = {}
+		if is_instance_valid(waited.dialog):
+			waited.dialog.dismiss()
+		else:
+			waited = {}
 	shell.games_ctl._resume_join_if_ready() # a join that waited for this file
+	if waited.get("sha1", "") == sha1 and waited.then.is_valid():
+		waited.then.call()
+
+
+## A game this device has but cannot play together with: the true reason and what can be done, instead of "You do not have this
+## game". While it is still being checked, `then` runs once the answer arrives, unless the dialog was closed by then.
+func say_not_together(sha1: String, then := Callable(), cancel := Callable()) -> void:
+	lib.check_later(sha1)
+	var wait := lib.checking(sha1)
+	if wait and _waiting.get("sha1", "") == sha1 and is_instance_valid(_waiting.dialog):
+		return
+	var close := func():
+		if _waiting.get("sha1", "") == sha1: # a second card, of another game being checked, keeps its own wait
+			_waiting = {}
+		if cancel.is_valid():
+			cancel.call()
+	var actions: Array = []
+	if not wait:
+		actions.append({"text": Lang.t("Play alone"), "kind": "primary", "name": "PlayModified", "on": func():
+			close.call()
+			play(sha1)})
+	actions.append({"text": Lang.t("Cancel"), "cancel": true, "on": close})
+	var dialog = UI.choice(Lang.t("Modified game"), lib.coop_line(sha1), actions, {"name": "modified_no_coop", "owner": shell})
+	if wait:
+		_waiting = {"sha1": sha1, "dialog": dialog, "then": then}
+
+
+## True while a game or a room is open here: no save is put back then
+func _running() -> bool:
+	return shell.roms_ctl._slot_busy() or shell.screens.entries.any(func(e: Dictionary) -> bool: return is_instance_of(e.screen, ModifiedPlay))
+
+
+func _say(title: String, body: String, id: String) -> void:
+	UI.choice(title, body, [{"text": Lang.t("Close"), "cancel": true}], {"name": id, "owner": shell})
+
+
+## The copies kept of an entry's saved games, to put one back
+func _earlier(sha1: String) -> void:
+	var box := VBoxContainer.new()
+	var opened: Array = [] # the list dialog, for the rows to close it
+	for c: Dictionary in lib.copies(sha1):
+		var lines := PackedStringArray()
+		for place: Dictionary in c.places:
+			var words := PackedStringArray([Lang.t("Save file %d") % place.slot])
+			if place.minutes >= 0:
+				words.append(PlayTime.text(place.minutes))
+			if place.team != "":
+				words.append(place.team)
+			lines.append(" · ".join(words))
+		var row := UI.list_row(SavesScreen.date_text(c.time), "\n".join(lines), func():
+			if not opened.is_empty() and is_instance_valid(opened[0]):
+				opened[0].dismiss()
+			_ask_restore(sha1, c))
+		row.name = "Copy_" + str(c.name)
+		box.add_child(row)
+		SavesScreen.fit_row(row)
+	opened.append(UI.choice(Lang.t("Earlier saves"), Lang.t("Copies of your saved games, kept before playing together and before putting one back."),
+		[{"text": Lang.t("Cancel"), "cancel": true}], {"content": box, "name": "modified_copies", "owner": shell}))
+
+
+func _ask_restore(sha1: String, c: Dictionary) -> void:
+	if _running():
+		_say(Lang.t("Close the game first"), Lang.t("A save cannot be put back while a game or a room is open on this device."), "modified_restore_busy")
+		return
+	var files := PackedStringArray()
+	for place: Dictionary in c.places:
+		files.append(Lang.t("Save file %d") % place.slot)
+	var body := Lang.t("This replaces %s with the copy from %s. Your saved games of now are kept first, in this same list. Other save files stay as they are.") % [", ".join(files), SavesScreen.date_text(c.time)]
+	UI.choice(Lang.t("Put this copy back?"), body, [
+		{"text": Lang.t("Restore"), "kind": "primary", "name": "restore_ok", "on": func():
+			var why := lib.restore_copy(sha1, c.name)
+			shell.roms_ctl._fill_roms()
+			_say(Lang.t("Earlier saves"), why if why != "" else Lang.t("Your saved games were put back."), "modified_restored")},
+		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "modified_restore", "start": "cancel", "owner": shell})
 
 
 # The ways to play together are the clean games': the game is chosen, and their own screens take over
 func play_together(sha1: String) -> void:
+	if lib.on_trial(sha1) and not lib.full_coop(sha1):
+		_ask_trial(sha1, play_together)
+		return
 	shell.roms_ctl._select_rom(sha1)
 	shell.roms_ctl._fill_roms()
 	shell.play_ctl._play_menu()
 
 
 func join(sha1: String) -> void:
+	if lib.on_trial(sha1) and not lib.full_coop(sha1):
+		_ask_trial(sha1, join)
+		return
 	shell.roms_ctl._select_rom(sha1)
 	shell.roms_ctl._fill_roms()
 	shell.games_ctl._join_with_code()
+
+
+# The ordinary games' own list of save files: the library already reads and writes this entry's folder
+func save_files(sha1: String) -> void:
+	shell.roms_ctl._select_rom(sha1)
+	shell.roms_ctl._fill_roms()
+	shell.play_ctl._open_slots()
+
+
+# Asked once per verdict, before a version on trial is played together: what may go wrong, and the copy made before
+func _ask_trial(sha1: String, then: Callable) -> void:
+	UI.choice(Lang.t("Play it together on trial?"), Lang.t("This version changes how the game works inside, so playing together may freeze or behave oddly, and you could lose what you play. Your saved game is copied before. If something looks wrong at the start, co-op stops on its own."),
+		[{"text": Lang.t("Try it"), "kind": "primary", "name": "try", "on": func():
+			var why := lib.accept_trial(sha1)
+			if why != "":
+				_problem(why)
+				return
+			shell.roms_ctl._fill_roms()
+			then.call(sha1)},
+		{"text": Lang.t("Play alone"), "name": "alone", "on": func(): play(sha1)},
+		{"text": Lang.t("Cancel"), "cancel": true, "name": "cancel"}], {"name": "modified_trial", "owner": shell})
 
 
 func _offer_carry(sha1: String) -> void:
@@ -148,17 +270,26 @@ func fill(box: Control) -> void:
 func _row(e: Dictionary) -> Button:
 	var sha1: String = e.sha1
 	lib.check_later(sha1) # none yet, or reached with an older manifest
-	var full := lib.full_coop(sha1)
+	var trial := lib.on_trial(sha1)
+	var full := lib.full_coop(sha1) or trial
 	var actions: Array = []
 	if full:
-		actions.append({"text": Lang.t("Play together"), "kind": "primary", "name": "PlayTogether", "on": func(): play_together(sha1)})
+		actions.append({"text": Lang.t("Play together (on trial)") if trial else Lang.t("Play together"), "kind": "primary", "name": "PlayTogether", "on": func(): play_together(sha1)})
 		actions.append({"text": Lang.t("Join with a code"), "name": "JoinModified", "on": func(): join(sha1)})
+	actions.append({"text": Lang.t("Play alone"), "name": "PlayModified", "on": func(): play(sha1)})
+	# the six places are co-op's and the clean games' screen serves them; a game only played alone has one save. What a game played
+	# together once keeps in the others stays in reach when a newer check no longer accepts it: it can be exported or deleted there
+	if lib.full_coop(sha1) or range(2, RomLibrary.MAX_SLOTS + 1).any(func(n: int) -> bool: return shell.library.slot_has_game(sha1, n)):
+		actions.append({"text": Lang.t("Save files"), "name": "OpenSlots", "on": func(): save_files(sha1)})
 	actions.append_array([
-		{"text": Lang.t("Play alone"), "name": "PlayModified", "on": func(): play(sha1)},
 		{"text": Lang.t("Rename"), "name": "RenameModified", "on": func(): _rename(sha1)},
 		{"text": Lang.t("Delete"), "kind": "danger", "name": "DeleteModified", "on": func(): _ask_delete(sha1)},
 		{"text": Lang.t("Cancel"), "cancel": true}])
-	var menu := func(): UI.choice(e.name, "", actions, {"name": "modified_menu", "menu": true, "owner": shell})
+	var menu := func():
+		var shown := actions.duplicate()
+		if not lib.copies(sha1).is_empty(): # asked when the menu opens: a copy may have been made since the row was built
+			shown.insert(shown.size() - 2, {"text": Lang.t("Earlier saves"), "name": "CopiesModified", "on": func(): _earlier(sha1)})
+		UI.choice(e.name, "", shown, {"name": "modified_menu", "menu": true, "owner": shell})
 	var row := UI.list_row(e.name, lib.coop_line(sha1), menu if full else func(): play(sha1),
 		shell.play_ctl._overflow_button(Lang.t("More"), menu))
 	row.name = "Mod_" + sha1.left(8)
@@ -183,7 +314,7 @@ func _row(e: Dictionary) -> Button:
 	row.custom_minimum_size.y = 56.0
 	preload("res://saves_screen.gd").fit_row(row) # the sentence wraps and the row grows
 	if not lib.checking(sha1): # added after fit_row, which would wrap the badge's own word letter by letter
-		var badge := UI.badge(Lang.t("Full co-op") if full else Lang.t("Play alone"), "success" if full else "")
+		var badge := UI.badge(Lang.t("On trial") if trial else Lang.t("Full co-op") if full else Lang.t("Play alone"), "warning" if trial else "success" if full else "")
 		badge.name = "coop_badge"
 		var words: Node = row.find_child("title", true, false).get_parent()
 		words.add_child(badge)
@@ -225,6 +356,9 @@ func play(sha1: String, anyway := false) -> Control:
 	if not Portal.can_write(own.saves_dir):
 		Notices.open("D53", shell, {}, {"retry": func(): play(sha1, anyway)})
 		return null
+	if own.save_busy(sha1, 1):
+		Notices.open("D53", shell, {"why": "busy"}, {"retry": func(): play(sha1, anyway)})
+		return null
 	var offer: String = "" if anyway else own.damaged_save_offer(sha1, 1)
 	if offer != "":
 		shell.play_ctl.ask_damaged_save(own, sha1, 1, offer, false, func(skip: bool): play(sha1, skip))
@@ -241,7 +375,7 @@ func play(sha1: String, anyway := false) -> Control:
 	screen.cover_file = shell.library.cover_path(sha1)
 	if not screen.start(got.data, ProjectSettings.globalize_path(own.save_path(sha1))):
 		screen.free()
-		_problem(Lang.t("The game could not be started. The file may be damaged."))
+		_problem(Lang.t("The game could not be started. The file may be damaged: add it again."))
 		return null
 	shell.lobby.hide()
 	shell.backdrop.set_active(false)

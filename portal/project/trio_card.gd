@@ -83,6 +83,9 @@ static func build(room: TrioRoom, on_go_on: Callable, on_split: Callable) -> Con
 		var b := UI.button(Lang.t("Go on without %s") % room.name_of(go), func(): on_go_on.call(go), "primary")
 		b.name = "trio_go_on"
 		box.add_child(b)
+		var cost := UI.label(Lang.t("If you go on, the fighters command %s's Pokémon. That player gets them back as the battle leaves them, and a defeat counts for them too.") % room.name_of(go), "DimLabel")
+		cost.name = "trio_go_on_cost"
+		box.add_child(cost)
 	var split_row := HBoxContainer.new()
 	var split := CheckButton.new()
 	split.name = "trio_split"

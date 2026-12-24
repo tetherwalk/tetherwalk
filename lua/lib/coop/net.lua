@@ -12,6 +12,8 @@ local say, M, Coop = C.say, C.M, C.Coop
 
 -- The notice for a failed install (loader.install's reason is for the log): a ROM the mod does not know, the game not on the map
 -- yet, or anything else (it tries again by itself)
+local selftest = require("lib.selftest")
+
 local function patch_note(err)
   err = tostring(err)
   if err:find("supported", 1, true) or err:find("recognised", 1, true) or err:find("another ROM", 1, true) then return "note.patch_unsupported" end
@@ -33,16 +35,17 @@ end
 
 -- ---- network --------------------------------------------------------------------------------------------------
 
-M.RETRY_MAX = 3600 -- the longest wait between two tries to come back: 60 s
+M.RETRY_MAX = 1200 -- the longest wait between two tries to come back: 20 s, what a partner waits at most once the network is there again
+M.RETRY_SLOW_MAX = 3600 -- and to a server that answered "not now": 60 s
 
---- Frames to wait before the next try: 5, 10, 20, 40, then 60 s, up to a fifth less by chance, so that a restarted server
---- does not get everybody back in the same second. `slow` (the server said "not now") starts at 40 s. The dice are this
+--- Frames to wait before the next try: 5, 10, then 20 s, up to a fifth less by chance, so that a restarted server
+--- does not get everybody back in the same second. `slow` (the server said "not now"): 40, then 60 s. The dice are this
 --- client's own: math.random draws the game's seeds (battles, randomizer) and is not touched.
 ---@param slow? boolean
 ---@return integer
 function Coop:_retry_delay(slow)
   local n = math.min(math.max(self.retries, slow and 3 or 0), 4)
-  local d = math.min(M.RECONNECT_EVERY << n, M.RETRY_MAX)
+  local d = math.min(M.RECONNECT_EVERY << n, slow and M.RETRY_SLOW_MAX or M.RETRY_MAX)
   self.dice = (self.dice * 1103515245 + 12345) & 0x7FFFFFFF
   return d - (self.dice >> 8) % (d // 5 + 1)
 end
@@ -76,6 +79,7 @@ function Coop:disconnect(kind, detail)
   self.aways, self.partner_away, self.away_sent = nil, false, nil
   self.peer_hi, self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil, nil
   self.pending_state = nil -- the partner's story still waiting: its game may be another one by the rejoin, where it tells it again
+  self.mine = {} -- the host drops a request whose asker goes: nothing of ours waits for an answer any more
   if self.trio then self:_trio_lost() end -- what each seat was is kept for the rejoin
   if self.link then
     if had or not self.reconnect_at then self.reconnect_at = self.frame + self:_retry_delay() end -- back by itself
@@ -169,13 +173,69 @@ end
 --- Whether an automatic reconnect may connect now.
 ---@return boolean
 function Coop:_may_reconnect()
+  local full = self.told.full
+  if full and (self.env.time or os.time)() - full.t < M.FULL_SECONDS then return false end
   return not self.gated or (self.reach_at ~= nil and self.frame - self.reach_at <= M.REACH_FRESH)
+end
+
+--- "Room full" to a game that is going in: one closed and opened again at once meets its own old seat, which the relay gives back
+--- after some seconds of silence. So the answer is believed only when it stays. The count goes with `told`: a "joined" or something
+--- the player does starts over.
+---@return boolean asked false when it has been asked enough (or this game is not going in)
+function Coop:_ask_full_again()
+  local n = self.told.full and self.told.full.n or 0
+  if self.in_room or not (self.link or self.joining) or n >= M.FULL_TRIES then return false end
+  self:disconnect()
+  self.reconnect_at = self.frame + M.FULL_EVERY
+  self.told.full = { n = n + 1, t = (self.env.time or os.time)() }
+  if self:first_time("join_retry") then self:notify(say("note.join_retry")) end
+  return true
 end
 
 --- Tries to load the stub into the running game and tells the player once when it works or why not.
 ---@return boolean ok
 ---@return string? err
+-- The self-test of a modified game (lib/selftest.lua): nil for a game that is not one.
+function Coop:_selftest()
+  if self.test == nil then
+    self.test = require("lib.romselect").modified and selftest.new(self.env.mem, select(2, loader.table_image())) or false
+  end
+  return self.test or nil
+end
+
+-- For the app's status line (coop_main.lua): "failed" or "passed" for a modified game whose self-test is settled, nil otherwise.
+function Coop:selftest_state()
+  local t = self.test
+  return t and (t.failed and "failed" or t.passed and "passed") or nil
+end
+
+-- It failed: co-op ends with one sentence and the game goes on alone, with its own code back. Nothing is written to the save, and
+-- this client does nothing more to this game (Coop:on_frame).
+function Coop:_selftest_fail(why)
+  self.test.failed = why
+  self:dbg("self-test failed: " .. why)
+  self:leave()
+  -- nothing of co-op runs after this: controls a wait was holding are let go here, or nobody ever does
+  if self.holding then
+    self.holding = false
+    self.env.mem.write8(require("data.symbols").addr.sLockFieldControls, 0)
+  end
+  self.want_stub = false
+  loader.blocked = true
+  loader.unpatch(self.env)
+  self:notify(say("note.selftest_fail"))
+end
+
 function Coop:_try_install()
+  local test = self:_selftest()
+  if test then
+    if test.failed then return false, "the self-test of this modified game failed" end
+    if not test.checked and self.save:overworld() and self.save:sb1() then
+      local why = selftest.before(self.env.mem)
+      if why then self:_selftest_fail(why); return false, "the self-test of this modified game failed" end
+      test.checked = true
+    end
+  end
   local fresh = self.box:u32("MAGIC") ~= mailbox.MAGIC -- a game loaded (or started) since the last install
   local ok, err = loader.install(self.env)
   if ok then
@@ -221,6 +281,7 @@ end
 ---@return boolean ok
 ---@return string? err
 function Coop:host(addr, port, n)
+  if self.test and self.test.failed then self:notify(say("note.selftest_fail")); return false, "the self-test of this modified game failed" end
   self.retries, self.told = 0, {} -- a try by hand: the waits and the notices start again
   if self.link then self.link = nil; self:_unpair() end -- a new room: the old one is not gone back to
   self:_ob_forget()
@@ -253,6 +314,7 @@ end
 ---@return boolean ok
 ---@return string? err
 function Coop:join(code, addr, port, was)
+  if self.test and self.test.failed then self:notify(say("note.selftest_fail")); return false, "the self-test of this modified game failed" end
   local prev = self.link
   self.retries, self.told = 0, {} -- a try by hand: the waits and the notices start again
   self.joining, self.reconnect_at = nil, nil
@@ -263,6 +325,53 @@ function Coop:join(code, addr, port, was)
   if not ok then return self:_first_try_failed(err) end
   self:install()
   return self:send({ t = "join", room = tostring(code), was = was, k = k, v = M.PROTO, ga = true })
+end
+
+--- The portal, before it connects to an online relay: the SHA-256 (hex) of the key it holds for the partner of that room, "" for
+--- none (docs/protocol.md "Pair key and meet"). Without this call no "pairkey" is sent and no key is handed to the portal.
+---@param have string
+function Coop:pair_have(have) self.pk = have end
+
+--- "Play again": the pair's key instead of a room code. `code` is the last room's, joined instead when the relay does not know
+--- "meet" (Coop:_meet_refused). The key is never logged.
+---@param key string 64 hex digits
+---@param seat? integer the seat remembered from that room
+---@param sk? string the seat secret given there
+---@param code string
+---@param addr string
+---@param port integer
+---@return boolean ok
+---@return string? err
+function Coop:meet(key, seat, sk, code, addr, port)
+  if self.test and self.test.failed then self:notify(say("note.selftest_fail")); return false, "the self-test of this modified game failed" end
+  self.retries, self.told = 0, {} -- a try by hand: the waits and the notices start again
+  if self.link then self.link = nil; self:_unpair() end
+  self.joining, self.reconnect_at = nil, nil
+  local asked = { addr = addr, port = port, room = tostring(code), meet = { t = "meet", k = key, seat = seat, sk = sk, v = M.PROTO, ga = true } }
+  local ok, err = self:connect(addr, port)
+  self.joining = asked
+  if not ok then return self:_first_try_failed(err) end
+  self:install()
+  return self:send(asked.meet)
+end
+
+--- A relay with no "meet" (an older one says not_in_room): the last room's code, on the same connection
+function Coop:_meet_refused()
+  local j = self.joining
+  self.joining = { addr = j.addr, port = j.port, room = j.room }
+  return self:send({ t = "join", room = j.room, v = M.PROTO, ga = true })
+end
+
+--- With both seats taken: the key held for this partner, so both end with the same one. Not said to a relay with no `ga`: it is older
+--- than the pair keys and would only forward it
+function Coop:_pk_ask()
+  self.pk_at = nil
+  if self.pk and self.ob.on and not self.trio then self:send({ t = "pairkey", have = self.pk }) end
+end
+
+--- The relay said "wait" (a new key less than a minute ago): asked again when the time is up
+function Coop:_pk_tick()
+  if self.pk_at and self.frame >= self.pk_at and self.in_room and self.partner_present then self:_pk_ask() end
 end
 
 --- Moves this running game into another room, live (the guest that played alone on this device's relay goes into its host's room): the
@@ -313,6 +422,21 @@ function Coop:ping_now()
     self:send({ t = "ping" })
   end
   return self.rtt
+end
+
+--- True when a partner in the room has not been heard from for PEER_SILENCE frames (10 s, what a pair battle already tolerates; a
+--- partner sends a "pk" twice a second). One that said it is away is not that. In a trio, any present seat: the worst partner counts.
+--- Only for the portal's Menu: nothing in the game depends on it.
+---@return boolean
+function Coop:partner_quiet()
+  if not (self.sock and self.in_room and self.partner_present) then return false end
+  if self.trio then
+    for _, s in ipairs(self:_trio_present()) do
+      if not (self.aways and self.aways[s]) and self.frame - (self.peers[s].last or self.frame) > M.PEER_SILENCE then return true end
+    end
+    return false
+  end
+  return not self.partner_away and self.frame - self.last_peer > M.PEER_SILENCE
 end
 
 --- A one-line summary of the connection for the console: room, partner and stub state.

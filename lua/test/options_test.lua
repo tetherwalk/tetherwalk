@@ -85,4 +85,36 @@ function T.same_table_is_applied_once()
   assert(not rules.merge(c.pair.rules).conv_heal, "an unchanged table is not applied again")
 end
 
+-- The mark of a cheat lives in the save: going back to a save from before it (a reset without saving) left the cheats shown as on
+-- in the app and doing nothing in the game.
+function T.cheats_count_again_in_a_save_from_before_them()
+  local cheats = require("lib.cheats")
+  local c, frames = lone()
+  c.options = { convenience = {}, cheats = { rare_candies = true, money = true, flee = true }, free_mode = false }
+  frames(2)
+  assert(c.extras:effective().cheat_flee, "on in the first life")
+  c.save:write_var(cheats.VAR, 0) -- what the loaded save says
+  c.save:write_var(cheats.N_VAR, 0)
+  c.save:set_money(3000)
+  c:_new_life()
+  frames(2)
+  assert(cheats.on(c.save) and c.extras:effective().cheat_flee and c.extras:effective().cheat_candies, "the loaded save is marked and they work")
+  assert(c.save:money() == options.MONEY, "the money of the game that starts: " .. tostring(c.save:money()))
+end
+
+function T.another_setting_does_not_refill_the_wallet()
+  local c, frames = lone()
+  c.options = { convenience = { repel = false }, cheats = { money = true }, free_mode = false }
+  frames(2)
+  c.save:set_money(1234) -- spent
+  c.options = { convenience = { repel = true }, cheats = { money = true }, free_mode = false }
+  frames(2)
+  assert(c.save:money() == 1234, "an unrelated setting: " .. tostring(c.save:money()))
+  c.options = { convenience = { repel = true }, cheats = { money = false }, free_mode = false }
+  frames(2)
+  c.options = { convenience = { repel = true }, cheats = { money = true }, free_mode = false }
+  frames(2)
+  assert(c.save:money() == options.MONEY, "turned off and on again it does")
+end
+
 return T

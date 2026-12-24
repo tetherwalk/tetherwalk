@@ -7,6 +7,8 @@
 ## player's language; the raw text goes only to the crash log and to the dialog's "Copy the details".
 extends RefCounted
 
+const FailSteps := preload("res://fail_steps.gd")
+const CodeCover := preload("res://code_cover.gd")
 const UI := preload("res://ui.gd")
 const Lang := preload("res://lang.gd")
 const Portal := preload("res://portal.gd")
@@ -20,11 +22,48 @@ const REPLACED := ["D13", "D14", "D15", "D16", "D17", "D54"]
 const REASONS := ["no_activity", "permission", "incompatible", "timeout", "declined", "no_host", "lost", "cancelled", "other"]
 # The dialogs by id, for the checks
 const IDS := ["N1", "N2", "N3", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20",
-	"D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D45", "D46", "D47", "D48", "D49", "D50", "D51", "D52", "D53", "D54", "D55"]
+	"D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D45", "D46", "D47", "D48", "D49", "D50", "D51", "D52", "D53", "D54", "D55", "D56"]
 
 
 static func _a(key: String, text: String, kind := "", cancel := false) -> Dictionary:
 	return {"key": key, "text": text, "kind": kind, "cancel": cancel}
+
+
+# ---- the emulator library that did not load ------------------------------------------------------------------------------
+
+# The names the desktop builds ship beside the program (mgba.gdextension). Android keeps its library inside the APK.
+const CORE_FILES := {"Windows": ["libmgba_godot.windows.template_release.x86_64.dll"],
+	"Linux": ["libmgba_godot.linux.template_release.x86_64.so", "libmgba_godot.linux.template_release.arm64.so"]}
+
+
+## Why the emulator is not there, from what `dir` (the program's folder) holds: "missing" (the library is not beside the program),
+## "blocked" (it is there and the system did not load it) or "other" (a system where there is no file to look for).
+static func core_fault(dir: String, os_name: String) -> String:
+	if not CORE_FILES.has(os_name):
+		return "other"
+	for f: String in CORE_FILES[os_name]:
+		if FileAccess.file_exists(dir.path_join(f)):
+			return "blocked"
+	return "missing"
+
+
+static func core_steps(dir: String, os_name: String) -> Array:
+	match [os_name, core_fault(dir, os_name)]:
+		["Windows", "missing"]:
+			return [Lang.t("A part of the app is not beside the program. Close the app, unzip the whole folder and open Tetherwalk.exe inside it."),
+				Lang.t("Still not there? A security program may have taken it: look in Windows Security, under Protection history."),
+				Lang.t("Download the zip again from the Releases page and unzip it to a new folder. Your saved games stay.")]
+		["Windows", "blocked"]:
+			return [Lang.t("A part of the app is there, but Windows did not load it. Download the zip again and unzip the whole folder."),
+				Lang.t("Windows may have blocked it: this version is not signed, and Smart App Control cannot let one program through. Do not turn off any protection."),
+				Lang.t("If it goes on, play on another PC, on Linux or on Android, and report it on the project's GitHub page.")]
+		["Linux", "missing"]:
+			return [Lang.t("A part of the app is not beside the program. Close the app and unpack the whole archive with tar -xzf."),
+				Lang.t("Keep its files together and open Tetherwalk.sh inside that folder.")]
+		["Linux", "blocked"]:
+			return [Lang.t("A part of the app is there, but this computer did not load it. It needs a 64-bit Linux with glibc 2.31 or newer."),
+				Lang.t("Download the archive again from the Releases page and unpack the whole folder.")]
+	return []
 
 
 # ---- the plugin's reasons -----------------------------------------------------------------------------------------------
@@ -172,6 +211,7 @@ static func not_possible(op: String, why: String) -> String:
 static func spec(id: String, p := {}) -> Dictionary:
 	var t := ""
 	var b := ""
+	var steps: Array = []
 	var acts: Array = []
 	match id:
 		"N1":
@@ -180,14 +220,17 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("other", Lang.t("Choose another patch..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"N2":
 			t = Lang.t("This app cannot run the game")
-			b = Lang.t("The emulator part of this build did not load. Install the app again.")
-			if str(p.get("os", OS.get_name())) == "Windows": # there it is usually the system or an antivirus holding the library back
-				b = Lang.t("Windows or an antivirus may have blocked a part of the app. Check their protection history, and that you unzipped the whole folder.")
+			steps = core_steps(str(p.get("dir", OS.get_executable_path().get_base_dir())), str(p.get("os", OS.get_name())))
+			b = "\n".join(PackedStringArray(steps)) if not steps.is_empty() else Lang.t("A part of the app is missing or broken. Install the app over this one, without removing it first, so your saved games stay.")
 			acts = [_a("ok", Lang.t("OK"), "primary", true)]
 		"N3":
 			t = Lang.t("The server address is not valid")
 			b = str(p.get("text", ""))
 			acts = [_a("settings", Lang.t("Open Settings"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D56": # A join that could not be made (join_game.gd join): p.text says why
+			t = Lang.t("Could not join the game")
+			b = str(p.get("text", ""))
+			acts = [_a("ok", Lang.t("OK"), "primary", true)]
 		"D1":
 			t = Lang.t("Add your ROM first")
 			b = Lang.t("You need your own dump of the cartridge. The app keeps a private copy and never changes it.")
@@ -197,8 +240,8 @@ static func spec(id: String, p := {}) -> Dictionary:
 			b = Lang.t("The emulator could not open this ROM. It may be damaged: add it again from your dump.")
 			acts = [_a("again", Lang.t("Add the ROM again..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D3":
-			t = Lang.t("Another app is using the game's port")
-			b = Lang.t("Port %d is taken, perhaps by another copy of Tetherwalk. Close it and try again.") % int(p.get("port", 0))
+			t = Lang.t("Another app is in the way")
+			b = Lang.t("Tetherwalk may already be open. Close the other copy, or restart this device, then try again.")
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D4":
 			t = Lang.t("That file is not a ROM this app plays")
@@ -217,6 +260,8 @@ static func spec(id: String, p := {}) -> Dictionary:
 		"D7":
 			t = Lang.t("That file is not a ROM hack patch")
 			b = Lang.t("The app takes IPS, UPS and BPS patches.")
+			if str(p.get("why", "")) != "": # a zip without one (file_guess.gd)
+				b = str(p.why)
 			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D8":
 			t = Lang.t("Add the original ROM first")
@@ -258,11 +303,11 @@ static func spec(id: String, p := {}) -> Dictionary:
 				b = Lang.t("%s did not answer. Check that it is hosting and that both are on the same network.") % str(p.get("where", ""))
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("change", Lang.t("Change the address")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D14":
-			t = Lang.t("There is no room %s") % str(p.get("room", ""))
+			t = Lang.t("There is no room %s") % CodeCover.plain(p.get("room", ""))
 			b = Lang.t("The code may be mistyped, or the room was closed.")
 			acts = [_a("retype", Lang.t("Type the code again"), "primary"), _a("create", Lang.t("Create a room")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D15":
-			t = Lang.t("Room %s is full") % str(p.get("room", ""))
+			t = Lang.t("Room %s is full") % CodeCover.plain(p.get("room", ""))
 			b = Lang.t("Ask your partner for the right code, or create your own room.")
 			acts = [_a("create", Lang.t("Create a room"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D16":
@@ -271,7 +316,10 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("local", Lang.t("Local game")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D17":
 			t = Lang.t("Lost the connection to the server")
-			b = Lang.t("The app keeps trying; you can also go back to the menu.") + " " + Lang.t("What you have not saved in the game (START > SAVE) may be lost.") # quitting saves nothing in the game
+			b = Lang.t("The app keeps trying; you can also go back to the menu.") + " " + Lang.t("What you have not saved in the game (START > SAVE) may be lost.")
+			if p.get("local", false): # a Local game has no server: what dropped is the partner
+				t = Lang.t("Lost the connection to your partner")
+				b = Lang.t("A short network cut mends itself. If your partner closed the app, quit to the menu; then you both choose Continue and go back to your last save together.")
 			acts = [_a("wait", Lang.t("Keep trying"), "primary", true), _a("quit", Lang.t("Quit to menu"))]
 		"D18":
 			t = Lang.t("Nothing was saved")
@@ -316,7 +364,7 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("type", Lang.t("Type the code")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D27":
 			t = Lang.t("That is not the game's code")
-			b = Lang.t("Scan the code on the other phone's Local game screen.")
+			b = Lang.t("Scan the QR code shown on the other phone's screen.")
 			acts = [_a("scan", Lang.t("Scan again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D28":
 			t = Lang.t("Could not join the other phone's Wi-Fi")
@@ -326,8 +374,9 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("scan", Lang.t("Scan again")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D29":
 			t = Lang.t("The other device did not answer")
-			b = Lang.t("Check that both are on the same Wi-Fi and that it still shows the game.") + " " \
-				+ Lang.t("Some home routers keep the devices on them apart (a guest network, or client isolation): then join the host phone's own Wi-Fi by scanning its code.")
+			steps = [Lang.t("Check that the other device still shows the game."), Lang.t("Check that both are on the same Wi-Fi."),
+				Lang.t("Some home routers keep the devices on them apart (often the case on a guest network): then join the host phone's own Wi-Fi by scanning its code.")]
+			b = "\n".join(PackedStringArray(steps))
 			acts = [_a("retry", Lang.t("Look again"), "primary"), _a("scan", Lang.t("Scan its code again")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D30":
 			t = Lang.t("A local game is running on this phone")
@@ -348,10 +397,11 @@ static func spec(id: String, p := {}) -> Dictionary:
 		"D34":
 			if p.get("menu", false) == true: # the app goes, the room stays: a drop, to the relay
 				t = Lang.t("Quit to the menu?")
-				b = Lang.t("Your partner's game waits for you; you can come back with the same code.")
+				b = Lang.t("Your partner plays on. To come back, choose Continue on this game.") if p.get("local", false) else Lang.t("Your partner's game waits for you; you can come back with the same code.")
+				b += "\n" + Lang.t("What you have not saved in the game (START > SAVE) may be lost.") # the same words as quitting alone (game_flow.gd)
 			else: # "leave" to the relay: the pair is over, the partner plays on
 				t = Lang.t("Leave the room?")
-				b = Lang.t("Your partner is told and does not wait; you can come back with the same code.")
+				b = Lang.t("Your partner is told and does not wait. To play together again, quit to the menu and choose Continue.") if p.get("local", false) else Lang.t("Your partner is told and does not wait; you can come back with the same code.")
 			acts = [_a("leave", Lang.t("Leave"), "danger"), _a("cancel", Lang.t("Stay"), "", true)]
 		"D35":
 			t = Lang.t("Cheat mode")
@@ -369,7 +419,7 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("apply", Lang.t("Apply"), "primary"), _a("see", Lang.t("See the changes")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D38":
 			t = Lang.t("This configuration needs a newer Tetherwalk")
-			b = Lang.t("Update the app, then import it again.")
+			b = Lang.t("Update the app, then import it again.") + " " + Portal.newest_line()
 			acts = [_a("ok", Lang.t("OK"), "primary", true)]
 		"D39":
 			t = Lang.t("This hack could not be rebuilt")
@@ -403,7 +453,7 @@ static func spec(id: String, p := {}) -> Dictionary:
 			var which := str(p.get("name", ""))
 			if bool(p.get("game", true)):
 				t = Lang.t("Delete this save file?")
-				b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device, and so are its rules. The other save files and the ROM stay. A copy is kept: tap Get a save back on this save file's place.") % [int(p.get("slot", 1)), which]
+				b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device, and so are its rules. The other save files and the ROM stay. A copy is kept: choose Get a save back on this save file's place.") % [int(p.get("slot", 1)), which]
 				acts = [_a("delete", Lang.t("Delete this save file"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
 			else:
 				t = Lang.t("Delete this save file?")
@@ -443,7 +493,10 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("restore", Lang.t("Get it back"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D53": # The disk is full or the saves folder cannot be written: the game does not start (portal.gd can_write)
 			t = Lang.t("There is no room to save your game")
-			b = Lang.t("The device may be out of space. Free some space and try again.")
+			b = Lang.t("The device may be out of space. Free some space and try again. The game has not started, so nothing was lost.")
+			if str(p.get("why", "")) == "busy": # the slot's save exists and cannot be read (rom_library.gd save_busy)
+				t = Lang.t("Your saved game cannot be opened now")
+				b = Lang.t("Another program may be using the file. Close it, or restart this device, then try again. Your saved game was not changed.")
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D54": # An online server this device cannot use: p.why = update_required, maintenance or tls (online_bridge.gd)
 			match str(p.get("why", "")):
@@ -452,10 +505,10 @@ static func spec(id: String, p := {}) -> Dictionary:
 					b = Lang.t("No new rooms for now. The app tries again by itself; you can also play a Local game.")
 				"tls":
 					t = Lang.t("No secure connection to the server")
-					b = Lang.t("The server's certificate was refused. Check the date and time on this device and the server address, or try another network.")
+					b = Lang.t("This device does not trust the server. Check the date and time on this device and the server address, or try another network.")
 				_:
 					t = Lang.t("Update the app")
-					b = Lang.t("This version is too old for the server. Install the newest version and try again.")
+					b = Lang.t("This version is too old for the server. Install the newest version and try again.") + " " + Portal.newest_line()
 			acts = [_a("quit", Lang.t("Quit to menu"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D55":
 			t = Lang.t("Your saved game is damaged")
@@ -464,10 +517,11 @@ static func spec(id: String, p := {}) -> Dictionary:
 			if bool(p.get("shared", false)):
 				b += "\n\n" + Lang.t("You play this one together: when you and your partner meet, both games go on from the newest save you have in common, not from this copy. To go back together, choose a save under Saves.")
 			acts = [_a("use", Lang.t("Use the copy"), "primary"), _a("anyway", Lang.t("Start anyway")), _a("cancel", Lang.t("Cancel"), "", true)]
-	return {"title": t, "body": b, "actions": acts}
+	return {"title": t, "body": b, "steps": steps, "actions": acts}
 
 
 ## Shows dialog `id` as a UI.choice named `id`. handlers: button key -> Callable (a key without one just closes the dialog);
+## a "help" handler adds a Help button, payload.start names the button the focus starts on,
 ## payload.details is the raw reason behind "Copy the details", payload.hide lists button keys to leave out (an action that cannot
 ## work here, such as Android's settings without the plugin).
 static func open(id: String, owner: Variant, p := {}, handlers := {}) -> Control:
@@ -483,11 +537,19 @@ static func open(id: String, owner: Variant, p := {}, handlers := {}) -> Control
 		if handlers.has(a.key) and handlers[a.key] is Callable:
 			act["on"] = handlers[a.key]
 		acts.append(act)
+	if handlers.has("help"): # a refused file (rom_screen.gd), a friend not found (local_game.gd): the door to Help's topic about it, before Cancel
+		var at := acts.size()
+		for i in acts.size():
+			if acts[i].cancel:
+				at = i
+		acts.insert(at, {"text": Lang.t("Help"), "kind": "", "cancel": false, "name": "help", "on": handlers["help"]})
 	if REPLACED.has(id): # news of the connection: the newest says it, never a pile of the same question
 		for d in ChoiceDialog.pending():
 			if str(d.opts.get("name", "")) == id:
 				d.dismiss()
 	var opts := {"name": id}
+	if p.has("start"): # the button the focus starts on
+		opts["start"] = str(p.start)
 	if owner != null:
 		opts["owner"] = owner
 	if str(p.get("details", "")) != "":
@@ -496,5 +558,10 @@ static func open(id: String, owner: Variant, p := {}, handlers := {}) -> Control
 		opts["interrupts"] = true
 	if id == "D22": # its main answer undoes what both played since that save
 		opts["start"] = "cancel"
-	return UI.choice(sp.title, sp.body, acts, opts)
+	var body: String = sp.body
+	if not sp.steps.is_empty():
+		opts["content"] = FailSteps.new()
+		opts.content.show_steps(sp.steps)
+		body = ""
+	return UI.choice(sp.title, body, acts, opts)
 

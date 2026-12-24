@@ -110,7 +110,7 @@ const u8 *ally_name(void);
 #ifdef GAME_CFRU_DUEL /* Radical Red: CFRU demotes a double whose gEnemyParty is empty at battle start, before the link
  * trade fills it: the enemy party holds a copy of the player's own party until the trade overwrites it. Its master leaves the battle
  * without closing the link (lib/pair.lua end_duel sends the closing command for it): closed at the duel's end */
-#define GAME_DUEL_PREPARE() do { u32 i_; *(volatile u16 *)ADDR_gLinkType = 0x2211; \
+#define GAME_DUEL_PREPARE() do { u32 i_; *(volatile u16 *)ADDR_gLinkType = 0x2211; keep_first_sprite(); \
     for (i_ = 0; i_ < 6 * POKEMON_SIZE / 4; i_++) ((volatile u32 *)ADDR_gEnemyParty)[i_] = ((volatile u32 *)ADDR_gPlayerParty)[i_]; } while (0)
 #define GAME_DUEL_FINISH() do { if (*(volatile u8 *)ADDR_gReceivedRemoteLinkPlayers) ((VoidFn)ADDR_CloseLink)(); } while (0)
 #else
@@ -236,6 +236,24 @@ static void tr_bag_open(void);
 void tr_bag_pc(void);
 static void start_wild_party(void);
 #elif COOP_PART == COOP_PART_START
+#ifdef GAME_CFRU
+/* CFRU's portrait transition (the League's, the champion's) advances the portraits by adding 1 to data[0] of their sprites, and does
+ * it to sprite 0 as well when there is no third portrait. In the field sprite 0 is usually the player's and data[0] is the object it
+ * draws: the player then carried out the last step given to a townsperson and came back from the battle a tile away. Run after the
+ * transition's own task and before the sprites, until the battle resets the tasks: the first sprite keeps its value. */
+static void keep_first_sprite_task(u8 id)
+{
+    *(volatile u16 *)(ADDR_gSprites + 0x2E) = *(volatile u16 *)(ADDR_gTasks + id * 40 + 8);
+}
+
+static void keep_first_sprite(void)
+{
+    u8 id = ((CreateTaskFn)ADDR_CreateTask)(keep_first_sprite_task, 255);
+
+    *(volatile u16 *)(ADDR_gTasks + id * 40 + 8) = *(volatile u16 *)(ADDR_gSprites + 0x2E);
+}
+#endif
+
 /* Command CMD_PAIR_BATTLE (in the world): the link multi battle against trainers A and B. Transition and music are trainer A's,
  * worked out as a normal trainer battle first; the parties are created by the master in start_multi. */
 static void start_pair_battle(void)
@@ -264,6 +282,9 @@ static void start_pair_battle(void)
     FR_FLAGS = GAME_BT_TRAINER | GAME_BT_DOUBLE | GAME_BT_LINK | GAME_BT_MULTI;
     *(volatile u32 *)(ADDR_gMain + 8) = (u32)pair_end; /* gMain.savedCallback */
     ((VoidFn)ADDR_LockPlayerFieldControls)();
+#ifdef GAME_CFRU
+    keep_first_sprite();
+#endif
     ((StartTaskFn)ADDR_CreateBattleStartTask)(transition, song);
 }
 #elif COOP_PART == COOP_PART_END
@@ -372,16 +393,26 @@ void show_intro_text(u16 id)
              && (id == GAME_STRINGID_INTROMSG || (id == GAME_STRINGID_INTROSENDOUT && (b & 1)));
     volatile u16 *my_id = (volatile u16 *)(FR_LP(0) + 0x18);
     u16 saved_id = *my_id;
+    volatile u16 *idx = (volatile u16 *)ADDR_gBattlerPartyIndexes;
+    u8 empty = 0;
+    u16 kept = 0;
 
-    if (opp && MB8(MB_OFF_PB_LONE))
+    if (opp && MB8(MB_OFF_PB_LONE)) {
         FR_FLAGS = saved & ~(GAME_BT_LINK | GAME_BT_MULTI);
-    else if ((opp || (FR_PAIR_BATTLE && id == FR_STRINGID_BATTLEEND)) && !(MB8(MB_OFF_VL_ID) & 1))
+        if (id == GAME_STRINGID_INTROSENDOUT && (empty = lone_empty_foe()) != 0) {
+            FR_FLAGS &= ~GAME_BT_DOUBLE; /* "sent out X!", not "X and !" */
+            kept = idx[empty];
+            idx[empty] = idx[empty ^ 2];
+        }
+    } else if ((opp || (FR_PAIR_BATTLE && id == FR_STRINGID_BATTLEEND)) && !(MB8(MB_OFF_VL_ID) & 1))
         *my_id = 2;
     if (swap)
         swap_player_name(who);
     orig_buffer_string(id);
     if (swap)
         swap_player_name(who);
+    if (empty)
+        idx[empty] = kept;
     *my_id = saved_id;
     FR_FLAGS = saved;
     if (opp && !MB8(MB_OFF_PB_LONE) && id == GAME_STRINGID_INTROMSG)

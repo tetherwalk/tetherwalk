@@ -31,8 +31,15 @@ local GAME_CLEAR, SPECIALS = N("GameClear"), N("gSpecials")
 M.ARROW = { [0x62] = 4, [0x63] = 3, [0x64] = 2, [0x65] = 1 }
 
 local function rom(p) return p >= 0x08000000 and p < 0x0A000000 end
-local function u16(m, a) return m.read8(a) | (m.read8(a + 1) << 8) end
-local function u32(m, a) return u16(m, a) | (u16(m, a + 2) << 16) end
+-- one read where the address is aligned (a read is a script call that allocates), byte by byte where it is not
+local function u16(m, a)
+  if a & 1 == 0 and m.read16 then return m.read16(a) end
+  return m.read8(a) | (m.read8(a + 1) << 8)
+end
+local function u32(m, a)
+  if a & 3 == 0 and m.read32 then return m.read32(a) end
+  return u16(m, a) | (u16(m, a + 2) << 16)
+end
 local function s16(v) return v >= 0x8000 and v - 0x10000 or v end
 M.u16, M.u32 = u16, u32
 
@@ -146,6 +153,42 @@ function M.warp_at(mem, map_header, x, y, sb1)
     end
   end
   return nil
+end
+
+--- Warp `id` of this map as the ROM has it (a dynamic one stays 127:127): its tile and the map it names
+---@param mem table memory reader
+---@param map_header integer
+---@param id integer warp id, from 0
+---@return table? { x, y, g, m }
+function M.warp_by_id(mem, map_header, id)
+  local ev = events(mem, map_header)
+  if not ev or not id or id < 0 or id >= mem.read8(ev + 1) then return nil end
+  local a = u32(mem, ev + 8) + id * 8
+  return { x = s16(u16(mem, a)), y = s16(u16(mem, a + 2)), g = mem.read8(a + 7), m = mem.read8(a + 6) }
+end
+
+--- Whether map (g, m) is a lift: a door of it leads back where SaveBlock1.dynamicWarp says, and that map has a door into it.
+--- A lift's floor script only rewrites dynamicWarp (pret, reference only: setdynamicwarp), with both players in the same car.
+---@param mem table memory reader
+---@param g integer
+---@param m integer
+---@param sb1 integer SaveBlock1 address
+---@param dg integer? the map group of a floor to try instead of the dynamicWarp of now (another player's pick)
+---@param dm integer? its map number
+---@return boolean
+function M.is_lift(mem, g, m, sb1, dg, dm)
+  local b = sb1 + M.SB1_DYNAMIC
+  local back = M.header(mem, dg or mem.read8(b), dm or mem.read8(b + 1))
+  local function leads(h, to_g, to_m) -- h has a warp event to (to_g, to_m)
+    local ev = events(mem, h)
+    local base = ev and u32(mem, ev + 8)
+    for i = 0, (ev and mem.read8(ev + 1) or 0) - 1 do
+      local a = base + i * 8
+      if mem.read8(a + 6) == to_m and (to_m == M.DYNAMIC or mem.read8(a + 7) == to_g) then return true end
+    end
+    return false
+  end
+  return back ~= nil and leads(M.header(mem, g, m), nil, M.DYNAMIC) and leads(back, g, m)
 end
 
 -- ---- what a script would change in the shared story (lock-step) -----------------------------

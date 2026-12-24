@@ -75,7 +75,7 @@ func device_rows() -> void:
 		ok("search_hidden_rows_%s" % tag, found.contains("Sound output") != phone and found.contains("Full screen") != phone, found)
 		ok("open_window_button_%s" % tag, (sc.find_child("open_window", true, false) == null) == phone)
 		var rail: Button = sc.page_buttons.get_node("Sound and window")
-		ok("sound_page_name_%s" % tag, rail.text == ("Sound" if phone else "Sound and window"), rail.text)
+		ok("sound_page_name_%s" % tag, rail.text == "Picture and sound", rail.text)
 		await drop(sc)
 	Seats.force_mobile = false
 
@@ -164,6 +164,7 @@ func save_files() -> void:
 	var card: Control = s._slot_card({"slot": 1, "kind": "alone", "configured": true, "has_game": true, "time": 0, "name": ""}, [])
 	var t := texts(card)
 	ok("no_unknown_date", t.contains("Has a save") and not t.contains("unknown date"), t)
+	await frames() # the row's deferred fit runs before the card goes
 	card.free()
 	s.open_menu(1)
 	await frames()

@@ -68,11 +68,28 @@ function T.progress_formula()
   assert(g == 0 and m == "Choose a starter", tostring(g) .. tostring(m))
   F.set_flag(env, K.FLAG_SYS_POKEMON_GET)
   g, m = hud.progress(s)
-  assert(g == 5 and m == "Badge 1: Roxanne in Rustboro")
+  assert(g == 5 and m == "Badge 1", tostring(m))
   for i = 0, 2 do F.set_flag(env, K.BADGE1_FLAG + i) end
   g, m = hud.progress(s)
-  assert(g == 35 and m == "Badge 4: Flannery in Lavaridge")
-  for i = 3, 7 do F.set_flag(env, K.BADGE1_FLAG + i) end
+  assert(g == 35 and m == "Badge 4")
+  -- the names are the ROM's: this game's own leader and city, in its language
+  local names = { leader_name = function(_, n) return "Leader" .. n end, area_name = function(_, sec) return "City" .. sec end }
+  local set = K.BADGE_SET
+  K.BADGE_SET = 0
+  assert(select(2, hud.progress(s, names)) == "Badge 4: Leader4 in City3", "Lavaridge")
+  K.BADGE_SET = 1
+  local kanto = select(2, hud.progress(s, names))
+  K.BADGE_SET = set
+  assert(kanto == "Badge 4: Leader4 in City94", "Celadon")
+  names.area_name = function() return "" end
+  assert(select(2, hud.progress(s, names)) == "Badge 4: Leader4", "no city name")
+  -- a Gym skipped for now: the next one is the first missing, never one already won
+  F.set_flag(env, K.BADGE1_FLAG + 4)
+  g, m = hud.progress(s)
+  assert(g == 45 and m == "Badge 4", tostring(m))
+  F.set_flag(env, K.BADGE1_FLAG + 3)
+  assert(select(2, hud.progress(s)) == "Badge 6")
+  for i = 5, 7 do F.set_flag(env, K.BADGE1_FLAG + i) end
   g, m = hud.progress(s)
   assert(g == 85 and m == "The Elite Four")
   F.set_flag(env, hud.GAME_CLEAR)
@@ -113,7 +130,7 @@ function T.the_partners_hp_and_progress_travel_only_when_wanted()
   w.frames(60)
   local v = w.a:x_view()
   assert(v and v.peer and v.peer.hp[1] == 30 and v.peer.hp[2] == 40 and v.peer.hp[3] == 50, "the partner's HP arrived")
-  assert(v.peer.g == 35 and v.peer.m == "Badge 4: Flannery in Lavaridge", "and their progress")
+  assert(v.peer.g == 35 and v.peer.m == "Badge 4", "and their progress")
   assert(v.me == nil or v.me.g == 0, "own progress is 0 without a starter")
   assert(w.b:x_view() == nil, "the partner (all off) sees nothing")
   -- a change goes once, within a few frames
@@ -216,6 +233,58 @@ function T.an_invalid_speed_is_ignored()
   w.a:_handle({ t = "ff" })
   w.frames(3)
   assert(fm(w.a) == 1)
+end
+
+-- x8 travels as k = 4 plus kx = 8: a build that refuses k > 4 reads 4, never keeps an older, lower choice
+function T.x8_is_told_so_that_an_older_build_reads_x4()
+  local w, told = setup(), {}
+  local handle = w.relay.handle
+  w.relay.handle = function(s, msg)
+    if msg.t == "ff" then told[#told + 1] = { k = msg.k, kx = msg.kx } end
+    return handle(s, msg)
+  end
+  w.a:set_extras({ ff = 8 })
+  w.b:set_extras({ ff = 4 })
+  w.frames(30)
+  local eight
+  for _, m in ipairs(told) do
+    assert(m.k >= 1 and m.k <= 4, "an older build would refuse k = " .. tostring(m.k))
+    if m.kx then eight = m end
+  end
+  assert(eight and eight.k == 4 and eight.kx == 8, "the true choice travels beside it")
+  assert(fm(w.a) == 4 and fm(w.b) == nil, "x8 is held at the partner's x4: " .. tostring(fm(w.a)))
+  w.b:set_extras({ ff = 8 })
+  w.frames(5)
+  assert(fm(w.a) == nil and fm(w.b) == nil, "both at x8: no limit")
+  w.a:set_extras({ ff = 4 }) -- the brake of a slow device
+  w.frames(5)
+  assert(fm(w.b) == 4 and fm(w.a) == nil, "the partner's limit follows: " .. tostring(fm(w.b)))
+end
+
+function T.the_speed_of_an_older_build_is_read_from_k()
+  local w = speeds(8, 2)
+  w.b.x.ff_sent = w.b.x.o.ff -- it says nothing more by itself
+  w.a:_handle({ t = "ff", k = 3 })
+  w.frames(3)
+  assert(fm(w.a) == 3, "no kx: " .. tostring(fm(w.a)))
+  for _, bad in ipairs({ 0, 5, 16, "8", true, 2.5 }) do
+    w.a:_handle({ t = "ff", k = 2, kx = bad })
+    assert(w.a.x.peer_ff == 2, "a bad kx falls back to k: " .. tostring(bad))
+  end
+  w.a:_handle({ t = "ff", k = 4, kx = 8 })
+  assert(w.a.x.peer_ff == 8)
+  w.a:_handle({ t = "ff", k = 8 }) -- never sent: k stays within 1-4
+  assert(w.a.x.peer_ff == 8, "ignored")
+end
+
+function T.only_the_factors_there_are_are_taken_from_the_portal()
+  local w = setup()
+  w.a:set_extras({ ff = 8 })
+  assert(w.a.x.o.ff == 8)
+  for _, bad in ipairs({ 0, 5, 7, 9, 16, "8" }) do
+    w.a:set_extras({ ff = bad })
+    assert(w.a.x.o.ff == 1, tostring(bad))
+  end
 end
 
 function T.the_speed_is_told_again_after_a_rejoin()

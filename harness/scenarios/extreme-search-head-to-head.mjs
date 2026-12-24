@@ -30,7 +30,7 @@ import { limiter, MAX_PARTY } from './difficulty-ladder.mjs';
 export const title = 'Extreme (bench only): one search profile against another, head to head on both seats (new Extreme against old)';
 export const unlocked = true;
 export function skip() {
-  if (!K.ORACLE) return `no damage oracle on ${REC.id} (vanilla Emerald and FireRed rev 0 only)`;
+  if (!K.ORACLE) return `no damage oracle on ${REC.id} (the original games only)`;
   return undefined;
 }
 

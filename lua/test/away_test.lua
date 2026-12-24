@@ -160,4 +160,20 @@ function T.a_trio_keeps_it_per_seat()
   assert(count(w.env[1], "note.partner_resumed", "Player 2") == 1)
 end
 
+-- What a partner was busy with leaves with them: back in the same kind of menu, its time starts again.
+local function busy_is_forgotten(n)
+  local w = room(n)
+  local a = w.c[1]
+  a:_heard_bz(1, { t = "bz", k = "busy", f = true })
+  assert(a.bz_peer[1] == "busy" and a.bz_since[1] and a:_free_since(1))
+  w.stopped[2] = true
+  w.c[2]:leave()
+  w.frames(10)
+  assert(a.bz_peer[1] == nil and a.bz_since[1] == nil and a:_free_since(1) == nil, "forgotten")
+end
+
+function T.busy_is_forgotten_when_the_partner_leaves() busy_is_forgotten(2) end
+
+function T.busy_is_forgotten_when_a_third_seat_leaves() busy_is_forgotten(3) end
+
 return T

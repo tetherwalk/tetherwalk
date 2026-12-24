@@ -24,6 +24,12 @@ func extras_logic() -> void:
 	var again := ExtrasPrefs.new()
 	again.load_from(cfg)
 	ok("extras_kept_in_their_section", again.values == ep.values and cfg.has_section("extras"))
+	cfg.set_value("extras", "fast_forward", 8)
+	again.load_from(cfg)
+	ok("extras_x8_is_kept", again.value("fast_forward") == 8 and again.lua_call().contains("ff=8"))
+	cfg.set_value("extras", "fast_forward", 5)
+	again.load_from(cfg)
+	ok("extras_x5_is_not_a_factor", again.value("fast_forward") == 1)
 	cfg.set_value("extras", "fast_forward", 9)
 	cfg.set_value("extras", "alerts", "loud")
 	cfg.set_value("extras", "stats", "yes")
@@ -51,6 +57,15 @@ func extras_logic() -> void:
 	ok("progress_both", l.story == [["You", 40], ["Player 2", 55]] and l.next == [["Next", "Rustboro"], ["Player 2", "Petalburg"]] and l.hp == [0.5, 0.0, 1.0], str(l))
 	ok("progress_story_only", ExtrasOverlay.lines(x, "story", false, "Player 2").next.is_empty() and ExtrasOverlay.lines(x, "story", false, "Player 2").hp.is_empty())
 	ok("progress_next_only_merges_a_shared_milestone", ExtrasOverlay.lines({"me": {"g": 1, "m": "A"}, "peer": {"g": 2, "m": "A"}}, "next", false, "P").next == [["Next", "A"]])
+	# the next milestone in the app's language, around the names the game's own ROM gave
+	var code_was := Lang.code
+	Lang.set_code("es")
+	var said := ["Badge 2: Misty in Celeste", "Badge 3: Lt. Surge", "Badge 4", "Choose a starter", "The Elite Four", "The story is done"].map(func(m): return ExtrasOverlay.milestone(m))
+	Lang.set_code(code_was)
+	ok("the_next_milestone_is_translated", said == ["Medalla 2: Misty en Celeste", "Medalla 3: Lt. Surge", "Medalla 4", "Elige un Pokémon inicial",
+		"El Alto Mando", "La historia está completa"], str(said))
+	ok("one_line_for_the_same_badge_in_two_languages", ExtrasOverlay.lines({"me": {"g": 15, "m": "Badge 2: Misty in Cerulean City"},
+		"peer": {"g": 15, "m": "Badge 2: Misty in Ciudad Celeste"}}, "next", false, "P").next == [["Next", "Badge 2: Misty in Cerulean City"]])
 	var none := ExtrasOverlay.lines(x, "off", false, "Player 2")
 	ok("progress_off_draws_nothing", none.story.is_empty() and none.next.is_empty() and none.hp.is_empty() and ExtrasOverlay.lines(null, "both", true, "P").story.is_empty())
 	var box := ExtrasOverlay.new()
@@ -90,6 +105,15 @@ func extras_logic() -> void:
 	ok("event_quick_signal", sig.size() == 1 and sig[0].notice == "Player 2: Wait" and sig[0].alert, str(sig))
 	ok("event_signal_once", ev.step({"partner": true, "x": {"peer": {"f": 1}, "sig": {"n": 1, "k": 2}}}, pr, "Player 2", "").is_empty())
 	ok("event_signal_out_of_range_is_ignored", ev.step({"partner": true, "x": {"sig": {"n": 2, "k": 9}}}, pr, "Player 2", "").is_empty())
+	# a room of three: the numbers shown change hands as the players walk, and each notice names its own player
+	var three := ExtrasEvents.new()
+	var seat_name := func(s: int) -> String: return ["Ana", "Bea", "Eva"][s]
+	three.step({"partner": true, "x": {"peer": {"f": 1, "s": 1}, "fs": {"1": 1, "2": 4}}}, pr, "Player 1", "", seat_name)
+	ok("trio_the_shown_partner_changes_and_nobody_fainted", three.step({"partner": true, "x": {"peer": {"f": 4, "s": 2}, "fs": {"1": 1, "2": 4}}}, pr, "Player 1", "", seat_name).is_empty())
+	var bea := three.step({"partner": true, "x": {"peer": {"f": 4, "s": 2}, "fs": {"1": 2, "2": 4}}}, pr, "Player 1", "", seat_name)
+	ok("trio_a_faint_names_its_player_also_when_not_the_shown_one", bea.size() == 1 and bea[0].notice == "Bea's Pokémon fainted", str(bea))
+	var eva := three.step({"partner": true, "x": {"peer": {"f": 4, "s": 1}, "fs": {"1": 2, "2": 4}, "sig": {"n": 1, "k": 1, "s": 2}}}, pr, "Player 1", "", seat_name)
+	ok("trio_a_signal_names_who_sent_it", eva.size() == 1 and eva[0].notice == "Eva: Come here", str(eva))
 	var quiet := ExtrasEvents.new()
 	var defaults := ExtrasPrefs.new()
 	var seen := []
@@ -98,6 +122,30 @@ func extras_logic() -> void:
 	ok("events_do_nothing_by_default", seen.is_empty(), str(seen))
 	pr.set_value("signals", false)
 	ok("signal_notice_needs_the_option", ExtrasEvents.new().step({"x": {"sig": {"n": 1, "k": 1}}}, pr, "P", "").is_empty())
+
+# A room of three: the status line's `trio` as lua/lib/coop_trio.lua trio_view writes it, this player in seat `you`
+func trio_st(you: int, states: Array) -> Dictionary:
+	var rows: Array = []
+	for state: String in states:
+		rows.append({"state": state, "place": "", "name": "", "bb": false})
+	return {"partner": states.filter(func(x: String) -> bool: return x != "empty").size() > 1, "trio": {"you": float(you), "seats": rows, "split": false}}
+
+func trio_arrivals() -> void:
+	var pr := ExtrasPrefs.new()
+	pr.set_value("alerts", "sound")
+	for you in 3:
+		var ev := ExtrasEvents.new()
+		var all: Array = ["here", "here", "here"]
+		ev.step(trio_st(you, all), pr, "Player 1", "")
+		var one: Array = all.duplicate()
+		var gone: int = (you + 1) % 3
+		one[gone] = "empty"
+		var left := ev.step(trio_st(you, one), pr, "Player 1", "")
+		ok("trio_%d_one_of_the_others_leaves" % you, left.size() == 1 and left[0].low, str(left))
+		var back := ev.step(trio_st(you, all), pr, "Player 1", "")
+		ok("trio_%d_and_comes_back" % you, back.size() == 1 and not back[0].low, str(back))
+		one[gone] = "away" # silent or in the background: still in the room
+		ok("trio_%d_away_is_not_leaving" % you, ev.step(trio_st(you, one), pr, "Player 1", "").is_empty())
 
 func extras_in_the_game() -> void:
 	var main = load("res://main.tscn").instantiate()
@@ -128,6 +176,9 @@ func extras_in_the_game() -> void:
 	main._update_partner(false)
 	ok("progress_bar_goes_when_turned_off", not main.extras_box.visible)
 	main.extras_prefs.set_value("stats", true)
+	main.trio_room.active = true # a room of three: the figures are both others', so no one player's name is on them
+	ok("statistics_of_three_name_no_single_partner", main.menu_ctl._stats_partner() == "Partner", main.menu_ctl._stats_partner())
+	main.trio_room.active = false
 	main.extras_prefs.set_value("signals", true)
 	main.menu_page = "room" # UI2e: the statistics and the signals sit on the Room sheet, not the menu's first page
 	main._fill_menu()
@@ -212,6 +263,7 @@ func route_guide_in_the_game() -> void:
 	var labels := find_all(g, "Label", []).map(func(l): return l.text)
 	var taps := find_all(g, "Button", []).filter(func(b): return rtext(b) == RouteGuideData.LABELS.tap)
 	ok("guide_header_shows", labels.has("Test Road") and g.find_child("Fresh", true, false) != null and g.find_child("Spent", true, false) == null, str(labels))
+	ok("guide_says_what_the_wild_list_leaves_out", labels.has(RouteGuideData.LABELS.wild_not_listed), str(labels))
 	ok("guide_entries_hidden_by_default", taps.size() == 4 and g.find_child("Reveal i0", true, false) != null and not labels.any(func(t): return t.contains("Item A") or t.contains("Mon A"))
 		and find_all(g, "Button", []).all(func(b): return not rtext(b).contains("Item") and not rtext(b).contains("Mon")), str(taps.size()))
 	var titles := taps.map(func(b): return b.find_child("title", true, false)) # a label both wrapped and clipped is one pixel high: the row looked empty
@@ -306,9 +358,16 @@ func story_invite() -> void:
 	st["invite"] = {"out": false, "who": "Player 1", "zone": "Route 103", "go": false}
 	main._on_status(st)
 	main._update_partner(false)
-	ok("invitation_asks", main.invite_box.visible and main.invite_label.text == "Player 1 has reached a story moment (Route 103). Go there?"
+	ok("invitation_asks", main.invite_box.visible and main.invite_label.text == "Player 1 has reached a story moment (Route 103). Walk over there?"
 		and main.invite_buttons.visible, main.invite_label.text)
 	ok("invitation_under_the_status_band", main.invite_box.position.y >= main.hud.get_global_rect().end.y, "%s %s" % [main.invite_box.position, main.hud.get_global_rect()])
+	await process_frame
+	await process_frame
+	main._update_partner(false) # placed again with nothing new to say: the same box, so nothing else asks for a new layout
+	await process_frame
+	await process_frame
+	var row: Control = main.invite_buttons # placing the box shrinks its row of buttons, which stayed small at the left
+	ok("invitation_buttons_fill_the_box", row.size.x >= row.get_parent().size.x - 1.0, "%s of %s" % [row.size, row.get_parent().size])
 	ok("invitation_buttons_take_no_focus", main.invite_buttons.get_children().all(func(b): return b.focus_mode == Control.FOCUS_NONE))
 	main._fill_menu()
 	main._open_requests_page()
@@ -347,7 +406,7 @@ func story_invite() -> void:
 	main._on_status(st)
 	main._fill_menu()
 	main._open_requests_page()
-	ok("invitation_without_a_zone", main._invite_text(st.invite) == "Player 1 has reached a story moment. Go there?")
+	ok("invitation_without_a_zone", main._invite_text(st.invite) == "Player 1 has reached a story moment. Walk over there?")
 	button(main.menu_box, "Later").pressed.emit()
 	main._update_partner(false)
 	ok("later_tells_the_client", core.lua.back() == "coop.client:invite_answer(false)" and not main.invite_box.visible, str(core.lua.back()))
@@ -808,6 +867,24 @@ func achievements_in_the_game() -> void:
 	main._on_status(b)
 	ok("ach_off_keeps_the_old_and_ignores_the_new", main.ach_store.count() == 2 and not main.ach_store.has("em", "story_champion"))
 	main.ach_on = true
+	# the counts of the locked counting achievements (x.ach.p): kept per game, never past the goal, never on a hidden one
+	var c := status_line(true, {})
+	c["x"] = {"ach": {"fam": "em", "p": {"who": "RED", "tid": 7, "n": {"tr": 31, "st": 25000, "pm": 190, "pc": 4}}}}
+	main._on_status(c)
+	ok("ach_counts_are_stored", main.ach_store.count_for("em", "bat_trainers_50") == [31, 50] and main.ach_store.count_for("em", "bat_steps_20k") == [20000, 20000],
+		str(main.ach_store.progress))
+	ok("ach_counts_nothing_for_others", main.ach_store.count_for("em", "bat_catch_100").is_empty() and main.ach_store.count_for("em", "fun_play_10h").is_empty()
+		and main.ach_store.count_for("em", "bat_first_win").is_empty() and main.ach_store.count_for("fr", "bat_trainers_50").is_empty())
+	c["x"] = {"ach": {"fam": "em", "p": {"who": "RED", "tid": 7, "n": {"tr": 33}}}}
+	main._on_status(c)
+	ok("ach_counts_apart_keep_the_pair_ones", main.ach_store.count_for("em", "bat_trainers_50") == [33, 50] and main.ach_store.count_for("em", "coop_caught_25") == [4, 25])
+	var reread := AchStore.new(main.ach_store.path)
+	ok("ach_counts_are_in_the_file_not_in_the_export", reread.load_file() == "" and reread.progress == main.ach_store.progress and not main.ach_store.to_text().contains("progress"))
+	c["x"] = {"ach": {"fam": "em", "p": {"who": "MAY", "tid": 8, "n": {"tr": 2}}}}
+	main._on_status(c)
+	ok("ach_counts_of_another_save_start_over", main.ach_store.count_for("em", "bat_trainers_50") == [2, 50] and main.ach_store.count_for("em", "coop_caught_25").is_empty())
+	c["x"] = {"ach": {"fam": "em", "p": {"who": "MAY", "tid": 8, "n": {"tr": 31, "pm": 190}}}}
+	main._on_status(c)
 	# the entry point, from the Saves screen
 	main._open_saves()
 	await process_frame
@@ -816,6 +893,33 @@ func achievements_in_the_game() -> void:
 	entry.pressed.emit()
 	await process_frame
 	ok("ach_entry_opens_the_screen", main.ach_screen != null and main.ach_screen.fam == "em" and main.ach_screen.find_child("ach_story_starter", true, false) != null)
+	var tr_row: Control = main.ach_screen.find_child("ach_bat_trainers_50", true, false)
+	var tr_bar: ProgressBar = tr_row.find_child("bar", true, false)
+	ok("ach_row_says_how_far", tr_bar != null and tr_bar.value == 31 and tr_bar.max_value == 50 and (tr_row.find_child("value", true, false) as Label).text == Lang.t("%d of %d") % [31, 50])
+	var hours: Label = main.ach_screen.find_child("ach_coop_hours_10", true, false).find_child("value", true, false)
+	ok("ach_row_minutes_are_hours", hours != null and hours.text == Lang.t("%d of %d") % [3, 10])
+	var rows_without := ["ach_fun_play_10h", "ach_bat_catch_100", "ach_col_shiny"]
+	ok("ach_rows_without_a_count", rows_without.all(func(n: String) -> bool: return main.ach_screen.find_child(n, true, false).find_child("count", true, false) == null))
+	ok("ach_counts_use_the_language_separator", main.ach_screen.number(12408) == "12,408" and main.ach_screen.number(50) == "50" and main.ach_screen.number(1000000) == "1,000,000")
+	var open_first := true
+	for grid: Node in main.ach_screen.find_children("grid_*", "GridContainer", true, false):
+		var seen_secret := false
+		for row: Node in grid.get_children():
+			var id := String(row.name).trim_prefix("ach_")
+			var secret: bool = AchCatalog.is_hidden(id) and not main.ach_store.has(main.ach_screen.fam, id)
+			open_first = open_first and (secret or not seen_secret)
+			seen_secret = seen_secret or secret
+	ok("ach_hidden_rows_come_last_in_their_group", open_first)
+	var whose: Label = main.ach_screen.find_child("counts_of", true, false)
+	ok("ach_says_whose_counts", whose.visible and whose.text == Lang.t("Counts from %s's game (ID %05d).") % ["MAY", 8], whose.text)
+	c["x"] = {"ach": {"fam": "em", "p": {"who": "MAY", "tid": 8, "n": {"tr": 40}}}}
+	main._on_status(c)
+	ok("ach_row_is_touched_in_place", main.ach_screen.find_child("ach_bat_trainers_50", true, false) == tr_row and tr_bar.value == 40)
+	main.ach_screen.show_family("fr")
+	await process_frame
+	ok("ach_no_game_no_counts", main.ach_screen.find_children("count", "", true, false).is_empty() and not main.ach_screen.find_child("counts_of", true, false).visible)
+	main.ach_screen.show_family("em")
+	await process_frame
 	var tracking_box: BaseButton = main.ach_screen.find_child("tracking", true, false)
 	tracking_box.button_pressed = false
 	ok("ach_screen_switch_reaches_the_client", not main.ach_on and not core.lua.back().contains("ac=true") and main.cfg.get_value("achievements", "on", true) == false, core.lua.back())
@@ -1064,6 +1168,7 @@ func _initialize() -> void:
 		return
 	await process_frame # the main loop is running before the first test builds nodes
 	extras_logic()
+	trio_arrivals()
 	await extras_in_the_game()
 	achievements_logic()
 	await achievements_screen_checks()

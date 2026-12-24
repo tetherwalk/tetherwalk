@@ -15,8 +15,9 @@ const UITheme := preload("res://ui_theme.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const GameLayout := preload("res://game_layout.gd")
 const TouchPad := preload("res://touch_pad.gd")
+const LayoutEditor := preload("res://touch_layout_editor.gd")
 
-const TEXTS := {"invite": "Player 1 has reached a story moment. Go there?", "notice": "Together story mode is on.", "hint": "Player 1 · Route 103"}
+const TEXTS := {"invite": "Player 1 has reached a story moment. Walk over there?", "notice": "Together story mode is on.", "hint": "Player 1 · Route 103"}
 
 var prefs: OverlayPrefs
 var cfg: ConfigFile
@@ -78,6 +79,7 @@ func _ready() -> void:
 	resized.connect(_layout)
 	_panel.resized.connect(_place_bar_later)
 	_layout.call_deferred()
+	LayoutEditor.keep_pad(self)
 
 
 # The game picture and the room the boxes have, as the game lays them out (game_layout.gd): inside the safe frame
@@ -162,6 +164,13 @@ func _layout() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	var vp := get_viewport() # closing frees the editor
+	if LayoutEditor.pad_input(self, event):
+		vp.set_input_as_handled()
+		return
+	if load("res://choice_dialog.gd").current(self) != null: # a touch on a question never moves a box underneath
+		release()
+		return
 	if event is InputEventScreenTouch:
 		if event.pressed and not _panel.get_global_rect().has_point(event.position):
 			grab(event.position)

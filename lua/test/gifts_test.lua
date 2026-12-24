@@ -113,4 +113,27 @@ function T.randomized_starter_is_each_players_own()
   assert(gifts.share(c) and gifts.share(c, { [pick] = true }) == nil, "a custom gift of the starter's species too")
 end
 
+function T.one_time_gift_carries_its_index_and_flags()
+  local r = require("data.symbols").gift_once[1]
+  local i = gifts.once_at(r[1], r[2])
+  assert(i == 1 and gifts.once_at(0, 0) == nil, "found by its map")
+  local m = gifts.share(e(G.MON, 374, 0, 5), nil, i)
+  assert(m.o == 1, "the message carries it")
+  local done, hide = gifts.once_flags(m)
+  assert(done == r[3] and hide == (r[4] ~= 0 and r[4] or nil), "done and hide flags")
+  assert(gifts.once_flags(gifts.share(e(G.MON, 374, 0, 5))) == nil, "an ordinary gift has none")
+  assert(gifts.once_flags({ k = G.MON, o = 99 }) == nil and gifts.once_flags({ k = G.ADD, o = 1 }) == nil, "bad messages")
+end
+
+function T.unhide_shows_the_object_to_the_one_who_has_not_taken_it()
+  local r = require("data.symbols").gift_once[1]
+  local on = { [r[4]] = 1, [r[5]] = 1 }
+  local function flag(id) return on[id] or 0 end
+  assert(gifts.unhide(flag)[1] == r[4], "shown again: not taken, hidden, the show flag set")
+  on[r[3]] = 1
+  assert(#gifts.unhide(flag) == 0, "taken: stays hidden")
+  on[r[3]], on[r[5]] = 0, 0
+  assert(#gifts.unhide(flag) == 0, "without the show flag: as the game left it")
+end
+
 return T

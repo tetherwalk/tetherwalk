@@ -103,7 +103,7 @@ M.ITEMS = {
   { 265, 0x123, nil, "ITEM_SS_TICKET" }, -- S.S. Ticket
   { 260, 0x102, nil, "ITEM_COIN_CASE" }, -- Coin Case
   { 271, 0xD0, nil, "ITEM_BASEMENT_KEY" }, -- Basement Key (FLAG_GOT_BASEMENT_KEY_FROM_WATTSON)
-  { 280, 0x73, nil, "ITEM_METEORITE" }, -- Meteorite
+  { 280, 0x73, 0xE5, "ITEM_METEORITE" }, -- Meteorite, until handed to Prof. Cozmo (he gives TM27: data/onetime.lua)
   { 375, 0xD4, nil, "ITEM_MAGMA_EMBLEM" }, -- Magma Emblem (set with FLAG_RECEIVED_RED_OR_BLUE_ORB at Mt. Pyre's summit)
   { 269, 0x8F, 0x95, "ITEM_DEVON_PARTS" }, -- Devon Goods, until delivered to Capt. Stern
   { 274, 0xBC, 0xBD, "ITEM_LETTER" }, -- Letter (with the PokéNav), until delivered to Steven

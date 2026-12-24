@@ -5,22 +5,28 @@
 // power-on, key presses only, both games checked after every leg, the joint save and the reunion) on Emerald's story. A leg
 // is a goal read from the game's own progress (vars and flags), so a lost battle only sends the players back to walk again.
 //
-//   node harness/walkthrough-emerald.mjs [--seed N] [--until LEG] [--from LEG]
+//   node harness/walkthrough-emerald.mjs [--seed N] [--until LEG] [--from LEG] [--story ask]
+//
+// --story ask (or WALK_STORY=ask) sets story_follow to "ask": the asked player stands, reads the question for a time
+// of their own (2 to 6 seconds, or WALK_ANSWER frames) and says Go (the portal's button), and whoever walks taps B now and then.
+// A question that leaves the screen before it is answered is reported.
 import { mkdirSync, writeFileSync, existsSync, copyFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const arg = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : fallback; };
 const SEED = Number(arg('seed', 1)), UNTIL = arg('until', 'reunion'), FROM = arg('from', null);
+const STORY = arg('story', process.env.WALK_STORY ?? null), ANSWER = process.env.WALK_ANSWER ? Number(process.env.WALK_ANSWER) : null;
 if (process.env.COOP_NET) process.env.COOP_NET_SEED = String(SEED);
 process.env.COOP_BENCH_DIALOGUE = 'default';
 
 const { Duo } = await import('./lib/duo.mjs');
-const { KEY, LOCAL } = await import('./lib/emu.mjs');
+const { KEY, LOCAL, ownJob } = await import('./lib/emu.mjs');
 const { A, pos, posStr, varGet, partyMon, inOverworld, PLAYER_PARTY, PLAYER_PARTY_COUNT, BM } = await import('./lib/game.mjs');
 const { K, sym, romSymOr, REC, FAMILY } = await import('./lib/addr.mjs');
 const { readWorld, findPath, occupied, talkSpots, isGrass } = await import('./lib/nav.mjs');
 const { faint, faintTag, meet } = await import('./lib/faint.mjs');
 const { loadGame } = await import('../tools/story-lib.mjs');
+const { MoveMemory, REQUEST, offered } = await import('./lib/walk-moves.mjs');
 const { sharedStory, diffList } = await import('./lib/continue-bench.mjs');
 const { yesno } = await import('./scenarios/frlg-starters-pick.mjs');
 const { joint, saveFromMenu, synced } = await import('./scenarios/joint-save.mjs');
@@ -29,7 +35,7 @@ const { continueGame } = await import('./scenarios/reset-without-saving.mjs');
 if (FAMILY !== 'emerald') throw new Error(`this walk is Emerald's, not ${REC.id}'s`);
 
 const TICK = 8, LOCK_LIMIT = 30 * 60, WAIT = 20 * 60, STANDSTILL = 30 * 60;
-const BASE = join(LOCAL, 'walk', `emerald-seed${SEED}${process.env.COOP_NET ? '-net' : ''}`);
+const BASE = join(LOCAL, 'walk', `emerald-seed${SEED}${process.env.COOP_NET ? '-net' : ''}${STORY ? `-${STORY}` : ''}`);
 const OUT = BASE + faintTag;
 mkdirSync(OUT, { recursive: true });
 const world = readWorld(loadGame(REC.id), 'emerald');
@@ -38,11 +44,11 @@ let rnd = SEED * 2654435761 >>> 0;
 const random = () => { rnd = (rnd + 0x6D2B79F5) >>> 0; let t = Math.imul(rnd ^ (rnd >>> 15), 1 | rnd); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const sharedOrNull = (name) => { try { return sym(name); } catch { return null; } };
 const CHOOSE_MOVE = sharedOrNull('HandleInputChooseMove'), MOVE_CURSOR = sharedOrNull('gMoveSelectionCursor');
-const CONTROLLERS = sym('gBattlerControllerFuncs'), MONS = sym('gBattleMons'), STRVAR4 = sym('gStringVar4'), BATTLE_TEXT = sharedOrNull('gDisplayedStringBattle');
+const CONTROLLERS = sym('gBattlerControllerFuncs'), BUFFER_A = sym('gBattleBufferA'), MONS = sym('gBattleMons'), STRVAR4 = sym('gStringVar4'), BATTLE_TEXT = sharedOrNull('gDisplayedStringBattle');
 const thumb = (n) => { const v = romSymOr(n); return v === null ? null : (v | 1); };
 const CLOCK = [thumb('CB2_StartWallClock'), thumb('CB2_WallClock')], CHOOSER = thumb('CB2_StarterChoose');
 // Absorb, Mega Drain, Water Gun, Bubble against rock first; then Pound, Tackle, Scratch, Peck, Ember
-const ATTACKS = [71, 72, 55, 145, 1, 33, 10, 64, 52, 98];
+const ATTACKS = [24, 341, 71, 72, 55, 145, 1, 33, 10, 64, 52, 98];
 const SCRIPT_PTR = A.sGlobalScriptContext + 8;
 const decode = (b) => {
   let s = '';
@@ -55,8 +61,9 @@ const decode = (b) => {
 };
 
 // vars and flags of pret's include/constants (reference), as numbers of the game's story, not addresses
-const VARS = { TOWN: 0x4050, R101: 0x4060, LAB: 0x4084, RIVAL: 0x408D, PGYM: 0x4085, WOODS: 0x4098 };
-const FLAGS = { clock: 0x51, birch: 0x52, dex: 0x861, shoes: 0x8C0, badge: 0x867 };
+const VARS = { TOWN: 0x4050, R101: 0x4060, LAB: 0x4084, RIVAL: 0x408D, PGYM: 0x4085, WOODS: 0x4098, CITY: 0x405A };
+const FLAGS = { clock: 0x51, birch: 0x52, dex: 0x861, shoes: 0x8C0, badge: 0x867,
+  stolen: 0x8E, goods: 0x8F, returned: 0x90, sailed: 0x93, letter: 0xBD, badge2: 0x868 };
 
 async function look(e) {
   const p = await pos(e), ow = await inOverworld(e);
@@ -89,7 +96,7 @@ function talk(s, map, lid) {
   const o = s.live.find((t) => t.lid === lid) ?? world.maps.get(map).objects.find((t) => t.lid === lid);
   return { id: `talk:${map}:${lid}:${o.x},${o.y}`, spots: talkSpots(world, world.maps.get(map), o.x, o.y).map((t) => ({ ...t, map })) };
 }
-const NURSES = ['2.2', '8.4', '11.5'];
+const NURSES = ['2.2', '8.4', '11.5', '3.1'];
 async function healWant(ctx, me, s) {
   if (!s.lead) return null;
   if (s.lead.hp * 2 < s.lead.maxHp) me.healWanted = true;
@@ -101,9 +108,12 @@ async function healWant(ctx, me, s) {
   });
   return { id: 'nurse', spots };
 }
-// the grass nearest the player on a map
-const grass = (map) => (s) => (s.map === map ? { id: `grass:${map}`, grind: true } : onMap(map));
-const LEVEL = Number(process.env.WALK_LEVEL ?? 13);
+// the grass of a map nearest the player
+const grass = (map) => (s) => (s.map === map ? { id: `grass:${map}`, grind: map } : onMap(map));
+// in the field: A closes the request, then down to POKéNAV; inside it: down to MATCH CALL, call, hear it out, leave
+const LESSON = { field: ['A', null, 'DOWN', 'DOWN', 'DOWN', null], nav: [null, null, 'DOWN', 'DOWN', 'A', null, 'A', null, 'A', null, ...Array(14).fill('A')] };
+const DOWN = { '11.2': '11.1', '11.1': '11.0', '11.0': '0.3', '0.3': '0.19' };
+const LEVEL = Number(process.env.WALK_LEVEL ?? 15);
 
 const LEGS = [
   { id: 'truck', frames: 60 * 60 * 4, heal: false, done: (c, k, s) => s.map === '1.0', want: () => TRUCK_EXIT },
@@ -115,10 +125,25 @@ const LEGS = [
   { id: 'pokedex', frames: 60 * 60 * 12, done: (c, k, s) => s.f('dex'), want: (c, k, s) => (s.map === '1.4' ? talk(s, '1.4', 2) : onMap('1.4')) },
   { id: 'shoes', frames: 60 * 60 * 6, done: (c, k, s) => s.f('shoes'), want: (c, k, s) => (s.map === '0.9' ? tile('0.9', 10, 9) : onMap('0.9')) },
   { id: 'petalburg', frames: 60 * 60 * 20, ahead: true, done: (c, k, s) => s.v('PGYM') >= 2, want: (c, k, s) => talk(s, '8.1', 1) },
-  { id: 'woods', frames: 60 * 60 * 25, ahead: true, done: (c, k, s) => s.v('WOODS') >= 1 && s.map === '0.3',
+  { id: 'woods', frames: 60 * 60 * 45, ahead: true, done: (c, k, s) => s.v('WOODS') >= 1 && s.map === '0.3',
     want: (c, k, s) => (s.v('WOODS') >= 1 ? onMap('0.3') : { id: 'researcher', walk: (t) => t.map === '24.11' && t.y === 23 && (t.x === 26 || t.x === 27) }) },
-  { id: 'train', frames: 60 * 60 * 60, done: (c, k, s) => s.level >= LEVEL, want: (c, k, s) => grass('0.19')(s) },
+  { id: 'train', frames: 60 * 60 * 75, done: (c, k, s) => s.level >= LEVEL, want: (c, k, s) => grass('0.19')(s) },
   { id: 'gym', frames: 60 * 60 * 25, done: (c, k, s) => s.f('badge'), want: (c, k, s) => talk(s, '11.3', 1) },
+  // the Devon Goods: stolen in Rustboro, taken back in Rusturf Tunnel, returned to Devon for Mr. Stone's letter
+  { id: 'theft', frames: 60 * 60 * 12, done: (c, k, s) => s.f('stolen'), want: (c, k, s) => (s.map === '0.3' ? tile('0.3', 23, 22) : onMap('0.3')) },
+  { id: 'tunnel', frames: 60 * 60 * 30, done: (c, k, s) => s.f('goods') && s.v('CITY') >= 4, want: (c, k, s) => talk(s, '24.4', 6) },
+  { id: 'letter', frames: 60 * 60 * 25, ahead: true, done: (c, k, s) => s.f('returned') && s.v('CITY') >= 5,
+    want: (c, k, s) => (s.map === '0.3' ? tile('0.3', 30, 10) : onMap('0.3')) },
+  { id: 'boat', frames: 60 * 60 * 30, lesson: true, done: (c, k, s) => s.map === '0.11',
+    // out of Devon Corp floor by floor: from the third floor the route finder sees no way to Mr. Briney's house in one go
+    want: (c, k, s) => {
+      // Route 104 is two halves joined only through Petalburg Woods, which the route finder is told one step at a time
+      if (s.map === '0.19' && s.y < 30) return onMap('24.11');
+      if (s.map === '24.11') return { id: 'south-exit', walk: (t) => t.map === '0.19' && t.y > 30 };
+      return DOWN[s.map] ? onMap(DOWN[s.map]) : talk(s, '17.0', 1);
+    } },
+  { id: 'steven', frames: 60 * 60 * 40, done: (c, k, s) => s.f('letter'), want: (c, k, s) => talk(s, '24.10', 1) },
+  { id: 'brawly', frames: 60 * 60 * 30, done: (c, k, s) => s.f('badge2'), want: (c, k, s) => talk(s, '3.3', 1) },
 ];
 async function objects(e) {
   const b = await e.rr(A.gObjectEvents, 16 * 0x24), mine = await e.r8(A.gPlayerAvatar + 5);
@@ -146,7 +171,8 @@ async function steer(ctx, k, e, s, want, fight) {
   }
   let goal = want.walk;
   if (want.spots) goal = (t) => want.spots.some((w) => w.map === t.map && w.x === t.x && w.y === t.y);
-  if (want.grind) goal = (t) => isGrass(world, world.maps.get(t.map), t.x, t.y) && !(t.map === s.map && t.x === s.x && t.y === s.y);
+  // only on the leg's own map: the nearest grass may be next door, where the walk turns back at once
+  if (want.grind) goal = (t) => t.map === want.grind && isGrass(world, world.maps.get(t.map), t.x, t.y) && !(t.map === s.map && t.x === s.x && t.y === s.y);
   if (goal(s)) return { key: 0, arrived: true };
 
   const here = `${s.map},${s.x},${s.y}`, id = want.grind ? 'grind' : want.id;
@@ -192,17 +218,22 @@ async function battleKey(ctx, e, inBattle, me) {
   if (ctx.tick % 2) return 0;
   if (inBattle && BATTLE_TEXT !== null && /make +room|stop +learning/.test(decode(await e.rr(BATTLE_TEXT, 120)))) return KEY.B;
   if (inBattle && CHOOSE_MOVE !== null && MOVE_CURSOR !== null) {
+    const memory = (me.moves ??= new MoveMemory());
     for (let i = 0; i < 4; i++) {
       if (((await e.r32(CONTROLLERS + 4 * i)) & ~1) !== (CHOOSE_MOVE & ~1)) continue;
-      const b = await e.rr(MONS + i * BM.bytes, BM.bytes);
-      const moves = [0, 1, 2, 3].map((n) => ({ n, id: b.readUInt16LE(BM.moves + 2 * n), pp: b[BM.pp + n] })).filter((m) => m.pp > 0);
+      // what the game was asked to choose from: the guest of a shared battle keeps gBattleMons empty
+      const ask = offered(await e.rr(BUFFER_A + i * 0x200 + REQUEST.head, REQUEST.bytes));
+      const text = BATTLE_TEXT !== null ? decode(await e.rr(BATTLE_TEXT, 120)) : '';
+      const moves = memory.open(ask.moves, text);
       if (moves.filter((m) => ATTACKS.includes(m.id)).reduce((n, m) => n + m.pp, 0) < 8) me.healWanted = true;
       const want = ATTACKS.map((id) => moves.find((m) => m.id === id)).find(Boolean)?.n ?? moves[0]?.n ?? 0;
       const cur = await e.r8(MOVE_CURSOR + i);
       if ((cur & 1) !== (want & 1)) return want & 1 ? KEY.RIGHT : KEY.LEFT;
       if ((cur & 2) !== (want & 2)) return want & 2 ? KEY.DOWN : KEY.UP;
+      memory.press(moves.find((m) => m.n === want)?.id ?? null, text);
       return KEY.A;
     }
+    memory.away(BATTLE_TEXT !== null ? decode(await e.rr(BATTLE_TEXT, 120)) : '');
   }
   return KEY.A;
 }
@@ -216,6 +247,30 @@ async function signature(e, s) {
 }
 
 class Stop extends Error {}
+
+// "Ask first": what this player's status line shows of the partner's question or of its own wait
+const invite = (e) => e.lua(`local i = (coop.client.view or {}).invite
+  return i and ((i.out and "out" or "in") .. ":" .. tostring(i.text or i.zone)) or "-"`);
+// true while the question is on this player's screen (the walk then stands and reads it)
+async function answer(ctx, leg, k, e, s, me, used) {
+  const v = await invite(e), asked = /^in:.*Go on\?/.test(v);
+  const at = `[${leg.id} ${Math.round(used / 60)} s] ${e.name} at ${posStr(s.p)}`;
+  if (v !== me.invite) console.log(`  ${at}: status "${v.replace(/\n/g, ' ')}"`);
+  me.invite = v;
+  if (!asked) {
+    if (me.askedAt !== null) { console.log(`  ${at}: the question LEFT the screen unanswered after ${used - me.askedAt} frames`); ctx.asks.gone++; }
+    me.askedAt = null;
+    return false;
+  }
+  if (me.askedAt === null) { me.askedAt = used; me.askFor = ANSWER ?? 120 + Math.floor(random() * 240); ctx.asks.seen++; }
+  if (used - me.askedAt >= me.askFor) {
+    await e.lua('coop.client:invite_answer(true)');
+    console.log(`  ${at}: answered Go after ${used - me.askedAt} frames`);
+    ctx.asks.go++;
+    me.askedAt = null;
+  }
+  return true;
+}
 
 async function standstill(ctx, leg, k, e, s, want, me) {
   const { facing, live } = await objects(e);
@@ -231,7 +286,7 @@ async function playLeg(ctx, leg) {
   const { d } = ctx;
   const ems = [d.A, d.B];
   let used = 0, settled = 0;
-  for (const me of ctx.me) Object.assign(me, { path: null, still: 0, noPath: 0, visited: null, wait: null, losses: 0, fought: null, avoid: new Map(), changed: 0, noted: -LOCK_LIMIT * 2, sig: '', wasBattle: false });
+  for (const me of ctx.me) Object.assign(me, { path: null, still: 0, noPath: 0, visited: null, wait: null, losses: 0, fought: null, avoid: new Map(), changed: 0, noted: -LOCK_LIMIT * 2, sig: '', wasBattle: false, invite: '-', askedAt: null });
   const trail = ctx.trail = [];
   // one of the two stands for half a minute while the other goes ahead alone, as people do
   const lag = leg.ahead ? { k: random() < 0.5 ? 0 : 1, frames: 60 * 30 } : null;
@@ -252,12 +307,23 @@ async function playLeg(ctx, leg) {
 
       me.pos = s;
       const battle = !s.ow;
+      if (!battle) me.moves?.reset();
       if (battle && !me.wasBattle) { me.battles++; console.log(`  [${leg.id}] ${e.name} battle/screen at ${s.map} (${s.x},${s.y})`); }
       me.wasBattle = battle;
       const done = leg.done(ctx, k, s);
       over &&= done && s.free;
+      const reading = STORY === 'ask' && await answer(ctx, leg, k, e, s, me, used);
 
-      if (!s.free) {
+      // the Match Call lesson outside Devon: the game opens the start menu itself and wants POKéNAV, then a call
+      const lesson = leg.lesson && !s.free && s.map === '0.3' && s.y < 30 && (me.lesson = (me.lesson ?? 0) + 1) > 90;
+      if (lesson) {
+        // one key every 40 ticks, counted from the last change between the field and the PokéNav's own screen
+        if (me.lessonOw !== s.ow) { me.lessonOw = s.ow; me.lessonAt = me.lesson; }
+        const t = me.lesson - me.lessonAt, seq = s.ow ? LESSON.field : LESSON.nav, step = s.ow ? seq[Math.floor(t / 40) % seq.length] : Math.floor(t / 40) < seq.length ? seq[Math.floor(t / 40)] : 'B';
+        keys[k] = step && t % 40 === 0 ? KEY[step] : 0;
+        me.path = null;
+        me.since = me.changed = used; // a long lesson, not a standstill
+      } else if (!s.free) {
         const cb = s.cb2 | 1;
         if (CLOCK.includes(cb)) keys[k] = ctx.tick % 4 === 1 ? KEY.UP : ctx.tick % 4 === 3 ? KEY.A : 0;
         else if (cb === CHOOSER) keys[k] = ctx.tick % 12 === 1 ? (k ? KEY.RIGHT : KEY.LEFT) : ctx.tick % 12 === 4 || ctx.tick % 12 === 7 ? KEY.A : ctx.tick % 12 === 10 ? KEY.B : 0;
@@ -267,8 +333,10 @@ async function playLeg(ctx, leg) {
         } else keys[k] = await battleKey(ctx, e, battle, me);
         me.path = null;
       } else {
-        let want = done || (lag?.k === k && used < lag.frames) ? null : leg.want(ctx, k, s);
-        if (!done && leg.heal !== false) want = (await healWant(ctx, me, s)) ?? want;
+        let want = reading || done || (lag?.k === k && used < lag.frames) ? null : leg.want(ctx, k, s);
+        // no detour to a nurse while the partner stands in a scene: it may be waiting for this player (Together)
+        const waited = seen[1 - k].ow && !seen[1 - k].free;
+        if (!reading && !done && !waited && leg.heal !== false) want = (await healWant(ctx, me, s)) ?? want;
         if (want) {
           const r = await steer(ctx, k, e, s, want, true);
           keys[k] = r.key;
@@ -285,7 +353,7 @@ async function playLeg(ctx, leg) {
       }
 
       // controls locked (or a battle stuck) with nothing on the screen changing
-      const sig = s.free ? null : await signature(e, s);
+      const sig = s.free ? null : lesson ? used : await signature(e, s);
       if (s.free || sig !== me.sig) {
         if (me.wait) { me.wait.secs = Math.round((used - me.changed) / 60); me.wait = null; }
         me.sig = sig; me.changed = used;
@@ -296,6 +364,9 @@ async function playLeg(ctx, leg) {
       if (locked >= WAIT && !me.wait) {
         const shot = join(OUT, `wait-${ctx.waits.length + 1}-${leg.id}-${e.name}.png`);
         await e.shot(shot).catch(() => {});
+        const other = seen[1 - k], mod = (x) => x.lua('local c = coop.client return ("free %s gate %s remote %s"):format(tostring(c.free), tostring(c.real_gate), c.remote and (c.remote.x) and (c.remote.x .. "," .. c.remote.y) or "nil")').catch((y) => y.message);
+        console.log(`  WAIT [${leg.id}] ${e.name} ${s.ow ? 'field' : 'screen'} script ${(await e.r32(SCRIPT_PTR)).toString(16)} ${await mod(e)} | partner ${posStr(other.p)} ${other.free ? 'free' : other.ow ? 'locked' : 'battle'} script ${(await ems[1 - k].r32(SCRIPT_PTR)).toString(16)} ${await mod(ems[1 - k])}`);
+        await ems[1 - k].shot(join(OUT, `wait-${ctx.waits.length + 1}-${leg.id}-partner.png`)).catch(() => {});
         ctx.waits.push(me.wait = { secs: WAIT / 60, who: e.name, leg: leg.id, at: posStr(s.p), battle: !s.ow, shot, text: decode(await e.rr(STRVAR4, 120)) });
       }
       if (me.wait) me.wait.secs = Math.round(locked / 60);
@@ -313,10 +384,14 @@ async function playLeg(ctx, leg) {
       if (ctx.tick % 450 === 0) {
         console.log(`  [${leg.id} ${Math.round(used / 60)} s] ${trail.at(-1)}`);
         for (const e of ems) await e.shot(join(OUT, `now-${e.name}.png`)).catch(() => {});
+        ctx.shots = (ctx.shots ?? 0) + 1;
+        for (const [k, e] of ems.entries()) if (!seen[k].ow && ctx.shots <= 60) await e.shot(join(OUT, `battle-${ctx.shots}-${leg.id}-${e.name}.png`)).catch(() => {});
       }
     }
     settled = over ? settled + 1 : 0;
     if (settled >= 8) return used;
+    // a walker taps B now and then, as people do to run or to skip text; never the one who is reading the question
+    if (STORY === 'ask') for (const k of [0, 1]) if (seen[k].free && ctx.me[k].askedAt === null && random() < 0.2) keys[k] |= KEY.B;
     await d.A.keys(keys[0]); await d.B.keys(keys[1]); await d.step(TICK);
     await d.A.keys(0); await d.B.keys(0); await d.step(TICK);
   }
@@ -337,13 +412,14 @@ async function newGame(ctx) {
       last = now;
       if (n % 100 === 0) for (const e of [d.A, d.B]) await e.shot(join(OUT, `now-${e.name}.png`)).catch(() => {});
     }
-    let both = true;
-    for (const e of [d.A, d.B]) { const s = await look(e); both &&= s.free && s.map === '25.40'; }
-    if (both) return used;
+    // a game already free in the truck is left alone: another A reads a box there, and the two are then never free at once
+    const there = [];
+    for (const e of [d.A, d.B]) { const s = await look(e); there.push(s.free && s.map === '25.40'); }
+    if (there[0] && there[1]) return used;
     const late = random() < 0.2;
-    await d.A.keys(KEY.A); if (!late) await d.B.keys(KEY.A);
+    await d.A.keys(there[0] ? 0 : KEY.A); if (!late && !there[1]) await d.B.keys(KEY.A);
     await d.step(4);
-    await d.A.keys(0); await d.B.keys(late ? KEY.A : 0);
+    await d.A.keys(0); await d.B.keys(late && !there[1] ? KEY.A : 0);
     await d.step(4);
     await d.B.keys(0);
     await d.step(22);
@@ -359,6 +435,11 @@ async function check(ctx) {
   }, { max: 900 });
   if (same < 0) throw new Stop(`the two games are not at the same point of the story: A against B ${diffList(a, b)}; joint save A ${ja}, B ${jb}`);
   const out = [];
+  if (STORY) {
+    const got = [await d.A.lua('return coop.client:_rules().story_follow'), await d.B.lua('return coop.client:_rules().story_follow')];
+    if (got.some((g) => g !== STORY)) throw new Stop(`story_follow is not "${STORY}" in both games: ${got}`);
+    out.push(`story_follow ${got.join('/')}`);
+  }
   for (const e of [d.A, d.B]) {
     const s = await look(e);
     const money = Number(await e.lua('return tostring(coop.client.save:money())'));
@@ -388,15 +469,19 @@ if (process.env.FAINT) LEGS.push(meet);
 const order = ['new-game', ...LEGS.map((l) => l.id), 'save', 'reunion'];
 if (!order.includes(UNTIL) || (FROM && !order.includes(FROM))) throw new Error(`the legs are ${order.join(', ')}`);
 
-const ctx = { world, tick: 0, waits: [], stands: 0, me: [{ logAt: 0, battles: 0, healWanted: false }, { logAt: 0, battles: 0, healWanted: false }] };
+const ctx = { world, tick: 0, waits: [], stands: 0, asks: { seen: 0, go: 0, gone: 0 }, me: [{ logAt: 0, battles: 0, healWanted: false }, { logAt: 0, battles: 0, healWanted: false }] };
 const before = FROM ? order[order.indexOf(FROM) - 1] : null;
 if (before && !(existsSync(from(before, 'A')) && existsSync(from(before, 'B')))) throw new Error(`no states after ${before} in ${OUT}`);
+// its own emulator folder: walks run side by side would otherwise share game.sav and eval-N.lua ("Lua returned no result")
+const dropJob = ownJob('walk');
 ctx.d = await Duo.start({ apart: true, ...(before ? { stateA: from(before, 'A'), stateB: from(before, 'B') } : {}) });
 let name = 'connect', failed = false;
 console.log(`battle moves ${CHOOSE_MOVE !== null && MOVE_CURSOR !== null ? 'chosen by the walk' : 'the first one only (no move menu symbols)'}`);
-console.log(`walk: seed ${SEED}${process.env.COOP_NET ? ` network ${process.env.COOP_NET}` : ' 0 ms'}${before ? ` resumed after ${before} (not a continuous run)` : ''}, evidence in ${OUT}`);
+console.log(`walk: seed ${SEED}, story ${STORY ?? 'auto'}${process.env.COOP_NET ? ` network ${process.env.COOP_NET}` : ' 0 ms'}${before ? ` resumed after ${before} (not a continuous run)` : ''}, evidence in ${OUT}`);
 try {
   await ctx.d.connect();
+  // set on both: before a game exists the guest may not have the host's rules yet
+  if (STORY) for (const e of [ctx.d.A, ctx.d.B]) await e.lua(`coop.client:set_rule("story_follow", "${STORY}")`);
   const all = [{ id: 'new-game', run: () => newGame(ctx) }, ...LEGS.map((l) => ({ id: l.id, run: () => playLeg(ctx, l) })),
     { id: 'save', run: async () => {
       const was = await joint(ctx.d.A);
@@ -438,8 +523,10 @@ try {
   console.log(`evidence: ${await evidence(ctx, name, why).catch((e) => `not written: ${e.message}`)}`);
 } finally {
   const worst = [...ctx.waits].sort((a, b) => b.secs - a.secs).slice(0, 3);
+  if (STORY === 'ask') console.log(`questions seen ${ctx.asks.seen}, answered Go ${ctx.asks.go}, left the screen unanswered ${ctx.asks.gone}`);
   console.log(`waits of ${WAIT / 60} s or more with nothing changing: ${ctx.waits.length}`);
   for (const w of worst) console.log(`  ${w.secs} s ${w.who} in ${w.leg} at ${w.at}${w.battle ? ' (battle)' : ''}: "${w.text}" ${w.shot}`);
   await ctx.d.close();
+  dropJob();
 }
 process.exit(failed ? 1 : 0);

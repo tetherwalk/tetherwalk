@@ -4,6 +4,178 @@ All notable changes to Tetherwalk are listed here, in the style of [Keep a Chang
 The first public repository is published as a single commit, so this file and the [development log](docs/devlog.md) tell the history that
 commit does not carry. The reasoning behind the main technical choices is in [design decisions](docs/design-decisions/README.md).
 
+## [0.1.0-alpha.3] - 2026-12-24
+
+- On Linux, the app no longer closes by itself after a cut in the connection.
+- On Linux, the receiver of some wireless keyboards no longer counts as a controller. It took player 1's place, and with two players in one
+  window the second controller was left with nobody.
+- Radical Red: a duel or a pair battle no longer leaves you a tile away from where you were.
+- With the voice chat on, the app no longer freezes, now and then, when a player leaves or you close it.
+- On Windows the app can play and save when its folder has an accent in its name, as with a user called José. Before, it said there was no room
+  to save the game.
+- Moving to another phone or PC: "Save files" can copy every game on the device into one file and bring them all back, with their save files, rules, partner and checkpoints.
+- When together mode stops you because your partner is somewhere else, the notice says where they are, so you know where to go.
+- **Open the bug form** opens it with the app's version, your system, the kind of PC, the game and its language already filled in, and the
+  form asks whether you were playing from two homes.
+- Help is one page with a topic for each thing that goes wrong, and it opens at the right one: from a file that is refused, and from the wait
+  when the app does not find your friend's game.
+- A load no longer throws away play you had not saved: the game as it was is kept in Saves, and "Save now" keeps its own entry.
+- When a story moment asks the partner to join, a B pressed to run or to skip text no longer cancels it: hold B for about a second to stop
+  waiting. A partner who walks into the same moment joins it, whichever tile they step on.
+- Importing a save from another game (say FireRed into Emerald) now asks first, a file that may be damaged is said to be, and the confirmation shows what is in it.
+- A page with the steps to play from two homes, for the player who creates the game and for the one who joins, opened from Local game and from
+  the message of a join that failed.
+- When joining fails, the app shows a title and numbered steps for that case. When one of the two has an older
+  version, it also says where the newest one is.
+- "Hide codes on screen" in Settings covers room codes, addresses and QRs, for players who stream; choosing one shows it.
+- After an update the app says once what is new.
+- While only one of the two has updated, the Saves screen lists the saves you share and says that they work again once both have updated. After
+  opening the app again it could say that there were none.
+- On Linux the app now says when there is a new version and links the download page; it downloads nothing there.
+- A question with a long text can be read to its end with a controller or a keyboard.
+- The settings search finds an option by an everyday word in any of the app's languages, also when its name uses another one, and looks in the
+  descriptions when no name matches.
+- A game or a patch can be added from a `.zip`, and a copy of a supported game whose empty end was cut off is accepted. When a file is refused,
+  the app says what it is.
+- A modified game that changes how the game works inside can be tried together, on trial. If it behaves differently from what co-op expects,
+  co-op stops, you play on alone and nothing is written to your save. "Earlier saves" in its menu puts back the copies kept before playing
+  together.
+- FireRed, LeafGreen and Radical Red: the dojo's Pokémon and the Mt. Moon fossil can still be chosen by a player who joins after the other has
+  chosen. Before, their choice was already closed and they got neither. A save where it was already closed stays closed.
+- A Radical Red 4.1 file that is already patched is accepted as it is, with no need for the original game and the patch. It was refused before,
+  with a wrong reason.
+- On a Steam Deck and other small consoles, and on a television in Steam's Big Picture, the app starts with larger text.
+- Battles together say what the other player is doing: choosing their next Pokémon after a faint, or running, which ends the battle for both. When
+  both pick the same reserve, the one who has to choose again is told why.
+- In a lift, the floor one player picks counts for both. The partner could come out on the floor they had left.
+- The partner's follower no longer blocks the way after a story moment.
+- In Together mode, the Picnickers of FireRed and LeafGreen, and the gym leaders, the League and the own bosses of Radical Red, wait for the
+  partner like every other trainer. They could be fought alone.
+- Prepare OBS says when the Pokélink theme address cannot be used, instead of leaving the theme out without a word.
+- A question that opens during play ignores the keys for a moment, so a press meant for the game does not answer it.
+- A join that cannot be made (the six save files are full, for example) says so, instead of blaming the server's address.
+- Messages about something that failed use plain words, say what to do next and whether the saved game is safe.
+- A "We are stuck" page in the game's Menu: what the game is waiting for, things to try in order, and the way to the problem report. Nothing is
+  sent by itself.
+- Help also says what to do when the game is slow or your partner moves late.
+- Help says which key of your keyboard is START, next to how to save.
+- The introduction and the guide say what each player keeps (team, PC boxes, bag, money and a save of their own) and what the two share.
+- On a PC, a player who never finished the setup, like a friend who comes in by an invitation, is told the keys once, in the first game. On a phone the app says once how the menu opens.
+- A search result in Settings opens its section when the section starts closed.
+- The card of each game in the library tells when it was saved by the player's own clock, as every other list does.
+- The microphone test in Settings stops when its page is left.
+- A phone player who has not joined yet, or whose phone dropped out, can be shown the QR again or removed from player 1's page, with a controller
+  too. Before, their place stayed taken.
+- When a phone joins a game that is already open, its sound comes out of the phone only, not out of the computer as well.
+- Playing on your own, "Join" is offered only while your partner's game is there, and a join with no answer leaves your game as it was.
+- Three players: leaving in the middle of a battle no longer leaves "A battle is on" over the next game.
+- Three players: in a new game's intro and in shared scenes, what one partner does is no longer taken for the other's: the character chosen,
+  the wait for a name, the text speed and the invitations. When one leaves, what the other had agreed to stays. Quick signals and
+  faint alerts name the right player, and so do the arrow and the request to load a save. The sound of somebody leaving plays also while
+  the other one stays. When both partners ask you to accept a story scene at the same time, neither is left waiting.
+- What you play before your partner arrives is kept too: if their arrival loads your last save together, the game you had is in the Saves list.
+  That list now names a game kept while your partner was away for what it is.
+- After a reset without saving, nothing of the game you lost follows you: no story request that answers by itself, and no change of map
+  that pulls your partner along.
+- Cheats work again after going back to a save from before they were turned on. The app showed them as on and they did nothing. The money cheat
+  fills the wallet once per loaded game, and no longer at every change of a setting.
+- Achievements of a challenge, such as Nuzlocke, can be earned: until now the game was never told which challenge you had picked.
+- Emerald, FireRed and LeafGreen: a player who took the story from their partner never got the Pokémon that roams the region. Each player now
+  has their own, also in a game already under way.
+- Emerald, FireRed, LeafGreen and Radical Red: a Pokémon the story gives once, such as Eevee or Beldum, is each player's own. If one of you
+  took it before the other joined, the other found it already gone.
+- In Together mode, a player whose partner is elsewhere can walk into a Pokémon Center and up its stairs. Some of them held the player still.
+- The Final Duel: whoever asks for it waits still until the answer. Talking to a trainer meanwhile stopped the duel from starting.
+- Battles together also say which item the partner used, what they caught, and that your partner fights on when your own Pokémon are all down.
+- Notices during play are read whole: a long one moves to the top and makes its text smaller, clear of the keys on a phone.
+- Emerald: when you play alone, Custom difficulty now also reaches the second trainer of a battle against two trainers.
+- A partner who resets or loads another save no longer leaves you waiting in a scene, at a door or in front of a text. A battle of theirs you
+  were watching ends with it, and nothing of the game they left reaches yours later.
+- The game's Menu says when nothing has been heard from the partner for 10 seconds.
+- Local game: a host who leaves to the menu and comes back finds the same room, with the same code. It used to open a new one, and the partner
+  stayed in the old one.
+- Settings: after a reset, one key never does two things at once, and the reset of the overlays says everything it puts back.
+- A battle together that your partner had already finished when they left counts for you too, with what you caught in it. It was cancelled for
+  you only.
+- Three players: when the connection drops during a battle, the partner whose Pokémon were lent keeps the experience those Pokémon gained in
+  the meantime, gets back the items spent in a battle that was cancelled, and pays for a loss from the money they have then.
+- Opening the game's own help with L or R, or saving, no longer brings up the "Co-op stopped responding" notice.
+- Closing the game and opening it again at once no longer says that the room is full: it tries again by itself for some seconds until your place is free.
+- After a long cut in the connection you are back with your partner within 20 seconds of the network's return. It could take up to a minute more.
+- When your shared save and your partner's do not match, the notice says how to match them again: load one together from the Saves list.
+- Continuing together right after a shared save no longer goes back to an older one when your partner's game gets in a moment before yours.
+- What your partner did and never saved no longer enters your game when they leave, or start their game again, while you are at the title screen.
+- While a Local game is offered or looked for, the screen stays on (up to 15 minutes), as "Keep the screen on while playing" says.
+- When your partner's app is behind another one or its screen is off, the notice says the host's app is asleep, instead of only that the device did not answer.
+- A typed code that finds no game says to ask your partner to open Tetherwalk, leave it on the screen and read you the code it shows now.
+- After a typed code finds no game, the search goes on for up to 5 minutes while that notice is up, and you join by yourself when your partner's app is back on the screen.
+- On a phone, the page of the game you host says to leave it on screen: with another app in front, your partner cannot find the game.
+- Local game: the host can remove a guest from the game's menu. The guest leaves and the old code no longer lets them in; their saves stay on
+  their device.
+- Local game over a virtual network: on Android, "Share invite" on the host page sends the invitation through the phone's share sheet. The page
+  also follows a virtual network that is turned on or off, and a whole invitation link can be pasted where the server goes.
+- On Windows and Linux, a setting can make invitation links open Tetherwalk with the room already filled in; joining is still up to you. It is
+  off until you turn it on.
+- Radical Red: the Pokémon that follows your partner walks the way they walk, and is hidden when the game hides it.
+- The balloon over your partner tells apart a battle, a talk, a shop or PC, a menu and a moment away. When you have pressed A at a shared text
+  and they have not, after ten seconds they are the one told that you are waiting.
+- While you wait at a door or stairs for your partner to follow, hold B to go back. Not at lifts, only with two players on the same version, and
+  not in the Safari Zone.
+- When each of you stops at a different story moment waiting for the other, you are told which one has to go where. Not in free mode.
+- If Extreme+ stops working in a battle, both players are told once after it, and it does not cost you the Hard badge.
+- A new room rule, "Hardest Pokémon to catch", raises the catch rate of rare Pokémon; common ones do not change and a ball can still fail. Off by
+  default, and in Radical Red only with the mod's settings instead of the hack's.
+- Emerald, FireRed and LeafGreen: a new randomizer option, "Trainers' Pokémon evolve", with their level or fully evolved from level 30, 40 or 50.
+  Off by default.
+- The random profiles, except IronMON, let HMs be used from the bag, so a team that cannot learn one does not leave you stuck. Random shops keep
+  evolution stones on sale where they were sold.
+- Locked achievements that count something show how far you are, such as 31 of 50.
+- The controller can type: press A on a text field of a handheld or a TV with no system keyboard and one comes up on screen.
+- Fast-forward goes up to x8. A device that cannot keep up goes back to x4 and says so.
+- PC, two players in one window: both games are drawn at full size, the controller works the panel before playing, and a player with no
+  controller is told to connect one.
+- A trainer AI setting that another choice overrides says that it has no effect, and why.
+- The route guide says that roaming Pokémon, swarms and secret fishing spots are not listed, and in Radical Red warns when the game's own
+  randomizer is on, as the Pokémon may differ.
+- The game's Menu shows the delay to your partner.
+- In a Local game the screens say who has to choose Start the game, that the host can start before the partner joins, and that it is your partner
+  who lost the connection. The story invitation asks you to walk over.
+- Leaving on your own now asks first, and leaving or loading a shared save says what will be lost and how to come back.
+- Prepare OBS warns that the game capture can show the room code, the QR code, your address and the Wi-Fi password, and the option to show the
+  room code says that everyone watching can read it.
+- On Android, the card of a game whose playing time is kept only inside the app says that uninstalling erases it, and has "Keep a copy".
+- The settings file inside a problem report leaves out the words used to find the host.
+- The co-op part of the game does less work on each frame.
+
+### Fixed
+- Three players: after loading a checkpoint from before a trade or a gift, turning a game off and on could repeat that trade in one game
+  only, so a Pokémon was in two games or in none. All three now end with the same Pokémon each.
+- Three players: whoever continues the saved game that the others left for a checkpoint is taken to that checkpoint too.
+- Three players: whoever comes back from a cut while a checkpoint is being loaded is taken to it, and the other two are no longer sent
+  back to their last save because of it.
+- A Pokémon the game gives only once is offered to each player by what that player has received, so a connection lost during the gift
+  leaves nobody without it.
+- A Ninjask and the Shedinja that came from it are two Pokémon again for Permadeath, Soul Link, lives, "held items back" and trades. Before,
+  if one fainted both counted as fallen, and one could be given the item of the other. With Soul Link both still answer to the area where
+  their Nincada was caught.
+- A Pokémon you got from your partner and then put away, at the day care or, in Radical Red, sent to the PC, is no longer given to you a second
+  time when a save is loaded after a cut.
+- The pause box no longer says you are not connected to your partner when they are connected but not yet in the game.
+- Radical Red: with two wild Pokémon every Ball asks which one it is for, and on the first encounter of an area any Ball in the Balls pocket
+  counts.
+- Randomizer: an area with a single type keeps it when few species fit.
+- The achievement for beating all eight Gym Leaders as a pair can be earned: a pair battle you win marks the leader in both saves.
+- Names and battle lines are no longer cut inside an accented letter, and names keep their capitals.
+- The "Next" line of the progress overlay is in the app's language and names the leader of the first badge you are missing in the game you are
+  playing. It was in English and always named Hoenn's leaders.
+
+### Website
+
+- The website is also in French, German and Italian, seven languages in all.
+- The help page has a section of steps for when something does not work, a search box and links to its parts at the top.
+- The home page shows, under the downloads, what the version on offer brings.
+- The website reads better on old and slow phones, with large text, in Windows high contrast and on paper.
+
 ## [0.1.0-alpha.2] - 2026-12-24
 
 Changes since the first alpha. Both players must update before they play together.

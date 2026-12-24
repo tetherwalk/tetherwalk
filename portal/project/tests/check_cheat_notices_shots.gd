@@ -73,7 +73,8 @@ func step(n := 1) -> void:
 
 func shot(name: String) -> void:
 	await settle(4)
-	main.gamepad.toast_panel.hide()
+	if main.gamepad.toast_panel != null: # made with the first toast: a machine with no controller has none
+		main.gamepad.toast_panel.hide()
 	await settle(1)
 	await RenderingServer.frame_post_draw
 	count += 1

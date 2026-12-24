@@ -5,7 +5,7 @@
 // mark for a menu or a script, arg 2 the exclamation mark for a battle); the kind travels as `bz` (lib/bubble.lua).
 //   (1) both free: no icon in either game
 //   (2) the guest opens the Start menu: a question mark over its ghost in A (kind "busy"); the host's menu shows one in B too (every seat sends it)
-//   (3) A presses A on the busy partner: the reply "Player 2 is busy." (the string table), no menu and no request
+//   (3) A presses A on the busy partner: the reply "Player 2 is in a menu." (the string table), no menu and no request
 //   (4) a sign: the kind is "talk", the icon the same question mark
 //   (5) both in the same shared dialogue: no icon (invented setup: the scene state of both games is set by hand, see below)
 //   (6) a solo battle of B (a wild one on the route): the exclamation mark, a different icon, and it goes when the battle ends
@@ -76,13 +76,13 @@ export default async function (t, states) {
       // the press of A below hits nothing); the turn is checked in the game, not assumed
       await tap(d, d.A, face, 10, 20);
       replied = '';
-      for (let k = 0; k < 3 && !/busy|talking|battle/.test(replied); k++) {
+      for (let k = 0; k < 3 && !/menu|talking|battle/.test(replied); k++) {
         await tap(d, d.A, 'A', 4, 4);
-        for (let i = 0; i < 10 && !/busy|talking|battle/.test(replied); i++) { await d.step(6); replied = String(await said(d.A)); }
+        for (let i = 0; i < 10 && !/menu|talking|battle/.test(replied); i++) { await d.step(6); replied = String(await said(d.A)); }
       }
-      if (/busy|talking|battle/.test(replied)) break;
+      if (/menu|talking|battle/.test(replied)) break;
     }
-    t.check('(3) A presses A on the busy partner: "Player 2 is busy."', /Player 2 is busy\./.test(replied), `text "${replied}"`);
+    t.check('(3) A presses A on the busy partner: "Player 2 is in a menu."', /Player 2 is in a menu\./.test(replied), `text "${replied}"`);
     for (let i = 0; i < 12 && (await d.A.lua('return tostring(coop.client.trade.s ~= nil)')) === 'true'; i++) await tap(d, d.A, 'A', 4, 14);
     t.check('(3) it is a reply only: the trade script is over and B heard no request', (await d.A.lua('return tostring(coop.client.trade.s == nil)')) === 'true' && (await d.B.lua('return tostring(coop.client.trade.s == nil)')) === 'true');
     await closeMenu(d, d.B);

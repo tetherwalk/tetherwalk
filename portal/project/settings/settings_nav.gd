@@ -8,8 +8,9 @@ const Lang := preload("res://lang.gd")
 const OptionMeta := preload("res://option_meta.gd")
 const UI := preload("res://ui.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
-const ACCENTED := "áàâäãéèêëíìîïóòôöõúùûüñç"
-const BARE := "aaaaaeeeeiiiiooooouuuunc"
+const SearchWords := preload("res://settings/search_words.gd")
+const ACCENTED := "áàâäãéèêëíìîïóòôöõúùûüñçąćęłńśźżğışё"
+const BARE := "aaaaaeeeeiiiiooooouuuuncacelnszzgisе"
 
 var scr # the screen this helper works for
 
@@ -105,18 +106,11 @@ func _fill_search() -> void:
 		box.remove_child(c)
 		c.queue_free()
 	var words := plain(scr.query).split(" ", false)
-	var found: Array = [[], []] # every word in the option's own name first, then what its category and keywords match
-	var above := 0 # matches the chosen level hides
-	for r in _cards():
-		var cat := OptionMeta.category_of(r.key) if OptionMeta.has(r.key) else _cat_of(str(r.page))
-		var label := plain(str(r.label))
-		var all := " ".join([label, plain(r.key), plain(OptionMeta.keywords_of(r.key)), plain(str(r.get("words", ""))), plain(Lang.t(cat))])
-		if not _has_all(all, words):
-			continue
-		if not _level_ok(r.key):
-			above += 1
-			continue
-		found[0 if _has_all(label, words) else 1].append([r, cat])
+	var got := _matches(words, false)
+	if got.found[0].is_empty() and got.found[1].is_empty() and got.above == 0:
+		got = _matches(words, true)
+	var found: Array = got.found
+	var above: int = got.above
 	var hits: int = found[0].size() + found[1].size()
 	for f in found[0] + found[1]:
 		var key: String = f[0].key
@@ -138,6 +132,25 @@ func _fill_search() -> void:
 		box.add_child(more)
 
 
+# The options every typed word matches: found[0] by the option's own name, found[1] by what its category and keywords say, and how many
+# the chosen level hides (above). in_desc looks in the descriptions instead: asked only when nothing else matched.
+func _matches(words: PackedStringArray, in_desc: bool) -> Dictionary:
+	var found: Array = [[], []]
+	var above := 0
+	for r in _cards():
+		var cat := OptionMeta.category_of(r.key) if OptionMeta.has(r.key) else _cat_of(str(r.page))
+		var label := plain(str(r.label))
+		var tags := " ".join([plain(r.key), plain(OptionMeta.keywords_of(r.key)), plain(str(r.get("words", "")))])
+		var text := " ".join([label, tags, plain(Lang.t(cat))])
+		if not (_has_all(text + " " + plain(str(r.get("desc", ""))), words) if in_desc else _has_all(text, words, tags)):
+			continue
+		if not _level_ok(r.key):
+			above += 1
+			continue
+		found[0 if _has_all(label, words) else 1].append([r, cat])
+	return {"found": found, "above": above}
+
+
 ## A text as the search compares it: small letters, no accents ("musica" finds "Música")
 static func plain(t: String) -> String:
 	var out := t.to_lower()
@@ -146,9 +159,10 @@ static func plain(t: String) -> String:
 	return out.replace("ß", "ss")
 
 
-static func _has_all(text: String, words: PackedStringArray) -> bool:
+# tags: the option's search words, where what a typed word stands for in the player's language counts too (search_words.gd)
+static func _has_all(text: String, words: PackedStringArray, tags := "") -> bool:
 	for w in words:
-		if not text.contains(w):
+		if not text.contains(w) and not (tags != "" and Array(SearchWords.of(Lang.code, w)).any(func(t): return tags.contains(t))):
 			return false
 	return true
 
@@ -159,7 +173,8 @@ func _cards() -> Array:
 	for id in scr.rows:
 		var r: Dictionary = scr.rows[id]
 		if r.get("entry") != null and is_instance_valid(r.node):
-			out.append({"key": id, "node": r.node, "label": Lang.t(str(r.entry.get("label", id))), "page": r.page})
+			out.append({"key": id, "node": r.node, "label": Lang.t(str(r.entry.get("label", id))), "page": r.page,
+				"desc": Lang.t(str(r.entry.get("desc", "")))})
 	for r in scr.regs:
 		if is_instance_valid(r.node):
 			out.append(r)
@@ -174,8 +189,9 @@ func _go_to(key: String) -> void:
 		scr.search_field.text = ""
 		scr.query = ""
 		scr.show_page(r.page)
-		if scr.rows.has(key) and is_same(scr.cfg.get_value(scr.UI_SECTION, scr._ui_key(r.page, _section_of(key)), false), true):
-			scr._toggle_section(r.page, _section_of(key))
+		var section := _section_of(key)
+		if section != "" and scr._collapsed(r.page, section): # closed by the player, or closed by default on a long page
+			scr._toggle_section(r.page, section)
 		var sc = scr.tabs.get_node(NodePath(r.page)) as ScrollContainer
 		if sc != null:
 			sc.ensure_control_visible.call_deferred(r.node)

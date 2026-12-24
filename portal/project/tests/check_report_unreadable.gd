@@ -26,10 +26,16 @@ func _initialize() -> void:
 		return
 	var b := ReportBundle.new(lib)
 	b.config_path = scratch.path_join("portal.cfg")
+	var cfg := FileAccess.open(b.config_path, FileAccess.WRITE)
+	cfg.store_string("[rom]\nsha1=\"x\"\n")
+	cfg.close()
+	FileAccess.set_unix_permissions(b.config_path, 0)
 	var files := b.gather()
+	var cfg_left: bool = not files.has("portal.cfg") # packed empty, a restore would write that over the settings
+	print("RU unreadable_settings_left_out=%s" % ("ok" if cfg_left else "FAIL"))
 	var kept: bool = files.has("saves/" + good.get_file())
 	var left: bool = not files.has("saves/" + bad.get_file())
 	print("RU readable_save_kept=%s" % ("ok" if kept else "FAIL"))
 	print("RU unreadable_save_left_out=%s" % ("ok" if left else "FAIL"))
 	FileAccess.set_unix_permissions(bad, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
-	quit(0 if kept and left else 1)
+	quit(0 if kept and left and cfg_left else 1)

@@ -10,6 +10,8 @@
 // to reach the upper clamp, and in (3) the party beside the legendary.
 // (4) catch_mult: the same throws (same RNG seeds) of a Poke Ball at a wild Pokemon at 1 HP catch more with 150 and more
 // again with 200; a catch rate the setting would take past 255 stays at 255 (invented: the enemy's species and HP).
+// (4b) catch_min (a room rule): both games' catch-rate bytes are max(floor, original x catch_mult), at most 255, a 3-rate
+// species can be caught more often with the floor at 255, and both off put the original bytes back.
 // Single sections: COOP_WT=1,2,3,4
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -331,7 +333,41 @@ async function catchSection(t, states) {
   } finally { await g.close(); }
 }
 
+// ---- (4b) catch_min --------------------------------------------------------------------------------------------------
+const MEWTWO = 150; // catch rate 3
+async function catchMinSection(t, states) {
+  const g = await grassSpot(states);
+  try {
+    const ids = [MEWTWO, POLIWHIRL, MARILL];
+    const rates = async (e) => Promise.all(ids.map((i) => e.r8(A.gSpeciesInfo + i * (K.INFO_BYTES ?? 0x1C) + 8)));
+    const orig = await rates(g.e);
+    const want = (floor, pct) => orig.map((r) => Math.min(255, Math.max(floor, Math.floor((r * pct) / 100))));
+    for (const [floor, pct] of [[90, 100], [150, 100], [255, 100], [90, 200]]) {
+      await g.apply('catch_mult', pct);
+      await g.apply('catch_min', String(floor));
+      await g.d.until(async () => `${await rates(g.d.B)}` === `${want(floor, pct)}`, { max: 400 }).catch(() => {});
+      const a = await rates(g.e), b = await rates(g.d.B);
+      t.check(`(4b) catch_min ${floor}, catch_mult ${pct}: both games hold the floored catch rates`,
+        `${a}` === `${want(floor, pct)}` && `${b}` === `${a}`, `originals ${orig}, A ${a}, B ${b}`);
+    }
+    await g.apply('catch_mult', 100);
+    await g.apply('catch_min', 'off');
+    await g.d.until(async () => `${await rates(g.d.B)}` === `${orig}`, { max: 400 }).catch(() => {});
+    t.check('(4b) both off: the original bytes in both games', `${await rates(g.e)}` === `${orig}` && `${await rates(g.d.B)}` === `${orig}`);
+    if (REC.id !== 'rr41') { // rr41 reads the rate of the Pokemon met, not of the one written into the battle (see catchByRate)
+      const n = (x) => [...x].filter((c) => c === '1').length;
+      await g.apply('catch_min', 'off');
+      const off = await throws(g, MEWTWO);
+      await g.apply('catch_min', '255');
+      const on = await throws(g, MEWTWO);
+      t.check('(4b) catch_min 255: the same throws catch a 3-rate Pokemon more often than with it off', n(on) > n(off),
+        `caught off: ${n(off)}/${N_CATCH}, 255: ${n(on)}/${N_CATCH}`);
+    }
+  } finally { await g.close(); }
+}
+
 export default async function (t, states) {
+  if (want(4)) await catchMinSection(t, states);
   if (want(4) && REC.id === 'rr41') await catchByRate(t, states);
   else if (want(4)) await catchSection(t, states);
   if (want(1)) await evenSection(t, states);

@@ -277,10 +277,10 @@ func catalog_vs_rules_lua(g: Dictionary) -> void:
 		ok("rules_lua_shared_%s" % e.id, lua(head + " assert(R.is_shared(k) == %s)" % ("true" if e.get("shared", false) else "false")), "the catalog's shared flag differs from rules.is_shared")
 		match Settings.kind_of(e):
 			"choice":
-				var set := {}
+				var offered := [] # a list: a value may start with a digit ("90"), which is no Lua field name
 				for p in e.values:
-					set[p[0]] = true
-				ok("rules_lua_values_%s" % e.id, lua(head + " local P = %s; local n = 0; for k2 in pairs(P) do n = n + 1 end; assert(V and #V == n); for _, v in ipairs(V) do assert(P[v], v) end" % Portal.to_lua(set)), "the choices differ")
+					offered.append(p[0])
+				ok("rules_lua_values_%s" % e.id, lua(head + " local P = {}; for _, v in ipairs(%s) do P[v] = true end; local n = 0; for k2 in pairs(P) do n = n + 1 end; assert(V and #V == n); for _, v in ipairs(V) do assert(P[v], v) end" % Portal.to_lua(offered)), "the choices differ")
 			"number":
 				ok("rules_lua_range_%s" % e.id, lua(head + " assert(V and V.min == %s and V.max == %s and V.step == %s)" % [str(e.min), str(e.max), str(e.step)]), "%s..%s/%s" % [e.min, e.max, e.step])
 			_:

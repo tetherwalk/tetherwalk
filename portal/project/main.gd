@@ -20,6 +20,7 @@ const SetupAssistant := preload("res://setup.gd")
 const BetaNotice := preload("res://beta_notice.gd") # the first launch's beta notice
 const Friends := preload("res://friends.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
+const PadKeyboard := preload("res://pad_keyboard.gd")
 const LocalGame := preload("res://local_game.gd")
 const Smoke := preload("res://smoke.gd")
 const Relay := preload("res://relay.gd")
@@ -39,6 +40,7 @@ const Perf := preload("res://perf.gd")
 const LinkQuality := preload("res://link_quality.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const SlotStore := preload("res://slot_store.gd")
+const GamesFile := preload("res://games_file.gd")
 const MyGames := preload("res://my_games.gd")
 const NewGame := preload("res://new_game.gd")
 const JoinGame := preload("res://join_game.gd")
@@ -99,6 +101,7 @@ const ScreenStack := preload("res://screen_stack.gd")
 const BattleLink := preload("res://battle_link.gd") # the battle picture of a trio (publish the fighter's view, show it to the reserve)
 const UpdateFlow := preload("res://update_flow.gd") # self-update: the check, the offer, the download (never while a game runs)
 const Seats := preload("res://seats.gd") # several players on one PC: this window's seat and its own files
+const LinkHandler := preload("res://link_handler.gd")
 const CONFIG := "user://portal.cfg" # COOP_PORTAL_CFG overrides it (the headless UI check must not touch the real one)
 # keyboard -> GBA key mask (mGBA): A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512
 # The keyboard's DEFAULT keys: gamepad.gd (KEY_DEFAULTS) holds the player's choice over them and is what _process reads
@@ -270,6 +273,8 @@ var probe_kind := "" # "first": a create/join waits for it (probe_room); "again"
 var probe_room := ""
 var again_at := 0 # msec before which a reconnecting client is not probed again
 var notice_until := 0 # msec at which the notice goes; -1 = it stays until it is tapped (overlay_prefs.gd notice_secs 0)
+var notice_unseen := false # the notice on the bubble came up under a panel: the next one waits behind it
+var notice_held: Array[String] = [] # those waiting (screens/game_panels.gd)
 # when each overlay appeared, for "hides after N seconds" (a new text starts the count again), and whether the player tapped it away
 var invite_key := ""
 var invite_since := 0
@@ -338,7 +343,12 @@ func _as_seat() -> void:
 
 func _ready() -> void:
 	_as_seat()
+	UIScale.level_text(get_window())
 	var env := OS.get_environment("COOP_PORTAL_CFG")
+	# a link that brought extra options, or a second copy that handed its link to the open one: nothing else is done here
+	if seat == 0 and (LinkHandler.tampered(OS.get_cmdline_user_args()) or (env == "" and _hand_link_over())):
+		get_tree().quit()
+		return
 	if env != "":
 		config_path = env
 	elif seat > 0: # a shell hosts this seat and claimed its lock: only its paths
@@ -378,6 +388,10 @@ func _ready() -> void:
 	if cfg_damaged:
 		CrashLog.note("settings", "portal.cfg could not be read: kept as portal.cfg.bad")
 	settings.load_from(cfg)
+	if library.finish_swaps() > 0: # the app was closed while it was changing a slot's game
+		CrashLog.note("game", "a save change cut halfway was undone")
+	if seat_no() <= 1: # a move of all games cut half way is taken back before anything reads the save files (games_file.gd)
+		GamesFile.recover(library)
 	roms_ctl._migrate_slots()
 	touch_prefs.load_from(cfg)
 	partner_prefs.load_from(cfg)
@@ -402,6 +416,7 @@ func _ready() -> void:
 	add_child(obs_ctl)
 	obs_ctl.data_wanted.connect(func(_on: bool): flow_ctl._send_extras())
 	obs_ctl.changed.connect(boxes_ctl._refresh_stream) # a new skin, palette or look restyles the streamer panel at once
+	obs_ctl.code_of = flow_ctl._code_of
 	obs_ctl.setup(cfg, config_path)
 	obs_ctl.set_panel(stream_prefs.value("on"))
 	obs_ctl.guide_revealed = guide_revealed
@@ -449,10 +464,17 @@ func _ready() -> void:
 		lobby_ctl._maybe_beta_notice()
 	if seat == 0:
 		play_ctl._open_launch_invite.call_deferred(true)
+	if seat == 0 and Seats.claimed: # a real desktop window: links clicked from now on are handed to it
+		LinkHandler.listen(self, Seats.base)
 	smoke_ctl._smoke_entry()
 
 var _smoke_keys := -1 # the keys a smoke action holds (-1: none, the player's own keys); read in _process
 var _smoke_line := "" # the last "SMK-" line the game logged (_on_core_line)
+
+# The app is open already and this start is only a link: the open window takes it
+func _hand_link_over() -> bool:
+	var link := LinkHandler.sole_link(OS.get_cmdline_args(), OS.get_cmdline_user_args())
+	return link != "" and Seats.supported() and Seats.open_count() > 0 and LinkHandler.hand_over(link, Seats.base)
 
 # ---- several players on one PC (seats.gd) ----------------------------------------------------------------------
 
@@ -515,7 +537,10 @@ func _seats_full() -> void:
 	theme = UITheme.build()
 	var pg := UI.page(560, 8)
 	var box: VBoxContainer = pg[1]
-	box.add_child(UI.label(Lang.t("Tetherwalk is already open in %d windows, the most this computer allows. Close one of them, then open this one again.") % Seats.MAX))
+	var why := Lang.t("Tetherwalk is already open in %d windows, the most this computer allows. Close one of them, then open this one again.") % Seats.MAX
+	if not Portal.can_write(ProjectSettings.globalize_path(Seats.base), 4096): # no seat could be written down: not other windows
+		why = Lang.t("The device may be out of space. Free some space and try again.")
+	box.add_child(UI.label(why))
 	box.add_child(UI.button(Lang.t("Close"), func(): get_tree().quit(), "primary"))
 	add_child(pg[0])
 	if OS.get_environment("COOP_SEATS_PROBE").is_valid_int():
@@ -534,11 +559,17 @@ func set_audio_bus(bus: String) -> void:
 		audio_player.bus = _player_bus()
 
 # The seat's own bus (PhoneControl mutes it while a phone plays this seat's sound), sending on to the shell's bus or Master
-func _player_bus() -> String:
+# (`to_phone` false: a modified game, whose sound the phone never gets)
+func _player_bus(to_phone := true) -> String:
 	var ph: Node = PhoneControl.instance
 	SoundPrefs.ensure_buses()
 	var send := audio_bus if audio_bus != "" else SoundPrefs.GAME_BUS # the game volume (sound_prefs.gd)
-	return ph.bus_of(Seats.cur(), send) if is_instance_valid(ph) and ph.servers.has(Seats.cur()) else send # only a seat with a phone server needs its own bus
+	return ph.bus_of(Seats.cur(), send) if to_phone and is_instance_valid(ph) and ph.servers.has(Seats.cur()) else send # only a seat with a phone server needs its own bus
+
+# A phone added while the game plays: the player moves to the seat's bus, else both would sound
+func _phone_bus() -> void:
+	if is_instance_valid(audio_player) and PhoneControl.instance.servers.has(Seats.cur()) and str(audio_player.bus) != "Seat%d" % Seats.cur():
+		audio_player.bus = _player_bus()
 
 # The shell moved this main into a seat window: follow that window's size from now on
 func rehome() -> void:
@@ -561,6 +592,8 @@ func open_two_players() -> void:
 func _fit_scale() -> void:
 	_as_seat()
 	if get_window() == null: # out of the tree (a shell moving this main, or closing)
+		return
+	if is_instance_valid(TwoPlayers.active) and get_window() == get_tree().root: # the shell's window: one unit per pixel, the seats scale themselves
 		return
 	var px := UIScale.window_px(get_window())
 	TouchPrefs.set_comp(UIScale.key_comp(px, UIScale.device_density(), Settings.ui_size_factor(cfg)) if UIScale.is_handheld() else 1.0)
@@ -594,7 +627,7 @@ func _input(event: InputEvent) -> void:
 		if game_ctl._pad_focus():
 			get_viewport().set_input_as_handled()
 			return
-	elif core == null and gamepad.present() and (event is InputEventJoypadButton or event is InputEventJoypadMotion) and gamepad.listens_to(event.device):
+	elif core == null and gamepad.attached() and (event is InputEventJoypadButton or event is InputEventJoypadMotion) and gamepad.listens_to(event.device):
 		var moves := false
 		for a in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept"]:
 			moves = moves or event.is_action_pressed(a)
@@ -708,6 +741,10 @@ func _unhandled_input(event: InputEvent) -> void:
 # screen over the lobby (screens), and from the lobby the app is left, by Android's back only (Esc on a PC leaves it alone). In a game
 # the back button opens the menu only while the option allows it (touch_prefs.gd).
 func _back(esc := false) -> void:
+	var keyboard := get_tree().get_first_node_in_group(PadKeyboard.GROUP)
+	if keyboard != null: # the app's own keyboard is over everything: Android's back closes it first, like B
+		keyboard.close()
+		return
 	if _close_top_dialog():
 		return
 	if overlay_editor != null:
@@ -798,7 +835,7 @@ func _process(delta: float) -> void:
 	var alive := now - audio_alive_ms < Portal.AUDIO_STALL_MS
 	var holding := not asked and gamepad.hold_speed()
 	flow_ctl._set_speed_hold(holding)
-	var want: int = 4 if holding else extras_prefs.value("fast_forward")
+	var want: int = flow_ctl._held_speed() if holding else extras_prefs.value("fast_forward")
 	var fast := Portal.fast_factor(want, status.get("x"), covered)
 	flow_ctl._show_speed(want, fast)
 	flow_ctl._tell_speed_held(extras_prefs.value("fast_forward"), covered)
@@ -814,16 +851,17 @@ func _process(delta: float) -> void:
 		ff_clock = p.clock
 	if alive and queued == 0 and last_queued >= 0:
 		perf.add_dry() # the device had nothing to play
-	var ran := false
+	var ran := 0 # frames run in this tick
 	while due > 0:
 		due -= 1
 		var t0 := Time.get_ticks_usec()
 		core.run_frame()
 		var t1 := Time.get_ticks_usec()
 		perf.add_frame((t1 - t0) / 1000.0)
-		ran = true
+		ran += 1
 		if (t1 - tick_start) / 1000.0 > Portal.TICK_BUDGET_MS:
 			break # a slow device: let the screen and the touches breathe, the next tick goes on
+	flow_ctl._watch_speed(fast, delta, ran)
 	if show_perf and perf.roll(now, 100.0 * queued / audio_capacity, Engine.get_frames_per_second()):
 		perf_label.text = perf.text()
 		panels_ctl._place_perf()
@@ -837,10 +875,9 @@ func _process(delta: float) -> void:
 		hud.text = flow_ctl._band_text() # "Connecting..." turns into the failure message by itself
 	flow_ctl._update_wait_dots()
 	diary.tick()
-	if notice.text != "" and notice_until >= 0 and Time.get_ticks_msec() > notice_until:
-		panels_ctl._dismiss_notice()
+	panels_ctl._tick_notice()
 	boxes_ctl._update_partner(covered)
-	if not ran:
+	if ran == 0:
 		return
 	var img: Image = core.get_image() # one copy of the frame for everything that shows or sends it: none of them may change it
 	var tex := screen.texture as ImageTexture
@@ -853,6 +890,7 @@ func _process(delta: float) -> void:
 	var audio: PackedVector2Array = core.take_audio()
 	if is_instance_valid(PhoneControl.instance): # the phone on this seat gets the picture (its own view while a panel covers the game) and the sound
 		PhoneControl.instance.feed(Seats.cur(), img, audio, covered)
+		_phone_bus()
 	var room := playback.get_frames_available()
 	if fast == 1: # a fast-forward is silent: the sound would pile up in the queue
 		playback.push_buffer(audio if audio.size() <= room else audio.slice(0, room))
@@ -938,11 +976,14 @@ func _close() -> void:
 		sound_prefs.keep_place(cfg) # where the window is now, written once as the app ends
 		Portal.save_cfg(cfg, config_path)
 	closed = true # the frames still to come before the process ends must not read the unloaded core's (null) picture
+	var was := Seats.current
+	_as_seat() # a seat of the two-player shell closes its own breadcrumb, not the first player's
 	if core != null:
 		core.unload() # runs the client's shutdown callbacks and flushes the battery save (a second unload is a no-op)
 		diary.end()
 	CrashLog.mark("closed")
 	Seats.release(seat_no()) # this seat is free for another window (the others of a shell keep theirs; a crash leaves the lock to go stale by itself)
+	Seats.current = was
 
 # Pause and resume. Paused: no frames and no sound (the battery save was flushed). Resumed: the
 # pacing starts afresh (the queue drained meanwhile), and what Android took away in the background is asked for again: Wi-Fi and
@@ -982,8 +1023,8 @@ func _tell_away(on: bool) -> void:
 
 
 # ---- Delegates: the methods other scripts (tests, helpers, the phone seat) call by name; each forwards to its screen controller.
-func _show_tutorial(then := Callable(), over: Control = null) -> void:
-	lobby_ctl._show_tutorial(then, over)
+func _show_tutorial(then := Callable(), over: Control = null, topic := "") -> void:
+	lobby_ctl._show_tutorial(then, over, topic)
 
 func _show_setup(over: Control = null) -> void:
 	lobby_ctl._show_setup(over)

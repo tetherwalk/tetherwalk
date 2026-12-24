@@ -9,7 +9,8 @@
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { A, MON, pos, posStr, inOverworld, givePokemon, warpVia, flag, flagSet, setFlag, setVar } from '../lib/game.mjs';
-import { K, PLACE } from '../lib/addr.mjs';
+import { K, PLACE, REC, sym } from '../lib/addr.mjs';
+import { sendOuts, namesTwo } from '../lib/sendout.mjs';
 import { clearFlag, FLAG, VAR, TREECKO, TORCHIC, MUDKIP } from './starters-in-parallel.mjs';
 
 export const unlocked = true;
@@ -55,6 +56,48 @@ export async function finish(d, max = 1500) {
   return -1;
 }
 
+// A trainer with one Pokemon against the pair, from the battle's start to the first turn's menu: the opponents' send-out text
+// names one Pokemon, and the empty place (battler 1 or 3, the one whose party slot has no level) never shows its healthbox or
+// its sprite. Read every few frames in both games.
+const battleText = (b) => { let o = ''; for (const c of b) { if (c === 0xff) break; o += c === 0 ? ' ' : c >= 0xbb && c <= 0xd4 ? String.fromCharCode(65 + c - 0xbb) : c >= 0xd5 && c <= 0xee ? String.fromCharCode(97 + c - 0xd5) : c === 0xab ? '!' : c === 0xfe || c === 0xfa || c === 0xfb ? '/' : '~'; } return o; };
+export async function loneFoeCheck(t, d, { frames = 2400, shots = null } = {}) {
+  const seen = new Map([d.A, d.B].map((e) => [e, { texts: new Set(), shown: new Set(), empty: 0 }]));
+  for (let f = 0; f < frames; f += 4) {
+    await d.step(4);
+    for (const [e, s] of seen) {
+      const idx = await e.rr(sym('gBattlerPartyIndexes'), 8), i = [idx.readUInt16LE(2), idx.readUInt16LE(6)];
+      if (!(i[0] + i[1] === 3 && (i[0] === 0 || i[1] === 0))) continue;
+      const lv = [await e.r8(A.gEnemyParty + i[0] * MON.bytes + MON.level), await e.r8(A.gEnemyParty + i[1] * MON.bytes + MON.level)];
+      const b = !lv[0] && lv[1] ? 1 : !lv[1] && lv[0] ? 3 : 0;
+      if (!b) continue;
+      s.empty = b;
+      const text = battleText(await e.rr(sym('gDisplayedStringBattle'), 120));
+      s.nick ||= battleText(await e.rr(A.gEnemyParty + i[b === 1 ? 1 : 0] * MON.bytes + 8, 10));
+      if (!s.texts.size && sendOuts([text], s.nick).length) { // the first line that names it: the opponents send out first
+        s.texts.add(text);
+        if (shots && !s.shot) { s.shot = true; await d.step(20); await e.shot(`${shots}-${e.name}-sentout.png`); }
+      }
+      const sprite = async (id) => (id < 64 ? await e.rr(sym('gSprites') + id * 0x44, 0x44) : null);
+      const visible = (p) => (p[0x3e] & 5) === 1 && p.readInt16LE(0x20) < 272; // in use, not invisible, on the screen
+      const box = await sprite(await e.r8(sym('gHealthboxSpriteIds') + b));
+      if (box && box.readUInt16LE(0x3a) === b && visible(box)) s.shown.add('healthbox');
+      const mon = await sprite(await e.r8(sym('gBattlerSpriteIds') + b));
+      if (mon && mon.readUInt16LE(0x2e) === b && mon.readUInt16LE(0x32) === 0 && visible(mon)) s.shown.add('sprite');
+    }
+  }
+  for (const [e, s] of seen) {
+    if (e === d.A) {
+      const main = await e.r32(sym('gBattleMainFunc'));
+      t.check('the intro ends at the first turn\'s menu', (main & ~1) === (sym('HandleTurnActionSelectionState') & ~1), `gBattleMainFunc ${main.toString(16)}`);
+    }
+    const texts = [...s.texts];
+    t.check(`${e.name}: the send-out names one Pokemon`, texts.length > 0 && texts.every((x) => !namesTwo(x, REC.lang)), texts.join(' | ') || 'no send-out text read');
+    t.check(`${e.name}: the empty opponent has no healthbox and no sprite`, s.empty > 0 && s.shown.size === 0,
+      `empty battler ${s.empty || 'none'}, seen: ${[...s.shown].join(' and ') || 'nothing'}`);
+    if (shots) await e.shot(`${shots}-${e.name}-menu.png`);
+  }
+}
+
 export default async function (t, states) {
   if (PLACE.rivalWhy) { t.note(`this scene does not exist on this game: ${PLACE.rivalWhy}`); return; }
   if (PLACE.startersWhy) { t.note(`this scene does not exist on this game: ${PLACE.startersWhy}`); return; }
@@ -82,6 +125,7 @@ export default async function (t, states) {
       t.check(`her Treecko on opponent 1 (slot 0), her second Pokémon (${R.second}) on the small rival (slot 3)`, sp === TREECKO && sp2 === R.second &&
         lv[0] > 0 && lv[3] > 0 && [1, 2, 4, 5].every((i) => lv[i] === 0), `levels ${lv.join(' ')}, species ${sp} / ${sp2}`);
     } else t.check('her one Pokémon (Treecko), on opponent 1 only', sp === TREECKO && lv[0] > 0 && lv.slice(1).every((l) => l === 0), `levels ${lv.join(' ')}, species ${sp}`);
+    if (!R.split) await loneFoeCheck(t, d, { shots: process.env.LONER_SHOTS });
     const n = await finish(d);
     await d.step(60);
     const rA = await last(d.A), rB = await last(d.B);

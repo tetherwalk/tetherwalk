@@ -133,7 +133,7 @@ const defNames = (file, re) => [...readFileSync(join(pretMaster, 'include', file
 const flagNames = defNames('constants/flags.h', /^#define (FLAG_\w+)\s/gm);
 const varNames = defNames('constants/vars.h', /^#define (VAR_\w+)\s/gm);
 const trainerNames = defNames('constants/opponents.h', /^#define (TRAINER_\w+)\s/gm)
-  .filter((n) => !/^TRAINER_(FLAGS|PIC|CLASS|BACK)/.test(n));
+  .filter((n) => !/^TRAINER_(FLAGS|PIC|CLASS|BACK)_/.test(n));
 
 const CONST_NAMES = [
   'FLAGS_COUNT', 'TRAINER_FLAGS_START', 'MAX_TRAINERS_COUNT', 'VARS_START',
@@ -141,6 +141,7 @@ const CONST_NAMES = [
   ...constList.map(([, e]) => e).filter((e) => typeof e === 'string'),
   ...LITERALS.flatMap((l) => [l.value, l.clear]),
   ...Object.values(G.gifts ?? {}).flat(),
+  ...(G.giftOnce ?? []).flatMap((r) => r.slice(2)),
 ];
 const vals = evalConsts([...new Set([...CONST_NAMES, ...flagNames, ...varNames, ...trainerNames])], HEADERS);
 const C = (n) => vals.get(n);
@@ -584,7 +585,9 @@ const namedFlags = G.flags.named;
 let flagsLua = header('Flag and var sync policy (docs/protocol.md)');
 flagsLua += `-- 0 = not synced; 1 = shared (union on join); 2 = shared (the host wins on join).\n`;
 flagsLua += `return {\n  flags_count = ${FLAGS_COUNT},\n  vars_count = ${VARS_COUNT},\n  vars_start = ${hex(VARS_START, 4)},\n`;
-flagsLua += `  flags = \n${chunk(flagPolicy.join(''), 64)},\n  vars = \n${chunk(varPolicy.join(''), 64)},\n  named = {\n`;
+// G.flags.ownPick: each player's own in the data, story flags for the analysis above
+const OWN_PICK = new Set((G.flags.ownPick ?? []).map((n) => { if (!vals.has(n)) throw new Error(`ownPick names a flag that no longer exists: ${n}`); return C(n); }));
+flagsLua += `  flags = \n${chunk(flagPolicy.map((v, id) => (OWN_PICK.has(id) ? '0' : v)).join(''), 64)},\n  vars = \n${chunk(varPolicy.join(''), 64)},\n  named = {\n`;
 for (const n of namedFlags) flagsLua += `    ${n} = ${hex(C(n), 4)},\n`;
 flagsLua += '  },\n  -- unique legendaries: not shared with legendaries = "each" (lib/flagpolicy.lua)\n  legend = {\n';
 for (const n of LEGEND_FLAGS) flagsLua += `    ${hex(C(n), 4)}, -- ${n}\n`;
@@ -614,7 +617,13 @@ if (G.gifts) {
   // the deliveries as lists of ids (G.gifts; lua/lib/gifts.lua, lib/gamerules.lua): no game's names are written in lua/lib
   const list = (ns) => `{ ${ns.map((n) => C(n)).join(', ')} }`;
   symLua += `  -- deliveries (gifts in tools/games/${G.id}.mjs): ${Object.values(G.gifts).flat().join(', ')}\n`;
-  symLua += `  gifts = { leader_tm = ${list(G.gifts.leaderTm)}, bikes = ${list(G.gifts.bikes)}, own_choice = ${list(G.gifts.ownChoice)} },\n`;
+  symLua += `  gifts = { leader_tm = ${list(G.gifts.leaderTm)}, bikes = ${list(G.gifts.bikes)}, own_choice = ${list(G.gifts.ownChoice)}${G.gifts.ownItems ? `, own_items = ${list(G.gifts.ownItems)}` : ''} },\n`;
+}
+if (G.giftOnce) {
+  // { map group, map number, done flag, hide flag, flag that shows it again } (0 = none)
+  const rows = G.giftOnce.map(([g, n, ...f]) => `{ ${[g, n, ...[0, 1, 2].map((i) => (f[i] ? C(f[i]) : 0))].join(', ')} }`);
+  symLua += `  -- the gift Pokemon and eggs each player gets once (giftOnce in tools/games/${G.id}.mjs, lib/gifts.lua)\n`;
+  symLua += `  gift_once = { ${rows.join(', ')} },\n`;
 }
 if (picks.length) {
   // a confirm range may carry its root's index (idx), a park range after_yes; the first group is the one with an index var

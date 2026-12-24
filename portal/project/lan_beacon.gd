@@ -21,7 +21,7 @@ signal alone_asked(pair: String)
 var _udp := PacketPeerUDP.new()
 var relay_port := 0
 var id := ""
-var pair_lookup := Callable() # (pair id) -> Dictionary {room, game, name} of the room this device holds for that pair, or {}; empty = answer no pair asks
+var pair_lookup := Callable() # (pair id) -> Dictionary {room, game, name, find} of the room this device holds for that pair, or {}; empty = answer no pair asks
 # Asking for a room code or a pair is how a joiner gets the room's join secret, so a wrong guess costs time: after BACKOFF_FREE misses an
 # address is not answered for 2^n seconds (at most BACKOFF_MAX_S), and one right answer clears it.
 const BACKOFF_FREE := 3
@@ -80,7 +80,9 @@ func answer(msg: Dictionary, ip: String) -> Dictionary:
 	var pair := str(msg.get("pair", "")).strip_edges()
 	if pair != "": # Continue: the partner of a saved game asks for the host of that pair; only the device that holds its room answers
 		var mine: Variant = pair_lookup.call(pair) if pair_lookup.is_valid() else null
-		if not (mine is Dictionary) or mine.is_empty():
+		# A host that removed somebody from that game has a find word, and the pair id alone is then a miss like an unknown pair
+		var word := str(mine.get("find", "")) if mine is Dictionary else ""
+		if not (mine is Dictionary) or mine.is_empty() or (word != "" and str(msg.get("find", "")) != word):
 			_miss(ip, _pair_misses, PAIR_BACKOFF_FREE, PAIR_BACKOFF_MAX_S) # counted, but generously: the partner retries every second until the host is in its room
 			return {}
 		_pair_misses.erase(ip)
@@ -90,7 +92,10 @@ func answer(msg: Dictionary, ip: String) -> Dictionary:
 		reply["game"] = str(mine.get("game", ""))
 		reply["name"] = str(mine.get("name", ""))
 		reply["gname"] = str(mine.get("gname", ""))
-		if int(msg.get("alone", 0)) == 1:
+		if word != "":
+			reply["find"] = word
+		var alone: Variant = msg.get("alone") # from the network: any JSON type
+		if (alone is float or alone is int) and int(alone) == 1:
 			alone_asked.emit(pair)
 	elif room != "": # A joiner that types a room code: only the host that holds it answers, and says whose game it is
 		var held: Variant = lookup.call(room) if lookup.is_valid() else null
@@ -104,6 +109,8 @@ func answer(msg: Dictionary, ip: String) -> Dictionary:
 		reply["name"] = str(held.get("name", ""))
 		reply["pair"] = str(held.get("pair", ""))
 		reply["gname"] = str(held.get("gname", ""))
+		if str(held.get("find", "")) != "":
+			reply["find"] = str(held.find)
 	return reply
 
 

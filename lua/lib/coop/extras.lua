@@ -13,6 +13,7 @@ local guide = require("lib.guide")
 local hud = require("lib.hud")
 local obs = require("lib.obs")
 local achieve = require("lib.achieve")
+local rnd = require("lib.randomizer")
 local runrec = require("lib.runrec")
 local peers = require("lib.peers")
 local partner = require("lib.partner")
@@ -35,32 +36,38 @@ M.X_FLUSH = 1800    -- frames between two writes of the pair's counters to the c
 
 -- The extras state (self.x). Short keys, kept short because they also name fields of the "xw" and "px" messages:
 --   o        what this player's portal switched on: hp (partner's party HP), pr (progress), st (statistics page), ob (OBS view),
---            rg (route guide), ac (achievements), ff (fast-forward factor 1-4)
+--            rg (route guide), ac (achievements), ff (fast-forward factor 1-4 or 8)
 --   pw, peer what the partner wants of this game (pw) and the data it last sent (peer; peer.hp and peer.f: its party HP and flags)
 --   me_g, me_m, me_ob   this game's last sent progress, map and OBS view; ob_key, ob_n, obs: the OBS view's change tracking
---   sig, sig_at, sig_in_at   a quick signal in or out and the frame it happened
+--   sig, sig_at, sig_in_at   a quick signal in or out and the frame it happened (in: by the sender's seat, 0 in a room of two)
 --   want_sent, px_sent, rev  the last "xw" and "px" sent, and the revision counter that forces a new look
 --   rg, rg_view, rg_key, rg_at   the route guide, its last view, its cache key, and {group, map} it was computed for
 --   ach, ach_err, ac_sent, ac_told, ac_q_at   the achievements tracker, its failure, and the clean/assisted bit exchange
+--   ac_p, ac_sig, ac_at                       the counts on the status line, their signature and the frame they changed
 --   pc, pc_at            the pair's counters and the frame they were last stored in the checkpoint index
 --   ff_sent, peer_ff, sight, fm   the factor this game last told, a duo partner's (a trio keeps it on its peer record), the frame
 --        each partner was last in view, and the factor in force while it is below the player's own choice (else nil)
 --   calm_at, ff, faint_prev, base, mem, dirty, flush_at, was_ok, sec_acc, trade_seen   fast-forward, faint and counter bookkeeping
 function M.x_new()
-  return { o = { hp = false, pr = false, st = false, ob = false, rg = false, ac = false, ff = 1 }, pw = {}, me_ob = nil, ob_key = nil, ob_n = 0, obs = nil, peer = {}, rev = 0, sig = nil, sig_at = -1000,
-    sig_in_at = -1000, want_sent = "", px_sent = nil, faint_prev = {}, base = {}, calm_at = 0, ff = false, ff_sent = nil, peer_ff = nil, sight = {}, fm = nil, me_g = nil,
+  return { o = { hp = false, pr = false, st = false, ob = false, rg = false, ac = false, ff = 1 }, pw = {}, me_ob = nil, ob_key = nil, ob_n = 0, obs = nil, peer = {}, pws = {}, seats = {}, rev = 0, sig = nil, sig_at = -1000,
+    sig_in_at = {}, want_sent = "", px_sent = nil, faint_prev = {}, base = {}, calm_at = 0, ff = false, ff_sent = nil, peer_ff = nil, sight = {}, fm = nil, me_g = nil,
     me_m = nil, dirty = false, flush_at = 0, was_ok = false, sec_acc = 0, mem = nil, rg = nil, rg_view = nil, rg_key = nil,
     rg_at = nil, ach = nil, ach_err = nil, pc = nil, pc_at = nil, ac_sent = nil, ac_told = false, ac_q_at = -1000, trade_seen = nil }
 end
 
+-- a fast-forward factor there is (the portal's, or a partner's): 1-4 or 8, else nil
+local function speed(n)
+  if n and (n == 8 or (n >= 1 and n <= 4)) then return n end
+end
+
 -- The portal's choices: hp (draw or alert on the partner's party HP), pr (show the progress), st (the statistics page is
 -- on), ob (the OBS view is on: lib/obs.lua), rg (the route guide is open or the OBS view may show it: lib/guide.lua), ff
--- (fast-forward factor 1-4), ac (the portal shows achievements: lib/achieve.lua; off = no look, nothing on the status line)
+-- (fast-forward factor 1-4 or 8), ac (the portal shows achievements: lib/achieve.lua; off = no look, nothing on the status line)
 function Coop:set_extras(o)
   o = type(o) == "table" and o or {}
   local x, ff = self.x, int(o.ff)
   x.o = { hp = o.hp == true, pr = o.pr == true, st = o.st == true, ob = o.ob == true, rg = o.rg == true, ac = o.ac == true,
-    ff = ff and ff >= 1 and ff <= 4 and ff or 1 }
+    ff = speed(ff) or 1 }
   if not x.o.rg then x.rg_view, x.rg_key = nil, nil end
   if not x.o.pr then x.me_g, x.me_m = nil, nil end
   if x.o.ff == 1 then x.ff, x.fm = false, nil end
@@ -92,7 +99,16 @@ function Coop:x_view()
   if o.hp then peer.hp, peer.f = p.hp, p.f end
   if o.pr then peer.g, peer.m = p.g, p.m end
   if o.st then peer.c, peer.f = p.c, p.f end
-  if next(peer) then v.peer = peer end
+  if next(peer) then
+    v.peer = peer
+    if self.trio and self.peers then -- whose numbers these are, and every seat's faints: the one shown changes as they walk
+      peer.s = x.peer_s
+      if o.hp or o.st then
+        v.fs = {}
+        for s, q in pairs(x.seats) do v.fs[tostring(s)] = q.f end
+      end
+    end
+  end
   if o.st then v.st = self:_x_rec() end
   if o.ob then v.ob = { me = x.me_ob, peer = p.o, ic = x.ob_ic, as = x.ob_as } end
   if o.rg and x.rg_view then v.rg = x.rg_view end
@@ -101,7 +117,13 @@ function Coop:x_view()
     if x.fm and x.fm < o.ff then v.fm = x.fm end -- the players in view hold this one's choice down
   end
   v.sig = x.sig
-  if o.ac and x.ach then v.ach = x.ach:view() end -- the achievements unlocked this session (lib/achieve.lua)
+  if o.ac and x.ach then -- the achievements unlocked this session and how far the counting ones are (lib/achieve.lua)
+    v.ach = x.ach:view()
+    if x.ac_p then
+      v.ach = v.ach or { fam = x.ach.family }
+      v.ach.p = x.ac_p
+    end
+  end
   if x.run then v.run = x.run end -- the run record's badge (lib/runrec.lua)
   return next(v) and v or nil
 end
@@ -127,8 +149,12 @@ end
 -- the lower of their two choices; apart, each runs its own. A partner that never told its choice (an older build) puts no limit.
 
 function Coop:_x_on_ff(msg, from)
-  local n = int(msg.k)
-  if not n or n < 1 or n > 4 then return end
+  -- kx: the true choice when it is above what k can carry (older builds refuse k > 4)
+  local n, k = speed(int(msg.kx)), int(msg.k)
+  if not n then
+    if not k or k < 1 or k > 4 then return end
+    n = k
+  end
   if not self.trio then self.x.peer_ff = n
   elseif from and self.peers and self.peers[from] then self.peers[from].ff = n end
 end
@@ -138,7 +164,7 @@ function Coop:_x_speed()
   local x = self.x
   local ok = self:_partner_ok()
   if not ok then x.sight = {} -- away: no limit, at once
-  elseif x.ff_sent ~= x.o.ff and self:send({ t = "ff", k = x.o.ff }) then x.ff_sent = x.o.ff end
+  elseif x.ff_sent ~= x.o.ff and self:send({ t = "ff", k = math.min(x.o.ff, 4), kx = x.o.ff > 4 and x.o.ff or nil }) then x.ff_sent = x.o.ff end
   local low
   if ok and x.o.ff > 1 then
     local me = self.save:position() -- nil out of the overworld: a battle or a menu shows nobody
@@ -197,6 +223,7 @@ function Coop:_x_on_ac(msg)
   if c ~= 0 and c ~= 1 then return end
   x.pc = c
   if self.trio then x.pc = self:_trio_pc() end -- assisted when either partner is
+  if x.pc then x.with = x.pc == 1 end -- kept when they drop: a pair event may be noted or looked at after that
   if int(msg.q) == 1 and self:_partner_ok() then
     x.ac_told = true
     self:send({ t = "ac", c = self:_x_mybit() })
@@ -206,6 +233,7 @@ end
 function Coop:_x_ac_sync(ok)
   local x = self.x
   if not ok then x.pc, x.pc_at, x.ac_sent, x.ac_told = nil, nil, nil, false; return end
+  if not x.pc_at then x.with = nil end -- a pairing starts: the bit of the one before is not theirs
   x.pc_at = x.pc_at or self.frame
   if not (x.o.ac or x.ac_told) then return end
   local mine = self:_x_mybit()
@@ -221,6 +249,8 @@ function Coop:_x_note(kind, o)
   if not x.o.ac or x.ach_err then return end
   local good, err = pcall(function()
     x.ach = x.ach or achieve.new(self.env.mem, self.save, {})
+    o = o or {}
+    o.with = x.with
     x.ach:note(kind, o)
   end)
   if not good then x.ach_err = tostring(err) end
@@ -236,6 +266,8 @@ function Coop:_x_trade_note()
   end
 end
 
+M.AC_PROGRESS = 600 -- frames (10 s) between two changes of the counts on the status line
+
 -- Achievements (lib/achieve.lua): a read-only look every achieve.EVERY frames while the game is in the overworld. Unlocks go
 -- on the status line (x_view().ach) and move its key. A failure turns the look off for the session (x.ach_err) and never reaches the game.
 function Coop:_x_ach(ok)
@@ -250,6 +282,10 @@ function Coop:_x_ach(ok)
       trio = self.trio or nil, partner_cheat = x.pc == 1, hold = wait,
       pair = { won = rec.won, caught = rec.caught, minutes = rec.secs // 60 } })
     if #ev > 0 then x.rev = x.rev + 1 end
+    local p, sig = x.ach:progress()
+    if sig ~= x.ac_sig and (not x.ac_at or self.frame - x.ac_at >= M.AC_PROGRESS) then
+      x.ac_p, x.ac_sig, x.ac_at, x.rev = p, sig, self.frame, x.rev + 1
+    end
   end)
   if not good then x.ach_err = tostring(err) end
 end
@@ -297,6 +333,13 @@ function Coop:_run_tick()
       if v then self.cp_rev = self.cp_rev + 1 end -- the Saves screen carries it too
     end
   end)
+  if not good then self.run_err = tostring(err); self.env.log("run record: " .. self.run_err) end
+end
+
+-- A pair battle against the trainer `id` was won: a gym leader's bit goes to the run record, whatever the portal shows
+function Coop:_run_leader(id)
+  if self.run_err or not self.save:sb1() then return end
+  local good, err = pcall(runrec.pair_leader, self.save, id)
   if not good then self.run_err = tostring(err); self.env.log("run record: " .. self.run_err) end
 end
 
@@ -361,10 +404,17 @@ function Coop:_x_won()
   if x.o.st then x.rev = x.rev + 1 end
 end
 
+-- The story percent and the next milestone; the names in it are read from the ROM once each badge
+function Coop:_x_progress()
+  local x = self.x
+  x.names = x.names or obs.new(self.env.mem, self.save, self.geo)
+  return hud.progress(self.save, x.names)
+end
+
 function Coop:_x_send(pw)
   local rec, m = self:_x_rec(), { t = "px" }
   if pw.h then m.h = hud.party(self.env.mem); m.f = rec.faints end
-  if pw.g then m.g, m.m = hud.progress(self.save) end
+  if pw.g then m.g, m.m = self:_x_progress() end
   if pw.s then m.c, m.f = rec.caught, rec.faints end
   if pw.o and self.x.me_ob then m.o = self.x.me_ob end
   local key = json.encode(m)
@@ -388,7 +438,7 @@ function Coop:_x_tick()
   self:_x_ac_sync(ok)
   self:_x_ach(ok)
   if x.o.pr then
-    local g, m = hud.progress(self.save)
+    local g, m = self:_x_progress()
     if g ~= x.me_g or m ~= x.me_m then x.me_g, x.me_m, x.rev = g, m, x.rev + 1 end
   end
   if x.o.ob or x.pw.o then self:_x_obs() elseif x.me_ob then x.me_ob, x.ob_key, x.obs = nil, nil, nil end
@@ -396,10 +446,11 @@ function Coop:_x_tick()
   if ok ~= x.was_ok then -- the partner came or went: what they wanted and sent is theirs of that time
     x.was_ok = ok
     if not ok then
-      x.pw, x.want_sent, x.px_sent, x.peer = {}, "", nil, {}
+      x.pw, x.want_sent, x.px_sent, x.peer, x.pws, x.seats = {}, "", nil, {}, {}, {}
       x.rev, x.dirty = x.rev + 1, true
     end
   end
+  if self.trio and self.peers then self:_x_partner() end
   if x.dirty and self.cp and self.frame >= x.flush_at then
     x.flush_at, x.dirty = self.frame + M.X_FLUSH, false
     self.cp:flush()
@@ -423,9 +474,14 @@ function Coop:_x_guide()
   local pos = self.save:position()
   if pos then x.rg_at = { pos.group, pos.map } end
   if not x.rg_at then return end
+  -- the reader keeps each map's ROM data: the settings rewriting the ROM (randomizer, levels) starts it over
+  if x.rg_rom ~= self.tweaks.last then x.rg, x.rg_rom = nil, self.tweaks.last end
   x.rg = x.rg or guide.new(self.env.mem, self.save)
   local r = self:_rules()
-  local v = x.rg:view(x.rg_at[1], x.rg_at[2], { first = r.first_encounter == true, even = r.wild_even == true })
+  -- a game with a species randomizer of its own (Radical Red's switches 1 and 2) draws past the tables the guide reads
+  local own = rnd.TID_SYNC and rnd.tid_read(self.save)
+  local v = x.rg:view(x.rg_at[1], x.rg_at[2], { first = r.first_encounter == true, even = r.wild_even == true,
+    own = own and own.m & 3 ~= 0 or false })
   local key = v and json.encode(v) or ""
   if key ~= x.rg_key then x.rg_key, x.rg_view, x.rev = key, v, x.rev + 1 end
 end
@@ -455,14 +511,52 @@ function Coop:_x_obs()
   if x.ob_as then x.rev = x.rev + 1 end
 end
 
-function Coop:_x_on_xw(msg)
-  self.x.pw = { h = msg.h == true, g = msg.g == true, s = msg.s == true, o = msg.o == true }
-  self.x.px_sent = nil
+-- Three players: each of the other two asks and tells for itself (x.pws, x.seats, by seat). One "px" goes to both, so it carries
+-- all that either asks (x.pw); the portal shows one partner, this game's counterpart (x.peer).
+function Coop:_x_wishes()
+  local pw = {}
+  for _, w in pairs(self.x.pws) do
+    for k, on in pairs(w) do pw[k] = pw[k] or on end
+  end
+  self.x.pw, self.x.px_sent = pw, nil
 end
 
-function Coop:_x_on_px(msg)
+function Coop:_x_partner()
   local x = self.x
-  local p, rec, was = x.peer, self:_x_rec(), json.encode(x.peer)
+  local s = self:_trio_counterpart()
+  local p = s and x.seats[s]
+  if p then
+    if p ~= x.peer then x.peer, x.peer_s, x.rev = p, s, x.rev + 1 end
+  elseif next(x.peer) then x.peer, x.peer_s, x.rev = {}, nil, x.rev + 1 end
+end
+
+--- Seat `s` came or left: what it asked for and told is gone, and this game's own wish is told again.
+---@param s integer
+function Coop:_x_seat_reset(s)
+  local x = self.x
+  x.pws[s], x.seats[s], x.want_sent = nil, nil, ""
+  self:_x_wishes()
+  self:_x_partner()
+end
+
+function Coop:_x_on_xw(msg, from)
+  local w = { h = msg.h == true, g = msg.g == true, s = msg.s == true, o = msg.o == true }
+  if self.trio and from then
+    self.x.pws[from] = w
+    self:_x_wishes()
+  else
+    self.x.pw, self.x.px_sent = w, nil
+  end
+end
+
+function Coop:_x_on_px(msg, from)
+  local x = self.x
+  local p = x.peer
+  if self.trio and from then
+    p = x.seats[from] or {}
+    x.seats[from] = p
+  end
+  local rec, was = self:_x_rec(), json.encode(p)
   local hp, g, f, c = hud.valid_party(msg.h), int(msg.g), int(msg.f), int(msg.c)
   if hp then p.hp = hp end
   if g and g >= 0 and g <= 100 then p.g = g end
@@ -472,6 +566,7 @@ function Coop:_x_on_px(msg)
   if f and f >= 0 and f <= 1000000 then p.f, rec.pfaints = f, math.max(rec.pfaints, f) end
   if c and c >= 0 and c <= 1000000 then p.c, rec.pcaught = c, math.max(rec.pcaught, c) end
   if json.encode(p) ~= was then x.rev, x.dirty = x.rev + 1, true end
+  if self.trio and self.peers then self:_x_partner() end
 end
 
 -- A quick signal (index into hud.SIGNALS) to the partner. Says on screen what happened (sent, or why not).
@@ -494,10 +589,11 @@ function Coop:send_signal(i)
   return ok, why
 end
 
-function Coop:_on_signal(msg)
-  local x, k = self.x, int(msg.k)
-  if not k or k < 1 or k > #hud.SIGNALS or self.frame - x.sig_in_at < 60 then return end
-  x.sig_in_at = self.frame
-  x.sig = { n = (x.sig and x.sig.n or 0) + 1, k = k }
+-- from: the sender's seat in a room of three (each has its own wait, and the portal names the one who sent it), else nil
+function Coop:_on_signal(msg, from)
+  local x, k, seat = self.x, int(msg.k), self.trio and from or 0
+  if not k or k < 1 or k > #hud.SIGNALS or self.frame - (x.sig_in_at[seat] or -1000) < 60 then return end
+  x.sig_in_at[seat] = self.frame
+  x.sig = { n = (x.sig and x.sig.n or 0) + 1, k = k, s = self.trio and from or nil }
   x.rev = x.rev + 1
 end

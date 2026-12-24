@@ -16,3 +16,5 @@ Images used by the repository README and the GitHub social preview. None of them
 | `demo-battle.gif` | 800x450 | Settings pages: partner indicator, overlays, general. | Same. |
 
 The screenshots come from `node portal/shots.mjs pc-1366x768 --lang=en --theme=dark`; screens that show the game picture are never used. The GIFs are built with ffmpeg (palettegen, 10 fps, 2.2 s per frame).
+
+On 2026-12-24 the title-bar emblem in `screen-lobby.png`, `demo-pairing.gif` and `demo-story.gif` was painted over with the 16 grid mark; the next screenshot run draws it anew.

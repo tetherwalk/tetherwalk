@@ -12,6 +12,7 @@ extends ColorRect
 const UI := preload("res://ui.gd")
 const UITheme := preload("res://ui_theme.gd")
 const Data := preload("res://route_guide_data.gd")
+const Gamepad := preload("res://gamepad.gd")
 
 signal closed
 
@@ -37,6 +38,12 @@ func refresh(status: Dictionary, force := false) -> void:
 	if v == view and box.get_child_count() > 0 and not force:
 		return # the same view: the page keeps its scroll and focus
 	view = v
+	var focus_back := Gamepad.keep_focus(box) # a press that reveals frees its own button: the focus moves on from there, not to the top
+	_fill()
+	focus_back.call()
+
+
+func _fill() -> void:
 	for c in box.get_children():
 		box.remove_child(c)
 		c.queue_free()
@@ -52,6 +59,11 @@ func refresh(status: Dictionary, force := false) -> void:
 		var sp := UI.label(Data.labels().spent if view.spent else Data.labels().fresh, "" if view.spent else "DimLabel")
 		sp.name = "Spent" if view.spent else "Fresh"
 		where[1].add_child(sp)
+	if view.has("own"):
+		var ow := UI.label(Data.labels().own, "")
+		ow.name = "OwnRandomizer"
+		ow.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		where[1].add_child(ow)
 	var note := HBoxContainer.new() # the one caption, with the ⓘ that explains the hiding
 	var nl := UI.label(Data.labels().hidden_caption, "CaptionLabel")
 	nl.name = "guide_caption"
@@ -116,6 +128,11 @@ func refresh(status: Dictionary, force := false) -> void:
 			var shown := Data.is_revealed(revealed, view.key, mon.id)
 			var t: String = ("%s · %s · %d%%" % [mon.name, Data.level_text(mon.lo, mon.hi), mon.p]) if shown else Data.labels().tap
 			wc[1].add_child(_entry(mon.id, t, shown))
+
+	var rest := UI.label(Data.labels().wild_not_listed, "CaptionLabel") # the wild tables are all the guide reads
+	rest.name = "WildNotListed"
+	rest.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	wc[1].add_child(rest)
 
 
 # One entry: a button while hidden (a tap reveals it), a label once revealed

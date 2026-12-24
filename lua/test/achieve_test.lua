@@ -341,6 +341,20 @@ function T.every_achievement_has_a_firing_and_a_quiet_case()
   end)
 end
 
+function T.a_look_that_unlocks_more_than_the_window_loses_none()
+  each_family(function(rec, w)
+    -- a save far into the game, met for the first time: every badge and story flag is set at once
+    for id = 1, 0x900 do w:flag(id) end
+    for nat = 1, 386 do w:own(nat) end
+    w:minutes(6000)
+    local ev = w:tick()
+    assert(#ev > w.achieve.KEEP, rec.fam .. ": the case needs more than the window, got " .. #ev)
+    local sent = {}
+    for _, e in ipairs(w.ach:view().ev) do sent[e.id] = true end
+    for _, e in ipairs(ev) do assert(sent[e.id], rec.fam .. ": " .. e.id .. " never reached the status line") end
+  end)
+end
+
 function T.family_is_detected_from_the_data()
   for _, rec in ipairs(FAMILIES) do
     with_data(rec, function()
@@ -552,12 +566,17 @@ function T.the_view_keeps_the_last_events()
     w:minutes(700)
     w:tick({ seat = 2 })
     local v = w.ach:view()
-    assert(v and v.seq >= 12 and #v.ev == math.min(v.seq, 5) and v.ev[#v.ev].n == v.seq, rec.fam .. ": seq " .. tostring(v and v.seq))
-    assert(v.ev[1].n == v.seq - #v.ev + 1 and v.ev[1].seat == 2)
+    -- the look that unlocked them carries them all; the next look with something new cuts the window again
+    assert(v and v.seq >= 12 and #v.ev == v.seq and v.ev[#v.ev].n == v.seq, rec.fam .. ": seq " .. tostring(v and v.seq))
+    assert(v.ev[1].n == 1 and v.ev[1].seat == 2)
     assert(#w:tick({}) == 0, "no repeats")
     local ids = {}
     for _, e in ipairs(w.last) do ids[#ids + 1] = e.id end
     assert(w.ach.fired.story_badge_8 and w.ach.fired.fun_play_10h)
+    for nat = 1, 60 do w:own(nat) end
+    w:tick({})
+    v = w.ach:view()
+    assert(#w.last > 0 and #w.last < 5 and #v.ev == 5 and v.ev[#v.ev].n == v.seq and v.ev[1].n == v.seq - 4, rec.fam .. ": " .. #v.ev)
   end)
 end
 
@@ -584,6 +603,82 @@ function T.nothing_is_written_and_no_address_is_literal()
   local src = f:read("a"); f:close()
   assert(not src:find("0x0[238]%x%x%x%x%x%x"), "a literal address in lib/achieve.lua")
   assert(not src:find("write%d*%("), "achieve.lua must not call a write function")
+end
+
+-- The counts of the locked counting achievements (Ach:progress): per counter, cut at its goal, never for a hidden one
+function T.the_counting_achievements_say_how_far_they_are()
+  each_family(function(rec, w)
+    local seen = 0
+    for _, e in ipairs(w.ach.cat) do
+      if e.count then
+        seen = seen + 1
+        assert(e.shown == "visible", rec.fam .. ": a hidden achievement counts: " .. e.id)
+      end
+    end
+    assert(seen >= 12, rec.fam .. ": " .. seen)
+    assert(w.ach:progress() == nil, rec.fam .. ": nothing before a look")
+    local ids = {}
+    for id in pairs(require("data.pairs")) do ids[#ids + 1] = id end
+    table.sort(ids)
+    for i = 1, 31 do w:flag(w.K.TRAINER_FLAGS_START + ids[i]) end
+    w:stat(ST.STEPS, 25000); w:stat(ST.TOTAL_BATTLES, 7)
+    w:tick({})
+    local p, sig = w.ach:progress()
+    assert(p.n.tr == 31, rec.fam .. ": trainers " .. tostring(p.n.tr))
+    assert(p.n.bt == 7 and p.n.dx == 0, rec.fam .. ": battles " .. tostring(p.n.bt))
+    assert(p.n.st == nil, rec.fam .. ": an unlocked one has no count")
+    assert(p.n.pw == nil and p.n.pc == nil and p.n.pm == nil, rec.fam .. ": apart, this game holds no pair counter")
+    assert(p.n.bg == nil, rec.fam .. ": no Extreme run, no badge count")
+    assert(type(p.who) == "string" and type(p.tid) == "number", rec.fam .. ": whose save")
+    local _, again = w.ach:progress()
+    assert(again == sig, rec.fam .. ": the same numbers, the same signature")
+    w:tick({ room = true, pair = { won = 3, caught = 40, minutes = 59 } })
+    p = w.ach:progress()
+    assert(p.n.pw == 3 and p.n.pm == 59, rec.fam .. ": the pair's counters in a room")
+    assert(p.n.pc == nil, rec.fam .. ": 40 of 25 is unlocked, not counted")
+  end)
+  each_family(function(rec, w) -- the count never passes the goal, even while a void rule keeps the row locked
+    w.ach:note("pair_win", {})
+    w:tick({ room = true, hold = true, pair = { won = 500, caught = 500, minutes = 9000 } })
+    local n = w.ach:progress().n
+    assert(n.pw == 100 and n.pc == 25 and n.pm == 600, rec.fam .. ": " .. tostring(n.pw) .. " " .. tostring(n.pc) .. " " .. tostring(n.pm))
+  end)
+end
+
+-- On the status line the counts change only when a number does, and at most every 10 s
+function T.the_counts_reach_the_status_line_at_most_every_ten_seconds()
+  local F = require("test.fake")
+  local Coop = require("lib.coop")
+  local S = require("data.symbols")
+  local A = S.addr
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  env.mem.write8(A.sGlobalScriptContextStatus, 2)
+  env.socket = F.relay().socket
+  local c = Coop.new(env)
+  local steps = 100
+  local stat = c.save.stat
+  c.save.stat = function(self, id) if id == 5 then return steps end return stat(self, id) end
+  local changes, last = {}, nil
+  local function frames(n)
+    for _ = 1, n do
+      c:on_frame(); F.stub_frame(env)
+      local v = c:x_view()
+      local now = v and v.ach and v.ach.p and v.ach.p.n.st
+      if now and now ~= last then last = now; changes[#changes + 1] = c.frame end
+    end
+  end
+  c:set_extras({ ac = true })
+  frames(200)
+  assert(last == 100 and #changes == 1, "the first count: " .. tostring(last))
+  local rev = c.x.rev
+  frames(1400)
+  assert(c.x.rev == rev and #changes == 1, "nothing moved: the status key stays (" .. (c.x.rev - rev) .. ")")
+  for _ = 1, 30 do steps = steps + 1; frames(60) end -- a step counted at every look for 30 s
+  assert(#changes >= 3 and #changes <= 5, "changes: " .. #changes)
+  for i = 3, #changes do assert(changes[i] - changes[i - 1] >= 600, "every " .. (changes[i] - changes[i - 1]) .. " frames") end
+  c:set_extras({})
+  assert(c:x_view() == nil, "asked off: the line is quiet again")
 end
 
 -- The status line (Coop:x_view().ach): nothing until the portal asks (set_extras ac), then the unlocks of the game in the room
@@ -660,6 +755,81 @@ function T.hold_keeps_the_pair_events_until_the_partner_s_bit_is_known()
   each_family(function(rec, w)
     expect(w, { preset = "soul_link" }, { room = true, hold = true }, "chal_soul_link", false)
     expect(w, { preset = "soul_link" }, { room = true, partner_cheat = false }, "chal_soul_link", true)
+  end)
+end
+
+-- The game-clear edge is seen while the partner's bit is still on its way: it waits, like the pair events
+function T.hold_keeps_the_game_clear_edge()
+  each_family(function(rec, w)
+    w:tick({ room = true })
+    w:clear()
+    w:tick({ room = true, hold = true })
+    assert(not w:has("coop_champion_pair"), rec.fam .. ": nothing fires while the bit is on its way")
+    w:tick({ room = true })
+    assert(w:has("coop_champion_pair"), rec.fam .. ": the pair's clear fires once the bit is known")
+  end)
+end
+
+-- A duel won while the partner's bit is on its way waits too: the step of the save's counter is still there at the next look
+function T.hold_keeps_the_duel_win()
+  each_family(function(rec, w)
+    w:var(w.K.VAR_COOP_DUEL_WINS, 3)
+    w:tick({ room = true })
+    w:var(w.K.VAR_COOP_DUEL_WINS, 4)
+    w:tick({ room = true, hold = true })
+    assert(not w:has("coop_duel_win"), rec.fam .. ": nothing fires while the bit is on its way")
+    w:tick({ room = true })
+    assert(w:has("coop_duel_win"), rec.fam .. ": the duel win fires once the bit is known")
+  end)
+  -- the first look, held: what the save already holds is the baseline, not a win
+  each_family(function(rec, w)
+    w:var(w.K.VAR_COOP_DUEL_WINS, 3)
+    w:tick({ room = true, hold = true })
+    w:tick({ room = true })
+    assert(not w:has("coop_duel_win"), rec.fam .. ": an old win is no edge")
+    w:var(w.K.VAR_COOP_DUEL_WINS, 4)
+    w:tick({ room = true })
+    assert(w:has("coop_duel_win"), rec.fam)
+  end)
+end
+
+-- The partner drops between a pair event and the next look: it still happened with them
+function T.a_pair_event_survives_the_partner_dropping_before_the_look()
+  each_family(function(rec, w)
+    w:tick({ room = true })
+    w.ach:note("trade", { with = false })
+    w:tick({ room = false })
+    local e = w:has("coop_first_trade")
+    assert(e and not e.as, rec.fam .. ": the trade made with the partner counts")
+    w.ach:note("gift") -- nobody was there
+    w:tick({ room = false })
+    assert(not w:has("coop_first_gift"), rec.fam)
+  end)
+  each_family(function(rec, w)
+    w:tick({ room = true })
+    w.ach:note("trade", { with = true })
+    w:tick({ room = false })
+    local e = w:has("coop_first_trade")
+    assert(e and e.as == 1, rec.fam .. ": their cheat bit as it was noted")
+  end)
+end
+
+-- Every leader the game can put in a pair battle needs its bit; one with no pairing (Radical Red's Giovanni) counts once beaten
+function T.the_eight_leaders_can_be_reached_in_every_game()
+  each_family(function(rec, w)
+    local prs, K = require("data.pairs"), w.K
+    local bits, alone = 0, {}
+    for n = 1, 8 do
+      local id = K["GYM_LEADER_" .. n]
+      if prs[id] then bits = bits | 1 << (n - 1) else alone[#alone + 1] = id end
+    end
+    assert(#alone == (rec.fam == "rr41" and 1 or 0), rec.fam .. ": leaders without a pairing " .. #alone)
+    w:ledger({ leaders = bits })
+    w:tick({ room = true })
+    assert((w:has("coop_all_leaders_pair") ~= nil) == (#alone == 0), rec.fam .. ": only when none is left")
+    for _, id in ipairs(alone) do w:flag(K.TRAINER_FLAGS_START + id) end
+    w:tick({ room = true })
+    assert(w:has("coop_all_leaders_pair"), rec.fam .. ": all eight")
   end)
 end
 
@@ -744,6 +914,23 @@ function T.a_pair_event_unlocks_for_both_and_a_cheater_makes_it_assisted_for_bot
   assert(fa and fb and fa.as == 1 and fb.as == 1, "assisted on both")
 end
 
+-- The end of a won pair battle writes the leader's bit in both games, with the portal's achievements off as well
+function T.a_won_pair_battle_against_a_leader_reaches_the_run_record()
+  local w = pair_world()
+  local K = require("data.symbols").const
+  w.frames(60)
+  for _, c in ipairs({ w.a, w.b }) do
+    local pump = c.pair.pump
+    c.pair.o = { a = K.GYM_LEADER_3, b = 0 }
+    c.pair.pump = function(self) self.pump = pump; return { outcome = require("lib.pair").OUTCOME.WON, sent = 0, recv = 0 } end
+  end
+  w.frames(3)
+  for _, env in ipairs({ w.envA, w.envB }) do
+    local L = require("lib.achieve").ledger(env.mem)
+    assert(L and L.leaders == 4, "the third leader's bit: " .. tostring(L and L.leaders))
+  end
+end
+
 function T.a_quiet_case_out_of_the_room_fires_nothing_and_an_old_peer_counts_as_clean()
   local w = pair_world()
   w.a:set_extras({ ac = true }); w.b:set_extras({ ac = true })
@@ -764,6 +951,57 @@ function T.a_quiet_case_out_of_the_room_fires_nothing_and_an_old_peer_counts_as_
   o.frames(400)
   local e = o.unlock(o.a, "coop_first_gift")
   assert(e and not e.as, "clean after the grace time")
+end
+
+-- The client says with whom a pair event happened: their bit is kept past their drop, and not handed to the next partner
+function T.a_pair_event_noted_after_the_partner_left_carries_their_bit()
+  local w = pair_world()
+  w.a.x.o.ac, w.b.x.o.ac = true, true
+  w.cheat(w.b, w.envB)
+  w.frames(400)
+  assert(w.a.x.pc == 1, "A knows B cheats")
+  w.relay.drop(w.b.sock); w.b:disconnect()
+  w.frames(30)
+  w.a:_x_note("trade")
+  w.frames(130)
+  local e = w.unlock(w.a, "coop_first_trade")
+  assert(e and e.as == 1, "the trade counts, assisted")
+end
+
+-- The app's own path to a challenge achievement: the line portal.gd builds, sent by game_panels.gd, run against a real client.
+-- Nothing fills the record by hand.
+function T.a_challenge_picked_in_the_app_reaches_the_run_record_and_unlocks()
+  local function source(name)
+    local root = (arg and arg[0] or "lua/test/run.lua"):gsub("\\", "/"):match("^(.*)/[^/]*$") or "lua/test"
+    local f = assert(io.open(root .. "/../../portal/project/" .. name, "r"), name)
+    local s = f:read("a"); f:close()
+    return s
+  end
+  local fmt = source("portal.gd"):match('func preset_call%(id: String%) %-> String:%s*return "(.-)" %% to_lua%(id%)')
+  assert(fmt, "the app has no call that records the preset")
+  local panels = source("screens/game_panels.gd")
+  assert(panels:find("Portal.preset_call(", 1, true), "nothing sends it")
+  assert(panels:match("func _push_honor%(%).-\n\n"):find("_push_preset(true)", 1, true), "not sent with the honor list")
+  assert(source("screens/lobby_play.gd"):find("panels_ctl._push_honor()", 1, true), "not sent when the game starts")
+
+  local w = pair_world()
+  local S = require("data.symbols")
+  local named = require("data.flags").named
+  load(fmt:format('"nuzlocke"'), "app", "t", { coop = { client = w.a } })()
+  w.a:set_extras({ ac = true })
+  -- pair_world sets the starter flag but no look has run since: take it back, so the run is born before its starter
+  w.F.clear_flag(w.envA, S.const.FLAG_SYS_POKEMON_GET)
+  w.frames(60)
+  w.F.set_flag(w.envA, S.const.FLAG_SYS_POKEMON_GET)
+  local overworld = w.envA.mem.read32(S.addr.gMain + 4)
+  w.envA.mem.write32(S.addr.gMain + 4, S.addr.BattleMainCB2 | 1) -- the first battle
+  w.frames(60)
+  w.envA.mem.write32(S.addr.gMain + 4, overworld)
+  w.frames(130)
+  w.F.set_flag(w.envA, named.FLAG_SYS_GAME_CLEAR)
+  w.frames(130)
+  assert(w.unlock(w.a, "story_champion"), "the clear was not seen")
+  assert(w.unlock(w.a, "chal_nuzlocke"), "the challenge did not unlock")
 end
 
 return T

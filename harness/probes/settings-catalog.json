@@ -517,6 +517,45 @@
     "owner": "slot",
     "page": "Common settings"
    },
+   "catch_min": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "90"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"90\" }",
+      "value": "90"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "150"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"150\" }",
+      "value": "150"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "255"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"255\" }",
+      "value": "255"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
    "catch_mult": {
     "alts": [
      {
@@ -2033,6 +2072,25 @@
     "owner": "portal",
     "page": "Common settings"
    },
+   "own_watchable": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "own_watchable": false
+      },
+      "rules_call": "coop.client.pair.rules = { own_watchable = false }",
+      "value": false
+     }
+    ],
+    "default": true,
+    "group": "rules",
+    "kind": "bool",
+    "owner": "portal",
+    "page": "Common settings"
+   },
    "pair_flee": {
     "alts": [
      {
@@ -2175,6 +2233,517 @@
     "kind": "bool",
     "owner": "slot",
     "page": "Convenience"
+   },
+   "rnd_abilities": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_abilities": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_abilities = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_abilities": "family"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_abilities = \"family\" }",
+      "value": "family"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_change": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_change": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_change = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_stages": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_stages": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_stages = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_type": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_type": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_type = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evolved": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "level"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"level\" }",
+      "value": "level"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "30"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"30\" }",
+      "value": "30"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "40"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"40\" }",
+      "value": "40"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "50"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"50\" }",
+      "value": "50"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evos": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evos": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evos = \"random\" }",
+      "value": "random"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_held": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_held": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_held = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_items": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_items": "balls"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_items = \"balls\" }",
+      "value": "balls"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_items": "hidden"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_items = \"hidden\" }",
+      "value": "hidden"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_leaders": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_leaders": "type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_leaders = \"type\" }",
+      "value": "type"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_legend": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_legend": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_legend = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_moves": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_moves": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_moves = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_moves": "type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_moves = \"type\" }",
+      "value": "type"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_seed": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_seed": 999
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_seed = 999 }",
+      "value": 999
+     }
+    ],
+    "default": 0,
+    "group": "rules",
+    "kind": "number",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_starters": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_starters": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_starters = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_starters": "types"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_starters = \"types\" }",
+      "value": "types"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_stats": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_stats": "shuffle"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_stats = \"shuffle\" }",
+      "value": "shuffle"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_stats": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_stats = \"random\" }",
+      "value": "random"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_tms": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_tms": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_tms = \"random\" }",
+      "value": "random"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_tms": "full"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_tms = \"full\" }",
+      "value": "full"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_trainers": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_trainers": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_trainers = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_trainers": "similar"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_trainers = \"similar\" }",
+      "value": "similar"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_types": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_types": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_types = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_types": "family"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_types = \"family\" }",
+      "value": "family"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_wild": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "similar"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"similar\" }",
+      "value": "similar"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "scaled"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"scaled\" }",
+      "value": "scaled"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_wild_style": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "zone_type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"zone_type\" }",
+      "value": "zone_type"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "global"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"global\" }",
+      "value": "global"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "all"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"all\" }",
+      "value": "all"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
    },
    "safari_balls": {
     "alts": [
@@ -2700,25 +3269,7 @@
    "hack_config": "/hidden",
    "hack_mode": "/hidden",
    "hack_rnd": "/hidden",
-   "rnd_abilities": "/hidden",
-   "rnd_evo_change": "/hidden",
-   "rnd_evo_stages": "/hidden",
-   "rnd_evo_type": "/hidden",
-   "rnd_evos": "/hidden",
-   "rnd_held": "/hidden",
-   "rnd_items": "/hidden",
-   "rnd_leaders": "/hidden",
-   "rnd_legend": "/hidden",
-   "rnd_moves": "/hidden",
    "rnd_ours": "not_offered/hidden",
-   "rnd_seed": "/hidden",
-   "rnd_starters": "/hidden",
-   "rnd_stats": "/hidden",
-   "rnd_tms": "/hidden",
-   "rnd_trainers": "/hidden",
-   "rnd_types": "/hidden",
-   "rnd_wild": "/hidden",
-   "rnd_wild_style": "/hidden",
    "siblings": "unavailable"
   }
  },
@@ -3088,9 +3639,9 @@
       "convenience": {},
       "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
       "rules": {
-       "ai_level": "hard"
+       "ai_level": "extreme"
       },
-      "rules_call": "coop.client.pair.rules = { ai_level = \"hard\" }",
+      "rules_call": "coop.client.pair.rules = { ai_level = \"extreme\" }",
       "value": "extreme"
      },
      {
@@ -3107,6 +3658,25 @@
     "default": "original",
     "group": "rules",
     "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "ai_plus": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "ai_plus": false
+      },
+      "rules_call": "coop.client.pair.rules = { ai_plus = false }",
+      "value": false
+     }
+    ],
+    "default": true,
+    "group": "rules",
+    "kind": "bool",
     "owner": "slot",
     "page": "Common settings"
    },
@@ -3181,6 +3751,45 @@
      }
     ],
     "default": "free",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "catch_min": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "90"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"90\" }",
+      "value": "90"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "150"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"150\" }",
+      "value": "150"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "255"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"255\" }",
+      "value": "255"
+     }
+    ],
+    "default": "off",
     "group": "rules",
     "kind": "choice",
     "owner": "slot",
@@ -4702,6 +5311,25 @@
     "owner": "portal",
     "page": "Common settings"
    },
+   "own_watchable": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "own_watchable": false
+      },
+      "rules_call": "coop.client.pair.rules = { own_watchable = false }",
+      "value": false
+     }
+    ],
+    "default": true,
+    "group": "rules",
+    "kind": "bool",
+    "owner": "portal",
+    "page": "Common settings"
+   },
    "pair_flee": {
     "alts": [
      {
@@ -4844,6 +5472,517 @@
     "kind": "bool",
     "owner": "slot",
     "page": "Convenience"
+   },
+   "rnd_abilities": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_abilities": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_abilities = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_abilities": "family"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_abilities = \"family\" }",
+      "value": "family"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_change": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_change": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_change = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_stages": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_stages": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_stages = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_type": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_type": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_type = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evolved": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "level"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"level\" }",
+      "value": "level"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "30"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"30\" }",
+      "value": "30"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "40"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"40\" }",
+      "value": "40"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "50"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"50\" }",
+      "value": "50"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evos": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evos": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evos = \"random\" }",
+      "value": "random"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_held": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_held": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_held = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_items": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_items": "balls"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_items = \"balls\" }",
+      "value": "balls"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_items": "hidden"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_items = \"hidden\" }",
+      "value": "hidden"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_leaders": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_leaders": "type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_leaders = \"type\" }",
+      "value": "type"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_legend": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_legend": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_legend = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_moves": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_moves": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_moves = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_moves": "type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_moves = \"type\" }",
+      "value": "type"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_seed": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_seed": 999
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_seed = 999 }",
+      "value": 999
+     }
+    ],
+    "default": 0,
+    "group": "rules",
+    "kind": "number",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_starters": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_starters": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_starters = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_starters": "types"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_starters = \"types\" }",
+      "value": "types"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_stats": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_stats": "shuffle"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_stats = \"shuffle\" }",
+      "value": "shuffle"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_stats": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_stats = \"random\" }",
+      "value": "random"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_tms": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_tms": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_tms = \"random\" }",
+      "value": "random"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_tms": "full"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_tms = \"full\" }",
+      "value": "full"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_trainers": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_trainers": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_trainers = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_trainers": "similar"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_trainers = \"similar\" }",
+      "value": "similar"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_types": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_types": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_types = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_types": "family"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_types = \"family\" }",
+      "value": "family"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_wild": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "similar"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"similar\" }",
+      "value": "similar"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "scaled"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"scaled\" }",
+      "value": "scaled"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_wild_style": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "zone_type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"zone_type\" }",
+      "value": "zone_type"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "global"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"global\" }",
+      "value": "global"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "all"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"all\" }",
+      "value": "all"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
    },
    "safari_balls": {
     "alts": [
@@ -5384,34 +6523,14 @@
    }
   },
   "lacks": [
-   "ai_plus",
    "both_bikes"
   ],
   "unoffered": {
-   "ai_plus": "lacks/hidden",
    "both_bikes": "lacks/hidden",
    "hack_config": "/hidden",
    "hack_mode": "/hidden",
    "hack_rnd": "/hidden",
-   "rnd_abilities": "/hidden",
-   "rnd_evo_change": "/hidden",
-   "rnd_evo_stages": "/hidden",
-   "rnd_evo_type": "/hidden",
-   "rnd_evos": "/hidden",
-   "rnd_held": "/hidden",
-   "rnd_items": "/hidden",
-   "rnd_leaders": "/hidden",
-   "rnd_legend": "/hidden",
-   "rnd_moves": "/hidden",
-   "rnd_ours": "not_offered/hidden",
-   "rnd_seed": "/hidden",
-   "rnd_starters": "/hidden",
-   "rnd_stats": "/hidden",
-   "rnd_tms": "/hidden",
-   "rnd_trainers": "/hidden",
-   "rnd_types": "/hidden",
-   "rnd_wild": "/hidden",
-   "rnd_wild_style": "/hidden"
+   "rnd_ours": "not_offered/hidden"
   }
  },
  "bpre": {
@@ -5897,6 +7016,45 @@
     "owner": "slot",
     "page": "Common settings"
    },
+   "catch_min": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "90"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"90\" }",
+      "value": "90"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "150"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"150\" }",
+      "value": "150"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "255"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"255\" }",
+      "value": "255"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
    "catch_mult": {
     "alts": [
      {
@@ -7413,6 +8571,25 @@
     "owner": "portal",
     "page": "Common settings"
    },
+   "own_watchable": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "own_watchable": false
+      },
+      "rules_call": "coop.client.pair.rules = { own_watchable = false }",
+      "value": false
+     }
+    ],
+    "default": true,
+    "group": "rules",
+    "kind": "bool",
+    "owner": "portal",
+    "page": "Common settings"
+   },
    "pair_flee": {
     "alts": [
      {
@@ -7555,6 +8732,517 @@
     "kind": "bool",
     "owner": "slot",
     "page": "Convenience"
+   },
+   "rnd_abilities": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_abilities": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_abilities = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_abilities": "family"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_abilities = \"family\" }",
+      "value": "family"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_change": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_change": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_change = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_stages": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_stages": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_stages = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evo_type": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evo_type": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evo_type = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evolved": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "level"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"level\" }",
+      "value": "level"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "30"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"30\" }",
+      "value": "30"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "40"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"40\" }",
+      "value": "40"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evolved": "50"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evolved = \"50\" }",
+      "value": "50"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_evos": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_evos": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_evos = \"random\" }",
+      "value": "random"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_held": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_held": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_held = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_items": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_items": "balls"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_items = \"balls\" }",
+      "value": "balls"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_items": "hidden"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_items = \"hidden\" }",
+      "value": "hidden"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_leaders": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_leaders": "type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_leaders = \"type\" }",
+      "value": "type"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_legend": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_legend": "on"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_legend = \"on\" }",
+      "value": "on"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_moves": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_moves": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_moves = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_moves": "type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_moves = \"type\" }",
+      "value": "type"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_seed": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_seed": 999
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_seed = 999 }",
+      "value": 999
+     }
+    ],
+    "default": 0,
+    "group": "rules",
+    "kind": "number",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_starters": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_starters": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_starters = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_starters": "types"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_starters = \"types\" }",
+      "value": "types"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_stats": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_stats": "shuffle"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_stats = \"shuffle\" }",
+      "value": "shuffle"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_stats": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_stats = \"random\" }",
+      "value": "random"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_tms": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_tms": "random"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_tms = \"random\" }",
+      "value": "random"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_tms": "full"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_tms = \"full\" }",
+      "value": "full"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_trainers": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_trainers": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_trainers = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_trainers": "similar"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_trainers = \"similar\" }",
+      "value": "similar"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_types": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_types": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_types = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_types": "family"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_types = \"family\" }",
+      "value": "family"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_wild": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "total"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"total\" }",
+      "value": "total"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "similar"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"similar\" }",
+      "value": "similar"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild": "scaled"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild = \"scaled\" }",
+      "value": "scaled"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "rnd_wild_style": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "zone_type"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"zone_type\" }",
+      "value": "zone_type"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "global"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"global\" }",
+      "value": "global"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "rnd_wild_style": "all"
+      },
+      "rules_call": "coop.client.pair.rules = { rnd_wild_style = \"all\" }",
+      "value": "all"
+     }
+    ],
+    "default": "off",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
    },
    "safari_balls": {
     "alts": [
@@ -8102,25 +9790,7 @@
    "hack_config": "/hidden",
    "hack_mode": "/hidden",
    "hack_rnd": "/hidden",
-   "rnd_abilities": "/hidden",
-   "rnd_evo_change": "/hidden",
-   "rnd_evo_stages": "/hidden",
-   "rnd_evo_type": "/hidden",
-   "rnd_evos": "/hidden",
-   "rnd_held": "/hidden",
-   "rnd_items": "/hidden",
-   "rnd_leaders": "/hidden",
-   "rnd_legend": "/hidden",
-   "rnd_moves": "/hidden",
-   "rnd_ours": "not_offered/hidden",
-   "rnd_seed": "/hidden",
-   "rnd_starters": "/hidden",
-   "rnd_stats": "/hidden",
-   "rnd_tms": "/hidden",
-   "rnd_trainers": "/hidden",
-   "rnd_types": "/hidden",
-   "rnd_wild": "/hidden",
-   "rnd_wild_style": "/hidden"
+   "rnd_ours": "not_offered/hidden"
   }
  },
  "rr41": {
@@ -8474,8 +10144,10 @@
       "cheats": {},
       "convenience": {},
       "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
-      "rules": {},
-      "rules_call": "coop.client.pair.rules = {  }",
+      "rules": {
+       "ai_level": "extreme"
+      },
+      "rules_call": "coop.client.pair.rules = { ai_level = \"extreme\" }",
       "value": "extreme"
      },
      {
@@ -8492,6 +10164,25 @@
     "default": "original",
     "group": "rules",
     "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "ai_plus": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "ai_plus": false
+      },
+      "rules_call": "coop.client.pair.rules = { ai_plus = false }",
+      "value": false
+     }
+    ],
+    "default": true,
+    "group": "rules",
+    "kind": "bool",
     "owner": "slot",
     "page": "Common settings"
    },
@@ -8547,6 +10238,45 @@
      }
     ],
     "default": "free",
+    "group": "rules",
+    "kind": "choice",
+    "owner": "slot",
+    "page": "Common settings"
+   },
+   "catch_min": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "90"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"90\" }",
+      "value": "90"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "150"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"150\" }",
+      "value": "150"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "catch_min": "255"
+      },
+      "rules_call": "coop.client.pair.rules = { catch_min = \"255\" }",
+      "value": "255"
+     }
+    ],
+    "default": "off",
     "group": "rules",
     "kind": "choice",
     "owner": "slot",
@@ -9565,6 +11295,16 @@
       },
       "rules_call": "coop.client.pair.rules = { mono_p1 = \"dark\" }",
       "value": "dark"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "mono_p1": "fairy"
+      },
+      "rules_call": "coop.client.pair.rules = { mono_p1 = \"fairy\" }",
+      "value": "fairy"
      }
     ],
     "default": "any",
@@ -9744,6 +11484,16 @@
       },
       "rules_call": "coop.client.pair.rules = { mono_p2 = \"dark\" }",
       "value": "dark"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "mono_p2": "fairy"
+      },
+      "rules_call": "coop.client.pair.rules = { mono_p2 = \"fairy\" }",
+      "value": "fairy"
      }
     ],
     "default": "any",
@@ -9912,6 +11662,25 @@
     "default": "option",
     "group": "rules",
     "kind": "choice",
+    "owner": "portal",
+    "page": "Common settings"
+   },
+   "own_watchable": {
+    "alts": [
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "own_watchable": false
+      },
+      "rules_call": "coop.client.pair.rules = { own_watchable = false }",
+      "value": false
+     }
+    ],
+    "default": true,
+    "group": "rules",
+    "kind": "bool",
     "owner": "portal",
     "page": "Common settings"
    },
@@ -10477,10 +12246,9 @@
    "rnd_tm_moves",
    "rnd_statics",
    "rnd_shops",
-   "ai_plus"
+   "rnd_evolved"
   ],
   "unoffered": {
-   "ai_plus": "lacks/hidden",
    "both_bikes": "lacks/hidden",
    "candies": "needs/hidden",
    "clause_ohko": "lacks/hidden",
@@ -10497,6 +12265,7 @@
    "rnd_evo_change": "/hidden",
    "rnd_evo_stages": "/hidden",
    "rnd_evo_type": "/hidden",
+   "rnd_evolved": "lacks/hidden",
    "rnd_evos": "/hidden",
    "rnd_held": "/hidden",
    "rnd_items": "/hidden",

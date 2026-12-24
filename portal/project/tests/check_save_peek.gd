@@ -2,11 +2,12 @@
 
 # What the save list reads from a battery save (save_peek.gd), run by portal/save-peek.test.mjs: saves built here byte by byte for both
 # layouts (no ROM, no save file). Prints "PEEK name=ok|FAIL detail" and "PEEK done failed=N". The tables the module carries are printed
-# as "TABLE ..." lines for the test to compare with lua/data.
+# as "TABLE ..." lines for the test to compare with lua/data. Also which game a save from outside is of, and what plan_sav says of it.
 extends SceneTree
 
 const SavePeek := preload("res://save_peek.gd")
 const RomLibrary := preload("res://rom_library.gd")
+const ReportBundle := preload("res://report_bundle.gd")
 const Lang := preload("res://lang.gd")
 
 var failed := 0
@@ -28,6 +29,8 @@ func _initialize() -> void:
 		_layout(game)
 	_text()
 	_damage()
+	_family()
+	_plan()
 	print("PEEK done failed=%d" % failed)
 	quit(1 if failed else 0)
 
@@ -57,7 +60,8 @@ static func mon(name: String, level: int, extra := {}) -> Dictionary:
 	return out
 
 
-# A battery save of two copies; each entry: {counter, badges: int (the first n) or [indexes], party: [mon], count, minutes, rot}
+# A battery save of two copies; each entry: {counter, badges: int (the first n) or [indexes], party: [mon], count, minutes, rot,
+# code (the word at 0xAC of section 0), tail (something in 0x890..0xF2B, where Ruby and Sapphire hold nothing)}
 static func save(game: String, copies: Array) -> PackedByteArray:
 	var at: Dictionary = SavePeek.GAMES[game]
 	var data := PackedByteArray()
@@ -90,6 +94,9 @@ static func save(game: String, copies: Array) -> PackedByteArray:
 				sector.encode_u32(0x0A, v.get("trainer", 0))
 				sector.encode_u16(0x0E, v.get("minutes", 100) / 60)
 				sector.encode_u8(0x10, v.get("minutes", 100) % 60)
+				sector.encode_u32(0xAC, v.get("code", 0))
+				if v.get("tail", false):
+					sector.encode_u32(0x890, 0x11223344)
 			elif id <= 4:
 				var piece := sb1.slice((id - 1) * at.piece, id * at.piece)
 				for b in piece.size():
@@ -223,3 +230,73 @@ func _damage() -> void:
 		if got.has("party") and got.party.size() <= 6 and got.badges <= 8:
 			answered += 1
 	ok("damage_500", answered == 500, str(answered))
+
+
+# Saves as each game writes what tells them apart (two copies, both complete)
+static func of_game(family: String, extra := {}) -> PackedByteArray:
+	var v := {"party": [mon("RALTS", 9)], "badges": 2, "minutes": 760}
+	v.merge({"frlg": {"code": 1, "tail": true}, "emerald": {"code": 0x5A17C0DE, "tail": true}, "rs": {"code": 0x5A17C0DE}, "rs_zero": {}, "emerald_new": {"tail": true}}[family])
+	v.merge(extra, true)
+	var newer := v.duplicate()
+	newer["counter"] = 2
+	return save("bpre" if family == "frlg" else "bpee", [v, newer])
+
+
+func _family() -> void:
+	for kind: Array in [["frlg", "frlg"], ["emerald", "emerald"], ["rs", "rs"], ["rs_zero", "rs"], ["emerald_new", "emerald"]]:
+		var got := SavePeek.family(of_game(kind[0]))
+		ok("family_%s" % kind[0], got == kind[1], got)
+	ok("family_no_section_0", SavePeek.family(_signed_only()) == "" and SavePeek.family(PackedByteArray()) == "")
+	var older := {"code": 0x5A17C0DE, "tail": true, "counter": 1}
+	ok("family_from_the_newest_copy", SavePeek.family(save("bpre", [older, {"code": 1, "tail": true, "counter": 2}])) == "frlg")
+	var tables := {"bpee": "emerald", "bpef": "emerald", "bpre": "frlg", "bpre1": "frlg", "bpge": "frlg", "rr41": "", "": "", "other": ""}
+	for game: String in tables:
+		ok("family_of_%s" % game, SavePeek.family_of(game) == tables[game], SavePeek.family_of(game))
+
+
+static func _signed_only() -> PackedByteArray:
+	var b := PackedByteArray()
+	b.resize(0x20000)
+	b.fill(0xFF)
+	b.encode_u32(0xFF8, RomLibrary.SAVE_SIGNATURES[0])
+	return b
+
+
+# plan_sav for a file into a game: what it says, never a refusal
+func _plan() -> void:
+	var emerald := "f3ae088181bf583e55daf962a92bb46f4f1d07b7"
+	var firered := "41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc"
+	var leafgreen := "574fa542ffebb14be69902d1d36f1ec0a4afd71e"
+	var rr41 := "964f951a0fdaf209e4ea1344883ef0d557bb3a80"
+	var one_broken := of_game("emerald")
+	one_broken[where(1, 7) + 0x20] ^= 0x5A
+	var both_broken := one_broken.duplicate()
+	both_broken[where(0, 7) + 0x20] ^= 0x5A
+	var clock := PackedByteArray()
+	clock.resize(16)
+	# name, the file, the game, other_game, unsure
+	var cases := [
+		["frlg_into_emerald", of_game("frlg"), emerald, "frlg", false],
+		["emerald_into_frlg", of_game("emerald"), firered, "emerald", false],
+		["ruby_into_emerald", of_game("rs"), emerald, "rs", false],
+		["ruby_zero_into_emerald", of_game("rs_zero"), emerald, "rs", false],
+		["new_emerald_into_emerald", of_game("emerald_new"), emerald, "", false],
+		["firered_into_leafgreen", of_game("frlg"), leafgreen, "", false],
+		["emerald_into_emerald", of_game("emerald"), emerald, "", false],
+		["hack_never_asked", of_game("emerald"), rr41, "", false],
+		["unknown_game_never_asked", of_game("frlg"), "7".repeat(40), "", false],
+		["no_section_0", _signed_only(), emerald, "", true],
+		["one_broken_in_each_copy", both_broken, emerald, "", true],
+		["one_good_copy", one_broken, emerald, "", false],
+		["clock_bytes", of_game("frlg") + clock, emerald, "frlg", false]]
+	var bundle := ReportBundle.new(RomLibrary.new())
+	bundle.config_path = "user://nothing-here.cfg"
+	for c: Array in cases:
+		var f := FileAccess.open("user://plan.sav", FileAccess.WRITE)
+		f.store_buffer(c[1])
+		f.close()
+		bundle.selected = c[2]
+		var p := bundle.plan_sav("user://plan.sav")
+		ok("plan_%s" % c[0], p.get("ok", false) == true and p.get("other_game") == c[3] and p.get("unsure") == c[4],
+			"%s %s %s" % [p.get("raw", ""), p.get("other_game"), p.get("unsure")])
+	DirAccess.remove_absolute("user://plan.sav")

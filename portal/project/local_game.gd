@@ -19,6 +19,7 @@ signal closed
 signal add_rom # The "Add a ROM..." notice button: the lobby goes to its picker
 signal play(server: String, room: String) # room "" creates a room, Portal.ANY_ROOM joins the host's only room
 
+const CodeCover := preload("res://code_cover.gd")
 const Portal := preload("res://portal.gd")
 const QR := preload("res://qr.gd")
 const InviteLink := preload("res://invite_link.gd")
@@ -32,9 +33,13 @@ const Notices := preload("res://notices.gd")
 const Lang := preload("res://lang.gd")
 const LanFind := preload("res://lan_find.gd")
 const JoinGame := preload("res://join_game.gd")
+const FailSteps := preload("res://fail_steps.gd")
 const LocalHost := preload("res://local/local_host.gd")
 const LocalContinue := preload("res://local/local_continue.gd")
 const LocalPages := preload("res://local/local_pages.gd")
+const TwoHomes := preload("res://two_homes.gd")
+const Seats := preload("res://seats.gd")
+const VideoPrefs := preload("res://video_prefs.gd")
 
 const JOIN_MIN := 112 # the Join button's least width (it keeps its label whole, whatever the field beside it asks for)
 const WIDE_MAX := 1040 # the page's width, in two columns (from the expanded class: UIScale.size_class)...
@@ -42,6 +47,7 @@ const NARROW_MAX := 640 # ... and in one
 const HOTSPOT_NET := "192.168.49." # always the network of an Android phone's own hotspot, whatever else is running
 const TEXT_MAX := 720 # no block of text runs wider than this
 const WAIT_MAX := 560 # the waiting card
+const AWAKE_LIMIT_MS := 15 * 60 * 1000 # a page that waits holds the screen on no longer than this: a forgotten phone goes dark
 
 var host_box: VBoxContainer # what the hosting side shows once the game is open
 var main_box: VBoxContainer # the two cards (host, join); hidden while the joiner waits
@@ -57,6 +63,8 @@ var cards: GridContainer # the Host and Join cards: two columns on a wide screen
 var wait_title: Label
 var wait_dots: Label
 var wait_note: Label
+var fail: FailSteps # after a failure: the numbered steps in wait_note's place
+var wait_buttons: GridContainer # the waiting card's buttons
 var join_game: Button # appears once the host is in its game
 var look_again: Button # appears when the waiting screen gave up
 var wait_limit_s := 60.0 # the waiting screen stops looking after this long without finding the host's game, and says why
@@ -67,6 +75,7 @@ var join_status: Label
 var server_edit: LineEdit
 var room_edit: LineEdit
 var hotspot: Object # the Android plugin singleton, or null
+var on_phone := OS.get_name() in ["Android", "iOS"] # the check sets it
 var start_relay: Callable # main.gd's: -> String ("" when listening, "port_busy" when the port is taken)
 var on_local: Callable # main.gd's: remembers {ssid, password, server} for the in-game menu
 var cannot_play: Callable
@@ -79,6 +88,7 @@ var poll_s := 1.0 # between two looks
 var quick_poll_s := 0.25 # the same with the game's secret, at a host that answers: the join follows the host's Start at once
 var waiting := false # the waiting screen is up (the host is not known to be in its game, or is and Join game is shown)
 var host_ready := false # the host is in its game: Join game is shown
+var _rechecking := false # Join game was pressed: one more look before going in
 var _pair := {} # the pairing of the join in progress
 var _wifi := {} # {ssid, password, security} while a Wi-Fi join is pending (a scan or a rejoin)
 var _rejoining := false # Continue's search was started by Rejoin (the Local game page's last game): the two cards are still behind its card
@@ -88,7 +98,9 @@ var _play_room := "" # what play carries: Portal.ANY_ROOM, or the code that was 
 var _probe: Probe # the look in progress
 var _next_probe_ms := 0
 var wait_host: Label
+var cover := CodeCover.new() # this screen's codes and addresses (code_cover.gd)
 var _wifi_held := false # this screen asked Android for the host's Wi-Fi (joined or still pending) and it was not released
+var _wifi_let_go := false # it was released before Android answered: a late answer is nobody's
 var _scan_id := 0 # bumped by every scan answer; the watchdog only speaks if it is still the same scan
 var _scan_open := false # the scanner was asked for and has not answered yet
 var scan_patience_s := 15.0 # how long the scanner may take to open or answer before it counts as failed
@@ -103,11 +115,16 @@ var host_only := false # New game's host screen (new_game.gd): only the QR, the 
 var host_info := {} # {game, name}: what the join QR says about this game and its host (qr.gd join_text); set before setup
 var reserve_room: Callable # main.gd's: -> String, a room held on this device's relay for the partner ("" = none could be made)
 var release_room: Callable # main.gd's: (code) frees that room again when the host leaves without starting
+var looker_of: Callable # main.gd's: (code) -> {name} of who looked at that room a moment ago, {} when nobody did
 var room_key_of: Callable # main.gd's: (code) -> the join secret of that room on this device's relay ("" = none); the join QR carries it
 var room_code := "" # the room this host screen holds
 var _started := false # the game was started with that room: it is not to be released
 var _title: Label
 var saves_screen: SavesScreen
+var two_homes: TwoHomes # "How to play from two homes", over this screen
+var homes_hint: Button # ... its button on the waiting card, after a look that found nothing
+var open_help: Callable # lobby_play.gd's: (back: Callable) -> void, Help over this screen at "It does not find my friend"; `back` runs after it
+var wait_help: Button # ... its button on the waiting card, after the same looks
 # "Join with a code" (join_game.gd): the screen for joining a game for the first time. The code field is at the top with Scan the QR under
 # it; a typed code is looked for on the Wi-Fi (lan_beacon.gd answers by room code); what the QR or the beacon says about the game goes to main.gd's
 # prepare_join before anything is joined (the game is picked or its missing ROM asked for), and the slot is made when play comes.
@@ -124,6 +141,9 @@ var _far_host := "" # the address the running search asks, "" = the whole networ
 var net_file := "user://local_net.cfg" # where the host's choice of network is remembered (local/local_host.gd)
 var kb_height_override := -1.0 # the checks' fake keyboard height (view units); -1 = ask the device
 var searching := false # a typed code is being looked for
+var still_looking := false # it found nobody and the card says so, and the search goes on quietly (_poll_still)
+var still_limit_s := 300.0
+var _still_until := 0
 var code_box: VBoxContainer # the join_only page: the code field, Scan the QR, what to do on a hotspot
 var code_row: Control # the code field and its Join button
 var kb_spacer: Control # as high as the on-screen keyboard, so the page can scroll the field clear of it
@@ -144,6 +164,8 @@ var _resumed := false # brought back to go on with a join: the code field is not
 var _in_code := false # the guest went on to typing a code: Back then returns to the code field, as in Join with a code
 var _cont_probe: Probe
 var _cont_addr_tried := false
+var _awake_page := "" # the waiting page the screen is held on for, "" = none
+var _awake_since := 0
 
 
 # Helpers that build the pages; each works on this screen's state.
@@ -177,6 +199,7 @@ func setup(start_relay_fn: Callable, on_local_fn: Callable, last_server: String,
 	sheet.add_child(box)
 	page_box = box
 	resized.connect(_fit_width)
+	tree_exiting.connect(_sync_screen.bind(-1, true))
 	var back := UI.button(Lang.t("Back"), request_back)
 	_title = UI.label(Lang.t("Continue") if not continue_plan.is_empty() else Lang.t("New game") if host_only else (Lang.t("Join with a code") if join_only else Lang.t("Local game")), "TitleLabel", false)
 	box.add_child(UI.sub_header(back, _title)) # a bar on a phone, a centred title elsewhere
@@ -258,11 +281,13 @@ func setup(start_relay_fn: Callable, on_local_fn: Callable, last_server: String,
 	join_status = _label("", "DimLabel")
 	UI.live(join_status)
 	if not pairing.is_empty():
-		jb.add_child(_label(Lang.t("Your last game: %s") % _pairing_name(pairing), "DimLabel"))
+		var last := _label("", "DimLabel")
+		cover.text(last, func(c: RefCounted) -> String: return Lang.t("Your last game: %s") % _pairing_name(pairing, c))
+		jb.add_child(last)
 		rejoin_button = _button(Lang.t("Rejoin your last game"), _pages._rejoin)
 		jb.add_child(rejoin_button)
 	if hotspot:
-		jb.add_child(_label(Lang.t("Scan the QR code on the other phone's screen. One tap, no code to type."), "DimLabel"))
+		jb.add_child(_label(Lang.t("Scan the QR code on the other phone's screen. One step, no code to type."), "DimLabel"))
 		jb.add_child(_button(Lang.t("Scan to join"), _scan))
 		jb.add_child(join_status)
 		jb.add_child(HSeparator.new())
@@ -272,8 +297,10 @@ func setup(start_relay_fn: Callable, on_local_fn: Callable, last_server: String,
 	server_edit = UI.edit(Lang.t("Server (e.g. 192.168.49.1)"))
 	UI.speak(server_edit, Lang.t("Local game server"))
 	server_edit.text = prefill(wifi_links(hotspot), hotspot.gateway() if hotspot else "", last_server)
+	server_edit.text_changed.connect(func(t: String): _take_pasted(t)) # the whole link, pasted where the server goes
 	jb.add_child(server_edit)
 	UI.placeholder_or_nothing(server_edit) # the line above says what to type; the example shows only where it fits
+	cover.secret(server_edit)
 	var row := HBoxContainer.new() # the room code and Join in one row at every class: Join keeps its label and JOIN_MIN units
 	row.add_theme_constant_override("separation", 12)
 	room_edit = UI.edit(Lang.t("Room code (optional)"))
@@ -283,6 +310,8 @@ func setup(start_relay_fn: Callable, on_local_fn: Callable, last_server: String,
 	room_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	room_edit.custom_minimum_size.x = 0.0
 	row.add_child(room_edit)
+	cover.secret(room_edit)
+	jb.add_child(cover.button())
 	var join := UI.button(Lang.t("Join"), _join_typed)
 	join.custom_minimum_size.x = JOIN_MIN
 	row.add_child(join)
@@ -290,6 +319,8 @@ func setup(start_relay_fn: Callable, on_local_fn: Callable, last_server: String,
 	UI.placeholder_or_nothing(room_edit, Lang.t("Code"))
 	if not hotspot:
 		jb.add_child(join_status)
+	jb.add_child(_two_homes_button("homes_card"))
+	jb.add_theme_constant_override("separation", 10) # one button more, and the 1366x768 desktop page still does not scroll
 	_set_primary()
 	if join_only:
 		_pages._build_join_only()
@@ -361,6 +392,7 @@ func _start_button() -> Button:
 # expanded class (840 units across: a tablet, a phone held sideways, a PC window), one column below it.
 # The available width is the screen's after the safe frame's margins (a phone's cutout and rounded corners, and the gutter): the page
 # is never wider than that, or the centring container grows past the screen and the right side of the page is cut off.
+const SHORT_VIEW := 700.0 # units of height under which the waiting card's buttons go two by two
 var margins_override: Array = [] # [left, top, right, bottom] in place of the device's safe frame (the checks)
 
 
@@ -382,11 +414,53 @@ func _fit_width() -> void:
 		host_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		host_box.custom_minimum_size.x = minf(WAIT_MAX, page_box.custom_minimum_size.x)
 	wait_box.custom_minimum_size.x = minf(WAIT_MAX, page_box.custom_minimum_size.x)
+	var short := size.y < SHORT_VIEW
+	fit_wait_buttons()
+	(wait_buttons.get_parent() as Control).add_theme_constant_override("separation", 8 if short else 16)
+	var address := wait_box.find_child("address_row", true, false) as BoxContainer
+	if address != null:
+		address.vertical = not short
+
+
+# Two columns where the view is short, but a button alone takes the whole width
+func fit_wait_buttons() -> void:
+	var shown := wait_buttons.get_children().filter(func(b: Node) -> bool: return (b as Control).visible).size()
+	wait_buttons.columns = 2 if size.y < SHORT_VIEW and shown > 1 else 1
 
 
 # What is missing before a game can start here (a ROM chosen): a code, "" when nothing is.
 func _missing() -> String:
 	return play_check.call() if play_check.is_valid() else ""
+
+
+# The page that waits for the other player: "host" (a game is offered), "join" (looking or waiting), "" = none.
+func _waiting_page() -> String:
+	if _started or not is_inside_tree():
+		return ""
+	if host_box != null and hosting():
+		return "host"
+	return "join" if searching or still_looking or waiting or continuing else ""
+
+
+# The screen stays on while such a page is up (video_prefs.gd set_waiting), for AWAKE_LIMIT_MS on the same one. Called by the host side's
+# timer (local_host.gd), and with leaving = true when the screen goes. now: the checks' clock.
+func _sync_screen(now := -1, leaving := false) -> void:
+	now = Time.get_ticks_msec() if now < 0 else now
+	var page := "" if leaving else _waiting_page()
+	if page != _awake_page:
+		_awake_page = page
+		_awake_since = now
+	var was := Seats.current
+	if get_parent() != null and get_parent().has_method("_as_seat"):
+		get_parent()._as_seat()
+	DisplayServer.screen_set_keep_on(VideoPrefs.set_waiting(page != "" and now - _awake_since < AWAKE_LIMIT_MS))
+	Seats.current = was
+
+
+# Coming back to the app starts the count again
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_awake_page = ""
 
 
 # True after showing why nothing can start (no ROM, or no emulator); the caller stops there.
@@ -454,6 +528,10 @@ func _take_far_link(text: String) -> bool:
 	var far := InviteLink.parse_far(text)
 	if far.is_empty() or room_edit == null:
 		return false
+	if two_homes != null: # the player was reading the guide, or a card covers the fields: what the link filled is on screen
+		_close_two_homes()
+	if waiting or searching or wait_box.visible:
+		_cancel_wait()
 	room_edit.text = far.room
 	if far_edit != null:
 		far_edit.text = far.addr
@@ -498,13 +576,26 @@ func _join(server: String, room: String, wifi := {}) -> void:
 	_start_looking()
 	main_box.hide()
 	wait_box.show()
-	wait_host.text = Lang.t("Host: %s") % _pair.server if srv.host != "" else Lang.t("Looking for the host on this Wi-Fi...")
+	if srv.host != "":
+		_show_wait_host()
+	else:
+		wait_host.text = Lang.t("Looking for the host on this Wi-Fi...")
 	join_status.text = ""
+
+
+func _show_wait_host() -> void:
+	var server := str(_pair.server)
+	cover.text(wait_host, func(c: RefCounted) -> String: return Lang.t("Host: %s") % c.mask(server))
+
+
+func _show_joining(ssid: String) -> void:
+	cover.text(join_status, func(c: RefCounted) -> String: return Lang.t("Joining the Wi-Fi %s... (accept Android's prompt)") % c.mask(ssid))
 
 
 func _start_looking() -> void:
 	waiting = true
 	host_ready = false
+	_rechecking = false
 	_probe = null
 	_next_probe_ms = 0
 	_wait_started_ms = Time.get_ticks_msec()
@@ -513,12 +604,16 @@ func _start_looking() -> void:
 	if str(join_target.get("name", "")) != "":
 		wait_title.text = Lang.t("Waiting for %s to enter the game") % join_target.name
 	wait_note.text = ""
+	fail.clear()
 	wait_dots.show()
 	join_game.disabled = false
 	join_game.hide()
 	look_again.hide()
 	scan_button.hide()
 	code_button.hide()
+	if homes_hint != null:
+		homes_hint.hide() # a new wait: nothing has failed yet
+		wait_help.hide()
 	_stop_finding()
 	if find_port > 0:
 		var to := find_to if not find_to.is_empty() else LanFind.targets(Portal.lan_addresses())
@@ -535,6 +630,25 @@ func _stop_finding() -> void:
 	if _find != null:
 		_find.close()
 	_find = null
+	if still_looking:
+		still_looking = false
+		wait_host.text = ""
+
+
+# After "No game with the code": the host's app may only be away, so the search goes on while that card is the one being read
+func _poll_still() -> void:
+	if _find == null or two_homes != null or not wait_box.is_visible_in_tree() or Time.get_ticks_msec() > _still_until or _find.tcp_state == "denied":
+		_stop_finding()
+	elif _find.poll() != "":
+		_take_found()
+
+
+# What the code search heard: into that game
+func _take_found() -> void:
+	var info := JoinGame.found("%s:%d" % [_find.found, _find.found_port], _code, _find.found_key, _find.found_pair, _find.found_name, _find.found_game, "", _find.found_gname, _find.found_find)
+	searching = false
+	_stop_finding()
+	_proceed(info)
 
 
 # Discovery answered: the host is at `at`. The waiting screen moves there only while it has no address or the one it has did not
@@ -555,7 +669,7 @@ func _found(at: String, port: int) -> void:
 	_probe = null # a look at the old address may still be running
 	_next_probe_ms = 0
 	_last_look = {}
-	wait_host.text = Lang.t("Host: %s") % _pair.server
+	_show_wait_host()
 	wait_note.text = ""
 
 
@@ -574,29 +688,74 @@ func _take_key(at: String, port: int) -> void:
 
 # The waiting screen does not wait for ever: after wait_limit_s without the host's game it stops looking and says what it last saw.
 # The Wi-Fi is kept (Look again, or Cancel gives it back).
+# Portal.far_fail on the card, the host's address covered like everywhere else on this screen (code_cover.gd)
+func _say_far_fail(host: String, seen: String, pair := false, button := "", more := []) -> void:
+	var nets: Array = ifaces_of.call()
+	var say := func(c: RefCounted) -> Dictionary:
+		var why := Portal.far_fail(host, seen, nets, pair, button, c.mask(host))
+		if seen == "denied" and not pair:
+			why.steps = [new_code_step()] + Array(why.steps)
+		why.steps = Array(why.steps) + (more if why.steps.size() < 4 else [])
+		return why
+	cover.text(wait_title, func(c: RefCounted) -> String: return say.call(c).title)
+	fail.show_steps(say.call(cover).steps)
+	var lines: Array[Label] = fail.labels()
+	for i in lines.size():
+		cover.text(lines[i], func(c: RefCounted) -> String: return say.call(c).steps[i])
+
+
+# What the last look found, for the dialog: it names the host's address, and a dialog has no Show beside it
+func _covered_why() -> String:
+	var host := str(_look_host.get("host", ""))
+	var why := str(_last_look.get("why", ""))
+	return why.replace(host, CodeCover.plain(host)) if host != "" else why
+
+
 func _give_up() -> void:
 	set_process(join_only)
 	_probe = null
 	var seen := _find.tcp_state if _find != null else ""
 	_stop_finding()
 	wait_dots.hide()
+	look_again.text = Lang.t("Look again") # an earlier failure may have left "Try again"
 	look_again.show()
-	wait_title.text = Lang.t("No game found")
 	var state := str(_last_look.get("state", "unreachable"))
 	var far := is_far(str(_look_host.get("host", "")), ifaces_of.call())
-	wait_note.text = give_up_text(state, str(_pair.get("ssid", "")) != "", str(_look_host.get("room", "")) != "" and str(_look_host.get("key", "")) == "")
+	var quiet: bool = state == "unreachable" and (_last_look.get("quiet") == true or (_last_look.is_empty() and seen == "quiet"))
+	if quiet:
+		seen = "quiet"
+	elif seen == "quiet":
+		seen = "" # an older ask: the host has answered or refused since
 	if far and state != "full" and (state != "waiting" or seen == "denied"):
-		wait_note.text = Portal.far_fail_text(str(_look_host.host), seen if seen != "" else ("refused" if _last_look.get("refused") == true else ""), ifaces_of.call())
+		_say_far_fail(str(_look_host.host), seen if seen != "" else ("refused" if _last_look.get("refused") == true else ""), false, look_again.text)
+	else:
+		var why := give_up(state, str(_pair.get("ssid", "")) != "", str(_look_host.get("room", "")) != "" and str(_look_host.get("key", "")) == "", quiet)
+		wait_title.text = why.title
+		fail.show_steps(why.steps)
+	var lost := state != "full" and state != "waiting"
+	homes_hint.visible = far and lost
+	wait_help.visible = lost and open_help.is_valid()
+	_reach_first_button()
 	CrashLog.note("local game", "gave up waiting (%s)" % _last_look.get("state", "no answer"))
-	if not far and state != "waiting" and state != "full": # the host's phone never answered: a dialog with the ways on
-		Notices.open("D29", self, {"details": str(_last_look.get("why", ""))}, {"retry": _start_looking, "scan": func():
-			if continue_guest and not _in_code: # the card stays: only the wait ends, the scan then joins
-				waiting = false
-				_probe = null
-				_stop_finding()
-			else:
-				_cancel_wait()
-			_scan()})
+	if lost and not far and not quiet: # the host's phone never answered: a dialog with the ways on
+		_say_no_answer()
+
+
+func _say_no_answer(from_help := false) -> void:
+	var p := {"details": _covered_why()}
+	if from_help: # back from the Help page: the notice again, on the button that was used
+		p["start"] = "help"
+	var ways := {"retry": _start_looking, "scan": func():
+		if continue_guest and not _in_code: # the card stays: only the wait ends, the scan then joins
+			waiting = false
+			_probe = null
+			_stop_finding()
+		else:
+			_cancel_wait()
+		_scan()}
+	if open_help.is_valid():
+		ways["help"] = func(): open_help.call(_say_no_answer.bind(true))
+	Notices.open("D29", self, p, ways)
 
 
 # Whether this host is reached over a virtual network. A hotspot's own network never is, even with a VPN app running.
@@ -604,19 +763,34 @@ static func is_far(host: String, interfaces: Array) -> bool:
 	return not host.begins_with(HOTSPOT_NET) and Portal.far_address(host, interfaces)
 
 
-# Why the waiting screen stopped, from the last look's state; wifi: the host's Wi-Fi was joined from here (it may have changed).
-static func give_up_text(state: String, wifi: bool, typed := false) -> String:
-	var again := Lang.t(" If the host created a new game, its Wi-Fi changed: tap Cancel and scan its new code.") if wifi else ""
+# Why the waiting screen stopped, from the last look's state, as {title, steps}; wifi: the host's Wi-Fi was joined from here (it may have changed).
+static func give_up(state: String, wifi: bool, typed := false, quiet := false) -> Dictionary:
+	var again := Lang.t("Choose %s.") % Lang.t("Look again")
 	match state:
-		"waiting": # typed: the host's app may still hold an earlier game's room: it answers, and nobody is in it
-			return (new_code_step() + " " if typed else "") + Lang.t("Your partner is not in the game yet. On the host, tap Start the game, then Look again.")
+		"waiting":
+			var waits := [Lang.t("Ask your partner to choose Start the game on the host."), again]
+			if typed: # the host's app still holds an earlier game's room: it answers, and nobody is in it
+				waits.insert(0, new_code_step())
+			return {"title": Lang.t("Your partner is not in the game yet"), "steps": waits}
 		"full":
-			return Lang.t("The host's game still has two players. Tap Look again in a few seconds: a player who left frees a seat.")
-	return Lang.t("The host's device did not answer for a minute.") + again
+			return {"title": Lang.t("That game is full"), "steps": [Lang.t("Wait a few seconds: a player who left frees a seat."), again]}
+	var steps := [Portal.asleep_step() if quiet else Lang.t("Check that the host's device still shows the game.")]
+	if wifi:
+		steps.append(Lang.t("If the host created a new game, its Wi-Fi changed: choose Cancel and scan its new code."))
+	steps.append(again)
+	return {"title": Portal.asleep_title() if quiet else Lang.t("The host's device did not answer"), "steps": steps}
 
 
 static func new_code_step() -> String:
 	return Lang.t("A new game, or reopening the app, makes a new code: ask your partner for the one on their screen now.")
+
+
+# The focus goes to the first button under the steps, so a pad and a screen reader start there
+func _reach_first_button() -> void:
+	for b: Control in wait_buttons.get_children():
+		if b is Button and b.visible:
+			b.grab_focus.call_deferred()
+			return
 
 
 # One look per poll_s at the host's relay, from _process (no coroutine: nothing is left waiting when the screen goes away).
@@ -625,8 +799,12 @@ func _process(_delta: float) -> void:
 		_follow_keyboard()
 		if searching:
 			_poll_search()
+	if host_only:
+		_host._poll_looks()
 	if continuing: # Continue's, or the Local game page's Rejoin
 		_cont._poll_continue()
+	if still_looking:
+		_poll_still()
 	if not waiting or host_ready or look_again.visible: # given up: Look again starts the next wait, and why is said once, not every frame
 		return
 	var now := Time.get_ticks_msec()
@@ -656,9 +834,15 @@ func look_pause(look: Dictionary) -> float:
 # What one look found: {state: "ready" | "waiting" | "full" | "unreachable", why}.
 func _on_look(r: Dictionary) -> void:
 	_last_look = r
+	if _rechecking and r.state != "ready": # the host's game is not there any more: back to waiting for it
+		_rechecking = false
+		wait_title.text = Lang.t("Waiting for your partner to enter the game")
 	match r.state:
 		"ready":
 			host_ready = true
+			if _rechecking:
+				_enter()
+				return
 			wait_title.text = Lang.t("Your partner is in the game")
 			wait_dots.hide()
 			# A code typed or scanned here, for a game prepare_join found on this device (it only goes on then): in with no more taps.
@@ -672,21 +856,39 @@ func _on_look(r: Dictionary) -> void:
 			pairing = _pair.duplicate()
 			pairing.erase("key") # the room's key is new at every start: Rejoin looks the host up again by the pair id, never with an old key
 			pairing["pair"] = JoinGame.clean_pair(str(join_target.get("pair", "")))
+			var word := JoinGame.clean_pair(str(join_target.get("find", "")))
+			if word != "":
+				pairing["find"] = word
 			if on_pair.is_valid():
 				on_pair.call(pairing.duplicate())
 			if straight:
 				_enter()
 		"full":
 			wait_note.text = Lang.t("That game already has two players.")
-		"unreachable":
-			wait_note.text = str(r.why)
+		"unreachable": # the reason names the host's address: covered like the rest of the card
+			var why := str(r.why)
+			var host := str(_look_host.get("host", ""))
+			cover.text(wait_note, func(c: RefCounted) -> String: return why.replace(host, c.mask(host)) if host != "" else why)
 		_:
-			wait_note.text = ""
+			wait_note.text = Lang.t("Your partner has to choose Start the game on their device.")
 
 
 # The animated dots of the waiting screen: one to three, a step every 400 ms.
 static func dots(ms: int) -> String:
 	return ".".repeat(1 + (ms / 400) % 3)
+
+
+# The button may have stood there since before the host closed its app or its game: the host is looked at again, and only a ready one is entered
+func _press_join() -> void:
+	if not host_ready or not waiting:
+		return
+	host_ready = false
+	_rechecking = true
+	join_game.hide()
+	wait_note.text = ""
+	wait_dots.show()
+	_next_probe_ms = 0
+	_wait_started_ms = Time.get_ticks_msec()
 
 
 # Join game: the host is in its game, so the join cannot miss it.
@@ -704,6 +906,7 @@ func _enter() -> void:
 
 
 func _cancel_wait() -> void:
+	cover.reset()
 	CrashLog.note("local game", "cancel waiting")
 	waiting = false
 	host_ready = false
@@ -750,10 +953,60 @@ func _close_saves() -> void:
 	show()
 
 
+func _two_homes_button(id: String) -> Button:
+	var b := UI.button(Lang.t("How to play from two homes"), _open_two_homes)
+	b.name = id
+	b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return b
+
+
+# The guided page stands over this screen, which keeps its state (a game being hosted stays open)
+func _open_two_homes() -> void:
+	var opener := get_viewport().gui_get_focus_owner()
+	two_homes = TwoHomes.new()
+	two_homes.ifaces = _host.ifaces if _host.ifaces.is_valid() else ifaces_of
+	two_homes.can_host = not join_only
+	two_homes.can_join = not host_only
+	two_homes.closed.connect(func():
+		_close_two_homes()
+		if is_instance_valid(opener) and opener.is_visible_in_tree():
+			opener.grab_focus())
+	two_homes.go.connect(_leave_two_homes)
+	tree_exited.connect(two_homes.queue_free)
+	get_parent().add_child(two_homes)
+	hide()
+
+
+func _close_two_homes() -> void:
+	tree_exited.disconnect(two_homes.queue_free)
+	two_homes.queue_free()
+	two_homes = null
+	show()
+
+
+# "Go to hosting" and "Type the host's address"
+func _leave_two_homes(role: String) -> void:
+	_close_two_homes()
+	if waiting or searching or wait_box.visible:
+		_cancel_wait()
+	if role == "host":
+		_host.go_virtual()
+		return
+	var field := far_edit if join_only else server_edit
+	if join_only:
+		(code_box.find_child("far_box", true, false) as Control).show()
+	field.grab_focus.call_deferred()
+	var pad: Variant = get_parent().get("gamepad") # as _focus_code: a controller is not trapped in a field
+	if pad == null or not pad.in_use:
+		field.edit.call_deferred()
+
+
 # Back, one level up: the Saves screen over this one closes; the waiting card gives way to the two cards; a host who already opened
 # the game is asked first (the partner and this phone's Wi-Fi go with it); else the lobby. Also Android's back button and Esc (main.gd).
 func request_back() -> void:
-	if saves_screen != null:
+	if two_homes != null:
+		two_homes.back()
+	elif saves_screen != null:
 		_close_saves()
 	elif continue_guest and not _in_code and not _rejoining:
 		_back() # Continue has no screen behind its waiting card
@@ -797,6 +1050,7 @@ func _free_room() -> void:
 
 # Back to the phone's own network when this screen took the host's Wi-Fi and no game was started with it.
 func _release_wifi() -> void:
+	_wifi_let_go = _wifi_let_go or _wifi_held
 	if _wifi_held and hotspot:
 		hotspot.release_wifi()
 	_wifi_held = false
@@ -816,8 +1070,8 @@ static func valid_pairing(p: Variant) -> bool:
 		and p.get("ssid", "") is String and p.get("password", "") is String and p.get("security", "") is String
 
 
-func _pairing_name(p: Dictionary) -> String:
-	return Lang.t("Wi-Fi %s") % p.ssid if p.get("ssid", "") != "" else Lang.t("server %s") % p.server
+func _pairing_name(p: Dictionary, c: RefCounted) -> String:
+	return Lang.t("Wi-Fi %s") % c.mask(p.ssid) if p.get("ssid", "") != "" else Lang.t("server %s") % c.mask(p.server)
 
 
 # One look at the host's relay without blocking: joins its only room (or the one asked for) and says what came back. A host
@@ -835,14 +1089,14 @@ class Probe extends RefCounted:
 
 	func _init(host: String, port: int, room: String, timeout_ms: int, guest := "") -> void:
 		target = "%s:%d" % [host, port]
-		var msg := {"t": "join", "room": room}
+		var msg := {"t": "look", "room": room} # takes no seat: the host's game hears of nobody until the real join
 		if guest != "":
 			msg["name"] = guest # the host's relay keeps it for its slot
 		line = JSON.stringify(msg) + "\n"
 		began = Time.get_ticks_msec()
 		until = began + timeout_ms
 		if peer.connect_to_host(host, port) != OK:
-			result = {"state": "unreachable", "why": Lang.t("%s is not a usable address.") % target}
+			result = {"state": "unreachable", "why": Lang.t("%s is not a usable address. Copy it from the other device's screen.") % target}
 
 	func poll() -> void:
 		if not result.is_empty():
@@ -858,13 +1112,22 @@ class Probe extends RefCounted:
 					buf += peer.get_utf8_string(n)
 				var nl := buf.find("\n")
 				if nl >= 0:
-					result = _read(buf.substr(0, nl))
+					var answer := buf.substr(0, nl)
+					if _unknown_look(answer): # a host with an older app: the join it has always been asked, on the same connection
+						line = line.replace('"t":"look"', '"t":"join"')
+						buf = buf.substr(nl + 1)
+						sent = false
+					else:
+						result = _read(answer)
 			StreamPeerTCP.STATUS_ERROR, StreamPeerTCP.STATUS_NONE:
 				var quick := not sent and Time.get_ticks_msec() - began < LanFind.TCP_REFUSED_MS
 				result = _unreachable()
 				result["refused"] = quick
 		if result.is_empty() and Time.get_ticks_msec() > until:
+			var quiet := sent and peer.get_status() == StreamPeerTCP.STATUS_CONNECTED # asked, the line open, and nothing back
 			result = _unreachable()
+			if quiet:
+				result = {"state": "unreachable", "quiet": true, "why": Portal.asleep_step()}
 		if not result.is_empty():
 			peer.disconnect_from_host()
 
@@ -876,12 +1139,17 @@ class Probe extends RefCounted:
 			return {"state": "unreachable", "why": Lang.t("Looking for the host at %s. Check that both devices are on the same virtual network.") % target}
 		return {"state": "unreachable", "why": Lang.t("Looking for the host at %s. Check that both devices are on the same Wi-Fi.") % target}
 
+	# 0.1.0-alpha.1's relay answers a `look` from a connection in no room with `not_in_room`
+	func _unknown_look(text: String) -> bool:
+		var j := JSON.new()
+		return line.contains('"t":"look"') and j.parse(text) == OK and j.data is Dictionary and str(j.data.get("code")) == "not_in_room"
+
 	func _read(text: String) -> Dictionary:
 		var j := JSON.new()
 		var msg = j.data if j.parse(text) == OK else null
 		if not msg is Dictionary: # another program holds that port: not a relay, so discovery may point elsewhere (_found)
 			return _unreachable()
-		if str(msg.get("t")) == "joined":
+		if str(msg.get("t")) in ["looked", "joined"]:
 			return {"state": "ready" if is_same(msg.get("peer"), true) else "waiting", "why": ""} # peer: the host is in the room
 		return {"state": "full" if str(msg.get("code")) == "room_full" else "waiting", "why": ""} # no_such_room: not in its game yet
 
@@ -947,21 +1215,28 @@ func _search_code(code: String) -> void:
 			return
 		_far_host = str(far.host) if str(far.host).is_valid_ip_address() else IP.resolve_hostname(str(far.host), IP.TYPE_IPV4)
 		if _far_host == "":
-			join_status.text = Lang.t("%s is not a usable address.") % far.host
+			var bad := str(far.host)
+			cover.text(join_status, func(c: RefCounted) -> String: return Lang.t("%s is not a usable address. Copy it from the other device's screen.") % c.mask(bad))
 			return
 	_search_limit = find_limit_s if _far_host == "" else maxf(find_limit_s, far_limit_s)
 	searching = true
 	_search_ms = Time.get_ticks_msec()
 	if room_edit != null:
 		room_edit.release_focus()
-	wait_title.text = Lang.t("Looking for the game %s on this Wi-Fi") % code if _far_host == "" else Lang.t("Looking for the game %s at %s") % [code, _far_host]
+	var at := _far_host
+	cover.text(wait_title, func(c: RefCounted) -> String:
+		return Lang.t("Looking for the game %s on this Wi-Fi") % c.mask(code) if at == "" else Lang.t("Looking for the game %s at %s") % [c.mask(code), c.mask(at)])
 	wait_note.text = ""
+	fail.clear()
 	wait_host.text = ""
 	wait_dots.show()
 	join_game.hide()
 	look_again.hide()
+	homes_hint.hide()
+	wait_help.hide()
 	main_box.hide()
 	wait_box.show()
+	(wait_box.find_child("wait_cancel", true, false) as Button).grab_focus.call_deferred() # the field is hidden: not Back
 	CrashLog.note("local game", "looking for a game by its code")
 	if find_port > 0:
 		var to := find_to if not find_to.is_empty() else LanFind.targets(Portal.lan_addresses())
@@ -980,10 +1255,7 @@ func _poll_search() -> void:
 	if _find != null:
 		var at := _find.poll(now)
 		if at != "":
-			var info := JoinGame.found("%s:%d" % [at, _find.found_port], _code, _find.found_key, _find.found_pair, _find.found_name, _find.found_game, "", _find.found_gname)
-			searching = false
-			_stop_finding()
-			_proceed(info)
+			_take_found()
 			return
 	if now - _search_ms > int(_search_limit * 1000.0):
 		_search_failed()
@@ -992,20 +1264,33 @@ func _poll_search() -> void:
 func _search_failed() -> void:
 	searching = false
 	var seen := _find.tcp_state if _find != null else ""
-	_stop_finding()
+	if _find != null and seen != "denied" and seen != "old": # a refused code is a wrong try at every ask: that one stops here
+		_find.gentle = true
+		still_looking = true
+		_still_until = Time.get_ticks_msec() + int(still_limit_s * 1000.0)
+		wait_host.text = Lang.t("Still looking: you join by yourself when your partner's app is back on the screen.")
+	else:
+		_stop_finding()
 	wait_dots.hide()
-	wait_title.text = Lang.t("No game with the code %s") % _code
-	wait_note.text = new_code_step() + " " + Lang.t("Check the code, and that both devices are on the same Wi-Fi. If the other phone made a hotspot, scan its QR instead: the code alone cannot find it.")
+	var code := _code
+	cover.text(wait_title, func(c: RefCounted) -> String: return Lang.t("No game with the code %s") % c.mask(code))
+	var steps := [Lang.t("A new game, or reopening the app, makes a new code: ask your partner to open Tetherwalk, leave it on the screen and read you the one it shows now."),
+		Lang.t("Check that both devices are on the same Wi-Fi."),
+		Lang.t("If the other phone made a hotspot, scan its QR instead: the code alone cannot find it.")]
 	if _far_host != "":
-		wait_note.text = Portal.far_fail_text(_far_host, seen, ifaces_of.call())
+		_say_far_fail(_far_host, seen)
 	else: # a device's own firewall can drop the answer to a broadcast, on a virtual network more than anywhere (tried on a real Hamachi)
 		var vpn := Portal.virtual_name(ifaces_of.call())
 		if vpn != "":
-			wait_note.text += "\n" + Lang.t("Playing over %s? The code alone may not find the game there. Ask your partner to press “Copy address and code” on their screen and send you what it copies, then paste it here.") % vpn
+			steps.append(Lang.t("Playing over %s? The code alone may not find the game there. Ask your partner to press “Copy address and code” on their screen and send you what it copies, then paste it here.") % vpn)
 		else:
-			wait_note.text += "\n" + Lang.t("Playing from another home? Turn on your virtual network on both devices, then paste here what “Copy address and code” copies on the host.")
+			steps.append(Lang.t("Playing from another home? Turn on your virtual network on both devices, then paste here what “Copy address and code” copies on the host."))
+		fail.show_steps(steps)
 	look_again.text = Lang.t("Try again")
 	look_again.show()
+	homes_hint.show()
+	wait_help.visible = open_help.is_valid()
+	_reach_first_button()
 	CrashLog.note("local game", "no game found for the code")
 
 
@@ -1028,13 +1313,14 @@ func _proceed(info: Dictionary) -> void:
 		if other_pair or (game != "" and str(continue_plan.get("game", "")) != "" and game != str(continue_plan.game)):
 			join_status.text = ""
 			wait_title.text = Lang.t("This code is for another game")
-			wait_note.text = Lang.t("Scan the code of the game you are continuing.")
+			fail.show_steps([Lang.t("Ask your partner to show the code of the game you are continuing."), Lang.t("Scan the code of the game you are continuing.")])
 			wait_dots.hide()
 			look_again.text = Lang.t("Try again")
 			look_again.show()
 			scan_button.visible = hotspot != null
 			wait_box.show()
 			main_box.hide()
+			_reach_first_button()
 			return
 		if str(continue_plan.get("partner", "")) != "":
 			info["name"] = str(continue_plan.partner) # the partner as this save file keeps it, so an older save is still matched by it
@@ -1058,8 +1344,9 @@ func _go_join(info: Dictionary) -> void:
 	if str(info.get("ssid", "")) != "" and hotspot:
 		_wifi = {"ssid": info.ssid, "password": info.get("password", ""), "security": info.get("security", "")}
 		_join_info = info
-		join_status.text = Lang.t("Joining the Wi-Fi %s... (accept Android's prompt)") % info.ssid
+		_show_joining(str(info.ssid))
 		_wifi_held = true
+		_wifi_let_go = false
 		CrashLog.note("local game", "join QR: join the Wi-Fi")
 		hotspot.join_wifi(info.ssid, info.get("password", ""), info.get("security", ""))
 		return
@@ -1081,6 +1368,8 @@ func resume(info: Dictionary) -> void:
 func _scan() -> void:
 	if _blocked(): # before the Wi-Fi is joined, not after
 		return
+	if still_looking:
+		_stop_finding()
 	if host_box != null and host_box.get_child_count() > 0: # scanning joins another phone's game: this one would end
 		Notices.open("D30", self, {}, {"end": func():
 			_host._end_hosting()
@@ -1123,8 +1412,9 @@ func _on_scanned(text: String) -> void:
 		_proceed(w)
 		return
 	_wifi = {"ssid": w.ssid, "password": w.password, "security": w.security}
-	join_status.text = Lang.t("Joining the Wi-Fi %s... (accept Android's prompt)") % w.ssid
+	_show_joining(str(w.ssid))
 	_wifi_held = true
+	_wifi_let_go = false
 	CrashLog.note("local game", "scanned: join the Wi-Fi")
 	hotspot.join_wifi(w.ssid, w.password, w.security)
 
@@ -1146,6 +1436,8 @@ func _scanner_problem(raw: String, code := "other") -> void:
 
 # On the host's Wi-Fi the host is the gateway: join its only room, no typing.
 func _on_wifi_joined(gateway: String) -> void:
+	if _wifi_let_go: # Cancel or Back after Android had already sent its answer
+		return
 	_wifi_held = true
 	CrashLog.note("local game", "Wi-Fi joined")
 	if _cont_wifi: # Continue moved the phone back to the game's Wi-Fi: its search finds the host from here
@@ -1177,8 +1469,9 @@ func _on_wifi_failed(why: String) -> void:
 func _retry_wifi() -> void:
 	if _wifi.is_empty() or not hotspot:
 		return
-	join_status.text = Lang.t("Joining the Wi-Fi %s... (accept Android's prompt)") % _wifi.ssid
+	_show_joining(str(_wifi.ssid))
 	_wifi_held = true
+	_wifi_let_go = false
 	hotspot.join_wifi(_wifi.ssid, _wifi.password, _wifi.security)
 
 
@@ -1215,7 +1508,7 @@ static func hotspot_lines(ssid: String, password: String, addrs: PackedStringArr
 	var lines := [
 		Lang.t("1. The other player scans this code with the camera (Android or iPhone) to join this phone's Wi-Fi.") + " "
 			+ (Lang.t("   Or by hand: network %s, password %s") % [ssid, password]).strip_edges(),
-		Lang.t("2. Tap Start the game. On their portal: Join with a code > Scan the QR. Nothing to type. If they scan first, their screen waits until you are in the game.") + " "
+		Lang.t("2. Choose Start the game. On their app: Join with a code > Scan the QR. Nothing to type. If they scan first, their screen waits until you are in the game.") + " "
 			+ (Lang.t("   (Without the scanner: on this Wi-Fi, Join with a code and the room code shown on your game screen. Your address, if it is asked for: %s.)") % server).strip_edges(),
 	]
 	if addrs.size() > 1:
@@ -1230,7 +1523,7 @@ func _host_here() -> void:
 	_host._host_here()
 
 
-func _show_host(qr: Image, lines: Array) -> void:
+func _show_host(qr: Image, lines: Variant) -> void:
 	_host._show_host(qr, lines)
 
 

@@ -2,7 +2,8 @@
 
 // The player guide only sends people to places the app has. Run by `node --test portal/*.test.mjs` (check.sh).
 //  1. every "Settings > page > option" path in docs/guide.md starts at a real page and goes on with texts of the app's own table;
-//  2. a button this release hides (portal/project/beta_scope.gd) is never named as something to press.
+//  2. a button this release hides (portal/project/beta_scope.gd) is never named as something to press;
+//  3. the table of a join that failed has the titles of the app (portal.gd far_fail).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -53,6 +54,16 @@ test('every Settings path in the guide exists in the app', () => {
   assert.ok((guide.match(/Settings > /g) ?? []).length > 10, 'the guide names hardly any path: the pattern no longer matches');
   assert.ok(pageNames().has('About') && pageNames().has('Controls'), 'the pages are no longer read from the sources');
   assert.deepEqual(wrongPaths(guide, pageNames(), texts()), []);
+});
+
+test('the table of a join that failed has the titles the app shows, all of them', () => {
+  const body = read('portal/project/portal.gd').match(/^static func far_fail\([\s\S]*?\n\n\n/m)[0];
+  const titles = [...body.matchAll(/"title": Lang\.t\("([^"]+)"\)/g)].map((m) => m[1].replace(/ %s$/, ''));
+  assert.ok(titles.length >= 6, 'the titles are no longer read from far_fail');
+  const table = read('docs/guide.md').match(/^\| The app says \|[^\n]*\n\|[-|]+\n((?:\|.*\n)+)/m)[1];
+  const rows = [...table.matchAll(/^\| \*\*([^*]+)\*\*/gm)].map((m) => m[1]);
+  assert.deepEqual(rows.toSorted(), titles.toSorted());
+  assert.equal(table.trim().split('\n').length, rows.length, 'a row without a title in bold');
 });
 
 test('the guide does not send anyone to a button this release hides', () => {

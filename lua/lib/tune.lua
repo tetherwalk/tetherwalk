@@ -543,6 +543,11 @@ function R:frame(ctx)
     -- else the game's opponent A plays for both
     local id = ctx.lead or mem.read16(AD.opponentA)
     local foes = ctx.foes or { [1] = id, [3] = id }
+    -- Custom in a solo double against two trainers (Emerald): the game reads both flag words, each takes its own category's
+    -- level (the other levels keep writing trainer A's alone)
+    if not ctx.foes and ctx.level == "custom" and double and K.BT_TWO_OPPONENTS and tflags & K.BT_TWO_OPPONENTS ~= 0 then
+      foes = { [1] = id, [3] = mem.read16(AD.opponentB) }
+    end
     -- the values of one trainer: the global level, or (Custom) the one its category is set to
     local function values_of(t)
       local level = ctx.level_of and ctx.level_of(t) or ctx.level
@@ -590,7 +595,8 @@ function M.addresses(sym)
     exec = "gBattleControllerExecFlags", bufA = "gBattleBufferA", bufB = "gBattleBufferB", comm = "gBattleCommunication",
     mons = "gBattleMons", moves = "gBattleMoves", absent = "gAbsentBattlerFlags", partyIdx = "gBattlerPartyIndexes",
     disable = "gDisableStructs", bstruct = "gBattleStruct", lastMoves = "gLastMoves", statuses3 = "gStatuses3",
-    trainers = "gTrainers", rng = "gRngValue", typeChart = "gTypeEffectiveness", typeFlags = "gBattleTypeFlags", opponentA = "gTrainerBattleOpponent_A" }
+    trainers = "gTrainers", rng = "gRngValue", typeChart = "gTypeEffectiveness", typeFlags = "gBattleTypeFlags", opponentA = "gTrainerBattleOpponent_A",
+    opponentB = "gTrainerBattleOpponent_B" }
   for k, n in pairs(names) do ad[k] = A[n] end
   ad.link = sym.const.BT_LINK
   return ad

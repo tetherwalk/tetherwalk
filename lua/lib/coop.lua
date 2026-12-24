@@ -13,6 +13,7 @@
 --   notify   = function(text)  -- notice on top of the game (mGBA console buffer)
 --   log      = function(text) }
 local syms = require("data.symbols")
+local rules = require("lib.rules")
 local framing = require("lib.framing")
 local flagsync = require("lib.flagsync")
 local partner = require("lib.partner")
@@ -57,8 +58,8 @@ function M.new(env)
     in_room = false, partner_present = false, is_host = false, room = nil,
     remote = nil, last_sent = nil, last_pos_frame = -100, obj_id = nil, obj_id3 = nil, obj_id4 = nil, pending = nil,
     last_gate = nil, blocked_seen = 0, last_notice = -1000, pending_state = nil,
-    last_hb = nil, last_hb_frame = 0, hb_warned = false, want_stub = false, install_err = nil,
-    spawn_failures = 0, pb_request = nil, pb_retry_at = nil, pb_fallback = false, pb_release = false, pb_continue = false, flags_held = {}, ql_held = {}, last_peer = 0,
+    last_hb = nil, last_hb_frame = 0, hb_still = 0, hb_warned = false, want_stub = false, install_err = nil,
+    spawn_failures = 0, pb_request = nil, pb_retry_at = nil, ask_held = false, pb_fallback = false, pb_release = false, pb_continue = false, flags_held = {}, ql_held = {}, last_peer = 0,
     gift_q = {}, fx_q = {}, host_rules = nil, sent_ru = nil, outq = "",
     ob = { items = {}, count = 0, on = false }, -- deliveries not yet answered `ga` (coop/outbox.lua)
     peer_sc = nil, sent_sc = nil,
@@ -78,7 +79,7 @@ function M.new(env)
     -- mode (this game's decision, the partner's, what was sent), a cheat flag that came from the partner
     real_gate = nil, free = false, ck_in = nil,
     -- the portal's settings table (lib/options.lua) and the plan already applied
-    options = nil, options_applied = nil,
+    options = nil, options_applied = nil, options_money = nil,
     -- who decides the shared settings (docs/settings.md): the host's requests waiting for an answer (reqs), the ones this
     -- guest sent (mine), the last answer, the shared values last shown to the portal, and a counter the status key follows
     reqs = {}, mine = {}, req_n = 0, answer = nil, shown = nil, rules_rev = 0,
@@ -99,7 +100,7 @@ function M.new(env)
     -- the story invitation: the one this player sent ({ s, p, at }), the partner's ({ s, go }), our
     -- counter; the partner indicator's mode (set by the portal), the map geometry read from the ROM, and the view the portal draws
     -- (invite and hint) with a counter the status line follows
-    invite_out = nil, invite_in = nil, invite_n = 0, hint_mode = "invite", view = {}, view_key = nil, view_rev = 0,
+    invite_out = nil, invite_in = nil, invite_next = nil, invite_n = 0, hint_mode = "invite", view = {}, view_key = nil, view_rev = 0,
     -- story follow: this game's crossing through a story warp ({ g, m } it leads to, as follow and
     -- as lead), the partner's crossing waiting to be followed here, the wait on the far side for the partner ({ g, m, locked }),
     -- the keys taken off the game's read at a held story warp (and whether the player pressed them), where the controls were
@@ -153,10 +154,12 @@ function M.new(env)
   self.pair.partner_name = function() return self:_partner_name() end
   self.pair.party_back = function() self.challenge:faints(self:_rules()) end
   self.trade = trade.new(env, function(msg) self:send(msg) end, {
-    ok = function() return self:_partner_ok() and self.real_gate == 0 and not self.cp_hold end,
+    -- nor while a checkpoint loads: what the partner answers until its new game greets is dropped, and both would wait for ever
+    ok = function() return self:_partner_ok() and self.real_gate == 0 and not self.cp_hold and not self.cp_expect end,
     online = function() return self:_partner_ok() end,
     synced = function() return self:_synced() and not self.cp_expect end,
     peer_n = function() return self.peer_n end,
+    quiet = function() return self:_seats_quiet() end,
     free = function() return self:_free_for_pair() end,
     n = function() return self:_n() end,
     next_n = function() return self:_next_n() end,
@@ -178,6 +181,7 @@ function M.new(env)
     reunite = function(any) return self:_reunite_view(any) end,
     reunite_state = function()
       if self:_ql_replaying() then return end -- the recap's replayed values are not this story
+      self:_once_unhide()
       local f, v = self.save:flags_raw(), self.save:vars_raw()
       if f and v then return flagsync.hex(f), flagsync.hex(v) end
     end,
@@ -322,19 +326,28 @@ end
 function Coop:on_frame()
   if self:_blocks_moving() then self.moving_n = (self.moving_n or 0) + 1; return false end
   if self.moving_n and not self.save:moving() then self.moving_n = nil end
+  rules.enter()
+  self:_frame()
+  rules.leave()
+end
+
+function Coop:_frame()
   self.frame = self.frame + 1
   self.keys_off, self.leash_off = 0, 0 -- worked out again below, in the overworld
   if self.keys_added ~= 0 and self.env.keys then
     self.env.keys.clear(self.keys_added)
     self.keys_added = 0
   end
+  local test = self.test
+  if test and test.failed then return end -- a modified game that failed the self-test: it plays alone, untouched
   local l = self.link or self.joining
   if not self.sock and l and self.reconnect_at and self.frame >= self.reconnect_at and self:_may_reconnect() then
     self.retries = self.retries + 1
     self.reconnect_at = self.frame + self:_retry_delay() -- should this one not even connect
     self.reach_at = nil -- one verdict, one attempt
     if self:connect(l.addr, l.port) then
-      if l.create then self:send({ t = "create", n = l.n, v = M.PROTO, ga = true })
+      if l.meet then self:send(l.meet)
+      elseif l.create then self:send({ t = "create", n = l.n, v = M.PROTO, ga = true })
       else self:send({ t = "join", room = l.room, seat = l.seat, was = l.was, k = l.k, v = M.PROTO, ga = true }) end
     end
   end
@@ -342,11 +355,13 @@ function Coop:on_frame()
   if self.sock and self.frame % M.PING_EVERY == 0 then self:send({ t = "ping" }) end
   if self.sock then self:_quiet_tick() end
   self:_ob_tick()
+  self:_pk_tick()
   if self.in_room and self.partner_present and self.frame % M.KEEPALIVE_EVERY == 0 then self:send(self.pair:keepalive()) end
   if (self.pair:busy() or self.pb_request or self.trade:trading()) and self.frame - self.last_peer > M.PEER_SILENCE then
     self:_pair_lost("your partner is not responding (10 s with no news from them)", true, true, "note.pair_cancelled_silent")
   end
   self:_rc_tick() -- the reserve replaces a beaten fighter (lib/coop_reserve.lua); its claim goes before the cable's command
+  self:_ask_hold_tick()
   self:_pump_pair() -- also in battle: it is the cable
   self:_lend_tick() -- the reserve's part of a trio battle (lib/coop_pick.lua), also in its whiteout
   self:_ko_tick() -- no Pokémon that can fight in the field: the whiteout (lib/coop_ko.lua)
@@ -420,6 +435,10 @@ function Coop:on_frame()
   end
   local pos = self.save:position()
   if not pos then return end
+  if test then
+    local why = test:frame(loader.installed(self.env))
+    if why then return self:_selftest_fail(why) end
+  end
   -- the avatar's state (bike, surf, dive) travels on `pos` as `v` (the partner's ghost shows it); nil on foot
   pos.v = self.env.mem.read8(A.gPlayerAvatar) & art.AVATAR_MASK
   if pos.v == 0 then pos.v = nil end
@@ -495,7 +514,11 @@ function Coop:on_frame()
     -- a delivery already written to the mailbox was executed: the code runs the command in callback1 of the next frame, before
     -- the game changes map and removes callback1
     local p = self.pending
-    if p and not p.extra and (p.cmd == mailbox.CMD.GIFT or p.cmd == mailbox.CMD.REMOVE_OBJ) then self:_applied(table.remove(self.gift_q, 1)) end
+    if p and not p.extra and (p.cmd == mailbox.CMD.GIFT or p.cmd == mailbox.CMD.REMOVE_OBJ) then
+      local g = table.remove(self.gift_q, 1)
+      self:_applied(g)
+      if g and g.msg and self.box:idle() then self:_once_got(g.msg, self.box:u8("CMD_RESULT")) end
+    end
     if p and p.cmd == mailbox.CMD.TRADE_OPEN then self.trade:opened(self.box:u8("TR_ACTIVE") == 1) end
     if p and p.extra then
       -- same for a convenience command: its bookkeeping (the renewed repel's steps, the cheat mark) must not be lost with it

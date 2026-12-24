@@ -65,6 +65,7 @@ func _run() -> void:
 	mix = AudioServer.get_mix_rate()
 	_native_rows()
 	await _chain_rows()
+	_muted_row()
 	await create_timer(0.3).timeout
 	print("VN fails=%d" % fails)
 	quit(1 if fails > 0 else 0)
@@ -219,6 +220,25 @@ func _make_chat(noise_level: int, gate_db: float) -> TestChat:
 	c._last_hello = c._joined_at
 	c._set_state(Chat.State.ON)
 	return c
+
+
+# Muted means muted: nothing captured meanwhile is kept back to be sent when the mute goes off (the gate's pre-roll)
+func _muted_row() -> void:
+	var c := _make_chat(-1, -200.0)
+	c.set_process(false)
+	var n := mix / 2
+	var tone := PackedVector2Array()
+	tone.resize(n)
+	for i in n:
+		var v := 0.3 * sin(TAU * 440.0 * i / mix)
+		tone[i] = Vector2(v, v)
+	var quiet := PackedVector2Array()
+	quiet.resize(n)
+	c.muted = true
+	c._mic_feed(tone, quiet, 1000)
+	_row("muted_speech_is_not_kept", c.packets.is_empty() and c._pre_roll.is_empty(), "sent=%d held=%d" % [c.packets.size(), c._pre_roll.size()])
+	c.leave()
+	c.queue_free()
 
 
 # [name, noise kind ("" none), noise dBFS, noise suppressor level, gate_db]. -200: the gate is held open, every frame is sent

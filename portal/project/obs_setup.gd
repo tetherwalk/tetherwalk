@@ -323,8 +323,12 @@ static func _list_cameras_open(ws: ObsWs, o: Dictionary) -> Dictionary:
 	var made := false
 	var ours := input_name(str(o.get("format", "landscape")), "camera")
 	for inp in rd.results[1].data.get("inputs", []):
-		if inp.get("inputKind", "") == cam.kind and (probe == "" or inp.get("inputName", "") == ours):
+		if inp.get("inputName", "") == PROBE_NAME: # ours, left there by a connection that dropped: used once more, then removed
+			made = true
+		elif inp.get("inputKind", "") == cam.kind and (probe == "" or inp.get("inputName", "") == ours):
 			probe = str(inp.inputName)
+	if probe == "" and made:
+		probe = PROBE_NAME
 	if probe == "":
 		var scene := str(rd.results[2].data.get("currentProgramSceneName", rd.results[2].data.get("sceneName", "")))
 		var mk: Dictionary = await ws.request("CreateInput", {"sceneName": scene, "inputName": PROBE_NAME, "inputKind": cam.kind, "inputSettings": {}, "sceneItemEnabled": false})

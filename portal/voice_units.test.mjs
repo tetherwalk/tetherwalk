@@ -94,7 +94,7 @@ test('the noise suppressor: at least 12 dB less steady noise sent than captured,
     'suppressor_keeps_start_and_end_of_loud_words_hiss', 'suppressor_keeps_start_and_end_of_quiet_words_hiss', 'suppressor_keeps_start_and_end_of_loud_words_fan',
     'suppressor_keeps_start_and_end_of_quiet_words_fan', 'gate_keeps_start_and_end_of_loud_words_gate_clean', 'gate_keeps_start_and_end_of_quiet_words_gate_clean',
     'gate_keeps_start_and_end_of_soft_words_gate_clean', 'gate_keeps_start_and_end_of_loud_words_gate_quiet_room', 'gate_keeps_start_and_end_of_quiet_words_gate_quiet_room',
-    'loud_room_no_longer_opens_the_gate'], 100000);
+    'loud_room_no_longer_opens_the_gate', 'muted_speech_is_not_kept'], 100000);
 });
 
 test('who is talking: the box appears only while someone talks or the own microphone is sent, keeps off the touch keys, and the room page of a Local game across two devices lists the other player', { skip, timeout: 200000 * SLOW }, () => {

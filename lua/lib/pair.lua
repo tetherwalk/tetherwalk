@@ -187,11 +187,13 @@ function M.retrain(mon, otid, name, gender)
   return M.mon_pack(mon, pid, otid, subs)
 end
 
---- Whether two Pokémon copies are the same one (same personality and trainer id).
+--- Whether two Pokémon copies are the same one (mon.ident; when only the first 8 bytes of y are known, by those).
 ---@param x string
 ---@param y string
 ---@return boolean
-local function same_mon(x, y) return x:sub(1, 8) == y:sub(1, 8) and mon.has(x) end
+local function same_mon(x, y)
+  return x:sub(1, 8) == y:sub(1, 8) and mon.has(x) and (#y < mon.BOX_BYTES or mon.ident(x) == mon.ident(y))
+end
 M.same_mon = same_mon
 
 function M.pick(mine, theirs)
@@ -202,7 +204,7 @@ end
 --- The party slot (1-6) a Pokémon is in now, or nil. Once the battle ends the player can reorder the party or leave one in the PC,
 --- so what comes after it (the partner's copy, an evolution) goes to the Pokémon and never to the slot it had.
 ---@param party string
----@param id string its bytes (the first 8 are enough: personality and trainer id)
+---@param id string its bytes (the first 8 do: personality and trainer id; whole, Ninjask and its Shedinja are told apart)
 ---@param was integer the slot it had: two can be alike, and that one counts first
 ---@param used? table<integer, boolean> slots of others already found
 ---@return integer? slot
@@ -259,24 +261,19 @@ function M.arrange(party, sel, lent)
 end
 
 --- Party after the battle: the one from before, with each chosen one replaced by its battle copy (base = first own slot, 0 or 3).
---- theirs: the battle party according to the partner (or nil). Returns the party and how many were taken from their copy.
 ---@param backup string
 ---@param battle string
 ---@param sel integer[]
 ---@param base integer
----@param theirs string?
 ---@return string party
----@return integer taken
-function M.restore(backup, battle, sel, base, theirs)
-  local slots, taken = {}, 0
+function M.restore(backup, battle, sel, base)
+  local slots = {}
   for i = 1, K.PARTY_SIZE do slots[i] = backup:sub((i - 1) * M.MON_BYTES + 1, i * M.MON_BYTES) end
   for i, s in ipairs(sel) do
     local at = (base + i - 1) * M.MON_BYTES
-    local mon, other = M.pick(battle:sub(at + 1, at + M.MON_BYTES), theirs and theirs:sub(at + 1, at + M.MON_BYTES))
-    slots[s] = mon
-    if other then taken = taken + 1 end
+    slots[s] = battle:sub(at + 1, at + M.MON_BYTES)
   end
-  return table.concat(slots), taken
+  return table.concat(slots)
 end
 
 -- ---- session ------------------------------------------------------------------------------------------------------
@@ -406,6 +403,7 @@ function Pair:begin(o)
   self.amulet, self.lamulet, self.partner_lamulet, self.last_stages, self.stage_snap = false, false, false, nil, nil
   self.lm_seq, self.lm_mon, self.lm_q, self.lm_sent = nil, nil, nil, 0
   self.cs_sent, self.catch, self.giving, self.evo, self.evolving, self.release_cmd = false, nil, false, {}, nil, nil
+  self.down_said = false
   self.partner_pd, self.pickup, self.active_rules = nil, false, nil
   self.backup = party_bytes(m)
   self.backup_count = m.read8(A.gPlayerPartyCount)
@@ -636,7 +634,10 @@ end
 -- sizeof(struct BattlePokemon) and its fields: pret's (stages +0x18, pp +0x24, hp +0x28, item +0x2E, status1 +0x4C, status2 +0x50)
 -- unless the data place them elsewhere (K.BM_*: 1.9.2's struct is 0x60 bytes)
 M.BM_BYTES = K.BM_BYTES or 0x58
-local BM_STAGES, BM_ITEM, BM_STATUS2 = K.BM_STAGES or 0x18, K.BM_ITEM or 0x2E, K.BM_STATUS2 or 0x50
+local SPRITE_BYTES, SPRITE_FLAGS, SPRITE_DATA0, SPRITE_INVISIBLE = 0x44, 0x3E, 0x2E, 4 -- struct Sprite (flags: bit0 in use)
+local MON_LEVEL = 84 -- struct Pokemon.level (unencrypted)
+local SPRITE_X, OFF_X = 0x20, 304 -- struct Sprite.x; right of the 240 px screen
+local BM_STAGES, BM_STATUS2 = K.BM_STAGES or 0x18, K.BM_STATUS2 or 0x50
 local BM_PP, BM_HP, BM_STATUS1 = K.BM_PP or 0x24, K.BM_HP or 0x28, K.BM_STATUS1 or 0x4C
 -- Where the engine applies a bag item in the battle script (1.9.2: BS_ItemRestoreHP and the others read
 -- gBattleStruct->itemPartyIndex[battler], which the party menu sets in the game of whoever used it), the slot goes in "iu" (ip)
@@ -723,8 +724,9 @@ function Pair:watch_items()
     -- lent Pokémon (the slot after this player's own choice) is the reserve's: its coin doubles the reserve's third (lamulet), not ours
     local lent_at = self.lent and self.sel and (self.base + #self.sel)
     for _, b in ipairs(my_battlers(m, self.base)) do
-      if m.read16(A.gBattleMons + b * M.BM_BYTES + BM_ITEM) == K.ITEM_AMULET_COIN then
-        if lent_at and m.read16(A.gBattlerPartyIndexes + 2 * b) == lent_at then self.lamulet = true else self.amulet = true end
+      local slot = m.read16(A.gBattlerPartyIndexes + 2 * b) -- the party's item: gBattleMons is empty in the joined game
+      if mon.item(m.readRange(A.gPlayerParty + slot * M.MON_BYTES, M.MON_BYTES)) == K.ITEM_AMULET_COIN then
+        if lent_at and slot == lent_at then self.lamulet = true else self.amulet = true end
       end
     end
   end
@@ -736,7 +738,8 @@ function Pair:watch_items()
     local now, st = m.readRange(at, K.MULTI_PARTY_SIZE * M.MON_BYTES), M.stage_delta(self.stage_snap, stages_of(m, self.base))
     local ip = BS_ITEM_PARTY and item_slots(m, self.base) or {}
     if now ~= self.menu_snap or #st > 0 or #ip > 0 then
-      self:tell({ t = "iu", base = self.base, p = hex(now), st = st, ip = ip })
+      -- `it`: the item picked in the bag, so that the other screen can name it (nothing else changes these while it is open)
+      self:tell({ t = "iu", base = self.base, p = hex(now), st = st, ip = ip, it = A.gSpecialVar_ItemId and m.read16(A.gSpecialVar_ItemId) })
       self.items_sent = self.items_sent + 1
     end
     self.menu_snap = nil
@@ -756,13 +759,14 @@ function Pair:on_iu(msg)
     write_party_at(m, A.gPlayerParty + base * M.MON_BYTES, p)
   else
     -- this player is in the bag or the party menu, which holds gPlayerParty in battle order (own mon first) until it closes
-    -- and then puts it back: each of the partner's Pokémon goes to the slot that holds it now (same personality), empty
-    -- ones nowhere (a write by position lost this player's own lead at COOP_NET=80/30)
+    -- and then puts it back: each of the partner's Pokémon goes to the slot that holds it now (mon.ident), empty
+    -- ones and those of personality 0 nowhere (a write by position lost this player's own lead at COOP_NET=80/30)
     for k = 0, K.MULTI_PARTY_SIZE - 1 do
-      local pid = string.unpack("<I4", p, k * M.MON_BYTES + 1)
+      local its = p:sub(k * M.MON_BYTES + 1, (k + 1) * M.MON_BYTES)
       for j = 0, K.PARTY_SIZE - 1 do
-        if pid ~= 0 and m.read32(A.gPlayerParty + j * M.MON_BYTES) == pid then
-          write_party_at(m, A.gPlayerParty + j * M.MON_BYTES, p:sub(k * M.MON_BYTES + 1, (k + 1) * M.MON_BYTES))
+        local a = A.gPlayerParty + j * M.MON_BYTES
+        if string.unpack("<I4", its) ~= 0 and mon.has(its) and mon.ident_at(m, a) == mon.ident(its) then
+          write_party_at(m, a, its)
           break
         end
       end
@@ -780,7 +784,7 @@ function Pair:on_iu(msg)
     end
   end
   for _, e in ipairs(type(msg.st) == "table" and msg.st or {}) do
-    if (e.b == 0 or e.b == 2) and type(e.d) == "table" and #e.d == 8 then
+    if type(e) == "table" and (e.b == 0 or e.b == 2) and type(e.d) == "table" and #e.d == 8 then
       local bm = A.gBattleMons + e.b * M.BM_BYTES
       for i = 1, 8 do
         local v = m.read8(bm + BM_STAGES + i - 1) + (math.tointeger(e.d[i]) or 0)
@@ -792,11 +796,13 @@ function Pair:on_iu(msg)
   if BS_ITEM_PARTY then
     local bs = m.read32(A.gBattleStruct)
     for _, e in ipairs(type(msg.ip) == "table" and msg.ip or {}) do
-      local b, i = e.b, math.tointeger(e.i)
+      local b, i = type(e) == "table" and e.b, type(e) == "table" and math.tointeger(e.i)
       if (b == 0 or b == 2) and i and i >= base and i < base + K.MULTI_PARTY_SIZE then m.write8(bs + BS_ITEM_PARTY + b, i) end
     end
   end
   self.items_recv = self.items_recv + 1
+  local it = math.type(msg.it) == "integer" and self.env.notify and require("lib.guide").item_name(m, msg.it)
+  if it then self.env.notify(string.format(strings.get("note.partner_used"), self:_who(), it)) end
 end
 
 local BS_EXP_MON, BR_BEFORE_LVLUP, STATS_BYTES = K.BS_EXP_GETTER_MON or 0x10, 0x10, 12
@@ -1140,6 +1146,10 @@ function Pair:pump(overworld, stub_free)
   end
   if self.state == "battle" and not overworld then self:watch_scripts_stack() end -- also the duel
   self:_idle_tick()
+  self:_no_foe_tick()
+  self:_switch_tick()
+  self:_partner_tick()
+  self:_down_tick()
   if self.state == "heal" and stub_free then
     box:send({ cmd = mailbox.CMD.HEAL_PARTY, arg = 0 })
     self.state = "give"
@@ -1151,6 +1161,52 @@ function Pair:pump(overworld, stub_free)
     return self:close() -- with the mailbox free: the last command (heal) already ran and nobody overwrites it
   end
   return nil
+end
+
+--- A trainer with a single Pokemon fought alone against the pair: one opponent place (battler 1 or 3, by the game's party
+--- layout) has none, yet the double battle counts it as there and draws an empty healthbox ("? Lv0") and a "?" sprite. Both are
+--- kept off the screen from their first frame (the intro's animations show them again), and from the first turn's menu on the
+--- place is marked absent, as the engine does with a side down to one: not earlier, the intro waits for all four battlers and
+--- would stop for good. The game that runs the battle gets to that menu; the other one only sees the mark arrive.
+function Pair:_no_foe_tick()
+  local o = self.o
+  if self.state ~= "battle" or not o.lone or o.split or o.duel or o.wild then return end
+  local ids, absent, mem = A.gHealthboxSpriteIds, A.gAbsentBattlerFlags, self.mem
+  if not (ids and absent and A.gBattlerSpriteIds and A.gSprites and A.gBattleMainFunc and A.gBattlerPartyIndexes) then return end
+  local i1, i3 = mem.read16(A.gBattlerPartyIndexes + 2), mem.read16(A.gBattlerPartyIndexes + 6)
+  if not (i1 == 0 and i3 == 3 or i1 == 3 and i3 == 0) then return end -- not this battle's yet
+  local function level(i) return mem.read8(A.gEnemyParty + i * M.MON_BYTES + MON_LEVEL) end
+  local b = level(i1) == 0 and level(i3) > 0 and 1 or level(i3) == 0 and level(i1) > 0 and 3
+  if not b then return end
+  if mem.read8(absent) & (1 << b) == 0 and mem.read32(A.gBattleMainFunc) & ~1 == A.HandleTurnActionSelectionState & ~1
+    and mem.read16(A.gBattleMons + (b ~ 2) * M.BM_BYTES) ~= 0 and mem.read16(A.gBattleMons + b * M.BM_BYTES) == 0 then
+    mem.write8(absent, mem.read8(absent) | (1 << b))
+  end
+  -- a sprite id may still be another sprite's (the trainer's picture, a freed slot): hide only what says it is this battler's
+  local function hide(id)
+    if id >= 64 then return end
+    local at = A.gSprites + id * SPRITE_BYTES + SPRITE_FLAGS
+    local f = mem.read8(at)
+    if f & 1 == 1 and f & SPRITE_INVISIBLE == 0 then mem.write8(at, f | SPRITE_INVISIBLE) end
+  end
+  local function data(id, n) return mem.read16(A.gSprites + id * SPRITE_BYTES + SPRITE_DATA0 + 2 * n) end
+  local box = mem.read8(ids + b)
+  if box < 64 and data(box, 6) == b then
+    hide(box)
+    hide(mem.read16(A.gSprites + box * SPRITE_BYTES + 6) & 0xFF) -- its other half (oam.affineParam)
+    hide(data(box, 5) & 0xFF) -- its health bar
+  end
+  local mon = mem.read8(A.gBattlerSpriteIds + b)
+  -- the sent out sprite of species none goes off the screen instead: with its invisible bit set the intro never ends
+  if mon < 64 and data(mon, 0) == b and data(mon, 2) == 0 then mem.write16(A.gSprites + mon * SPRITE_BYTES + SPRITE_X, OFF_X) end
+end
+
+--- This game joined the link battle (the other one runs it): this player's battler and a foe's, for what reads the field. In a duel
+--- the joined game has the second battler. nil in the game that runs the battle, whose gBattleMons is the field.
+---@return integer[]?
+function Pair:joined()
+  if not self.state or not self.o or self.o.id ~= 1 then return nil end
+  return self.o.duel and { 1, 0 } or { 2, 1 }
 end
 
 --- The partner's controllers run and this game's none: they are choosing (a move, the bag, a new Pokemon) and this game shows
@@ -1168,6 +1224,91 @@ function Pair:_idle_tick()
     local who = self.partner_name and self.partner_name() or strings.get("note.your_partner")
     self.env.notify(string.format(strings.get("note.wait_partner"), who))
   end
+end
+
+-- pret CONTROLLER_*: what the game asks this player's battler and the party screen's answer (patches/coop_battle_sync.h)
+local CTRL_ACTION, CTRL_PARTY, CTRL_PARTY_ANSWER, CTRL_NOP = 18, 22, 34, 56
+
+--- The six are shared, so both players can switch to the same Pokemon on one turn. patches/coop_battle_sync.h (same_switch)
+--- throws the later choice out and the game shows that player's action menu again, with nothing said: say it. Seen from this
+--- player's own battler: the action menu, the party screen answered with a slot, and the action menu again with nothing in
+--- between (a choice that stands is followed by "Link standby...").
+function Pair:_switch_tick()
+  local a, b = A.gBattleBufferA, A.gBattleBufferB
+  if not (a and b) or self.state ~= "battle" or self.aborting or self.o.duel then self.sw = nil return end
+  local off, sw = 2 * self.o.id * 0x200, self.sw or {} -- this player's battler: 0 or 2
+  self.sw = sw
+  local cmd = self.mem.read8(a + off)
+  if sw.open and self.mem.read8(b + off) == CTRL_PARTY_ANSWER then
+    local slot = self.mem.read8(b + off + 1)
+    if slot < K.PARTY_SIZE then sw.slot = slot end -- kept: the host's game overwrites its answer when it throws it out
+  end
+  if cmd == sw.cmd or cmd == CTRL_NOP then return end
+  if cmd == CTRL_PARTY and sw.cmd == CTRL_ACTION then
+    sw.open, sw.slot = true, nil
+    self.mem.write8(b + off, 0) -- an earlier answer must not count: the new one is written when the screen closes
+  else
+    if cmd == CTRL_ACTION and sw.open and sw.slot then self:_switch_taken(sw.slot) end
+    sw.open, sw.slot = false, nil
+  end
+  sw.cmd = cmd
+end
+
+function Pair:_switch_taken(slot)
+  if not self.env.notify then return end
+  local raw = self.mem.readRange(A.gPlayerParty + slot * M.MON_BYTES, M.MON_BYTES)
+  local name = mon.has(raw) and require("lib.trade").untext(raw:sub(9, 18)) or "" -- the nickname, as the party screen shows it
+  if name == "" then name = strings.get("note.that_mon") end
+  self.env.notify(string.format(strings.get("note.switch_taken"), self:_who(), name))
+end
+
+function Pair:_who()
+  return self.partner_name and self.partner_name() or strings.get("note.your_partner")
+end
+
+local CTRL_ONE_VALUE, ACTION_RUN = 33, 3
+
+--- Two things the partner does that this player's screen does not say: choosing the next Pokemon after a faint (only "Link
+--- standby..." here) and choosing to run from a wild battle, which counts for both. Read from the partner's battler, whose
+--- commands and answers the link copies to both games. Its HP is read from the party, which every controller keeps up to date:
+--- only the game that runs the battle fills in gBattleMons.
+function Pair:_partner_tick()
+  local a, b = A.gBattleBufferA, A.gBattleBufferB
+  if not (a and b and self.env.notify) or self.state ~= "battle" or self.aborting or self.o.duel then self.pw = nil return end
+  local who, mem, pw = 2 - 2 * self.o.id, self.mem, self.pw -- the partner's battler: 2 or 0
+  local off = who * 0x200
+  local cmd = mem.read8(a + off)
+  if cmd == CTRL_NOP then cmd = pw and pw.cmd end -- the answer is followed by an empty command: the last one that asked
+  local ran = mem.read8(b + off) == CTRL_ONE_VALUE and mem.read8(b + off + 1) == ACTION_RUN
+  local slot = cmd == CTRL_PARTY and A.gBattlerPartyIndexes and mem.read16(A.gBattlerPartyIndexes + 2 * who) or K.PARTY_SIZE
+  local fainted = slot < K.PARTY_SIZE and mon.hp(mem.readRange(A.gPlayerParty + slot * M.MON_BYTES, M.MON_BYTES)) == 0
+  if not pw then pw = { ran = ran, fainted = false }; self.pw = pw end -- an answer left from before says nothing
+  if fainted and not pw.fainted then self.env.notify(string.format(strings.get("note.partner_choosing"), self:_who())) end
+  if ran and not pw.ran and cmd == CTRL_ACTION and self.o.wild then
+    self.env.notify(string.format(strings.get("note.partner_ran"), self:_who()))
+  end
+  pw.ran, pw.fainted, pw.cmd = ran, fainted, cmd
+end
+
+--- Said once: every Pokemon of this player's half is down and the partner fights on, so no menu comes back to this screen.
+--- Read from the party alone, as above: in the joined game gBattleMons says nothing.
+function Pair:_down_tick()
+  if not self.env.notify or self.state ~= "battle" or self.aborting or self.o.duel or self.down_said then return end
+  local party, own, mine, theirs = party_bytes(self.mem), false, false, false
+  for i = 0, K.PARTY_SIZE - 1 do
+    local one = party:sub(i * M.MON_BYTES + 1, (i + 1) * M.MON_BYTES)
+    if mon.has(one) then
+      local here = i >= self.base and i < self.base + K.MULTI_PARTY_SIZE
+      own = own or here
+      if mon.hp(one) > 0 then
+        if here then mine = true else theirs = true end
+      end
+    end
+  end
+  -- not own: until the two games have traded parties the guest's Pokemon are still in slots 0-2 and its half is empty
+  if not own or mine or not theirs then return end
+  self.down_said = true
+  self.env.notify(string.format(strings.get("note.all_down"), self:_who()))
 end
 
 -- The caught Pokémon, to the thrower: party or, if full, box (GiveMonToPlayer, like givecaughtmon).
@@ -1244,7 +1385,7 @@ end
 function Pair:end_battle()
   local m, box, o = self.mem, self.box, self.o
   self.battle = party_bytes(m)
-  write_party(m, (M.restore(self.backup, self.battle, self.sel, self.base, nil)))
+  write_party(m, M.restore(self.backup, self.battle, self.sel, self.base))
   m.write8(A.gPlayerPartyCount, self.backup_count)
   self.pd = m.read16(A.gPaydayMoney) -- Pay Day: collected by the game that runs the battle (the master)
   if self.pd_cfru then self.pd = math.max(self.pd, self.pd_cfru) end
@@ -1259,6 +1400,11 @@ function Pair:end_battle()
     self.catch = m.readRange(A.gEnemyParty, M.MON_BYTES) -- this player threw it: they keep it (_pump_give)
   end
   r.wild, r.catch_who = o.wild, o.wild and box:u8("CATCH_WHO") or nil
+  -- the other one threw: only their game keeps it, and this one says so once it is back on the map
+  if o.wild and r.outcome == M.OUTCOME.CAUGHT and r.catch_who ~= 0 and r.catch_who ~= o.id + 1 and self.env.notify then
+    local name = require("lib.trade").untext(m.readRange(A.gEnemyParty + 8, 10)) -- the nickname of the caught one
+    if name ~= "" then self.env.notify(string.format(strings.get("note.partner_caught"), self:_who(), name)) end
+  end
   local lost = r.outcome == M.OUTCOME.LOST or r.outcome == M.OUTCOME.DREW
   if self.money0 then
     local ar = self.active_rules
@@ -1378,7 +1524,7 @@ function Pair:merge()
   if self.r.outcome == M.OUTCOME.WON then
     for i, s in ipairs(self.sel) do
       if kept[i]:byte(M.MON_LEVEL) > nth(self.backup, s):byte(M.MON_LEVEL) then
-        self.evo[#self.evo + 1] = { slot = s, id = kept[i]:sub(1, 8) }
+        self.evo[#self.evo + 1] = { slot = s, id = kept[i] }
       end
     end
   end

@@ -225,6 +225,14 @@ const gifts = {
   bikes: ['ITEM_MACH_BIKE', 'ITEM_ACRO_BIKE'],
   ownChoice: ['SPECIES_CHIKORITA', 'SPECIES_CYNDAQUIL', 'SPECIES_TOTODILE'],
 };
+// The one-time gift Pokemon and eggs: each player's own, so a partner who was not there can still get theirs from the same
+// giver, and one who is sent it (lua/lib/gifts.lua) has it marked done. [map group, map number, done flag, flag that hides the
+// ball, flag under which the game itself shows the ball again]; maps as pret's data/maps/map_groups.json numbers them
+const giftOnce = [
+  [14, 7, 'FLAG_RECEIVED_BELDUM', 'FLAG_HIDE_MOSSDEEP_CITY_STEVENS_HOUSE_BELDUM_POKEBALL', 'FLAG_SYS_GAME_CLEAR'], // Steven's house
+  [32, 1, 'FLAG_RECEIVED_CASTFORM'], // Weather Institute 2F
+  [0, 12, 'FLAG_RECEIVED_LAVARIDGE_EGG'], // Lavaridge Town
+];
 // Pokémon holding mail cannot be traded or given (the mail lives in the sender's save)
 const tradeConsts = ['ITEM_ORANGE_MAIL', 'ITEM_RETRO_MAIL'];
 
@@ -269,8 +277,16 @@ const notSharedVars = [ // per-player states, minigames or unrelated to the stor
   'VAR_DEX_UPGRADE_JOHTO_STARTER_STATE', 'VAR_FOSSIL_RESURRECTION_STATE', 'VAR_CABLE_CLUB_TUTORIAL_STATE',
   'VAR_TRICK_HOUSE_ENTRANCE_STATE', 'VAR_TRICK_HOUSE_BEING_WATCHED_STATE', 'VAR_REGISTER_BIRCH_STATE',
 ];
+// written by a building's arrival script from this save's own state or as a map mark: synced, the arrival counted as story and a
+// player alone was held at the door or the escalator of a Pokémon Center
+const arrivalFlags = [
+  'FLAG_HIDE_POKEMON_CENTER_2F_MYSTERY_GIFT_MAN', 'FLAG_HIDE_LILYCOVE_POKEMON_CENTER_CONTEST_LADY_MON',
+  'FLAG_LANDMARK_POKEMON_LEAGUE',
+];
 const flagPolicy = {
-  perPlayer: [...perPlayerFlags, ...contestFlags], transient: transientFlags, legend: legendFlags,
+  // the gift Pokemon and eggs (giftOnce): not synced, the script analysis still reads them as story flags
+  ownPick: ['FLAG_RECEIVED_BELDUM', 'FLAG_HIDE_MOSSDEEP_CITY_STEVENS_HOUSE_BELDUM_POKEBALL', 'FLAG_RECEIVED_CASTFORM', 'FLAG_RECEIVED_LAVARIDGE_EGG'],
+  perPlayer: [...perPlayerFlags, ...contestFlags, ...arrivalFlags], transient: transientFlags, legend: legendFlags,
   // regexes as strings (the config is data): flags that are never synced / flags that are toggles (the host wins)
   skip: '^FLAG_(TEMP_|UNUSED_|DAILY_|SYS_TV_|SYS_(TOWER|DOME|PALACE|ARENA|FACTORY|PIKE|PYRAMID)_(SILVER|GOLD)|WONDER_CARD)',
   toggle: String.raw`^FLAG_(HIDE_|.*_(STATE|SWITCH\d*|TOGGLE|BARRIERS_STATE)$)`,
@@ -290,6 +306,7 @@ const flagPolicy = {
 const ownSceneVars = [
   'VAR_CONTEST_HALL_STATE', 'VAR_LILYCOVE_CONTEST_LOBBY_STATE',
   'VAR_TRICK_HOUSE_ENTRANCE_STATE', 'VAR_TRICK_HOUSE_BEING_WATCHED_STATE',
+  'VAR_CABLE_CLUB_TUTORIAL_STATE',
 ];
 const varPolicy = {
   count: 0x100,     // 0x4000-0x40FF, the range saved in SaveBlock1 (feasibility section 2)
@@ -390,7 +407,7 @@ const config = {
     'constants/battle_setup.h', 'constants/battle.h', 'constants/battle_frontier.h', 'constants/field_weather.h', 'constants/songs.h', 'constants/frontier_util.h', 'constants/items.h', 'constants/battle_script_commands.h',
     'constants/battle_string_ids.h', 'constants/species.h', 'constants/hold_effects.h', 'constants/item.h', 'constants/game_stat.h', 'constants/event_bg.h',
   ],
-  giftConsts, tradeConsts, gifts,
+  giftConsts, tradeConsts, gifts, giftOnce,
   consts: [
     'TRAINER_FLAGS_START',
     ['MAP_OFFSET', 7],
@@ -497,9 +514,9 @@ const config = {
     // struct Tileset's metatileAttributes offset, bytes per attribute, the behavior bits
     ['METATILES_PRIMARY', 512], ['TILESET_ATTRS', 0x10], ['METATILE_ATTR_BYTES', 2], ['METATILE_BEHAVIOR_MASK', 0xFF],
     // SaveBlock layout the client reads (pret include/global.h, the struct's own offset comments; lua/lib/save.lua, solo.lua):
-    // flags, vars, money, the encryption key (SaveBlock2), game stats, the bag's 5 pockets, the two Pokedex "seen" copies, and
+    // flags, vars, money, the encryption key (SaveBlock2), game stats, the day care's two places, the bag's 5 pockets, the two Pokedex "seen" copies, and
     // the unused area our solo state and the randomizer's settings live in (SaveBlock1 unused_3598, 384 bytes)
-    ['SB1_FLAGS', 0x1270], ['SB1_VARS', 0x139C], ['SB1_MONEY', 0x490], ['SB2_KEY', 0xAC], ['SB1_GAME_STATS', 0x159C],
+    ['SB1_FLAGS', 0x1270], ['SB1_VARS', 0x139C], ['SB1_MONEY', 0x490], ['SB2_KEY', 0xAC], ['SB1_GAME_STATS', 0x159C], ['SB1_DAYCARE', 0x3030],
     ['SB1_BAG', 0x560], ['SB1_SEEN1', 0x988], ['SB1_SEEN2', 0x3B24], ['SB1_UNUSED', 0x3598], ['SB1_UNUSED_BYTES', 384],
     // the bench (harness/lib/game.mjs giveItem, story-case.mjs setDex): the bag's five pockets inside SB1_BAG (offset, slots of
     // 4 bytes: struct Bag's own layout, items, key items, balls, TMs and HMs, berries) and the Pokedex "owned" / "seen" arrays

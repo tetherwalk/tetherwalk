@@ -222,6 +222,18 @@ func voice_test_status_checks(s: Node) -> void:
 		s._fill(SettingsScreen.PAGE_NETWORK, s._voice_box)
 		await settle_layout()
 		VoicePerm.test_answer = "granted"
+	# a test left running stops when its page is left: nobody listens with no Stop button in sight
+	s.voice_level = func(): return -20.0
+	s.find_child("VoiceTestButton", true, false).pressed.emit()
+	await create_timer(0.1).timeout
+	var ran: bool = s.voice_meter != null
+	s.show_page(SettingsScreen.PAGE_SOUND)
+	await process_frame
+	ok("voice_test_stops_when_its_page_is_left", ran and s.voice_meter == null and s.find_child("VoiceMeter", true, false) == null, "ran=%s" % ran)
+	s.show_page("Network")
+	await settle_layout()
+	var idle: Button = s.find_child("VoiceTestButton", true, false)
+	ok("voice_test_is_idle_on_return", idle != null and idle.text == Lang.t("Test microphone"), str(idle.text if idle else null))
 	s.voice_level = Callable()
 	s.voice_denied = false
 	s.voice_silent_after_ms = 3000
@@ -764,7 +776,7 @@ func public_report_button() -> void:
 			ok("pubrep_%s_copy_and_form_offered" % code, copy.visible and bug.visible and copy.text == Lang.t("Copy the public report"))
 			opened.clear()
 			bug.pressed.emit()
-			ok("pubrep_%s_form_opens_the_bug_template" % code, opened.size() == 1 and opened[0] == ReportLink.bug_url(c) and opened[0] == ReportLink.ISSUES_URL + "/new?template=bug_report.yml" and opened[0].begins_with("https://github.com/"), str(opened))
+			ok("pubrep_%s_form_opens_the_bug_template" % code, opened.size() == 1 and opened[0] == ReportLink.bug_url(c, ReportLink.current_values(str(sc._bundle().rom_record().id))) and opened[0].begins_with(ReportLink.ISSUES_URL + "/new?template=bug_report.yml&version=") and opened[0].begins_with("https://github.com/"), str(opened))
 		sc.queue_free()
 		await process_frame
 	ReportLink.shell_open = Callable()
@@ -793,6 +805,7 @@ func class_transitions() -> void:
 	var pairs := [["compact_to_expanded", Vector2(360, 800), Vector2(1000, 1280), "one", "two"], # A phone sideways (960x432) keeps one column, so the two-column plan is checked on a tablet upright
 		["medium_to_large", Vector2(800, 1280), Vector2(1280, 800), "one", "two"],
 		["large_to_medium", Vector2(1280, 800), Vector2(800, 1280), "two", "one"],
+		["two_columns_to_too_tight_for_two", Vector2(1000, 640), Vector2(853, 640), "two", "one"], # a 640x480 console: the names were a strip two words wide
 		["expanded_to_compact", Vector2(1000, 1280), Vector2(360, 800), "two", "one"],
 		["compact_to_phone_sideways", Vector2(360, 800), Vector2(960, 432), "one", "one"]]
 	for pr in pairs:
@@ -1136,7 +1149,7 @@ func tutorial_checks() -> void:
 	ok("tutorial_menu_names_the_ways", screens[4].lines.size() == 3 and screens[4].lines[0].contains("Esc") and screens[4].lines[1].contains("Guide") and screens[4].lines[1].contains("Select and Start")
 		and screens[4].lines[2].contains("double-tap") and screens[4].lines[2].contains("Menu handle"), str(screens[4].lines))
 	ok("tutorial_menu_hold_time_is_the_codes", Gamepad.MENU_HOLD_S < 1.0 and not screens[4].lines[1].contains("seconds"), str(Gamepad.MENU_HOLD_S))
-	ok("tutorial_together_radius_is_the_default", screens[6].lines[0].contains("%d tiles" % Settings.default_of("together_tiles")), screens[6].lines[0])
+	ok("tutorial_together_radius_is_the_default", screens[6].lines[1].contains("%d tiles" % Settings.default_of("together_tiles")), str(screens[6].lines))
 	ok("tutorial_the_pages_it_points_to_exist", screens[5].lines[1].contains(SettingsScreen.PAGE_CONTROLLER) and screens[5].lines[2].contains(SettingsScreen.PAGE_TOUCH) and screens[7].lines[0].contains("Settings > Rules") and SettingsScreen.CAT_PAGES.has("Rules"), "")
 	var one_kind := Tutorial.build_screens(["keyboard"], KEYS)
 	ok("tutorial_only_the_devices_in_use", one_kind[4].lines.size() == 1 and one_kind[5].lines.size() == 1 and not str(one_kind[4].lines).contains("Guide"))
@@ -1152,13 +1165,13 @@ func tutorial_checks() -> void:
 	main._show_tutorial(func(): resumed[0] += 1)
 	await settle_layout()
 	ok("tutorial_portal_shows_over_the_lobby", main.help_screen != null and not main.lobby.visible and main.help_screen.is_visible_in_tree())
-	ok("tutorial_help_lists_ten_cards", main.help_screen.cards.size() == 10, str(main.help_screen.cards.size()))
+	ok("tutorial_help_lists_eight_topics", main.help_screen.cards.size() == 8, str(main.help_screen.cards.size()))
 	main.help_screen.back_button.pressed.emit()
 	await settle_layout()
 	ok("tutorial_portal_back_goes_on", main.help_screen == null and main.lobby.visible and resumed[0] == 1)
 	main._open_settings(SettingsScreen.PAGE_ABOUT)
 	await settle_layout()
-	var again := button(settings_screen_of(main), "Show the tutorial again")
+	var again := button(settings_screen_of(main), "Help")
 	ok("tutorial_about_has_show_again", again != null)
 	again.pressed.emit()
 	await settle_layout()

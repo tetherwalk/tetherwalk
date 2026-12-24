@@ -6,9 +6,12 @@
 --
 -- index.json = { v = 1, pairs = { [pair] = { seq, auto = { newest first, at most AUTO_KEEP }, slots = { ["1"] = e, ... },
 --   back (the joint save of the battery save while an older checkpoint is played: Store:set_back), top (Store:top) } },
---   solo = { e }, alone = os.time() of the last native save made with no partner (newer than every checkpoint until a pair makes one) }   with e = { id, t (os.time()), zone, n (the joint save the game had), pre (true: "Autosave of <date>", the
+--   solo = { e }, hand = { e }, before = { newest first, at most BEFORE_KEEP }, alone = os.time() of the last native save made with no partner (newer than every checkpoint until a pair makes one) }   with e = { id, t (os.time()), zone, n (the joint save the game had), pre (true: "Autosave of <date>", the
 --   game as it was before a load), from (a load: the KEY of the label it came from: "slot:3", "auto:<t>", "own", "some"; an old index holds the English words, read back by lib/coop.lua M.label_text), fp (the build that took it: lib/build.lua; absent in a
 --   checkpoint of an older build), x (true: refused by this build, never offered or loaded again) }
+-- solo is the rolling autosave of "Play alone", hand its "Save now" (only the next one replaces it), before this device's game as it
+-- was right before a load replaced it (no partner's copy). The three share the ids solo-<n>. An index without hand or before reads as
+-- empty, and a build that does not know them ignores them.
 -- A guest also keeps wait = { e... }: states it took whose "kg" (the host filed it too) has not arrived, their files still .ss.tmp.
 -- A write goes to index.json.tmp, the old index becomes index.json.bak and the .tmp takes its place: a cut at any step leaves a
 -- whole copy, and an unreadable one is moved aside to index.json.bad, never written over.
@@ -19,6 +22,7 @@ local build = require("lib.build")
 local M = {}
 M.AUTO_KEEP = 3
 M.SLOTS = 3
+M.BEFORE_KEEP = 3 -- copies of this device's game from before a load
 M.MAX_PAIRS = 8 -- pairs announced to a partner (the most recent ones)
 M.MAX_WAIT = 4  -- states a guest keeps while the host's word on them is missing
 M.PROBE = 20000 -- the highest checkpoint number looked for when the index is rebuilt from the files
@@ -86,7 +90,8 @@ local function entry(e)
   if type(e) ~= "table" or not M.valid_id(e.id) then return nil end
   return { id = e.id, t = math.tointeger(e.t) or 0, zone = type(e.zone) == "string" and e.zone or "",
     n = math.tointeger(e.n) or 0, pre = e.pre == true or nil, from = type(e.from) == "string" and e.from or nil,
-    fp = build.clean(e.fp), x = e.x == true or nil }
+    fp = build.clean(e.fp), x = e.x == true or nil,
+    away = e.away == true or nil, apart = (e.away or e.apart) == true or nil }
 end
 
 -- The pair's counters (the in-game Menu's statistics page): steps and seconds together, pair
@@ -110,7 +115,7 @@ end
 
 local function clean(idx)
   idx = type(idx) == "table" and idx or {}
-  local out = { v = 1, pairs = {}, solo = {} }
+  local out = { v = 1, pairs = {}, solo = {}, hand = {}, before = {} }
   for p, d in pairs(type(idx.pairs) == "table" and idx.pairs or {}) do
     if M.valid_pair(p) and type(d) == "table" then
       local pd = { seq = math.tointeger(d.seq) or 0, auto = {}, slots = {}, stats = d.stats ~= nil and clean_stats(d.stats) or nil,
@@ -127,6 +132,17 @@ local function clean(idx)
   end
   local s = type(idx.solo) == "table" and entry(idx.solo[1])
   if s then out.solo[1] = s end
+  local h = type(idx.hand) == "table" and entry(idx.hand[1])
+  if h then out.hand[1] = h end
+  for _, e in ipairs(type(idx.before) == "table" and idx.before or {}) do
+    local c = entry(e)
+    -- the rolling copy (`away`) has a place of its own, the first
+    if c and c.away and not (out.before[1] and out.before[1].away) then table.insert(out.before, 1, c)
+    elseif c and #out.before - (out.before[1] and out.before[1].away and 1 or 0) < M.BEFORE_KEEP then
+      c.away = nil
+      out.before[#out.before + 1] = c
+    end
+  end
   local a = math.tointeger(idx.alone)
   if a and a > 0 then out.alone = a end
   for _, w in ipairs(type(idx.wait) == "table" and idx.wait or {}) do
@@ -203,8 +219,14 @@ function Store:rebuild(text)
     end
     if k > 0 then self.idx.pairs[p] = d end
   end
+  -- the one-sided files do not say their kind: the highest is taken for the autosave, the next ones stay listed as copies
   for n = M.PROBE, 1, -1 do
-    if self:has("solo-" .. n) then self.idx.solo[1] = { id = "solo-" .. n, t = now, zone = "", n = 0, fp = fp }; break end
+    if self:has("solo-" .. n) then
+      local e = { id = "solo-" .. n, t = now, zone = "", n = 0, fp = fp }
+      if not self.idx.solo[1] then self.idx.solo[1] = e
+      else self.idx.before[#self.idx.before + 1] = e end
+      if #self.idx.before == M.BEFORE_KEEP then break end
+    end
   end
   self:flush()
 end
@@ -271,14 +293,35 @@ function Store:next_id(p, seen)
   return string.format("%s-%d", p, d.seq)
 end
 
---- A new solo checkpoint id.
----@return string
-function Store:next_solo()
-  local e = self.idx.solo[1]
-  return "solo-" .. ((e and tonumber(e.id:match("%d+$")) or 0) + 1)
+-- every one-sided entry: the autosave, the hand save, the copies from before a load
+local function one_sided(idx)
+  local out = {}
+  for _, list in ipairs({ idx.solo, idx.hand, idx.before }) do
+    for _, e in ipairs(list) do out[#out + 1] = e end
+  end
+  return out
 end
 
---- Every id the index names (auto, slots, solo)
+--- A new solo checkpoint id: a number no entry uses.
+---@return string
+function Store:next_solo()
+  local top = 0
+  for _, e in ipairs(one_sided(self.idx)) do top = math.max(top, tonumber(e.id:match("^solo%-(%d+)$")) or 0) end
+  return "solo-" .. (top + 1)
+end
+
+--- The one-sided entry that names id, and its kind ("solo", "hand" or "before"), or nil
+---@param id string
+---@return table|nil entry
+---@return string? kind
+function Store:find_solo(id)
+  for _, kind in ipairs({ "solo", "hand", "before" }) do
+    for _, e in ipairs(self.idx[kind]) do if e.id == id then return e, kind end end
+  end
+  return nil
+end
+
+--- Every id the index names (auto, slots, solo, hand, before)
 ---@return table<string, boolean>
 function Store:referenced()
   local used = {}
@@ -286,7 +329,7 @@ function Store:referenced()
     for _, e in ipairs(d.auto) do used[e.id] = true end
     for _, e in pairs(d.slots) do used[e.id] = true end
   end
-  for _, e in ipairs(self.idx.solo) do used[e.id] = true end
+  for _, e in ipairs(one_sided(self.idx)) do used[e.id] = true end
   return used
 end
 
@@ -379,20 +422,80 @@ function Store:set_slot(p, k, e)
   return ok
 end
 
---- Stores the solo autosave entry.
----@param e table an entry `{ id, t, zone, n, pre, from, fp }`
----@return boolean true when the index was written
-function Store:set_solo(e)
-  local old = self.idx.solo[1]
-  self.idx.solo = { entry(e) }
+-- One entry under idx[kind], replacing what was there: the index first, then the old file goes; not written, all as it was
+local function set_one(self, kind, e)
+  local old = self.idx[kind][1]
+  self.idx[kind] = { entry(e) }
   local ok = self:flush()
   if ok then
     if old then self:gc({ old.id }) end
-  else -- not written: the autosave is what the disk says it is
-    self.idx.solo = { old }
+  else -- not written: the entry is what the disk says it is
+    self.idx[kind] = { old }
     self:gc({ e.id })
   end
   return ok
+end
+
+--- Stores the solo autosave entry.
+---@param e table an entry `{ id, t, zone, n, pre, from, fp }`
+---@return boolean true when the index was written
+function Store:set_solo(e) return set_one(self, "solo", e) end
+
+--- Stores the "Save now" entry of Play alone.
+---@param e table an entry
+---@return boolean true when the index was written
+function Store:set_hand(e) return set_one(self, "hand", e) end
+
+-- The oldest copies beyond BEFORE_KEEP leave the list, never `keep`; the rolling one is not counted
+local function trim_before(list, keep, gone)
+  while #list - (list[1] and list[1].away and 1 or 0) > M.BEFORE_KEEP do
+    local i = #list
+    if list[i].id == keep then i = i - 1 end
+    gone[#gone + 1] = table.remove(list, i).id
+  end
+end
+
+--- The rolling copy, if any, becomes a copy like the others: the game it was taken from is no longer the one being played.
+---@return boolean was there was one
+function Store:keep_away()
+  local first = self.idx.before[1]
+  if not (first and first.away) then return false end
+  local gone = {}
+  first.away = nil
+  trim_before(self.idx.before, nil, gone)
+  if self:flush() then self:gc(gone) end
+  return true
+end
+
+--- A copy of this device's game taken before a load: first in the list, the oldest beyond BEFORE_KEEP leaves it (never `keep`, the
+--- id the load is about to read). The files that left stay until done(); undo() puts the list back and removes the new file.
+---@param e table an entry
+---@param keep? string
+---@return table|nil change `{ done = fun(), undo = fun() }`, nil when the index could not be written (nothing changed)
+function Store:add_before(e, keep)
+  local old, list, gone = self.idx.before, { entry(e) }, {}
+  for _, x in ipairs(old) do
+    if not x.away then list[#list + 1] = x
+    elseif x.id == keep then -- the rolling copy is the save being loaded: it stays, as a copy like the others
+      local c = entry(x)
+      c.away = nil
+      list[#list + 1] = c
+    else gone[#gone + 1] = x.id end
+  end
+  trim_before(list, keep, gone)
+  self.idx.before = list
+  if not self:flush() then
+    self.idx.before = old
+    self:gc({ e.id })
+    return nil
+  end
+  return {
+    done = function() self:gc(gone) end,
+    undo = function()
+      self.idx.before = old
+      if self:flush() then self:gc({ e.id }) end
+    end,
+  }
 end
 
 --- A guest's state taken and not yet confirmed by the host (e: id, t, zone, n, pre, fp, slot, keep), written at once so that a
@@ -467,7 +570,7 @@ function Store:refuse(p, id, older)
     for _, e in ipairs(d.auto) do mark(e) end
     for k = 1, M.SLOTS do mark(d.slots[tostring(k)]) end
   end
-  mark(self.idx.solo[1])
+  for _, e in ipairs(one_sided(self.idx)) do mark(e) end
   if hit then self:flush() end
   return hit
 end
@@ -548,14 +651,15 @@ function Store:recent()
   return best
 end
 
---- Whether this device played alone after its newest checkpoint with pair p (nil: with any pair): its solo autosave is newer
+--- Whether this device played alone after its newest checkpoint with pair p (nil: with any pair): its solo autosave or "Save now"
+--- is newer (a copy taken before a load is not play alone)
 ---@param p? string pair id
 ---@return boolean
 function Store:alone_since(p)
-  local s = self.idx.solo[1]
+  local s, h = self.idx.solo[1], self.idx.hand[1]
   p = p or self:recent()
   local newest = p and self:newest_t(p) or 0
-  return (s ~= nil and s.t > newest) or (self.idx.alone ~= nil and self.idx.alone >= newest)
+  return (s ~= nil and s.t > newest) or (h ~= nil and h.t > newest) or (self.idx.alone ~= nil and self.idx.alone >= newest)
 end
 
 --- The time of a checkpoint taken now: after the last save made alone, also within its same second and with a clock that went back
@@ -574,8 +678,9 @@ function Store:mark_alone(t)
   return self:flush()
 end
 
---- The portal's view of pair p: { auto = { e... }, slots = { e or false, x3 }, solo = e or false }, each e { id, t, zone, pre,
---- from, both (the partner has it too; absent when unknown) }
+--- The portal's view of pair p: { auto = { e... }, slots = { e or false, x3 }, solo = e or false, hand = e or false,
+--- before = { e... } }, each e { id, t, zone, pre, from, apart (played with the partner gone, no load took it), both (the partner
+--- has it too; absent when unknown) }
 ---@param p string|nil pair id
 ---@param both? table<string, boolean> ids the partner has too
 ---@return table
@@ -583,11 +688,12 @@ function Store:view(p, both)
   local d = p and self.idx.pairs[p]
   local function mark(e)
     if not e or e.x or not self:has(e.id) then return false end
-    local c = { id = e.id, t = e.t, zone = e.zone, pre = e.pre, from = e.from }
+    local c = { id = e.id, t = e.t, zone = e.zone, pre = e.pre, from = e.from, apart = e.apart }
     if both then c.both = both[e.id] == true end
     return c
   end
-  local v = { auto = {}, slots = {}, solo = mark(self.idx.solo[1]) }
+  local v = { auto = {}, slots = {}, solo = mark(self.idx.solo[1]), hand = mark(self.idx.hand[1]), before = {} }
+  for _, e in ipairs(self.idx.before) do v.before[#v.before + 1] = mark(e) or nil end
   for _, e in ipairs(d and d.auto or {}) do v.auto[#v.auto + 1] = mark(e) or nil end
   for k = 1, M.SLOTS do v.slots[k] = mark(d and d.slots[tostring(k)]) end
   return v

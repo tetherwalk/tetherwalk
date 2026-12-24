@@ -9,6 +9,7 @@ local peers = require("lib.peers")
 local trade = require("lib.trade")
 local policy = require("lib.flagpolicy")
 local build = require("lib.build")
+local peers = require("lib.peers")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int = C.say, C.M, C.Coop, C.int
@@ -106,6 +107,7 @@ function Coop:_new_life()
   self.state_due = true -- the story of the game loaded: a partner at its title let go of the one this player told before the reset
   self.life = string.format("%08x", math.random(0, 0x7FFFFFFF))
   self.ingame, self.life_due = true, nil
+  self.cp_from = nil -- the checkpoint this game was loaded from (Coop:_cp_do_load)
   self.clean, self.must_reload, self.fresh_hi, self.hi_key = true, false, true, nil
   self.gift_q, self.fx_q, self.gift_last, self.native_save, self.sv_held = {}, {}, self:_qin(), nil, nil
   self:_lost_game(first)
@@ -113,7 +115,10 @@ function Coop:_new_life()
   self:_bpk_loaded() -- the trio's card of who fights: its script is not running in this game
   self.ko, self.ko_since = nil, nil -- a fainted party of the previous life: its money and its heal are not this game's
   self.flags_held = {} -- held during a scene of the previous life (a reset): not this game's
+  self.gamerules:reset() -- the held items seen before a load are not this game's
   self.challenge:reset() -- the fallen, the areas and the partner's lists of the previous life
+  -- the portal's settings again: a save from before the cheats were turned on has no cheat mark, and they only count in a marked one
+  self.options_applied, self.options_money = nil, nil
   self.trade:prune(self:_n())
   self.snap, self.rb_told, self.rb_sent = nil, nil, nil -- a scene of another game
   self.claims_check = true -- on the field: claims on picks this game has not made are let go (Coop:_claims_recheck)
@@ -139,6 +144,7 @@ function Coop:_on_hi(h)
     if not self.must_reload then self:notify(say("note.cp_peer_back")) end
     self.must_reload = true
     self.trade:lost() -- an exchange under way was with the game that is gone
+    self.pending_state = nil -- and so was a story snapshot still waiting (a battle): never applied to the save loaded next
   end
   if not x and self.seen and self.seen ~= l then self:_drop_held() end
   if h.x == true then self.pending_state = nil end -- the partner has to load: what waits is of the game it throws away
@@ -185,7 +191,7 @@ function Coop:_partner_game_left(f)
   -- its battle: a reset says no `bz` until a game is loaded, so the bubble and the watch panel would show it meanwhile
   local seat = f or (self.is_host and 1 or peers.HOST_SEAT)
   self:_drop_held(f) -- its story writes still held here
-  if self.bz_peer then self.bz_peer[seat] = nil end
+  self:_bz_drop(seat)
   if self.bs_peer then self.bs_peer[seat] = nil end
   if self.watching == seat then self:watch_stop() end
   local l, w = self.lead, self.wait
@@ -282,13 +288,14 @@ function Coop:_link_frame()
     local seen = ss and table.concat(ss, ",") or tostring(self.seen)
     local nm = self:_my_nm() -- this player's name, once it is chosen: the siblings' pages name the partner
     local top = self:_top_n()
+    local x = self.must_reload or self.trio and self:_trio_cp_leaving() or false
     local key = table.concat({ self.life, seen, self:_n(), tostring(self.clean), tostring(self.ingame),
-      tostring(self.must_reload), dg and dg.value or "-", tostring(dg and dg.late), nm or "-", top or "-" }, " ")
+      tostring(x), dg and dg.value or "-", tostring(dg and dg.late), nm or "-", top or "-" }, " ")
     if key ~= self.hi_key then
       self.hi_key = key
       self:send(self:_with_ident({ t = "hi", l = self.life, s = (not ss) and self.seen or nil, ss = ss, n = self:_n(), c = self.clean,
-        g = self.ingame, x = self.must_reload, f = self.fresh_hi or nil, q = self.gift_last, dg = dg and dg.value or nil,
-        dl = dg and dg.late or nil, nm = nm, m = top }))
+        g = self.ingame, x = x, f = self.fresh_hi or nil, q = self.gift_last, dg = dg and dg.value or nil,
+        dl = dg and dg.late or nil, nm = nm, m = top, ck = self.trio and self.cp_from or nil }))
       self.fresh_hi = false
       -- after the "hi" of a return (or of a partner who came back): what still waits for its `ga`, before anything new
       if self.ob.await_hi or self.ob.hold then self:_ob_flush() end

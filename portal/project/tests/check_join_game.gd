@@ -78,10 +78,12 @@ func _run() -> void:
 	await keyboard()
 	await code_focus()
 	await qr_join()
+	await wifi_after_cancel()
 	await code_search()
 	await code_auto()
 	await straight_in()
 	await wide_and_words()
+	give_up_names_its_button()
 	await missing_game()
 	await slots()
 	slot_reuse()
@@ -98,12 +100,12 @@ func logic() -> void:
 	ok("find_game_by_sha_or_id", JoinGame.find_game(SHA_A, [{"sha1": SHA_A, "name": "E"}]).get("name") == "E" and JoinGame.find_game("rr", [{"sha1": "x", "id": "rr"}]).get("sha1") == "x"
 		and JoinGame.find_game("none", [{"sha1": SHA_A}]).is_empty() and JoinGame.find_game("", [{"sha1": ""}]).is_empty())
 	var rom: Dictionary = RomLibrary.SUPPORTED[0]
-	ok("missing_rom_names_the_game", JoinGame.missing_text(str(rom.sha1)).contains(str(rom.name)), JoinGame.missing_text(str(rom.sha1)))
+	ok("missing_rom_names_the_game", "\n".join(PackedStringArray(JoinGame.missing_steps(str(rom.sha1)))).contains(str(rom.name)), str(JoinGame.missing_steps(str(rom.sha1))))
 	var hack: Dictionary = RomHacks.HACKS[0]
 	var base: String = JoinGame.catalog(str(hack.id)).get("base", "")
-	var htext := JoinGame.missing_text(str(hack.id))
+	var htext := "\n".join(PackedStringArray(JoinGame.missing_steps(str(hack.id))))
 	ok("missing_hack_names_hack_and_base", htext.contains(str(hack.name)) and base != "" and htext.contains(str(base)) and JoinGame.base_sha1(str(hack.id)) != "", htext)
-	ok("missing_unknown_game", JoinGame.missing_text("deadbeef").contains("Update the portal"))
+	ok("missing_unknown_game", "\n".join(PackedStringArray(JoinGame.missing_steps("deadbeef"))).contains("Update the app"))
 	var pc := {"mine": "a", "theirs": "b"}
 	ok("no_d50_on_first_join", JoinGame.peer_notice_key(true, pc) == "" and JoinGame.peer_notice_key(false, pc) == "a|b" and JoinGame.peer_notice_key(false, null) == "")
 
@@ -174,6 +176,17 @@ class PadHolder extends Control:
 	var gamepad := {"in_use": true}
 
 
+func wifi_after_cancel() -> void:
+	var plugin := FakePlugin.new()
+	var lg := screen(plugin)
+	lg._on_scanned("WIFI:S:Plain;T:WPA;P:secret;;")
+	lg._cancel_wait() # Android had already sent its answer
+	plugin.wifi_joined.emit("192.168.49.1")
+	ok("wifi_answer_after_cancel_is_ignored", not lg._wifi_held and not lg.waiting, str([lg._wifi_held, lg.waiting]))
+	lg.queue_free()
+	await process_frame
+
+
 func code_focus() -> void:
 	var lg := screen()
 	await process_frame
@@ -233,7 +246,7 @@ func code_search() -> void:
 		await process_frame
 	var took := Time.get_ticks_msec() - t0
 	ok("wrong_code_search_is_bounded", not lg.searching and took < 3000, str(took))
-	ok("wrong_code_message", lg.wait_title.text == "No game with the code NOPE9" and lg.look_again.visible and lg.wait_note.text.contains("hotspot") and lg.wait_note.text.contains("same Wi-Fi"), lg.wait_title.text + " / " + lg.wait_note.text)
+	ok("wrong_code_message", lg.wait_title.text == "No game with the code NOPE9" and lg.look_again.visible and lg.fail.text().contains("hotspot") and lg.fail.text().contains("same Wi-Fi"), lg.wait_title.text + " / " + lg.fail.text())
 	lg.request_back()
 	ok("back_returns_to_the_field", lg.main_box.visible and not lg.wait_box.visible and not lg.searching)
 	lg.room_edit.text = ""
@@ -337,10 +350,22 @@ func wide_and_words() -> void:
 	lg._join("10.0.0.5:7777", "ABCD")
 	var said := lg.wait_title.text
 	lg._on_look({"state": "ready"})
-	said += " / " + lg.wait_title.text + " / " + LocalGame.give_up_text("waiting", false)
+	said += " / " + lg.wait_title.text + " / " + str(LocalGame.give_up("waiting", false).title)
 	ok("the_wait_speaks_of_your_partner", said.count("our partner") == 3 and not said.to_lower().contains("player 1"), said)
 	lg.queue_free()
 	root.size = before
+
+
+# The wait that ends by itself names its button: a "Try again" left by an earlier failure goes back to "Look again"
+func give_up_names_its_button() -> void:
+	var lg := screen()
+	lg.find_port = 0
+	lg._join("10.0.0.5:7777", "ABCD")
+	lg.look_again.text = Lang.t("Try again")
+	lg._last_look = {"state": "waiting"}
+	lg._give_up()
+	ok("give_up_names_look_again", lg.look_again.visible and lg.look_again.text == Lang.t("Look again"), lg.look_again.text)
+	lg.queue_free()
 
 
 # The missing game: main.gd's prepare_join holds the join (then never runs) and the screen stays put; resume goes on from the top
@@ -547,7 +572,7 @@ func slots() -> void:
 	settings.unbind(cfg)
 
 
-# The joiner's name travels with its look at the host's relay, and the host's relay keeps it for its save file
+# The joiner's name travels with its look at the host's relay, which keeps it for its save file once that device takes a seat
 func relay_name() -> void:
 	var relay := Relay.new()
 	relay.single_room_join = true
@@ -563,6 +588,20 @@ func relay_name() -> void:
 	for i in 5:
 		relay.poll()
 		await process_frame
+	ok("a_look_alone_is_no_guest", relay.guest_name(code) == "", str(probe.result))
+	# The game then takes its seat from the same device, without a name of its own
+	var game := StreamPeerTCP.new()
+	game.connect_to_host("127.0.0.1", relay.port())
+	var sent := false
+	t_end = Time.get_ticks_msec() + 4000
+	while relay.guest_name(code) == "" and Time.get_ticks_msec() < t_end:
+		game.poll()
+		if not sent and game.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			game.put_data((JSON.stringify({"t": "join", "room": "%s~%s" % [code, relay.room_key(code)]}) + "\n").to_utf8_buffer())
+			sent = true
+		relay.poll()
+		await process_frame
+	game.disconnect_from_host()
 	ok("relay_keeps_the_guest_name", relay.guest_name(code) == "Bea", str(probe.result))
 	ok("relay_unknown_room", not relay.has_room("NOPE") and relay.guest_name("NOPE") == "")
 	relay.stop()

@@ -1,0 +1,19 @@
+{
+ "entries": [
+  {
+   "as": false,
+   "fam": "emerald",
+   "id": "badge_stone",
+   "seat": 1,
+   "t": 1765000100
+  },
+  {
+   "as": true,
+   "fam": "emerald",
+   "id": "badge_knuckle",
+   "seat": 2,
+   "t": 1765000200
+  }
+ ],
+ "v": 1
+}

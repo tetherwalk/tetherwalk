@@ -5,12 +5,14 @@
 // healed; the battle ends well and the Pokémon returns with what happened to it. on turn 2 B uses an X Attack (raises
 // the Attack of their Pokémon in A's game too) and A's Treecko holds the Amulet Coin (doubles only A's half).
 // Invented memory setup (it does not exist in the game): one level 50 Pokémon per player (B's with 50 of 200 HP),
-// 3 Potions in each one's items pocket, an X Attack in B's and the Amulet Coin on A's Treecko.
+// 3 Potions in each one's items pocket, an X Attack in B's and the Amulet Coin on A's Treecko (COOP_COIN=B: on B's Mudkip, whose
+// game does not run the battle and has to find the coin in its own party).
 import { join } from 'node:path';
 import { Duo } from '../lib/duo.mjs';
 import { KEY, LOCAL } from '../lib/emu.mjs';
 import { A, inOverworld, givePokemon, PLAYER_PARTY, BM, bagAt } from '../lib/game.mjs';
 import { sym, K, PLACE, SPECIES } from '../lib/addr.mjs';
+import { msgRe } from '../lib/msg.mjs';
 
 export const title = 'items in the pair battle (Potion from the bag of whoever uses it, effect in both battles)';
 // runs on a record that is not playable yet too, under the bench-only unlock (harness/run.mjs)
@@ -21,6 +23,7 @@ export const unlocked = true;
 // the item ids: pret's unless the data carry them (1.9.2 renumbered the items, K.ITEM_POTION)
 const POTION = K.ITEM_POTION ?? 13, X_ATTACK = K.ITEM_X_ATTACK ?? 75, AMULET_COIN = K.ITEM_AMULET_COIN, SB2_KEY = K.SB2_KEY;
 const TURN_SELECT = sym('HandleTurnActionSelectionState'), MAIN_FUNC = sym('gBattleMainFunc');
+const COIN_B = process.env.COOP_COIN === 'B';
 const shot = (e, n) => e.shot(join(LOCAL, 'shots', `pair-battle-items-${n}.png`));
 const pairState = (e) => e.lua('return tostring(coop.client.pair.state)');
 
@@ -71,13 +74,13 @@ export default async function (t, states) {
   try {
     await d.connect();
     const strong = { level: 50, exp: 117360, hp: 200, stat: 300, moves: [[57, 15]], ...PLACE.pair.strong }; // a stronger pair's own
-    await givePokemon(d.A, { ...strong, species: SPECIES.TREECKO, item: AMULET_COIN });
-    await givePokemon(d.B, { ...strong, species: SPECIES.MUDKIP });
+    await givePokemon(d.A, { ...strong, species: SPECIES.TREECKO, item: COIN_B ? 0 : AMULET_COIN });
+    await givePokemon(d.B, { ...strong, species: SPECIES.MUDKIP, item: COIN_B ? AMULET_COIN : 0 });
     await d.B.w16(PLAYER_PARTY + 86, 50);
     await bagSlot(d.A, 0, POTION, 3); await bagSlot(d.B, 0, POTION, 3); await bagSlot(d.B, 1, X_ATTACK, 1);
     const money = (e) => e.lua('return tostring(coop.client.save:money())').then(Number);
     const m0 = [await money(d.A), await money(d.B)];
-    t.note('invented setup: A with a Treecko (holding the Amulet Coin) and B with a level 50 Mudkip (B\'s with 50/200 HP); 3 Potions in each one\'s bag and an X Attack in B\'s');
+    t.note('invented setup: A with a Treecko and B with a level 50 Mudkip (B\'s with 50/200 HP); 3 Potions in each one\'s bag and an X Attack in B\'s; the Amulet Coin on ' + (COIN_B ? 'B\'s' : 'A\'s'));
     for (const [dir, n] of PLACE.trainer.sight) await d.walk(d.A, dir, n);
     for (let i = 0; i < 60 && (await pairState(d.A)) !== 'battle'; i++) { await d.A.press(KEY.A, 4, 4); await d.step(14); }
     const sel = await d.until(async () => ((await d.A.r32(MAIN_FUNC)) & ~1) === TURN_SELECT, { max: 3600 });
@@ -156,7 +159,10 @@ export default async function (t, states) {
     else t.check('they win and B\'s Mudkip returns with the HP healed (not the 50 from before the Potion)', r === '1' && (PLACE.foesHurt ? hpB > 0 && hpB !== 50 : hpB > 50) && bagB2.qty === 2, `result ${r}, HP ${hpB}, B's Potions ${bagB2.qty}; ${r === "1" ? "" : await d.diag()}`);
     const m1 = [await money(d.A), await money(d.B)];
     const share = PLACE.pair.share;
-    t.check(`Amulet Coin: A (who holds it) gets double their half, 2 x ${share} = ${2 * share}; B, their normal half, ${share}`, m1[0] - m0[0] === 2 * share && m1[1] - m0[1] === share,
+    const [wantA, wantB] = COIN_B ? [share, 2 * share] : [2 * share, share];
+    t.check(`Amulet Coin: who holds it (${COIN_B ? 'B' : 'A'}) gets double their half: A ${wantA}, B ${wantB}`, m1[0] - m0[0] === wantA && m1[1] - m0[1] === wantB,
       `A ${m0[0]} -> ${m1[0]}, B ${m0[1]} -> ${m1[1]}`);
+    const used = msgRe('note.partner_used'), told = d.A.logs.filter((l) => used.test(l));
+    t.check('A is told each of the two items B used, B is not', told.length === 2 && !d.B.hasLog(used), told.join(' | ') || 'no notice');
   } finally { await d.close(); }
 }

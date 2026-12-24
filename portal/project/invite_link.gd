@@ -94,7 +94,7 @@ static func parse(text: String) -> Dictionary:
 	if not _whole("[0-9]{1,4}", v):
 		return junk
 	if int(v) != VERSION:
-		return {"error": Lang.t("This invitation needs a newer version of Tetherwalk. Update the app.")}
+		return {"error": Lang.t("This invitation needs a newer version of Tetherwalk. Update the app.") + " " + Portal.newest_line()}
 	if f.has("a"):
 		return {"error": Lang.t("This invitation is for a game on a virtual network. Open Join with a code and paste it there.")}
 	# a field this version does not know is left unread (a later optional one must not break an older app); only its name is checked

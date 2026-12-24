@@ -287,7 +287,7 @@ Paths: a dot steps into an object, `[]` into the elements of an array (`me.party
 
 ## Added in v1.1
 
-Only new keys, listed in the party tables above (`types`, `type_ids`, `nature`, `nature_id`, `item_name`, for `me` and `partner`). Every v1 key is unchanged. Names come from the ROM itself (FireRed, LeafGreen and Emerald in every language; ROM hacks send ids but no type or nature names).
+Only new keys, listed in the party tables above (`types`, `type_ids`, `nature`, `nature_id`, `item_name`, for `me` and `partner`). Every v1 key is unchanged. Names come from the ROM itself (FireRed, LeafGreen and Emerald in every language; on Radical Red `types`, `type_ids` and `nature` stay empty and `nature_id` is `-1`).
 
 In the Pokelink feed the adapter puts them where the themes read them: `translations.english.types`, `translations.english.natureName`, `translations.english.heldItemName`, the same in `translations.locale` with the ROM's own words, and `Pokemon.nature` (the nature id). English type and nature words are a fixed table (the ids are the same in every Gen 3 game); an item name goes to `english` only when the ROM is English.
 

@@ -7,7 +7,7 @@
 // for the camera permission) and returns the QR text; join_wifi() connects the app to that Wi-Fi (WifiNetworkSpecifier) and binds the
 // process to it. Built by portal/export.sh --android into an AAR the export plugin (addons/local_hotspot) adds.
 // GDScript: Engine.get_singleton("LocalHotspot"): start(), stop(), gateway(), wifi_links(), scan(), join_wifi(ssid, password,
-// security), release_wifi(), exit_reasons(), open_settings(page), share_file(path, mime); signals started(ssid, password), failed(reason), stopped(), scanned(text),
+// security), release_wifi(), exit_reasons(), open_settings(page), share_file(path, mime), share_text(text); signals started(ssid, password), failed(reason), stopped(), scanned(text),
 // scan_failed(reason), wifi_joined(gateway), wifi_failed(reason). Every reason is a code the portal words
 // (portal/project/notices.gd REASONS): "no_activity", "permission", "incompatible", "timeout", "declined", "no_host", "lost", "cancelled",
 // or "other", then, when Android said something, "|" and its own words (for the crash log and the
@@ -468,6 +468,31 @@ public class LocalHotspot extends GodotPlugin {
 		} catch (RuntimeException e) {
 			Log.w("LocalHotspot", "open settings", e);
 		}
+	}
+
+	// "Share invite": hands a text (the invitation link) to Android's share sheet, so a chat app is one tap. Returns "" when the sheet is on
+	// its way, else a reason code ("no_activity", "missing" for no text); the portal then copies the text. No file, no permission, every version.
+	@UsedByGodot
+	public String share_text(String text) {
+		Activity a = getActivity();
+		if (a == null) {
+			return "no_activity";
+		}
+		if (text == null || text.isEmpty()) {
+			return "missing";
+		}
+		final Intent send = new Intent(Intent.ACTION_SEND);
+		send.setType("text/plain");
+		send.putExtra(Intent.EXTRA_TEXT, text);
+		final Intent chooser = Intent.createChooser(send, null);
+		a.runOnUiThread(() -> { // startActivity belongs on the main thread; nothing thrown may escape onto it
+			try {
+				a.startActivity(chooser);
+			} catch (RuntimeException e) {
+				Log.w("LocalHotspot", "share_text", e);
+			}
+		});
+		return "";
 	}
 
 	// "Send the report": shares a file of the app's own storage (the report zip) through Android's share sheet, so WhatsApp is one tap.

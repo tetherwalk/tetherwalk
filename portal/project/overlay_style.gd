@@ -88,6 +88,11 @@ static func skin_panel(panel: Control, p: OverlayPrefs, pad_y := 8.0) -> void:
 	panel.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if modern(p) else CanvasItem.TEXTURE_FILTER_NEAREST
 
 
+## The size one overlay label draws at: the player's own, or a smaller one for a long notice that would not fit
+static func font_size(l: Label, px: int) -> void:
+	l.add_theme_font_size_override("font_size", px)
+
+
 static func skin_label(l: Label, p: OverlayPrefs) -> void:
 	l.add_theme_font_size_override("font_size", p.font_px())
 	l.add_theme_color_override("font_color", text_color(p))

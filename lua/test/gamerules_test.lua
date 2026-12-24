@@ -15,8 +15,8 @@ local T = {}
 
 local SB1, SB2 = 0x02025000, 0x02024000 -- test/fake.lua's save blocks
 
-local function mon(pid, level, item, egg)
-  local subs = { G = string.pack("<I2I2I4I4", 25, item or 0, 100, 0), A = ("\0"):rep(12), E = ("\0"):rep(12), M = ("\0"):rep(12) }
+local function mon(pid, level, item, egg, species)
+  local subs = { G = string.pack("<I2I2I4I4", species or 25, item or 0, 100, 0), A = ("\0"):rep(12), E = ("\0"):rep(12), M = ("\0"):rep(12) }
   local base = ("\0"):rep(19) .. string.char(2 | (egg and 4 or 0)) .. ("\0"):rep(64) .. string.char(level) .. ("\0"):rep(15)
   return pair.mon_pack(base, pid, 7, subs)
 end
@@ -99,6 +99,34 @@ function T.held_item_back_after_a_battle()
   put(env, 0, mon(1, 10, 0)) -- taken in the party menu: no battle
   g:tick(r, true, 24)
   assert(held(env, 0) == 0)
+end
+
+function T.a_load_after_a_battle_gives_nothing_back()
+  local env, g = world({ mon(1, 10, 139) })
+  local r = rules.merge({ held_restore = true })
+  g:tick(r, true, 0)
+  env.mem.write32(A.gMain + 4, A.BattleMainCB2 | 1)
+  g:watch()
+  g:reset() -- a reset in the battle: the loaded save has the berry in the bag, not on its Pokémon
+  put(env, 0, mon(1, 10, 0))
+  env.mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+  g:tick(r, true, 16)
+  assert(held(env, 0) == 0, "no second copy of the item")
+end
+
+-- Ninjask and its Shedinja share the personality: each gets back its own item, and the one with none is given nothing
+function T.held_item_back_to_ninjask_or_its_shedinja()
+  for _, first in ipairs({ 302, 303 }) do
+    local env, g = world({ mon(1, 20, 139, false, first), mon(1, 20, 0, false, 605 - first) })
+    local r = rules.merge({ held_restore = true })
+    g:tick(r, true, 0)
+    env.mem.write32(A.gMain + 4, A.BattleMainCB2 | 1)
+    g:watch()
+    put(env, 0, mon(1, 20, 0, false, first)) -- eaten in the battle
+    env.mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+    g:tick(r, true, 16)
+    assert(held(env, 0) == 139 and held(env, 1) == 0, first .. " first: " .. held(env, 0) .. " " .. held(env, 1))
+  end
 end
 
 function T.party_reference_leaves_eggs_out()

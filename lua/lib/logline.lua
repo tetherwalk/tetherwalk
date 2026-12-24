@@ -27,6 +27,12 @@ local function cut_at(s, from, want)
   return to
 end
 
+--- `s` in at most `max` bytes, without half a letter at the end (an accent is two bytes).
+---@param s string UTF-8 text
+---@param max integer
+---@return string
+function M.clip(s, max) return s:sub(1, cut_at(s, 1, max)) end
+
 --- The lines to log for `text` (a whole line, protocol prefix included): { text } when it fits, else the numbered pieces.
 --- seq identifies the line, so pieces of an older one that never completed are dropped by the portal.
 ---@param text string

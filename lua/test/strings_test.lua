@@ -175,6 +175,17 @@ function T.siblings_wording()
   end
 end
 
+-- The long notices fit the notice box.
+function T.join_notices_fit_the_box()
+  for _, lang in ipairs({ "en", table.unpack(LANGUAGES) }) do
+    local t = lang == "en" and en or load_language(lang)
+    for _, k in ipairs({ "note.own_world", "note.own_mode", "note.peer_cfg", "note.peer_nosave", "note.wait_through_back", "note.cp_kept" }) do
+      local n = utf8.len(t[k])
+      assert(n <= 150, lang .. " " .. k .. ": " .. n .. " characters")
+    end
+  end
+end
+
 function T.charset_round_trips()
   local seen = {}
   for c, b in pairs(charset) do

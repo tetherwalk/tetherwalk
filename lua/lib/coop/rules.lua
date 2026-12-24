@@ -14,6 +14,7 @@ local rnd = require("lib.randomizer")
 local json = require("lib.json")
 local tune = require("lib.tune")
 local mon = require("lib.mon")
+local peers = require("lib.peers")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int, q_items, q_has = C.say, C.M, C.Coop, C.int, C.q_items, C.q_has
@@ -229,7 +230,7 @@ function Coop:request_rule(k, v)
   return true
 end
 
--- The host receives a request: one per setting is kept, the newest
+-- The host receives a request: one per setting is kept, the newest (with three players, one per setting and guest)
 function Coop:_on_request(msg)
   local k, v, id = msg.k, msg.v, int(msg.id)
   if not self.is_host and msg.lock == true and id and type(msg.items) == "table" then
@@ -265,7 +266,9 @@ function Coop:_on_request(msg)
   end
   if not self.is_host or not id or type(k) ~= "string" or not rules.is_shared(k) or not rules.valid(k, v) then return end
   for i = #self.reqs, 1, -1 do
-    if self.reqs[i].k == k then table.remove(self.reqs, i) end
+    -- a trio's ids carry the asker's seat (lib/coop_trio.lua): the other guest's request stays, since replacing it unanswered
+    -- left it pending on that guest's screen for ever
+    if self.reqs[i].k == k and not (self.trio and self.reqs[i].id % peers.SEATS ~= id % peers.SEATS) then table.remove(self.reqs, i) end
   end
   if rules.merge(self.pair.rules)[k] ~= v then
     self.reqs[#self.reqs + 1] = { id = id, k = k, v = v }

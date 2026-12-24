@@ -16,16 +16,16 @@ const TRAINER = 8; // BATTLE_TYPE_TRAINER
 export async function faint(leg, k, e, s, me) {
   if (!WHO) return;
   // where each player is each time a battle is over (a whiteout shows as a Center or home, lead healed)
-  if (!s.ow) me.inBattle = true;
-  else if (me.inBattle && s.free) { me.inBattle = false; console.log(`END ${e.name}: free at ${s.p.group}.${s.p.map} (${s.p.x},${s.p.y}) lead ${s.lead?.hp}/${s.lead?.maxHp}`); }
+  if (!s.ow) me.sawBattle = true;
+  else if (me.sawBattle && s.free) { me.sawBattle = false; console.log(`END ${e.name}: free at ${s.p.group}.${s.p.map} (${s.p.x},${s.p.y}) lead ${s.lead?.hp}/${s.lead?.maxHp}`); }
   const loses = WHO === 'both' || WHO === ['host', 'guest'][k];
   const stat = async (list, v) => { for (const i of list) await e.w16(PLAYER_PARTY + MON.hp + 2 * i, v); };
   // halfwords from the HP field (pret struct Pokemon): 0 HP, 1 max HP, 2 attack, 3 defense, 4 speed, 5 sp. attack, 6 sp. defense
   // the one that stays is kept strong for the whole leg (not its HP: a level-up would wrap it), so it does not lose by itself
   if (!loses && leg.id === LEG && s.ow && s.lead?.hp) { await stat([2, 3, 5, 6], Number(process.env.FAINT_STRONG ?? 250)); await stat([4], 1); }
-  if (leg.id !== LEG || me.fought) return;
+  if (leg.id !== LEG || me.faced) return;
   if (!s.ow) {
-    if ((me.weak || !loses) && `${s.p.group}.${s.p.map}` === MAP && (await e.r32(sym('gBattleTypeFlags'))) & TRAINER) { me.fought = true; leg.heal = undefined; console.log(`FAINT ${e.name}: trainer battle entered`); }
+    if ((me.weak || !loses) && `${s.p.group}.${s.p.map}` === MAP && (await e.r32(sym('gBattleTypeFlags'))) & TRAINER) { me.faced = true; leg.heal = undefined; console.log(`FAINT ${e.name}: trainer battle entered`); }
     return;
   }
   if (`${s.p.group}.${s.p.map}` !== MAP || !s.lead?.hp || !loses) return;

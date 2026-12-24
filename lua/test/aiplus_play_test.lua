@@ -353,6 +353,50 @@ function T.s1_the_pair_battles_extreme_mix_is_unchanged_and_starts_without_gRngV
   end
 end
 
+-- A pair battle's opponents play the flags of their own trainers (patches: ai_setup), while gTrainerBattleOpponent_A names neither
+-- (Emerald: the pair's id 0) or only trainer A (FireRed)
+local function knob_pair(rules_over, o, opp_a)
+  local tbl = { version = 1, tuned = true, singles = {}, doubles = { hard = { h = 1 }, very_easy = { s = 2 } } }
+  local c, env = solo_coop({})
+  c.knobs = tune.runner({ mem = env.mem, sym = syms, tbl = tbl, rom_write32 = env.mem.write32 })
+  local AD = tune.addresses(syms)
+  local function word(id) return AD.trainers + id * tune.TR.bytes + tune.TR.ai end
+  for _, id in ipairs({ 0, o.a, o.b }) do env.mem.write32(word(id), 1) end
+  c.pair = { state = "battle", o = o, active_rules = r(rules_over), rules = EX }
+  set_battle(env, SK.BT_TRAINER | SK.BT_DOUBLE | SK.BT_MULTI)
+  env.mem.write16(AD.opponentA, opp_a)
+  local function turn()
+    env.mem.write32(AD.mainFunc, 0x08000001); c:_tune_knobs_tick()
+    env.mem.write32(AD.mainFunc, AD.turnSel); c:_tune_knobs_tick()
+  end
+  local function flags(id) return env.mem.read32(word(id)) end
+  local function over() set_battle(env, nil); c:_tune_knobs_tick() end
+  return c, turn, flags, over
+end
+
+function T.s1_hard_reaches_both_trainers_of_a_pair_battle()
+  for _, opp_a in ipairs({ 0, 10 }) do
+    local _, turn, flags, over = knob_pair({ ai_level = "hard" }, { id = 0, a = 10, b = 11 }, opp_a)
+    turn()
+    assert(flags(10) == 7 and flags(11) == 7, ("both trainers: %X %X (opponent A %d)"):format(flags(10), flags(11), opp_a))
+    assert(flags(0) == 1, "no other trainer's word is written")
+    over()
+    assert(flags(10) == 1 and flags(11) == 1, "their own words are back")
+  end
+end
+
+function T.s1_custom_in_a_pair_battle_goes_by_each_trainers_category()
+  local cats = require("data.trainer_cats").cat
+  assert(cats[265] == "leader" and cats[10] == nil, "a gym leader and a route trainer")
+  local c, turn, flags = knob_pair({ ai_level = "custom", ai_cat_leader = "hard", ai_cat_route = "very_easy" },
+    { id = 0, a = 265, b = 10 }, 0)
+  turn()
+  assert(flags(265) == 7 and flags(10) == 1, ("the leader's Hard only on the leader: %X %X"):format(flags(265), flags(10)))
+  local vals = c.knobs.t.opts.values()
+  local a = SK.BT_TWO_OPPONENTS and 1 or 3
+  assert(vals[a].s == 0 and vals[4 - a].s == 2, "the route trainer's blunders only on their opponent")
+end
+
 -- the driver of the mix belongs to one battle: the next trainer battle builds its own (team of two or single, its own q)
 function T.s1_the_mix_of_one_battle_does_not_carry_into_the_next()
   local tbl = { version = 1, singles = { extreme = { q = 0.5 } }, doubles = { extreme = { q = 0.25 } } }
@@ -479,48 +523,27 @@ function T.t6_a_solo_single_battle_plays_extreme_with_extreme_plus_on()
   assert(play.wanted(EX, { id = 0 }, true), "pair battles keep Extreme+")
 end
 
--- A pair battle's opponents play the flags of their own trainers (patches: ai_setup), while gTrainerBattleOpponent_A names neither
--- (Emerald: the pair's id 0) or only trainer A (FireRed)
-local function knob_pair(rules_over, o, opp_a)
-  local tbl = { version = 1, tuned = true, singles = {}, doubles = { hard = { h = 1 }, very_easy = { s = 2 } } }
-  local c, env = solo_coop({})
-  c.knobs = tune.runner({ mem = env.mem, sym = syms, tbl = tbl, rom_write32 = env.mem.write32 })
-  local AD = tune.addresses(syms)
-  local function word(id) return AD.trainers + id * tune.TR.bytes + tune.TR.ai end
-  for _, id in ipairs({ 0, o.a, o.b }) do env.mem.write32(word(id), 1) end
-  c.pair = { state = "battle", o = o, active_rules = r(rules_over), rules = EX }
-  set_battle(env, SK.BT_TRAINER | SK.BT_DOUBLE | SK.BT_MULTI)
-  env.mem.write16(AD.opponentA, opp_a)
-  local function turn()
-    env.mem.write32(AD.mainFunc, 0x08000001); c:_tune_knobs_tick()
-    env.mem.write32(AD.mainFunc, AD.turnSel); c:_tune_knobs_tick()
+-- Extreme+ that fell back in mid battle: said once, at the end
+function T.t7_a_battle_that_lost_extreme_plus_is_reported_once()
+  local function play_battle(good, bad)
+    local n = 0
+    local d = play.new({ mem = {}, team = function()
+      return { frame = function() n = n + 1; if n > good then error("boom") end end, release = function() end }
+    end })
+    for _ = 1, good + bad do d:frame(true) end
+    assert(d.report == nil, "nothing to tell while the battle goes on")
+    d:frame(false)
+    local r = d.report
+    d.report = nil
+    d:frame(false)
+    assert(d.report == nil, "told once")
+    return r
   end
-  local function flags(id) return env.mem.read32(word(id)) end
-  local function over() set_battle(env, nil); c:_tune_knobs_tick() end
-  return c, turn, flags, over
-end
-
-function T.s1_hard_reaches_both_trainers_of_a_pair_battle()
-  for _, opp_a in ipairs({ 0, 10 }) do
-    local _, turn, flags, over = knob_pair({ ai_level = "hard" }, { id = 0, a = 10, b = 11 }, opp_a)
-    turn()
-    assert(flags(10) == 7 and flags(11) == 7, ("both trainers: %X %X (opponent A %d)"):format(flags(10), flags(11), opp_a))
-    assert(flags(0) == 1, "no other trainer's word is written")
-    over()
-    assert(flags(10) == 1 and flags(11) == 1, "their own words are back")
-  end
-end
-
-function T.s1_custom_in_a_pair_battle_goes_by_each_trainers_category()
-  local cats = require("data.trainer_cats").cat
-  assert(cats[265] == "leader" and cats[10] == nil, "a gym leader and a route trainer")
-  local c, turn, flags = knob_pair({ ai_level = "custom", ai_cat_leader = "hard", ai_cat_route = "very_easy" },
-    { id = 0, a = 265, b = 10 }, 0)
-  turn()
-  assert(flags(265) == 7 and flags(10) == 1, ("the leader's Hard only on the leader: %X %X"):format(flags(265), flags(10)))
-  local vals = c.knobs.t.opts.values()
-  local a = SK.BT_TWO_OPPONENTS and 1 or 3
-  assert(vals[a].s == 0 and vals[4 - a].s == 2, "the route trainer's blunders only on their opponent")
+  assert(play_battle(10, 0) == nil, "a clean battle says nothing")
+  assert(play_battle(10, 5) == true, "a battle that lost it is told")
+  local d = play.new({ mem = {}, team = function() error("no team") end })
+  d:frame(true); d:frame(true); d:frame(false)
+  assert(d.report == true, "never started")
 end
 
 return T

@@ -11,10 +11,11 @@
 --   gifts: what the scripts of the map's people give (obtain-item standard call, additem, givemon, giveegg), each with its received
 --          flag when the script itself guards the gift with one, and "may give" when the condition is story state (G:_shops_gifts).
 -- Pure reads: it never writes RAM, a flag, a var or the save (lua/test/guide_test.lua runs it on a memory that fails on a write).
--- The static part of a map is cached (the ROM does not change while a game runs); the flags are read again on every view.
+-- The static part of a map is cached (Coop:_x_guide starts a new reader when the settings rewrite the ROM); the flags are read again on every view.
 local N = require("lib.names")
 local trade = require("lib.trade")
 local invite = require("lib.invite")
+local clip = require("lib.logline").clip
 local challenge = require("lib.challenge")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
@@ -74,7 +75,7 @@ M.BG_SCRIPT_MAX = 4 -- bg event kinds up to this one carry a script (signs, hidd
 M.VAR_RESULT = 0x800D
 
 local function rom(p) return p >= 0x08000000 and p < 0x0A000000 end
-local function clean(s) return ((s or ""):gsub("%c", ""):sub(1, M.MAX_NAME)) end
+local function clean(s) return clip(((s or ""):gsub("%c", "")), M.MAX_NAME) end
 
 --- A species' / an item's name read live from the game's own table (the notices name what the partner got); nil when this
 --- ROM's data carry no table or the id is out of range, so a notice falls back to a wording without it. Nothing is cached or kept.
@@ -705,7 +706,7 @@ end
 
 --- The guide of map (group, map): { g, m, sec, a = area name, sp = spent (only when the rule is on), it = { { k, i, q, n, c } },
 --- en = { { m = method, r = rate, s = { species rows } } } }, or nil when the ROM has no such map. opts: first (Challenge Mode's
---- one encounter per area is on), even.
+--- one encounter per area is on), even, own (the game's own species randomizer is on: v.own, the tables are not what appears).
 ---@param g integer map group
 ---@param mp integer map number
 ---@param opts table?
@@ -717,6 +718,7 @@ function G:view(g, mp, opts)
   opts = opts or {}
   local v = { g = g, m = mp, sec = c.sec, a = c.name, it = {}, en = {} }
   if opts.first then v.sp = challenge.area_seen(self.save, c.sec) == true end
+  if opts.own then v.own = 1 end
   for _, it in ipairs(c.items) do
     local got = it[4] ~= 0 and self.save:flag(it[4]) == 1
     v.it[#v.it + 1] = { k = it[1], i = it[2], q = it[3], n = self:_item_name(it[2]), c = got and 1 or 0 }

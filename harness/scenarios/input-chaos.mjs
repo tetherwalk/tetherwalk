@@ -202,7 +202,9 @@ export default async function (t, states) {
   d.quiet = true;
   const fromA = d.A.logs.length, fromB = d.B.logs.length;
   try {
-    for (const e of [d.A, d.B]) { await givePokemon(e, { level: 40, exp: 64000, hp: 120, stat: 80 }); await route101Done(e); }
+    // no more max HP than a level 41 Pokémon has: at a level up the engine adds the difference to the HP, and from 120 to 83 a
+    // Pokémon with few HP left goes below 0 (65,514), which no attack ends
+    for (const e of [d.A, d.B]) { await givePokemon(e, { level: 40, exp: 64000, hp: 80, stat: 80 }); await route101Done(e); }
     // FireRed-based games: the opening story is settled before the chaos, as route101Done settles Emerald's. Left open, random
     // input walks into Oak's north-exit trigger in Pallet Town (PalletTown_EventScript_OakTrigger*), both follow Oak to his lab and
     // one picks a starter: that player parks at the shared pick ("Waiting for Player 2's choice...", a designed wait with no

@@ -1,0 +1,18 @@
+{
+	"entries": [
+		{
+			"added": 1798086744,
+			"extra": {},
+			"file": "border.png",
+			"game": "",
+			"id": "6c1c7acf46c19273",
+			"kind": "border",
+			"name": "My border",
+			"on": true,
+			"sha256": "6c1c7acf46c192738e8170e85b9417487894f6224ad5009de92039953fdbed8c",
+			"size": 600,
+			"source": "a file"
+		}
+	],
+	"version": 1
+}

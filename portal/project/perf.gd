@@ -73,6 +73,6 @@ func reset() -> void:
 func text() -> String:
 	if not measured:
 		return Lang.t("Performance: measuring...")
-	var trip := "-" if rtt < 0 else "%d frames (%d ms)" % [rtt, roundi(rtt * 1000.0 / Portal.GBA_FPS)]
+	var trip := "-" if rtt < 0 else Lang.t("%d frames (%d ms)") % [rtt, roundi(rtt * 1000.0 / Portal.GBA_FPS)]
 	return Lang.t("Speed %d%% (%.1f of 59.7 fps), display %d fps\nFrame %.1f ms avg, %.1f ms worst (emulator + Lua)\nAudio buffer %d%%, ran dry %d, relay round trip %s") % [
 		roundi(speed), fps, display_fps, avg_ms, worst_ms, roundi(fill), dry, trip]

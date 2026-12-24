@@ -97,7 +97,21 @@ static var _wants := {}
 
 static func set_wanted(playing: bool) -> bool:
 	_wants[Seats.cur()] = keep_screen_on(playing)
-	return _wants.values().has(true)
+	return screen_wanted()
+
+
+# A page of the Local game that waits for the other player holds the screen too, under the same choice: a phone whose screen goes off stops
+# the app, and then neither side finds the other. Apart from `_wants`, so that a page that closes does not take away what its game holds.
+static var _waits := {}
+
+
+static func set_waiting(waiting: bool) -> bool:
+	_waits[Seats.cur()] = keep_screen_on(waiting)
+	return screen_wanted()
+
+
+static func screen_wanted() -> bool:
+	return _wants.values().has(true) or _waits.values().has(true)
 
 
 # Outside a game the screen is drawn again only when something on it changed (a still lobby cost as much as a game: the engine repaints every

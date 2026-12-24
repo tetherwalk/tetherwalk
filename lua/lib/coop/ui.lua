@@ -91,11 +91,18 @@ function Coop:_invite_send(pos, p, ask)
   if self.free or not self:_partner_ok() then return end
   local o = self.invite_out
   if o and o.p == p and (o.ask == (ask == true) or o.ok) then return end
-  self.invite_n = self.invite_n + 1
-  self.invite_out = { s = self.invite_n, p = p, at = { group = pos.group, map = pos.map, x = pos.x, y = pos.y }, ask = ask == true }
-  local to = self.trio and self:_trio_invite_to(self.invite_out, ask) or nil -- a trio: those missing
+  local new = { s = self.invite_n + 1, p = p, at = { group = pos.group, map = pos.map, x = pos.x, y = pos.y }, ask = ask == true }
+  local to = self.trio and self:_trio_invite_to(new, ask) or nil -- a trio: those missing
+  -- a trio's only missing seat is not in the room: an "iv" with no `to` would invite the one already here
+  if self.trio and not next(new.need) then return end
+  self.invite_n, self.invite_out = new.s, new
   local i = self.invite_in
   if ask and i and i.ask and i.p == p then self:_invite_reply(i, "iy") end -- walked into the moment asked about: that is the Go
+  local n = self.invite_next
+  if ask and n and n.ask and n.p == p then -- the same for the question that waits its turn
+    self.invite_next = nil
+    self:send({ t = "iy", s = n.s, to = n.from })
+  end
   self:send({ t = "iv", s = self.invite_n, p = p, a = ask == true or nil, to = to })
   self.env.log((ask and "story follow: asked " or "story invitation sent to ") .. (self.invite_out.who or self:_partner_name()))
 end
@@ -122,6 +129,8 @@ function Coop:_on_invite_clear(msg, from)
     local i = self.invite_in
     self.invite_in = i.also and { s = i.also.s, p = i.p, go = false, ask = true, from = i.also.from } or nil -- the other one still asks
     if msg.why == "away" then self:notify(say("note.invite_away_them", who)) end
+  elseif self.invite_next and self.invite_next.s == s and self.invite_next.from == from then -- not shown yet
+    self.invite_next = nil
   end
 end
 
@@ -167,10 +176,13 @@ end
 -- Every frame in the overworld: the inviter walking away (off the map, or further than together_tiles from the moment) clears it
 function Coop:_invite_tick(pos)
   if not self:_partner_ok() then
-    self.invite_out, self.invite_in = nil, nil
+    self.invite_out, self.invite_in, self.invite_next = nil, nil, nil
     return
   end
-  if self.free then self.invite_in = nil end
+  if self.free then self.invite_in, self.invite_next = nil, nil end
+  if self.invite_next and (not self.invite_in or self.invite_in.go) then -- the first one is answered: the other's turn
+    self.invite_in, self.invite_next = self.invite_next, nil
+  end
   local o = self.invite_out
   if not o then return end
   if self.free then return self:_invite_clear("mode") end
@@ -178,7 +190,19 @@ function Coop:_invite_tick(pos)
   if not together.near(pos, a, self:_rules().together_tiles) then
     -- through the story moment with the partner (an accepted "ask", or followed): the moment started, nobody walked away. A
     -- plain invitation's Go only guides the partner: walking away from it is still "away".
-    self:_invite_clear(((o.ok and o.ask) or self.follow or self.lead) and "start" or "away")
+    return self:_invite_clear(((o.ok and o.ask) or self.follow or self.lead) and "start" or "away")
+  end
+  -- each player stopped at a moment of their own and waits for the other: neither would ever move, so both are told, once
+  local i = self.invite_in
+  if not i or o.crossed then return end
+  local r, seat = self.remote, nil
+  if self.trio then -- a moment of its own only if the inviter is one this player waits for
+    seat = i.from
+    r = o.need and o.need[seat] and self.peers[seat].present and self.peers[seat].remote
+  end
+  if r and not together.near(pos, r, self:_rules().together_tiles) then
+    o.crossed = true
+    self:notify(self:_apart_notice(pos, "note.invite_crossed", "note.invite_crossed_at", seat))
   end
 end
 
@@ -194,9 +218,20 @@ end
 -- partner is not in this player's GBA view.
 function Coop:_view_tick(pos)
   local r, who, inv, hint = self.remote, self:_partner_name(), nil, nil
+  local lo, li = self.ls_out, self.ls_in
+  -- a trio: self.remote is the nearest seat's, which need not be the one the line names. The zone and the arrow are of whoever's
+  -- invitation or request is pending, else of the seat of the exchange, under that seat's name
+  if self.trio and self.peers then
+    local s
+    if not lo and li and li.ask and not li.go and not li.state then s = li.from
+    elseif not lo and self.invite_in and not (self.invite_out and not (self.invite_out.ask and self.invite_out.ok)) then
+      s = self.invite_in.from
+    end
+    s = s or self:_trio_counterpart()
+    if s and self.peers[s] then r, who = not self.peer_silent and self.peers[s].remote or nil, say("note.player", s + 1) end
+  end
   local h = r and self:_partner_ok() and self.geo:hint(pos, self.geo:anchor(pos, self.save:sb1()), r, r.anchor)
   local zone = h and h.zone or ""
-  local lo, li = self.ls_out, self.ls_in
   -- a trio: an invitation names who sent it, and a wait names who it waits for
   local function seat(f) return (self.trio and f) and say("note.player", f + 1) or who end
   if lo then -- this player's story moment waits for the partner (lock-step)
@@ -377,14 +412,17 @@ function Coop:enable_cheat_mode(text, accepted)
   return true
 end
 
--- The portal's settings table (coop.client.options, lib/options.lua): applied through the calls above whenever it changes, once a
--- game is running (the cheat flag lives in the save). A call that fails is logged once and not retried until the table changes.
+-- The portal's settings table (coop.client.options, lib/options.lua): applied through the calls above whenever it changes and
+-- in every loaded game, once it is running (the cheat flag lives in the save). A call that fails is logged once and not retried until the table changes.
 function Coop:_options_tick()
   -- during the Quest Log recap (FireRed/LeafGreen) what is written into the save goes with its reload: the settings wait
   if self.options == nil or self:_ql_replaying() then return end
   local p = options.plan(self.options)
   if p.key == self.options_applied then return end
   self.options_applied = p.key
+  local money = p.money
+  p.money = money and not self.options_money -- once per loaded game: another setting changed later does not refill the wallet
+  self.options_money = money
   for _, why in ipairs(options.apply(self, p)) do self.env.log("settings from the portal: " .. why) end
 end
 
@@ -408,15 +446,18 @@ function Coop:cheat_badge(i, on) return self.extras:badge(i, on) end
 -- The "both" dialogue mode first takes the player's A/B off the read at a shared box (lib/screen.lua, S:filter).
 function Coop:on_keys_read()
   local k = self.env.keys
-  if not k then return end
+  if not k or (self.test and self.test.failed) then return end
   local held = k.get()
   local off = self.screen:filter(held & ~self.keys_added) -- the player's own keys (a second read this frame sees ours)
   local replay = self.trade:replaying() -- FireRed's Quest Log recap: only the player's own skip button may end it
   if replay then off = 0 end
-  local lo = self.ls_out
-  if lo then -- the B button stops waiting for the partner: a new press, held (B also runs and skips text: neither may cancel)
-    if held & ~self.keys_added & M.KEY_B == 0 then lo.b_at = self.frame -- up: the last frame without it
-    elseif lo.b_at and self.frame - lo.b_at >= M.CANCEL_HOLD then self.cancel_ls = true end
+  local lo, w = self.ls_out, self.wait
+  local b = lo or (w and w.offer and w) -- or goes back through the door (lib/coop/leash.lua)
+  if b then -- the B button stops waiting for the partner: a new press, held (B also runs and skips text: neither may cancel)
+    if held & ~self.keys_added & M.KEY_B == 0 then b.b_at = self.frame -- up: the last frame without it
+    elseif b.b_at and self.frame - b.b_at >= M.CANCEL_HOLD then
+      if lo then self.cancel_ls = true else w.back_asked = true end
+    end
   end
   local story = held & self.keys_off -- a held story warp ahead (story follow)
   if story ~= 0 then self.keys_hit, off = true, off | story end

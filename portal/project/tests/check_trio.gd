@@ -10,6 +10,7 @@ extends SceneTree
 
 const TrioRoom := preload("res://trio_room.gd")
 const TrioCard := preload("res://trio_card.gd")
+const Seats := preload("res://seats.gd")
 const Gamepad := preload("res://gamepad.gd")
 const Lang := preload("res://lang.gd")
 
@@ -76,7 +77,61 @@ func _initialize() -> void:
 
 
 # ---- the per-seat state --------------------------------------------------------------------------------------------------------
+class FakeSeatMain extends Node:
+	var status := {}
+	var core: RefCounted
+	var battle_link: RefCounted
+
+
+class FakeSeatPic extends RefCounted:
+	var got: Image
+
+	func set_frame(img: Image) -> void:
+		got = img
+
+	func show() -> void:
+		pass
+
+
+class FakeSeatLink extends RefCounted:
+	var pic := FakeSeatPic.new()
+
+
+class FakeSeatCore extends RefCounted:
+	var colour: Color
+
+	func get_image() -> Image:
+		var img := Image.create(240, 160, false, Image.FORMAT_RGBA8)
+		img.fill(colour)
+		return img
+
+
+# The shell's reserve tile: the status names the fighter by its room seat, which is not always the view's index
+func reserve_tile_rows() -> void:
+	var shell: Node = load("res://two_players.gd").new()
+	var room_seat := [0, 2, 1] # views 2 and 3 joined the other way round
+	var colours := [Color.RED, Color.GREEN, Color.BLUE]
+	for i in 3:
+		var m := FakeSeatMain.new()
+		var c := FakeSeatCore.new()
+		c.colour = colours[i]
+		m.core = c
+		m.battle_link = FakeSeatLink.new()
+		m.status = {"trio": {"you": room_seat[i]}, "battle": {"on": true, "fight": i < 2}}
+		if i == 2:
+			m.status["battle"] = {"on": true, "watch": 2} # watches room seat 2: the second view
+		shell.mains.append(m)
+	shell.ov_kind = "top_side"
+	shell._feed_reserve()
+	var got: Image = shell.mains[2].battle_link.pic.got
+	ok("reserve_tile_shows_the_watched_room_seat", got != null and got.get_pixel(0, 0) == Color.GREEN, str(shell.fed))
+	for m in shell.mains:
+		m.free()
+	shell.free()
+
+
 func state_rows() -> void:
+	reserve_tile_rows()
 	var r := TrioRoom.new()
 	ok("state_starts_off", not r.active and not r.split and r.go_on_seat() == -1)
 	ok("state_three_empty_seats", r.seats.size() == 3 and r.seats.all(func(s): return s.state == TrioRoom.EMPTY and not s.battle))
@@ -238,6 +293,20 @@ func card_rows() -> void:
 	await process_frame
 	var go: Button = find_named(box, "trio_go_on", [])[0]
 	ok("go_on_button_names_the_player", go.text == "Go on without Player 2", go.text)
+	var cost := find_named(box, "trio_go_on_cost", [])
+	ok("go_on_says_what_the_absent_player_gets", cost.size() == 1 and cost[0].text.contains("Player 2") and cost[0].text.contains("defeat counts"), str(cost.map(func(l): return l.text)))
+	for phone in [false, true]:
+		Seats.force_mobile = phone
+		main.menu_page = ""
+		main._fill_menu()
+		await process_frame
+		var said := texts(main.menu_box, [])
+		ok("mute_tile_" + ("phone" if phone else "computer"), said.has("Mute the sound") == phone and said.has("Mute this window") != phone, str(said))
+	Seats.force_mobile = false
+	main.menu_page = "room"
+	main._fill_menu()
+	await process_frame
+	go = find_named(box, "trio_go_on", [])[0]
 	go.pressed.emit()
 	ok("go_on_emits_its_signal_with_the_seat", asked == [1], str(asked))
 	# the card fills the width (no empty side margin): the card panel spans its parent

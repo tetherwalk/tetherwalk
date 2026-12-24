@@ -177,6 +177,25 @@ function T.never_two_partner_objects()
   assert(x == 15, "the one left follows B")
 end
 
+-- The partner's follower is a drawing: nobody may be stopped by it (a story trigger can push a player back and leave it on the
+-- tile in front). The game compares only the current elevation (low nibble) for collisions; the drawing priority (high) stays.
+function T.the_partners_follower_blocks_nobody()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 14, 10, 2, 1 })
+  w.connect()
+  w.frames(10)
+  local m = w.envA.mem
+  for k, lid in ipairs({ mailbox.FOLLOWER_LOCAL_ID, mailbox.FOLLOWER2_LOCAL_ID }) do
+    local at = A.gObjectEvents + (8 + k) * 0x24
+    m.write8(at, 1); m.write8(at + 8, lid); m.write8(at + 0x0B, 0x33)
+  end
+  local i = partner_obj(w.envA)
+  m.write8(A.gObjectEvents + i * 0x24 + 0x0B, 0x33)
+  w.a:_stub_lookup_ghosts()
+  assert(m.read8(A.gObjectEvents + 9 * 0x24 + 0x0B) == 0x3F, "the follower is out of every collision")
+  assert(m.read8(A.gObjectEvents + 10 * 0x24 + 0x0B) == 0x3F, "a trio's second follower too")
+  assert(m.read8(A.gObjectEvents + i * 0x24 + 0x0B) == 0x33, "the partner's ghost stays as solid as it was")
+end
+
 -- A heard nothing from B for a while (one direction of the network down) and dropped B's avatar; B never noticed. When B's
 -- news arrive again A says hello, and B answers with its position although it has not moved: the avatar comes back.
 function T.partner_back_from_silence_reappears()
@@ -1320,6 +1339,62 @@ function T.wild_crossing_one_battle()
   assert(w.b.pb_request == nil and not w.b.pb_fallback)
 end
 
+-- Whoever asks for the Final Duel is free to move: held from the request to its answer, so that no talk starts under the duel's start.
+-- However the request ends without a duel, the controls come back; a yes hands them to the battle, which gives them back if it is
+-- cancelled. Held by something else (a script), they are not touched, and a loaded state brings its own.
+function T.who_asks_for_the_duel_stands_still_until_the_answer()
+  local SID = 7
+  local function no(why) return function(w) w.a:_handle({ t = "pb_no", why = why, s = w.a.pb_request.sid }) end end
+  local function lock(w) return w.envA.mem.read8(A.sLockFieldControls) end
+  local ends = {
+    { "no Pokémon left", no("no_mons") },
+    { "ten refusals", function(w)
+      for i = 1, Coop.PB_RETRIES do
+        no("invalid request")(w); w.frames(3)
+        assert(w.a.pb_request and lock(w) == 1, "refusal " .. i .. ": still asking, still held")
+      end
+      no("invalid request")(w)
+    end },
+    { "the partner cancels", function(w) w.a:_pair_lost("cancelled by the partner", false) end },
+    { "no news for ten seconds", function(w) w.a.last_peer = w.a.frame - Coop.PEER_SILENCE - 1 end },
+    -- the lost-connection box opens at once: it only does over free controls, and takes them for itself
+    { "A's connection drops", function(w) w.a:disconnect("lost") end, 1 },
+    { "A leaves the room", function(w) w.a:leave() end },
+    { "the partner leaves the room", function(w) w.b:leave() end },
+    { "yes, and cancelled before the battle", function(w)
+      w.a:_handle({ t = "pb_ok", tid = 5, s = w.a.pb_request.sid })
+      assert(w.a.pair:busy() and w.a.pair.held and not w.a.ask_held and lock(w) == 1, "the battle holds the controls now")
+      w.a:_pair_lost("cancelled by the partner", false)
+    end },
+  }
+  for _, e in ipairs(ends) do
+    local w = ls_pair()
+    local send = w.a.send
+    w.a.send = function(c, m) if m.t == "pb" then return true end return send(c, m) end -- the answer is given by hand
+    assert(w.a:duel(1))
+    assert(lock(w) == 1, e[1] .. ": held from the frame it asks")
+    w.frames(5)
+    assert(w.a.pb_request and lock(w) == 1, e[1] .. ": held while it waits")
+    e[2](w)
+    w.frames(5)
+    assert(not w.a.pb_request and not w.a.pair:busy() and not w.a.ask_held and lock(w) == (e[3] or 0), e[1] .. ": free again")
+  end
+  local w = ls_pair()
+  w.a.send = function() return true end
+  -- a trainer's own script holds its player: this never touches the controls
+  w.envA.mem.write8(A.sLockFieldControls, 1); w.envA.mem.write8(A.sGlobalScriptContextStatus, 1)
+  w.a:_ask_pair({ a = 1, b = 0, role = 1, tries = 0, sid = SID })
+  w.frames(2)
+  w.a.pb_request = nil
+  w.frames(2)
+  assert(not w.a.ask_held and lock(w) == 1, "the script's own lock stays")
+  -- a loaded state: the hold is forgotten, and the controls are as the state left them
+  w.idle(w.envA)
+  assert(w.a:duel(1) and w.a.ask_held)
+  w.a:_cp_forget()
+  assert(not w.a.ask_held and not w.a.pb_request and lock(w) == 1, "forgotten without a write")
+end
+
 -- The partner is busy when a trainer battle starts: it is asked again every second for ten. The screen stands still meanwhile, so
 -- the second refusal says who it waits for, once; a wild encounter (one second at most) says nothing.
 function T.a_trainer_battle_that_waits_for_a_busy_partner_says_so()
@@ -1501,6 +1576,88 @@ function T.a_reset_to_an_older_save_does_not_undo_the_partners_story()
   assert(F.flag(w.envB, met) == 1, "B keeps the badge")
 end
 
+-- The host's own-randomizer message is kept only with whole numbers: anything else would raise on every tick after it
+function T.a_malformed_randomizer_message_is_dropped()
+  local rnd = require("lib.randomizer")
+  local w, keep = linked(), rnd.OWN_SYNC
+  rnd.OWN_SYNC = true
+  local ok, err = pcall(function()
+    for _, bad in ipairs({ { m = 1.5, s = 7 }, { m = 1, s = 7.5 }, { m = 1, s = 7, c = 2.5 }, { m = 1, s = 7, o = "x" }, { s = 7 }, { m = 1 } }) do
+      bad.t = "ro"
+      w.b:_handle(bad)
+      assert(w.b.own_rnd == nil, "kept a bad one")
+    end
+    w.b:_handle({ t = "ro", m = 1, s = 7 })
+    assert(w.b.own_rnd and w.b.own_rnd.m == 1 and w.b.own_rnd.s == 7 and w.b.own_rnd.c == nil)
+  end)
+  rnd.OWN_SYNC, w.b.own_rnd = keep, nil
+  assert(ok, err)
+end
+
+-- A shared scene in two whole games whose script asks two yes/no questions. play(n, who) runs n frames in which the players
+-- of the games in `who` tap A; at[env] is the question each game is at (3: both answered).
+local function two_questions()
+  local w = ls_pair()
+  local N = require("lib.names")
+  local task, func = N("gTasks") + 3 * 0x28, N("Task_HandleYesNoInput")
+  F.field_start(w.envA, P); w.frames(7)
+  assert(w.a.scene and w.b.scene and w.b.scene.state == "shared", "the scene runs in both")
+  local at = { [w.envA] = 1, [w.envB] = 1 }
+  local function ask(env)
+    local m, q = env.mem, at[env]
+    m.write8(A.sGlobalScriptContextStatus, q <= 2 and 1 or 2)
+    m.write8(A.sLockFieldControls, q <= 2 and 1 or 0)
+    m.write32(A.sGlobalScriptContext + 8, 0x08200000 + q * 16)
+    m.write32(task, func); m.write8(task + 4, q <= 2 and 1 or 0); m.write16(task + 8 + 4, 5)
+  end
+  ask(w.envA); ask(w.envB)
+  local function play(n, who)
+    for i = 1, n do
+      for _, p in ipairs({ { w.a, w.envA }, { w.b, w.envB } }) do
+        local c, env = p[1], p[2]
+        env.held = (who[env] and i % 20 < 4) and 1 or 0
+        local was = env.pressed
+        c:on_keys_read()
+        env.pressed = env.held & 1 ~= 0
+        if env.pressed and not was and at[env] <= 2 then at[env] = at[env] + 1; ask(env) end
+        env.held, c.keys_added = 0, 0
+      end
+      w.frames(1)
+    end
+  end
+  play(10, {})
+  return w, at, play
+end
+
+local function both_finish(w, at, play)
+  play(600, { [w.envA] = true, [w.envB] = true })
+  assert(at[w.envA] == 3 and at[w.envB] == 3, ("both reach the end: A at %d, B at %d"):format(at[w.envA], at[w.envB]))
+end
+
+-- A warp inside a shared scene puts A on the new map before B: an answer A gives then must not be A's alone, or B waits at
+-- that question for ever and A at the next one
+function T.a_warp_in_a_shared_scene_leaves_nobody_waiting_at_a_yes_no()
+  local w, at, play = two_questions()
+  F.place_player(w.envA, 0, 10, 3, 3, 1); w.frames(10)
+  play(15, { [w.envA] = true })
+  F.place_player(w.envB, 0, 10, 3, 3, 1); w.frames(10)
+  both_finish(w, at, play)
+end
+
+-- The connection drops in the middle of a shared scene, A answers alone and the connection is back before the next question:
+-- the sharing ends for the rest of that script, so neither waits for an answer that was never sent
+function T.a_drop_in_a_shared_scene_leaves_nobody_waiting_at_a_yes_no()
+  local w, at, play = two_questions()
+  w.relay.drop(w.b.sock)
+  w.b:disconnect()
+  w.frames(3)
+  play(15, { [w.envA] = true })
+  assert(at[w.envA] == 2 and at[w.envB] == 1, "A answered the first question alone")
+  w.frames(Coop.RECONNECT_EVERY + 5)
+  assert(w.a:_partner_ok() and w.b:_partner_ok(), "together again")
+  both_finish(w, at, play)
+end
+
 function T.pause_while_the_partner_is_away()
   local w = linked()
   w.relay.drop(w.b.sock) -- B's connection drops: the server keeps the seat
@@ -1513,6 +1670,24 @@ function T.pause_while_the_partner_is_away()
   w.frames(Coop.RECONNECT_EVERY + 5)
   assert(w.a:_synced() and w.b:_synced(), "together again")
   assert(not w.a.trade.s and w.a.trade.last.result == "resumed" and w.b.trade.last.result == "resumed", "both resume")
+end
+
+-- The pause box says why: a partner who reset is still connected and only waited for; once the link goes too, the box says that
+function T.the_pause_box_tells_a_reset_from_a_lost_connection()
+  local w = linked()
+  local function box_says(key)
+    local bytes = require("lib.trade").text(strings.get(key)) .. "\255"
+    return w.envA.mem.readRange(mailbox.ADDR + mailbox.OFF.TR_TEXT, #bytes) == bytes
+  end
+  reset(w.envB); w.frames(5)
+  assert(w.a.trade.s and w.a.trade.s.role == "W" and w.a.partner_present, "A waits; B is at the title, still in the room")
+  assert(box_says("trade.away_here"), "not told as a lost connection")
+  w.relay.drop(w.b.sock)
+  w.b:disconnect()
+  w.frames(3)
+  assert(w.a.trade.s and box_says("trade.away"), "now it is one")
+  w.frames(Coop.RECONNECT_EVERY + 40) -- B is back in the room, its game still at the title
+  assert(w.a.partner_present and w.a.trade.s and box_says("trade.away_here"), "back in the room: waited for again")
 end
 
 -- The partner is back while the pause box is still being printed (slow text): the text ends there, the controls do not wait for it
@@ -1740,6 +1915,26 @@ function T.a_server_that_goes_silent_is_a_lost_connection()
   assert(w.a.in_room, "back from an hour's pause: the frames have not passed")
   quiet(Coop.QUIET_FRAMES)
   assert(not w.a.in_room and not w.a.sock and w.a.reconnect_at, "no answer: lost, and it goes back by itself")
+end
+
+-- The portal's Menu says a partner is not answering after 10 s with no news from it (Coop:partner_quiet), not before.
+function T.a_partner_with_no_news_for_ten_seconds_is_quiet()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 14, 10, 2, 1 })
+  assert(w.a:partner_quiet() == false, "alone")
+  w.connect()
+  w.frames(Coop.PEER_SILENCE * 2)
+  assert(not w.a:partner_quiet() and not w.b:partner_quiet(), "a healthy pair, standing still")
+  local function alone(n) for _ = 1, n do w.a:on_frame() end end -- nothing of B's reaches A
+  w.a.last_peer = w.a.frame
+  alone(Coop.PEER_SILENCE)
+  assert(not w.a:partner_quiet(), "10 s is still waited out")
+  alone(1)
+  assert(w.a:partner_quiet())
+  w.a.partner_away = true
+  assert(not w.a:partner_quiet(), "it said it is away: that is what is shown")
+  w.a.partner_away = false
+  w.frames(Coop.KEEPALIVE_EVERY + 2)
+  assert(not w.a:partner_quiet(), "heard again")
 end
 
 -- Solo play and rejoin ---------------------------------------------------------------------
@@ -2300,6 +2495,75 @@ function T.quest_log_recap_holds_the_partners_writes()
   end)
 end
 
+--- A reset with the Quest Log recap: the partner's snapshot that arrives during the recap (it said hello again) is for the game
+--- being loaded and waits for it, as its writes do
+function T.a_snapshot_that_arrives_during_the_recap_waits_for_the_loaded_game()
+  with_ql(function()
+    local w = linked()
+    local met = policy.named.FLAG_BADGE01_GET
+    local send = w.b.send
+    w.b.send = function(self, msg) if msg.t ~= "flags" then return send(self, msg) end end -- only the snapshot can bring it
+    F.set_flag(w.envB, met)
+    w.frames(30)
+    assert(F.flag(w.envA, met) == 0, "A lacks it")
+    w.envA.mem.write8(QL_ADDR, 2)
+    reset(w.envA); w.frames(5)
+    continue(w.envA); w.frames(30) -- the recap plays
+    w.b.state_due = true; w.frames(30)
+    assert(w.a.pending_state, "waiting in A")
+    w.envA.mem.write8(QL_ADDR, 0); w.frames(90)
+    assert(F.flag(w.envA, met) == 1, "A has it")
+  end)
+end
+
+-- A loads the joint save while B still plays the game it is about to be sent back from: what B writes there is thrown away by B,
+-- so it must not enter the save A has just loaded (B's own load would lack it, and no later message corrects A).
+function T.the_story_of_a_game_sent_back_does_not_enter_the_loaded_one()
+  for _, recap in ipairs({ false, true }) do
+    with_ql(function()
+      local w = linked(3)
+      local V, FL = 0x92, 0x70
+      for _, e in ipairs({ w.envA, w.envB }) do F.set_var(e, V, 5) end
+      w.frames(Coop.SYNC_EVERY + 2)
+      reset(w.envA); w.frames(5)
+      if recap then w.envA.mem.write8(QL_ADDR, 2) end
+      continue(w.envA)
+      F.set_var(w.envB, V, 7); F.set_flag(w.envB, FL) -- the end of a battle, written before B learns of the load
+      w.frames(70)
+      if recap then
+        reset(w.envB); F.set_var(w.envB, V, 5); F.clear_flag(w.envB, FL); w.frames(5); continue(w.envB)
+        w.frames(90)
+        w.envA.mem.write8(QL_ADDR, 0)
+        w.frames(150)
+      else
+        assert(w.b.must_reload, "B is sent back")
+        F.set_var(w.envB, V, 8); w.frames(Coop.SYNC_EVERY + 5) -- and after it: still the same game
+        reset(w.envB); F.set_var(w.envB, V, 5); F.clear_flag(w.envB, FL); w.frames(5); continue(w.envB)
+        w.frames(150)
+      end
+      local what = recap and " (recap)" or ""
+      assert(F.var(w.envA, V) == 5, "B's lost var is not in A" .. what .. ": " .. F.var(w.envA, V))
+      assert(F.flag(w.envA, FL) == 0, "nor its flag" .. what)
+      F.set_var(w.envB, V, 6) -- a write of the game both are in now
+      w.frames(Coop.SYNC_EVERY + 40)
+      assert(F.var(w.envA, V) == 6, "what B writes from here on arrives" .. what)
+    end)
+  end
+end
+
+-- With no joint save the partner keeps its game: what it wrote while this one was loading arrives once the loaded game is in
+function T.the_story_written_while_a_game_loads_arrives_after_it()
+  local w = linked()
+  local V = 0x92
+  for _, e in ipairs({ w.envA, w.envB }) do F.set_var(e, V, 5) end
+  w.frames(Coop.SYNC_EVERY + 2)
+  reset(w.envA); w.frames(5)
+  F.set_var(w.envB, V, 7); w.frames(Coop.SYNC_EVERY + 5)
+  F.set_var(w.envA, V, 5) -- the save A loads, from before B's write
+  continue(w.envA); w.frames(90)
+  assert(not w.b.must_reload and F.var(w.envA, V) == 7, "B's write is in A's loaded game: " .. F.var(w.envA, V))
+end
+
 -- The recap's vars are an old scene's: the joint save number read there (0, from before the first joint save) went out in this game's
 -- "hi", so the partner threw away deliveries that were good, the trades in doubt were forgotten and both could be told that their
 -- saves do not match. The game is in, with its new life, once the real save is back.
@@ -2331,59 +2595,6 @@ function T.quest_log_recap_is_not_a_game_with_joint_save_0()
     assert(his[1] and his[1].n == 3 and his[1].q == 9 and his[1].f, "and its first hello says what the save says")
     assert(w.a.trade.doubts[77], "a trade in doubt from before the joint save is still remembered")
   end)
-end
-
-function T.emerald_has_no_quest_log()
-  local w = ls_pair()
-  assert(A.gQuestLogState == nil and not w.a:_ql_replaying())
-end
-
--- The guest that played alone on its own relay goes into its host's room live: the same client and emulator, nothing reloaded.
-function T.switch_moves_a_running_game_into_the_hosts_room()
-  local hostr, own = F.relay(), F.relay()
-  local envA, envB = F.rom_env(), F.rom_env()
-  F.game_boot(envA, 0, 9, 10, 10, 1, 0)
-  F.game_boot(envB, 0, 9, 12, 10, 1, 1)
-  envA.socket, envB.socket = hostr.socket, own.socket
-  local a, b = Coop.new(envA), Coop.new(envB)
-  local idle = { poll = function() end }
-  local function frames(n)
-    for _ = 1, n do
-      hostr.pump(a.sock or idle, b.sock or idle)
-      own.pump(b.sock or idle)
-      a:on_frame(); F.stub_frame(envA)
-      b:on_frame(); F.stub_frame(envB)
-    end
-  end
-  assert(a:host("127.0.0.1")); assert(b:host("127.0.0.1"))
-  frames(3)
-  assert(b.in_room and b.is_host and not b.partner_present, "alone in its own room")
-  local was_frames, boot = b.frame, envB.mem.read8(mailbox.BASE or 0)
-  envB.socket = hostr.socket -- the portal reaches the host's relay at another address: the same fake, a different one
-  assert(b:switch(a.room, "127.0.0.1", 1))
-  frames(4)
-  assert(b.in_room and not b.is_host and b.room == a.room, "in the host's room as its guest")
-  assert(a.partner_present and b.partner_present, "both see each other")
-  assert(b.frame > was_frames and loader.installed(envB) and boot == envB.mem.read8(mailbox.BASE or 0), "the same running game")
-  assert(b.link and b.link.room == a.room, "a drop goes back to the host's room")
-  assert(not b.quiet_room, "no more an alone room")
-end
-
--- The milestone the portal reads: the starter is chosen and a battle ended after it; sticky; a battle on holds `bt`.
-function T.alone_milestone_is_starter_then_one_battle()
-  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 1, 1 })
-  local c = w.b
-  c:_ms_tick(false, true)
-  c:_ms_tick(false, false)
-  assert(not c:alone_view().ms, "a battle before the starter (the first wild one) does not count")
-  c:_ms_tick(true, false)
-  assert(not c:alone_view().ms and not c:alone_view().bt, "the starter alone is not it")
-  c:_ms_tick(true, true)
-  assert(c:alone_view().bt and not c:alone_view().ms, "the battle is on")
-  c:_ms_tick(true, false)
-  assert(c:alone_view().ms and not c:alone_view().bt, "the battle ended: reached")
-  c:_ms_tick(true, true); c:_ms_tick(true, false)
-  assert(c:alone_view().ms, "sticky")
 end
 
 -- The recap's end reloads the save, so what was added to it meanwhile is gone: the partner's Pokédex "seen" waits for that end.
@@ -2454,58 +2665,57 @@ function T.quest_log_recap_sends_no_position()
   end)
 end
 
--- A "pc" that names no battle (another version's, or a damaged one) cancels nothing: a trade under way goes on.
-function T.a_pair_cancel_without_a_battle_number_is_ignored()
+function T.emerald_has_no_quest_log()
   local w = ls_pair()
-  w.a.trade.s = { sid = 5, role = 1, inbox = {}, lost = false }
-  w.a:_handle({ t = "pc" })
-  assert(not w.a.trade.s.lost, "the trade is not lost")
+  assert(A.gQuestLogState == nil and not w.a:_ql_replaying())
 end
 
--- A scene's tile far beyond any map: no walk and no fade there (two such distances add up past the largest integer).
-function T.a_scene_tile_beyond_any_map_is_not_walked_to()
-  local w = ls_pair()
-  debug.sethook(function() error("still counting steps after millions of instructions") end, "", 5000000)
-  local ok, move = pcall(w.a._ls_move, w.a, { x = 10, y = 10, dir = 1, group = 0, map = 9 },
-    { x = 5000000000000000000, y = 5000000000000000000, d = 1 })
-  debug.sethook()
-  assert(ok, move)
-  assert(move == nil, "too far: nothing to run")
-end
-
--- A loads the joint save while B still plays the game it is about to be sent back from: what B writes there is thrown away by B,
--- so it must not enter the save A has just loaded (B's own load would lack it, and no later message corrects A).
-function T.the_story_of_a_game_sent_back_does_not_enter_the_loaded_one()
-  for _, recap in ipairs({ false, true }) do
-    with_ql(function()
-      local w = linked(3)
-      local V, FL = 0x92, 0x70
-      for _, e in ipairs({ w.envA, w.envB }) do F.set_var(e, V, 5) end
-      w.frames(Coop.SYNC_EVERY + 2)
-      reset(w.envA); w.frames(5)
-      if recap then w.envA.mem.write8(QL_ADDR, 2) end
-      continue(w.envA)
-      F.set_var(w.envB, V, 7); F.set_flag(w.envB, FL) -- the end of a battle, written before B learns of the load
-      w.frames(70)
-      if recap then
-        reset(w.envB); F.set_var(w.envB, V, 5); F.clear_flag(w.envB, FL); w.frames(5); continue(w.envB)
-        w.frames(90)
-        w.envA.mem.write8(QL_ADDR, 0)
-        w.frames(150)
-      else
-        assert(w.b.must_reload, "B is sent back")
-        F.set_var(w.envB, V, 8); w.frames(Coop.SYNC_EVERY + 5) -- and after it: still the same game
-        reset(w.envB); F.set_var(w.envB, V, 5); F.clear_flag(w.envB, FL); w.frames(5); continue(w.envB)
-        w.frames(150)
-      end
-      local what = recap and " (recap)" or ""
-      assert(F.var(w.envA, V) == 5, "B's lost var is not in A" .. what .. ": " .. F.var(w.envA, V))
-      assert(F.flag(w.envA, FL) == 0, "nor its flag" .. what)
-      F.set_var(w.envB, V, 6) -- a write of the game both are in now
-      w.frames(Coop.SYNC_EVERY + 40)
-      assert(F.var(w.envA, V) == 6, "what B writes from here on arrives" .. what)
-    end)
+-- The guest that played alone on its own relay goes into its host's room live: the same client and emulator, nothing reloaded.
+function T.switch_moves_a_running_game_into_the_hosts_room()
+  local hostr, own = F.relay(), F.relay()
+  local envA, envB = F.rom_env(), F.rom_env()
+  F.game_boot(envA, 0, 9, 10, 10, 1, 0)
+  F.game_boot(envB, 0, 9, 12, 10, 1, 1)
+  envA.socket, envB.socket = hostr.socket, own.socket
+  local a, b = Coop.new(envA), Coop.new(envB)
+  local idle = { poll = function() end }
+  local function frames(n)
+    for _ = 1, n do
+      hostr.pump(a.sock or idle, b.sock or idle)
+      own.pump(b.sock or idle)
+      a:on_frame(); F.stub_frame(envA)
+      b:on_frame(); F.stub_frame(envB)
+    end
   end
+  assert(a:host("127.0.0.1")); assert(b:host("127.0.0.1"))
+  frames(3)
+  assert(b.in_room and b.is_host and not b.partner_present, "alone in its own room")
+  local was_frames, boot = b.frame, envB.mem.read8(mailbox.BASE or 0)
+  envB.socket = hostr.socket -- the portal reaches the host's relay at another address: the same fake, a different one
+  assert(b:switch(a.room, "127.0.0.1", 1))
+  frames(4)
+  assert(b.in_room and not b.is_host and b.room == a.room, "in the host's room as its guest")
+  assert(a.partner_present and b.partner_present, "both see each other")
+  assert(b.frame > was_frames and loader.installed(envB) and boot == envB.mem.read8(mailbox.BASE or 0), "the same running game")
+  assert(b.link and b.link.room == a.room, "a drop goes back to the host's room")
+  assert(not b.quiet_room, "no more an alone room")
+end
+
+-- The milestone the portal reads: the starter is chosen and a battle ended after it; sticky; a battle on holds `bt`.
+function T.alone_milestone_is_starter_then_one_battle()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 1, 1 })
+  local c = w.b
+  c:_ms_tick(false, true)
+  c:_ms_tick(false, false)
+  assert(not c:alone_view().ms, "a battle before the starter (the first wild one) does not count")
+  c:_ms_tick(true, false)
+  assert(not c:alone_view().ms and not c:alone_view().bt, "the starter alone is not it")
+  c:_ms_tick(true, true)
+  assert(c:alone_view().bt and not c:alone_view().ms, "the battle is on")
+  c:_ms_tick(true, false)
+  assert(c:alone_view().ms and not c:alone_view().bt, "the battle ended: reached")
+  c:_ms_tick(true, true); c:_ms_tick(true, false)
+  assert(c:alone_view().ms, "sticky")
 end
 
 -- A reset in the middle of a battle ends it for the portal: with `bt` left on, it offered no way into the partner's room from the title,
@@ -2525,124 +2735,118 @@ function T.a_reset_in_a_battle_leaves_no_battle_on()
   assert(not c:alone_view().bt, "nor before the starter of a new game")
 end
 
--- With no joint save the partner keeps its game: what it wrote while this one was loading arrives once the loaded game is in
-function T.the_story_written_while_a_game_loads_arrives_after_it()
-  local w = linked()
-  local V = 0x92
-  for _, e in ipairs({ w.envA, w.envB }) do F.set_var(e, V, 5) end
-  w.frames(Coop.SYNC_EVERY + 2)
-  reset(w.envA); w.frames(5)
-  F.set_var(w.envB, V, 7); w.frames(Coop.SYNC_EVERY + 5)
-  F.set_var(w.envA, V, 5) -- the save A loads, from before B's write
-  continue(w.envA); w.frames(90)
-  assert(not w.b.must_reload and F.var(w.envA, V) == 7, "B's write is in A's loaded game: " .. F.var(w.envA, V))
+-- A request with a tile missing its y (another version, a broken message) is no scene of ours, never a Lua error.
+function T.a_scene_request_without_a_y_is_not_an_error()
+  local w = ls_pair()
+  w.b.ls_out = { s = 1, p = 0, g = 0, m = 9, lt = 0, x = 5, y = 5 }
+  w.b:_on_ls_request({ t = "zq", s = 1, p = P, g = 0, m = 9, lt = 0, x = 5 })
+  assert(w.b.ls_in == nil or w.b.ls_in.go == false, "not the same scene")
 end
 
--- The heal's wait was counted by the lost game: the loaded one has not used it
-function T.a_reset_ends_the_heal_cooldown()
-  local w = linked()
-  w.frames(30)
-  assert(w.a:set_rule("conv_heal", true))
-  assert(w.a:set_rule("conv_heal_cooldown", 10))
-  assert(w.a:heal_party())
-  w.frames(10)
-  reset(w.envA); w.frames(10)
-  continue(w.envA); w.frames(90)
-  assert(w.a:heal_party(), "a heal in the loaded game is not refused for one of the lost game")
+-- A modified game trips the self-test while it waits for the partner: the controls are the player's again, not held for ever.
+function T.a_selftest_failing_during_a_wait_lets_the_controls_go()
+  local romselect, loader, mailbox = require("lib.romselect"), require("lib.loader"), require("lib.mailbox")
+  romselect.modified = true
+  local w = ls_pair()
+  w.frames(400)
+  w.envB.mem.write8(A.sLockFieldControls, 1); w.envB.mem.write8(A.sGlobalScriptContextStatus, 0)
+  F.field_start(w.envA, P); w.frames(3)
+  local held = w.a.ls_out ~= nil and w.envA.mem.read8(A.sLockFieldControls) == 1
+  w.envA.mem.write32(mailbox.ADDR + mailbox.OFF.TABLE_COUNT, 3)
+  w.frames(200)
+  local failed, lock = w.a.test.failed, w.envA.mem.read8(A.sLockFieldControls)
+  romselect.modified, loader.blocked = false, nil
+  assert(held and failed, "A was waiting, then the test failed")
+  assert(lock == 0, "the controls are let go")
 end
 
--- The game that is sent back still sends its story when it is asked (a hello): it is the story it has to throw away
-function T.the_snapshot_of_a_game_sent_back_is_not_applied_by_the_one_that_reset()
-  local w = linked(3)
-  w.frames(30)
-  local met = policy.named.FLAG_BADGE01_GET
-  F.set_flag(w.envA, met)
-  w.frames(30)
-  assert(F.flag(w.envB, met) == 1, "B has the badge")
-  reset(w.envA); w.frames(5)
-  F.clear_flag(w.envA, met) -- A's save lacks it
-  continue(w.envA); w.frames(70)
-  assert(w.b.must_reload, "B goes back")
-  w.b.state_due = true
-  w.frames(30)
-  assert(F.flag(w.envA, met) == 0, "A's lost story did not come back through B")
+-- FireRed and LeafGreen: L or R opens a help screen that stops every callback of the game, ours too, while memory still says "free on
+-- the map" (found by the random presses scenario). The game's own byte tells it from a game that has really stopped.
+local HELP = 0x0203F177
+local function with_help_screen(body)
+  local was_ql, was_help = A.gQuestLogState, A.sInHelpSystem
+  A.gQuestLogState, A.sInHelpSystem = 0x0203ADFA, HELP
+  local ok, err = pcall(function()
+    local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 14, 10, 2, 1 })
+    w.connect()
+    w.frames(40)
+    w.envB.mem.write8(A.sGlobalScriptContextStatus, 2) -- no script running
+    assert(w.b:_free_for_pair(), "B walks about: free")
+    body(w, {
+      told = function(key)
+        local n = 0
+        for _, m in ipairs(w.envB.notices) do if m == strings.get(key) then n = n + 1 end end
+        return n
+      end,
+      stop = function(n) for _ = 1, n do w.a:on_frame(); F.stub_frame(w.envA); w.b:on_frame() end end, -- B's game runs no code
+      help = function(open) w.envB.mem.write8(HELP, open and 1 or 0) end,
+    })
+  end)
+  A.gQuestLogState, A.sInHelpSystem = was_ql, was_help
+  assert(ok, err)
 end
 
--- A's snapshot waits in B (a battle) and it is B who resets without saving: A is sent back, so what waits is A's lost game
-function T.a_waiting_snapshot_is_dropped_when_the_one_who_reset_sends_its_sender_back()
-  local w = linked(3)
-  w.frames(30)
-  local met = policy.named.FLAG_BADGE01_GET
-  w.envB.mem.write32(A.gMain + 4, 0x08000001) -- B in a battle
-  F.set_flag(w.envA, met)
-  w.a.state_due = true; w.frames(10)
-  assert(w.b.pending_state, "queued")
-  reset(w.envB); w.frames(5)
-  F.clear_flag(w.envB, met)
-  continue(w.envB); w.frames(90)
-  assert(w.a.must_reload, "A goes back")
-  F.clear_flag(w.envA, met) -- A's save lacks it
-  reset(w.envA); w.frames(5); continue(w.envA); w.frames(90)
-  assert(F.flag(w.envA, met) == 0 and F.flag(w.envB, met) == 0, "the lost story is in neither game")
+function T.the_games_help_screen_pauses_co_op()
+  -- the player is told what it is, and counts as busy for the partner
+  with_help_screen(function(w, b)
+    b.help(true)
+    b.stop(30)
+    assert(loader.installed(w.envB) and w.b.save:overworld(), "memory still says it is on the map with the patch in")
+    assert(not w.b:_free_for_pair(), "B reads the help: not free")
+    b.stop(200)
+    assert(b.told("note.help_open") == 1, "told what it is: " .. b.told("note.help_open"))
+    assert(b.told("note.patch_stalled") == 0, "not told that co-op stopped responding")
+    b.help(false)
+    b.stop(2) -- the game needs a moment to go on
+    assert(b.told("note.patch_stalled") == 0, "closing a help read for long is no stall")
+    w.frames(3)
+    assert(w.b:_free_for_pair(), "the help is closed: free again")
+    b.help(true)
+    b.stop(300)
+    assert(b.told("note.help_open") == 1, "once per game session")
+    assert(b.told("note.patch_stalled") == 0, "a second look at the help is no stall either")
+  end)
 end
 
--- The partner played on alone (a badge) and came back while this game is at the title after a reset: that story is for the game
--- loaded next, and it is sent only once
-function T.story_that_arrives_at_the_title_reaches_the_game_loaded_next()
-  for _, n in ipairs({ 0, 3 }) do
-    local w = linked(n)
-    local met = policy.named.FLAG_BADGE01_GET
-    w.frames(30)
-    reset(w.envA); w.frames(5)
-    w.b.partner_present = false
-    F.set_flag(w.envB, met); w.frames(Coop.SYNC_EVERY + 2)
-    w.b.partner_present = true; w.b.clean = true; w.b.state_due = true; w.frames(10) -- a game loaded again: it tells its story
-    assert(w.a.pending_state and F.flag(w.envA, met) == 0, "n=" .. n .. ": waits at the title")
-    continue(w.envA); w.frames(400)
-    assert(not w.a.must_reload and not w.b.must_reload, "n=" .. n .. ": nobody is sent back")
-    assert(F.flag(w.envA, met) == 1, "n=" .. n .. ": the loaded game has the partner's badge")
-  end
+function T.a_game_that_really_stops_still_warns_where_there_is_a_help_screen()
+  with_help_screen(function(w, b)
+    b.stop(300) -- the native save writes the cartridge for some 270 frames, and nothing of the game's code runs meanwhile
+    assert(b.told("note.patch_stalled") == 0, "a save is no stall")
+    w.frames(3)
+    b.stop(730)
+    assert(b.told("note.patch_stalled") == 1, "the help is closed and the game runs nothing: " .. b.told("note.patch_stalled"))
+    assert(b.told("note.help_open") == 0, "no help screen is named")
+    b.stop(300)
+    assert(b.told("note.patch_stalled") == 1, "said once per stop")
+    w.frames(3)
+    b.help(true)
+    b.stop(400)
+    assert(b.told("note.patch_stalled") == 1 and b.told("note.help_open") == 1, "then the help screen, named as such")
+    b.help(false)
+    b.stop(730) -- closed, and the game never goes on
+    assert(b.told("note.patch_stalled") == 2, "a game that stays stopped after its help closes warns: " .. b.told("note.patch_stalled"))
+  end)
 end
 
--- That story goes with the partner's game: B leaves the room, is lost, or resets without saving while A is still at the title. What it
--- told was never saved, and A's next game (another save, a new game) must not take it in
-function T.a_story_waiting_at_the_title_goes_with_the_partners_game()
-  local met = policy.named.FLAG_BADGE01_GET
-  local ways = {
-    leaves = function(w) w.b:leave() end,
-    ["is lost"] = function(w) w.relay.drop(w.b.sock); w.b.sock, w.b.reconnect_at = nil, nil end,
-    ["resets without saving"] = function(w) reset(w.envB) end,
-  }
-  for how, go in pairs(ways) do
-    for _, n in ipairs({ 0, 3 }) do
-      local w = linked(n)
-      w.frames(30)
-      reset(w.envA); w.frames(5)
-      w.b.partner_present = false
-      F.set_flag(w.envB, met); w.frames(Coop.SYNC_EVERY + 2)
-      w.b.partner_present = true; w.b.state_due = true; w.frames(10)
-      assert(w.a.pending_state, "it waits at the title")
-      go(w); w.frames(30)
-      continue(w.envA); w.frames(400)
-      assert(F.flag(w.envA, met) == 0, "B " .. how .. " (joint save " .. n .. "): a story nobody saved entered A's game")
-    end
-  end
+-- A command sent just before the help opened stays unanswered for as long as the help is read: the notice must not wait for it
+function T.the_help_screen_is_named_with_a_command_still_unanswered()
+  with_help_screen(function(w, b)
+    F.place_player(w.envA, 0, 9, 13, 10, 3) -- the partner steps: a frame of B's sends a command for the ghost
+    local n = 0
+    repeat
+      w.relay.pump(w.a.sock, w.b.sock)
+      b.stop(1) -- B's game does not run it: the help opens in that very frame
+      n = n + 1
+    until w.b.pending or n > 60
+    assert(w.b.pending, "a command is on its way to B's game")
+    b.help(true)
+    b.stop(300)
+    assert(b.told("note.help_open") == 1, "told what it is: " .. b.told("note.help_open"))
+    assert(not w.b:_free_for_pair(), "B reads the help: not free")
+  end)
 end
 
--- And the game B loads after its reset tells its own: A, still at the title, hears it when it goes in
-function T.a_game_loaded_after_a_reset_tells_its_story_again()
-  local met = policy.named.FLAG_BADGE01_GET
-  for _, n in ipairs({ 0, 3 }) do
-    local w = linked(n)
-    w.frames(30)
-    reset(w.envA); w.frames(5)
-    reset(w.envB); w.frames(5)
-    F.set_flag(w.envB, met) -- its save has a badge A's lacks
-    continue(w.envB); w.frames(60)
-    continue(w.envA); w.frames(400)
-    assert(F.flag(w.envA, met) == 1, "joint save " .. n .. ": A has the badge of B's save")
-  end
-end
+-- ---- the step barrier across scenes and lost messages -----------------------------------------------------------------
 
 local function step_stand() return mailbox.ADDR + mailbox.OFF.UI_SCRIPT end
 -- This game's script opens the wall clock (a per-player step)
@@ -2714,6 +2918,25 @@ function T.an_old_absence_does_not_cut_the_next_wait_short()
   assert(not went_on(w.envA), "the grace counts from now")
 end
 
+-- A "pc" that names no battle (another version's, or a damaged one) cancels nothing: a trade under way goes on.
+function T.a_pair_cancel_without_a_battle_number_is_ignored()
+  local w = ls_pair()
+  w.a.trade.s = { sid = 5, role = 1, inbox = {}, lost = false }
+  w.a:_handle({ t = "pc" })
+  assert(not w.a.trade.s.lost, "the trade is not lost")
+end
+
+-- A scene's tile far beyond any map: no walk and no fade there (two such distances add up past the largest integer).
+function T.a_scene_tile_beyond_any_map_is_not_walked_to()
+  local w = ls_pair()
+  debug.sethook(function() error("still counting steps after millions of instructions") end, "", 5000000)
+  local ok, move = pcall(w.a._ls_move, w.a, { x = 10, y = 10, dir = 1, group = 0, map = 9 },
+    { x = 5000000000000000000, y = 5000000000000000000, d = 1 })
+  debug.sethook()
+  assert(ok, move)
+  assert(move == nil, "too far: nothing to run")
+end
+
 -- A reset without saving while this game's story request waits: the script of the game that was left never runs in the loaded one
 function T.a_reset_drops_the_lost_games_story_request()
   local w = ls_pair()
@@ -2778,6 +3001,25 @@ function T.a_reset_drops_the_lost_games_crossing()
   assert(w.envA.scenes == nil, "the loaded game was warped")
 end
 
+-- The partner's game is left in the very frame this game was too busy for its crossing: the retry does not bring it back
+function T.a_crossing_refused_as_busy_is_not_retried_once_the_partner_reset()
+  local w = linked()
+  local env, m = w.envA, w.envA.mem
+  env.tr_auto = true -- the pause box of an absent partner
+  w.a:_handle({ t = "sf", g0 = 0, m0 = 9, g = 1, m = 2, w = 0, x = 3, y = 3,
+    dw = { 0, 0, 0, 0, 0, 0, 0, 0 }, ew = { 0, 0, 0, 0, 0, 0, 0, 0 } })
+  w.a:on_frame()
+  assert(w.a.pending and w.a.pending.follow, "the crossing is with the game")
+  reset(w.envB); w.b:on_frame() -- the partner is at the title
+  m.write8(A.sGlobalScriptContextStatus, 0) -- this game is busy for an instant
+  F.stub_frame(env)
+  m.write8(A.sGlobalScriptContextStatus, 2)
+  w.frames(30)
+  continue(w.envB); w.frames(300)
+  assert(w.a.synced, "together again")
+  assert(env.scenes == nil, "this game was warped after a partner who had reset")
+end
+
 -- FireRed's CONTINUE plays its recap before the loaded game's life begins: the lost game's script does not start inside it either
 function T.a_reset_drops_the_story_request_before_the_recap()
   local w = ls_pair()
@@ -2838,6 +3080,19 @@ function T.a_reset_drops_the_queued_orders()
   assert(not w.envA.heals, "the order of the lost game is not run in the loaded one")
 end
 
+-- The heal's wait was counted by the lost game: the loaded one has not used it
+function T.a_reset_ends_the_heal_cooldown()
+  local w = linked()
+  w.frames(30)
+  assert(w.a:set_rule("conv_heal", true))
+  assert(w.a:set_rule("conv_heal_cooldown", 10))
+  assert(w.a:heal_party())
+  w.frames(10)
+  reset(w.envA); w.frames(10)
+  continue(w.envA); w.frames(90)
+  assert(w.a:heal_party(), "a heal in the loaded game is not refused for one of the lost game")
+end
+
 -- "Save now" pressed while the game was busy, then a reset: the save it waited for was of the lost game
 function T.a_reset_drops_a_save_now_that_was_waiting()
   local w = linked()
@@ -2880,6 +3135,22 @@ function T.a_reset_drops_the_state_kept_for_the_shared_scene()
   end
 end
 
+-- The message of a go-back, asked again while the game is busy, is the lost game's: after a reset or a checkpoint load it would
+-- unlock the loaded game's controls and run a script whose text is gone
+function T.a_reset_drops_the_message_of_the_going_back()
+  local w = linked()
+  w.frames(30)
+  local sent, real = 0, w.a.box.send
+  w.a.box.send = function(box, c) if c.rb then sent = sent + 1 end; return real(box, c) end
+  local function held() w.a.rb_msg = { cmd = mailbox.CMD.SCENE, go = mailbox.ADDR + mailbox.OFF.FOLLOW, rb = true } end
+  held(); reset(w.envA); w.frames(5); continue(w.envA); w.frames(60)
+  assert(sent == 0 and not w.a.rb_msg, "not sent into the game loaded after a reset")
+  held(); w.a:_cp_forget()
+  assert(not w.a.rb_msg, "nor into a loaded checkpoint")
+end
+
+-- ---- the partner leaves their game (a reset to the title, then maybe CONTINUE): what this game still waits on goes ----
+
 function T.a_reset_partner_is_not_waited_for_at_a_per_player_step()
   for _, back in ipairs({ false, true }) do
     local w = stepping_pair()
@@ -2900,21 +3171,6 @@ function T.a_reset_partner_is_not_waited_for_at_a_step_reached_later()
   reset(w.envA); w.frames(5); continue(w.envA); w.frames(30)
   close_clock(w.envB); w.frames(90)
   assert(went_on(w.envB), "B's scene goes on alone")
-end
-
--- ...and when the reset happened while the connection between them was down: the drop forgets the partner's hello, not its life
-function T.a_partner_that_reset_during_a_drop_is_not_waited_for_at_a_step()
-  for _, who in ipairs({ "a", "b" }) do
-    local w = stepping_pair()
-    for _, env in ipairs({ w.envA, w.envB }) do open_clock(w, env) end
-    local c = w[who]
-    w.relay.drop(c.sock); c:disconnect("lost"); w.frames(3)
-    reset(w.envA); w.frames(5); continue(w.envA); w.frames(30)
-    w.frames(Coop.RECONNECT_EVERY + 30) -- back by itself
-    assert(w.a.in_room and w.b.in_room and w.b.partner_present, who .. " is back")
-    close_clock(w.envB); w.frames(90)
-    assert(went_on(w.envB), "the drop of " .. who .. ": B's scene goes on alone")
-  end
 end
 
 function T.a_reset_partner_releases_the_one_waiting_past_a_warp()
@@ -2985,6 +3241,99 @@ function T.a_sent_back_game_drops_the_snapshot_of_the_partners_lost_game()
   assert(F.flag(w.envB, met) == 0, "the lost story did not come into B's loaded save")
 end
 
+-- The game that is sent back still sends its story when it is asked (a hello): it is the story it has to throw away
+function T.the_snapshot_of_a_game_sent_back_is_not_applied_by_the_one_that_reset()
+  local w = linked(3)
+  w.frames(30)
+  local met = policy.named.FLAG_BADGE01_GET
+  F.set_flag(w.envA, met)
+  w.frames(30)
+  assert(F.flag(w.envB, met) == 1, "B has the badge")
+  reset(w.envA); w.frames(5)
+  F.clear_flag(w.envA, met) -- A's save lacks it
+  continue(w.envA); w.frames(70)
+  assert(w.b.must_reload, "B goes back")
+  w.b.state_due = true
+  w.frames(30)
+  assert(F.flag(w.envA, met) == 0, "A's lost story did not come back through B")
+end
+
+-- The partner played on alone (a badge) and came back while this game is at the title after a reset: that story is for the game
+-- loaded next, and it is sent only once
+function T.story_that_arrives_at_the_title_reaches_the_game_loaded_next()
+  for _, n in ipairs({ 0, 3 }) do
+    local w = linked(n)
+    local met = policy.named.FLAG_BADGE01_GET
+    w.frames(30)
+    reset(w.envA); w.frames(5)
+    w.b.partner_present = false
+    F.set_flag(w.envB, met); w.frames(Coop.SYNC_EVERY + 2)
+    w.b.partner_present = true; w.b.clean = true; w.b.state_due = true; w.frames(10) -- a game loaded again: it tells its story
+    assert(w.a.pending_state and F.flag(w.envA, met) == 0, "n=" .. n .. ": waits at the title")
+    continue(w.envA); w.frames(400)
+    assert(not w.a.must_reload and not w.b.must_reload, "n=" .. n .. ": nobody is sent back")
+    assert(F.flag(w.envA, met) == 1, "n=" .. n .. ": the loaded game has the partner's badge")
+  end
+end
+
+-- That story goes with the partner's game: B leaves the room, is lost, or resets without saving while A is still at the title. What it
+-- told was never saved, and A's next game (another save, a new game) must not take it in
+function T.a_story_waiting_at_the_title_goes_with_the_partners_game()
+  local met = policy.named.FLAG_BADGE01_GET
+  local ways = {
+    leaves = function(w) w.b:leave() end,
+    ["is lost"] = function(w) w.relay.drop(w.b.sock); w.b.sock, w.b.reconnect_at = nil, nil end,
+    ["resets without saving"] = function(w) reset(w.envB) end,
+  }
+  for how, go in pairs(ways) do
+    for _, n in ipairs({ 0, 3 }) do
+      local w = linked(n)
+      w.frames(30)
+      reset(w.envA); w.frames(5)
+      w.b.partner_present = false
+      F.set_flag(w.envB, met); w.frames(Coop.SYNC_EVERY + 2)
+      w.b.partner_present = true; w.b.state_due = true; w.frames(10)
+      assert(w.a.pending_state, "it waits at the title")
+      go(w); w.frames(30)
+      continue(w.envA); w.frames(400)
+      assert(F.flag(w.envA, met) == 0, "B " .. how .. " (joint save " .. n .. "): a story nobody saved entered A's game")
+    end
+  end
+end
+
+-- And the game B loads after its reset tells its own: A, still at the title, hears it when it goes in
+function T.a_game_loaded_after_a_reset_tells_its_story_again()
+  local met = policy.named.FLAG_BADGE01_GET
+  for _, n in ipairs({ 0, 3 }) do
+    local w = linked(n)
+    w.frames(30)
+    reset(w.envA); w.frames(5)
+    reset(w.envB); w.frames(5)
+    F.set_flag(w.envB, met) -- its save has a badge A's lacks
+    continue(w.envB); w.frames(60)
+    continue(w.envA); w.frames(400)
+    assert(F.flag(w.envA, met) == 1, "joint save " .. n .. ": A has the badge of B's save")
+  end
+end
+
+-- A's snapshot waits in B (a battle) and it is B who resets without saving: A is sent back, so what waits is A's lost game
+function T.a_waiting_snapshot_is_dropped_when_the_one_who_reset_sends_its_sender_back()
+  local w = linked(3)
+  w.frames(30)
+  local met = policy.named.FLAG_BADGE01_GET
+  w.envB.mem.write32(A.gMain + 4, 0x08000001) -- B in a battle
+  F.set_flag(w.envA, met)
+  w.a.state_due = true; w.frames(10)
+  assert(w.b.pending_state, "queued")
+  reset(w.envB); w.frames(5)
+  F.clear_flag(w.envB, met)
+  continue(w.envB); w.frames(90)
+  assert(w.a.must_reload, "A goes back")
+  F.clear_flag(w.envA, met) -- A's save lacks it
+  reset(w.envA); w.frames(5); continue(w.envA); w.frames(90)
+  assert(F.flag(w.envA, met) == 0 and F.flag(w.envB, met) == 0, "the lost story is in neither game")
+end
+
 -- A's battle was being watched when A reset: it is over for B, also while A sits at the title
 function T.a_reset_ends_the_watched_battle()
   local w = linked()
@@ -3001,23 +3350,19 @@ function T.a_reset_ends_the_watched_battle()
   assert(w.b:_watch_offer() == nil and w.b:_peer_busy() == nil, "nothing offered, nothing busy")
 end
 
--- The partner's game is left in the very frame this game was too busy for its crossing: the retry does not bring it back
-function T.a_crossing_refused_as_busy_is_not_retried_once_the_partner_reset()
-  local w = linked()
-  local env, m = w.envA, w.envA.mem
-  env.tr_auto = true -- the pause box of an absent partner
-  w.a:_handle({ t = "sf", g0 = 0, m0 = 9, g = 1, m = 2, w = 0, x = 3, y = 3,
-    dw = { 0, 0, 0, 0, 0, 0, 0, 0 }, ew = { 0, 0, 0, 0, 0, 0, 0, 0 } })
-  w.a:on_frame()
-  assert(w.a.pending and w.a.pending.follow, "the crossing is with the game")
-  reset(w.envB); w.b:on_frame() -- the partner is at the title
-  m.write8(A.sGlobalScriptContextStatus, 0) -- this game is busy for an instant
-  F.stub_frame(env)
-  m.write8(A.sGlobalScriptContextStatus, 2)
-  w.frames(30)
-  continue(w.envB); w.frames(300)
-  assert(w.a.synced, "together again")
-  assert(env.scenes == nil, "this game was warped after a partner who had reset")
+-- ...and when the reset happened while the connection between them was down: the drop forgets the partner's hello, not its life
+function T.a_partner_that_reset_during_a_drop_is_not_waited_for_at_a_step()
+  for _, who in ipairs({ "a", "b" }) do
+    local w = stepping_pair()
+    for _, env in ipairs({ w.envA, w.envB }) do open_clock(w, env) end
+    local c = w[who]
+    w.relay.drop(c.sock); c:disconnect("lost"); w.frames(3)
+    reset(w.envA); w.frames(5); continue(w.envA); w.frames(30)
+    w.frames(Coop.RECONNECT_EVERY + 30) -- back by itself
+    assert(w.a.in_room and w.b.in_room and w.b.partner_present, who .. " is back")
+    close_clock(w.envB); w.frames(90)
+    assert(went_on(w.envB), "the drop of " .. who .. ": B's scene goes on alone")
+  end
 end
 
 return T

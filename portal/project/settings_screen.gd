@@ -24,7 +24,7 @@ signal overlay_changed                       # an option of the in-game overlays
 signal edit_overlays                         # "Place the overlays" (main.gd opens the editor)
 signal preset_changed                       # a named challenge was applied (main.gd sends its honor list to the client)
 signal update_check_requested               # Settings > About > Check for updates (the lobby's Settings only; main.gd asks the updater)
-signal tutorial_requested                    # Settings > About > Show the tutorial again (main.gd opens it over this screen)
+signal tutorial_requested                    # Settings > About > Help (main.gd opens it over this screen)
 signal setup_requested                       # Settings > About > Run setup again (main.gd opens the assistant over this screen)
 signal ui_size_changed                       # the "UI size" was changed (main.gd re-fits the window's scale at once)
 signal language_changed                      # the portal language was changed (main.gd rebuilds the screens in the new one)
@@ -37,6 +37,7 @@ signal achievements_requested                 # My game > "Open achievements" (i
 signal perf_toggled                           # On screen > "Show performance" (in a game only; main.gd flips its overlay)
 signal save_chosen(slot: int)                 # the Rules header's save-file picker: main.gd reopens the tree on that save file
 
+const ChoiceDialog := preload("res://choice_dialog.gd")
 const Settings := preload("res://settings.gd")
 const Tutorial := preload("res://tutorial.gd")
 const NoticesText := preload("res://notices_text.gd") # Settings > About > Licenses and notices
@@ -438,7 +439,7 @@ func set_slot(n: int) -> void:
 	_rows.set_slot(n)
 
 
-const MIXED_LANGUAGE_NOTE := "The portal and the game can speak different languages: the portal's language is the one chosen here, while the game's own texts (menus, dialogue, item names) follow the language of the game itself."
+const MIXED_LANGUAGE_NOTE := "The app and the game can speak different languages: the app's language is the one chosen here, while the game's own texts (menus, dialogue, item names) follow the language of the game itself."
 const MACHINE_NOTE := "This translation was made by a machine and no native speaker has read it yet, so some texts may read oddly or be wrong. If you see one, use Report a translation in Settings > About."
 
 
@@ -520,9 +521,17 @@ func _wire_about(cat_button: Control) -> void:
 			return
 
 
+# Its place is known once the rail is laid out, a frame later; a signal and not an await, so a page closed meanwhile is left alone
 func _show_in_rail(b: Control) -> void:
-	await get_tree().process_frame # its place is known once the rail is laid out
-	if is_instance_valid(b) and b.is_visible_in_tree():
+	if is_inside_tree(): # its place is known once the rail is laid out; a connection, not an await: it goes with a closed screen
+		var go := _rail_to.bind(b.get_instance_id())
+		if not get_tree().process_frame.is_connected(go):
+			get_tree().process_frame.connect(go, CONNECT_ONE_SHOT)
+
+
+func _rail_to(id: int) -> void:
+	var b := instance_from_id(id) as Control
+	if b != null and b.is_visible_in_tree():
 		rail_scroll.ensure_control_visible(b)
 
 
@@ -538,6 +547,8 @@ func _sync_home() -> void:
 	page_label.visible = page_pick.visible and _compact # a short row has no room for it: the drop-down says the page
 	search_field.visible = not _compact or home or query != "" # a phone: inside a page the options get its row; the list one step back has it
 	var name := _nav._page_at(tabs.current_tab)
+	if home or name != PAGE_NETWORK:
+		_voice.stop_test()
 	if not _compact or home:
 		title_label.text = Lang.t("Settings")
 	elif tabs.current_tab == search_page:
@@ -670,6 +681,8 @@ func _input(event: InputEvent) -> void:
 		return
 	if not pad_conf.listens_to(event.device): # another window's controller
 		return
+	if ChoiceDialog.current(self) != null: # a question over the page takes the pad (choice_dialog.gd): no page turns under it
+		return
 	if event.is_action("ui_cancel"):
 		_on_back()
 	elif event.button_index == JOY_BUTTON_LEFT_SHOULDER or event.button_index == JOY_BUTTON_RIGHT_SHOULDER:
@@ -700,7 +713,15 @@ func _ready() -> void:
 	get_window().size_changed.connect(_fit)
 
 
+# Out of the tree there is no view to measure; the window may have changed meanwhile, so it is fitted again on the way back
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_ENTER_TREE and is_node_ready():
+		_fit()
+
+
 func _fit() -> void:
+	if not is_inside_tree():
+		return
 	var view := get_viewport_rect().size
 	var m := SafeFrame.margins(DisplayServer.get_display_safe_area(), DisplayServer.screen_get_size(), Vector2(DisplayServer.window_get_size()),
 		view, OS.has_feature("mobile"))
@@ -903,8 +924,8 @@ func restore_from(path: String) -> void:
 # The file is checked, then the player says which game it goes to (it is not obvious: all are saves of this game), then the confirmation
 # names its kind. slot 0 = ask. Any of the six places takes either kind: the player picks a game that exists (its record has the kind) or a new
 # one of a kind, which takes the first free place (`kind` then names it, and the plan records it in that slot's record).
-func sav_from(path: String, slot := 0, kind := "") -> void:
-	_reports.sav_from(path, slot, kind)
+func sav_from(path: String, slot := 0, kind := "", anyway := false) -> void:
+	_reports.sav_from(path, slot, kind, anyway)
 
 
 # Several players on one PC (desktop only, seats.gd): which controllers this window listens to, and another window for another player

@@ -12,7 +12,8 @@ const MAX_MANIFEST := 262144
 const TIMEOUT_S := 8.0
 const STALL_S := 30.0 # a download with nothing new for this long has stopped; there is no limit on its whole length
 static var stall_s := STALL_S # the checks shorten it
-const PLATFORMS := ["android", "windows"]
+const PLATFORMS := ["android", "windows"] # those with a file in the manifest (and in the signed bytes)
+const NOTICE_ONLY := "linux" # told of a new version and sent to the download page: nothing is downloaded or installed there
 
 # Signed updates: an update is offered only when the manifest carries an Ed25519 signature that verifies
 # against this public key (64 hex chars, the release update key; its private seed never enters a repository).
@@ -294,6 +295,8 @@ static func platform_id() -> String:
 		return "android"
 	if OS.has_feature("windows"):
 		return "windows"
+	if OS.has_feature("linux"):
+		return NOTICE_ONLY
 	return ""
 
 
@@ -307,9 +310,13 @@ static func decide(answer: Dictionary, current_build: int, platform: String) -> 
 		return {"state": BROKEN, "error": answer.get("error", "")}
 	if not is_newer(answer.version, current_build):
 		return {"state": NONE, "version": answer.version}
+	var told := {"state": NEWER, "version": answer.version, "name": answer.name, "notes": answer.notes}
+	if platform == NOTICE_ONLY:
+		return told # no file of its own is needed: the card only links the download page
 	if not (answer.files as Dictionary).has(platform):
 		return {"state": DISABLED, "version": answer.version}
-	return {"state": NEWER, "version": answer.version, "name": answer.name, "notes": answer.notes, "file": answer.files[platform]}
+	told["file"] = answer.files[platform]
+	return told
 
 
 # ---- network ---------------------------------------------------------------------------------------------------------------------------
