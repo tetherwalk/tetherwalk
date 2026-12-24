@@ -27,6 +27,8 @@ func start(lib, rom_sha1: String) -> bool:
 	_lib = lib
 	sha1 = rom_sha1
 	_save = cover_save() # throwaway battery file, deleted afterwards
+	if not preload("res://portal.gd").can_write(_save.get_base_dir()): # a full disk: no cover, and no core that would end the app
+		return false
 	_core = ClassDB.instantiate("MgbaCore")
 	if not _core.load_rom(ProjectSettings.globalize_path(lib.rom_path(sha1)), _save):
 		_stop()
@@ -39,6 +41,8 @@ func start_image(lib, hack_sha1: String, image: PackedByteArray) -> bool:
 	_lib = lib
 	sha1 = hack_sha1
 	_save = cover_save()
+	if not preload("res://portal.gd").can_write(_save.get_base_dir()):
+		return false
 	_core = ClassDB.instantiate("MgbaCore")
 	if not _core.load_rom_bytes(image, _save):
 		_stop()

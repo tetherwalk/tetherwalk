@@ -44,7 +44,7 @@ func on_status(st: Dictionary, host: String, port: int) -> void:
 		_stop()
 		return
 	if role != want or not view.same_as(host, port, room, seat, want == "fight"):
-		view.start(host, port, room, seat, want == "fight")
+		view.start(host, port, room, seat, want == "fight", str(b.get("vk", "")))
 		_last_raw = PackedByteArray()
 	role = want
 	if want == "watch":

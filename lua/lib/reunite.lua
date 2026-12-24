@@ -110,11 +110,15 @@ M.ITEMS = {
 }
 
 -- The same for games whose flags come from data/flags.lua `named` (FireRed): { item id, flag name, optional flag name that ends the
--- need }. Names the game does not have are skipped, so Emerald (which uses ITEMS) is untouched.
+-- need, optional second flag name }. Names the game does not have are skipped, so Emerald (which uses ITEMS) is untouched. The second
+-- flag must be set too for the item to count as given: a new game hides the Silph Scope from the start, so its hide flag says "picked
+-- up" only once the Rocket Hideout is won. Items whose scripts ask for the flag and not the bag (Tea, Card Key, Secret Key, Gold Teeth)
+-- are not here: nobody is stopped without them.
 M.ITEMS_NAMED = {
   { 339, "FLAG_GOT_HM01" }, { 340, "FLAG_GOT_HM02" }, { 341, "FLAG_GOT_HM03" }, { 342, "FLAG_GOT_HM04" }, { 343, "FLAG_GOT_HM05" },
   { 344, "FLAG_GOT_HM06" }, { 262, "FLAG_GOT_OLD_ROD" }, { 263, "FLAG_GOT_GOOD_ROD" }, { 264, "FLAG_GOT_SUPER_ROD" },
-  { 260, "FLAG_GOT_COIN_CASE" }, { 265, "FLAG_GOT_SS_TICKET" },
+  { 260, "FLAG_GOT_COIN_CASE" }, { 265, "FLAG_GOT_SS_TICKET" }, { 360, "FLAG_GOT_BICYCLE" }, { 350, "FLAG_GOT_POKE_FLUTE" },
+  { 261, "FLAG_GOT_ITEMFINDER" }, { 362, "FLAG_GOT_VS_SEEKER" }, { 359, "FLAG_HIDE_SILPH_SCOPE", nil, "FLAG_HIDE_CELADON_ROCKETS" },
 }
 
 --- `M.ITEMS` with this game's ids: the data's `K.ITEM_<name>` where it has one, or the base game's id where the game keeps its numbering. An item the data does not name on a renumbered game is left out rather than given as another item.
@@ -138,11 +142,12 @@ function M.gifts(mine_flags, theirs_flags)
   local list = {}
   for _, g in ipairs(M.ITEMS_NAMED) do
     local id = policy.named[g[2]]
-    if id then list[#list + 1] = { g[1], id } end
+    if id then list[#list + 1] = { g[1], id, g[3] and policy.named[g[3]], g[4] and policy.named[g[4]] } end
   end
   if #list == 0 then list = M.emerald_items() end
+  local function given(flags, g) return bit(flags, g[2]) == 1 and (not g[4] or bit(flags, g[4]) == 1) end
   for _, g in ipairs(list) do
-    if bit(theirs_flags, g[2]) == 1 and bit(mine_flags, g[2]) == 0 and not (g[3] and bit(theirs_flags, g[3]) == 1) then
+    if given(theirs_flags, g) and not given(mine_flags, g) and not (g[3] and bit(theirs_flags, g[3]) == 1) then
       out[#out + 1] = g[1]
     end
   end

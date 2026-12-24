@@ -3,7 +3,7 @@
 Tetherwalk is an unofficial co-op mod for Game Boy Advance Pokémon games: two players, two games, one story. This is an **alpha** release:
 it is playable and under active development, and it has the known issues listed below.
 
-This release is version `v0.1.0-alpha.1`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
+This release is version `v0.1.0-alpha.2`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
 **Settings > About** shows the build number, the one in the download file names. That number, not the tag, tells which of two builds is newer: it only grows.
 
 ## What this alpha contains
@@ -47,16 +47,17 @@ play Extreme. The bike switch is available in Emerald and English FireRed rev 0 
 
 Radical Red is made by Soupercell and the Radical Red team. They are not affiliated with Tetherwalk; they only gave permission for Tetherwalk to support the hack. Tetherwalk does not include, host or link to Radical Red or its patch.
 
-Not included: any other ROM hack, and playing over the internet (online games are hidden in the app until they are switched on). Two devices play together over a local connection: one device hosts, on its own hotspot or on the home Wi-Fi both devices share, and the
-other joins with **Join with a code**, by QR code or by typing the host's code or address (see [the guide](docs/guide.md)).
+Not included: any other ROM hack, and online games (they are hidden in the app until they are switched on). Two devices play together over a local connection: one device hosts, on its own hotspot or on the home Wi-Fi both devices share, and the
+other joins with **Join with a code**, by QR code or by typing the host's code or address (see [the guide](docs/guide.md)). Two players in different homes can do the same over a virtual network they set up themselves; this is
+experimental (see [Playing from two different homes](docs/guide.md#playing-from-two-different-homes)).
 
 ## Requirements
 
 - Two devices: Android phone or tablet (arm64, Android 10 or newer), Windows PC, or Linux PC (x86_64, glibc 2.31 or newer, X11 or Wayland, OpenGL 3.3 or Vulkan). Both devices run the same build.
 - Your own ROM dump of a supported game (see "Bring your own ROM").
-- Both devices on the same Wi-Fi, or one on the other's hotspot.
+- Both devices on the same Wi-Fi, one on the other's hotspot, or both on the same virtual network (experimental).
 
-Tested on: two Android phones, a Windows PC (OBS view, Bluetooth gamepad) and a Linux desktop. See the known issues for what is not covered.
+This version, 0.1.0-alpha.2, was tested on Linux desktops. Its Android app was tested in an emulator, not yet on a phone, and its Windows package has only been started on Linux with Wine. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
 
 ## Install
 
@@ -147,7 +148,7 @@ Built with AI-assisted development; every change is reviewed and tested before r
   measured yet.
 - **Translations and revision 1** (Spanish, French, German, Italian; FireRed and LeafGreen rev 1) got a short sweep, not the full story run, and can have bugs that block progress.
 - **Speed x2 to x4** was measured only in the test emulator, not on a phone: battery and heat are unknown.
-- **Online rooms, and voice chat through them, are not offered yet.** Play is local, on the same Wi-Fi or a phone's hotspot; voice chat works there as an Experimental feature, PC only for now, off until you turn it on.
+- **Online rooms, and voice chat through them, are not offered yet.** Play is local, on the same Wi-Fi or a phone's hotspot, or over a virtual network between two homes (experimental); voice chat works there as an Experimental feature, PC only for now, off until you turn it on.
 - **Joining depends on your network.** A router that keeps devices apart (a guest network, client isolation) stops a join over the home Wi-Fi; join the host phone's own hotspot instead.
 - **"Delete game" is per device.** It removes the game from your device only. Your partner keeps theirs and is told, once, at the title
   screen, to pick CONTINUE or NEW GAME together.

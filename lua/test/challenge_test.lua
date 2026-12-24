@@ -196,6 +196,24 @@ function T.permadeath_box_of_the_fallen()
   assert(party_pids(m) == "1,3")
 end
 
+-- Every box full: the fallen one stays in the party, but a heal does not bring it back: it goes at the first free slot
+function T.with_full_boxes_a_fallen_one_stays_fallen()
+  local env, c = world({ mon(1), mon(2) })
+  local m = env.mem
+  local r = rules.merge({ permadeath = true })
+  c:tick(r, true, true, 0)
+  local free = c._free_slot
+  c._free_slot = function() return nil end
+  m.write16(A.gPlayerParty + 100 + 86, 0)
+  c:tick(r, true, true, 8)
+  assert(party_pids(m) == "1,2", "no room: nobody moves")
+  m.write16(A.gPlayerParty + 100 + 86, 20) -- a Pokémon Center
+  c:tick(r, true, true, 16)
+  c._free_slot = free
+  c:tick(r, true, true, 24)
+  assert(party_pids(m) == "1" and m.read32(LAST_BOX) == 2, party_pids(m))
+end
+
 function T.the_party_is_never_left_empty()
   local env, c = world({ mon(1, { hp = 0 }), mon(9, { egg = true }) })
   local note = c:tick(rules.merge({ permadeath = true }), true, true, 0)
@@ -311,6 +329,82 @@ function T.soul_link_failed_first_encounter_travels()
   b:on_message(msg)
   b:tick(r, true, false, 0)
   assert(party_pids(envB.mem) == "5" and envB.mem.read32(LAST_BOX) == 6, "the partner's one from there is buried")
+end
+
+function T.soul_link_a_caught_first_encounter_is_not_failed()
+  local envA, a = world({ mon(1, { met = 0x11 }) })
+  local r = rules.merge({ soul_link = true, first_encounter = true })
+  a:tick(r, true, true, 0)
+  wild(envA.mem, 25, 0x13, 0x777)
+  battle(envA.mem, true); a:tick(r, false, true, 8)
+  put(envA.mem, A.gPlayerParty + 100, mon(0x777, { met = 0x13 })); envA.mem.write8(A.gPlayerPartyCount, 2) -- caught
+  battle(envA.mem, false); a:tick(r, true, true, 16)
+  assert(challenge.area_seen(a.save, 0x13), "the area is spent")
+  assert(not challenge.area_failed(a.save, 0x13), "a catch must not fail the area for the pair")
+end
+
+function T.a_trio_keeps_both_partners_rule_state()
+  local envB, b = world({ mon(5, { met = 0x11 }), mon(6, { met = 0x13 }), mon(7, { met = 0x20 }) })
+  local r = rules.merge({ soul_link = true })
+  local function areas(sec)
+    local t = {}
+    for i = 1, 32 do t[i] = 0 end
+    t[sec // 8 + 1] = 1 << (sec % 8)
+    return pair.hex(string.char(table.unpack(t)))
+  end
+  b:on_message({ t = "cl", from = 1, f = areas(0x11), ty = 1 << 10 })
+  b:on_message({ t = "cl", from = 2, f = areas(0x13), ty = 1 << 11 })
+  assert(b.peer_t == (1 << 10 | 1 << 11), "both partners' types: " .. tostring(b.peer_t))
+  b:tick(r, true, false, 0)
+  assert(party_pids(envB.mem) == "7", "the fallen areas of both: " .. party_pids(envB.mem))
+end
+
+-- A pair wild battle cut by the connection is void: hold is set while the cable is still closing it
+function T.a_cut_pair_battle_spends_no_area()
+  local env, a = world({ mon(1, { met = 0x11 }) })
+  local r = rules.merge({ soul_link = true, first_encounter = true })
+  local function fight(sec, frame)
+    wild(env.mem, 25, sec, 0x777)
+    local before = challenge.area_failed(a.save, sec)
+    battle(env.mem, true); a.hold = true; a:tick(r, false, true, frame)
+    battle(env.mem, false); a:tick(r, false, true, frame + 8) -- home, the cable not closed yet
+    assert(challenge.area_failed(a.save, sec) == before, "nothing is decided while the cable is open")
+  end
+  fight(0x13, 8)
+  a:void(); a.hold = false; a:tick(r, true, true, 24)
+  assert(not challenge.area_seen(a.save, 0x13) and not challenge.area_failed(a.save, 0x13), "the area is free again")
+  -- the same battle not cut: it counts
+  fight(0x13, 40)
+  a.hold = false; a:tick(r, true, true, 56)
+  assert(challenge.area_seen(a.save, 0x13) and challenge.area_failed(a.save, 0x13), "a finished battle counts")
+  -- an area spent before stays spent when a later battle there is cut
+  fight(0x20, 72); a.hold = false; a:tick(r, true, true, 88)
+  fight(0x20, 104); a:void(); a.hold = false
+  assert(challenge.area_seen(a.save, 0x20) and challenge.area_failed(a.save, 0x20), "only the cut battle's mark is undone")
+end
+
+-- A pair battle cut before it began has marked nothing: the area an earlier battle spent, finished long ago, stays spent
+function T.a_cut_before_the_battle_frees_no_older_area()
+  local env, a = world({ mon(1, { met = 0x11 }) })
+  local r = rules.merge({ first_encounter = true })
+  wild(env.mem, 25, 0x13, 0x777)
+  battle(env.mem, true); a:tick(r, false, true, 8)
+  battle(env.mem, false); a:tick(r, true, true, 16)
+  assert(challenge.area_seen(a.save, 0x13), "the battle spends its area")
+  a.hold = true; a:tick(r, false, true, 24) -- a pair battle is starting: the cable is open, no battle yet
+  a:void(); a.hold = false; a:tick(r, true, true, 32)
+  assert(challenge.area_seen(a.save, 0x13), "and it stays spent")
+end
+
+-- The departed take their rule state with them; a short drop (no forget) keeps it
+function T.a_partner_who_left_stops_counting()
+  local _, b = world({ mon(5) })
+  b:on_message({ t = "cl", from = 1, ty = 1 << 10 })
+  b:on_message({ t = "cl", from = 2, ty = 1 << 11 })
+  b:forget(1)
+  assert(b.peer_t == 1 << 11, "seat 1 left: " .. tostring(b.peer_t))
+  b:forget()
+  assert(b.peer_t == nil and next(b.peers) == nil, "a pair's partner left: " .. tostring(b.peer_t))
 end
 
 function T.centers_do_not_heal()
@@ -503,6 +597,158 @@ function T.a_cancelled_battle_keeps_its_deaths()
   assert(party_pids(m) == "1,3" and m.read32(LAST_BOX) == 2 and m.read16(LAST_BOX + 30) == challenge.FALLEN, party_pids(m))
   c:tick(r, true, true, 400)
   assert(c.lives == 4, tostring(c.lives))
+end
+
+-- A real client over this world, for the pieces that live in lib/coop (a load, the partner's "hi", the pair results)
+local function client(env)
+  local c = Coop.new(env)
+  c.challenge.mem, c.challenge.save = env.mem, c.save
+  return c
+end
+
+function T.the_last_one_to_faint_in_a_lost_pair_battle_is_seen_before_the_heal()
+  local env = world({ mon(1), mon(2) })
+  local m, c = env.mem, client(env)
+  local ch, p, r = c.challenge, c.pair, rules.merge({ permadeath = true, lives = 2 })
+  c._rules = function() return r end
+  ch:tick(r, true, true, 0)
+  -- the battle's party comes back with both fainted and the heal follows in the next frame, between two looks of the rules
+  p.o, p.sel, p.base, p.r, p.active_rules = { id = 1 }, { 1, 2 }, 0, { outcome = pair.OUTCOME.LOST, lost = true }, r
+  p.backup = pair.party_bytes(m)
+  for slot = 0, 1 do m.write16(A.gPlayerParty + slot * 100 + 86, 0) end
+  p.battle = pair.party_bytes(m)
+  p:merge()
+  assert(p.state == "heal", tostring(p.state))
+  for slot = 0, 1 do m.write16(A.gPlayerParty + slot * 100 + 86, 20) end
+  ch:tick(r, true, true, 200)
+  assert(party_pids(m) == "1" and m.read32(LAST_BOX) == 2 and ch.lives == 0, party_pids(m) .. " lives " .. tostring(ch.lives))
+end
+
+function T.a_load_forgets_the_deaths_it_undid()
+  local env = world({ mon(1), mon(2) })
+  local m, c = env.mem, client(env)
+  local ch, r = c.challenge, rules.merge({ permadeath = true })
+  ch:tick(r, true, true, 0)
+  battle(m, true); m.write16(A.gPlayerParty + 86, 0); ch:tick(r, false, true, 8)
+  c:_new_life() -- an older checkpoint is loaded mid-battle (a lost battle with "retry", or by hand)
+  put(m, A.gPlayerParty, mon(1)); battle(m, false)
+  ch:tick(r, true, true, 16)
+  assert(party_pids(m) == "1,2" and m.read16(A.gPlayerParty + 30) ~= challenge.FALLEN, party_pids(m))
+end
+
+function T.a_load_forgets_what_the_partner_said_before_it()
+  local env = world({ mon(5, { met = 0x11 }), mon(6, { met = 0x13 }) })
+  local m, c = env.mem, client(env)
+  local ch, r = c.challenge, rules.merge({ soul_link = true })
+  ch:on_message({ t = "cl", f = ("00"):rep(2) .. "02" .. ("00"):rep(29) }) -- area 0x11 fell (byte 2, bit 1)
+  assert(ch.peer_f)
+  c:_new_life() -- both games go back to before that death
+  ch:tick(r, true, false, 0)
+  assert(party_pids(m) == "5,6", "a death the load undid is not applied again: " .. party_pids(m))
+end
+
+function T.the_partners_new_life_drops_its_old_fallen_and_hears_ours_again()
+  local env = world({ mon(1) })
+  local _, b = world({ mon(5) })
+  local r = rules.merge({ species_clause = true })
+  b:peer_life(nil, "aaaa0001")
+  b:on_message({ t = "cl", ty = 4, l = "aaaa0001" })
+  assert(b:message(r, "me") ~= nil and b:message(r, "me") == nil)
+  b:peer_life(nil, "aaaa0001")
+  assert(b.peer_t == 4 and b:message(r, "me") == nil, "the same life: nothing changes")
+  b:peer_life(nil, "bbbb0002")
+  assert(b.peer_t == nil, "the old game's word is gone")
+  local msg = b:message(r, "me")
+  assert(msg and msg.l == "me", "and theirs hears ours again")
+  b:on_message({ t = "cl", ty = 8, l = "cccc0003" }) -- it came before the "hi" that names that life
+  b:peer_life(nil, "cccc0003")
+  assert(b.peer_t == 8)
+  local c = client(env)
+  c.challenge:on_message({ t = "cl", ty = 4, l = "aaaa0001" })
+  c.in_room = true
+  c:_on_hi({ l = "dddd0004" })
+  assert(c.challenge.peer_t == nil, "Coop:_on_hi tells the tracker")
+end
+
+function T.a_last_one_that_fainted_of_poison_stays_dead_after_the_whiteout()
+  local env, c = world({ mon(1), mon(2) })
+  local m, r = env.mem, rules.merge({ permadeath = true })
+  c:tick(r, true, true, 0)
+  m.write8(A.sGlobalScriptContextStatus, 0) -- the poison message is up
+  m.write16(A.gPlayerParty + 86, 0); c:tick(r, true, true, 8)
+  m.write16(A.gPlayerParty + 86, 20); m.write8(A.sGlobalScriptContextStatus, 2) -- the whiteout healed the party
+  c:tick(r, true, true, 16)
+  assert(party_pids(m) == "2" and m.read32(LAST_BOX) == 1, party_pids(m))
+end
+
+function T.a_friendly_duel_kills_nobody()
+  local env, c = world({ mon(1), mon(2) })
+  local m, r = env.mem, rules.merge({ permadeath = true, lives = 3 })
+  c:tick(r, true, true, 0)
+  c.friendly = true
+  battle(m, true, true); m.write16(A.gPlayerParty + 86, 0); c:tick(r, false, true, 200)
+  assert(c.lives == 3, tostring(c.lives))
+  put(m, A.gPlayerParty, mon(1)); battle(m, false); c.friendly = false
+  c:tick(r, true, true, 400)
+  assert(party_pids(m) == "1,2", party_pids(m))
+end
+
+function T.the_partners_fainted_in_a_pair_battle_cost_no_life_here()
+  local env, c = world({ mon(1) })
+  local m, r = env.mem, rules.merge({ lives = 1 })
+  c:tick(r, true, true, 0)
+  battle(m, true, true)
+  put(m, A.gPlayerParty + 100, mon(99, { hp = 0 })); m.write8(A.gPlayerPartyCount, 2) -- the battle party holds the partner's
+  local note = c:tick(r, false, true, 200)
+  assert(c.lives == 1 and note == nil, tostring(c.lives))
+end
+
+function T.a_catching_lesson_is_nobodys_encounter()
+  local env, c = world({ mon(1) })
+  local m, r = env.mem, rules.merge({ first_encounter = true, soul_link = true })
+  for i, flag in ipairs({ 0x200, 0x8000, 0x10000 }) do -- Wally or the old man, the ghost, Teachy TV
+    wild(m, 25, 0x11 + i, 0x500 + i)
+    battle(m, true); m.write32(A.gBattleTypeFlags, flag); c:tick(r, false, true, 16 * i)
+    battle(m, false); c:tick(r, true, true, 16 * i + 8)
+    assert(not challenge.area_seen(c.save, 0x11 + i) and not challenge.area_failed(c.save, 0x11 + i), "flag " .. flag)
+  end
+end
+
+function T.a_pair_capture_fails_the_area_for_neither_player()
+  for _, mine in ipairs({ true, false }) do -- this player threw at the second wild Pokémon, or the partner caught
+    local env = world({ mon(1) })
+    local m, c = env.mem, client(env)
+    local ch, r = c.challenge, rules.merge({ soul_link = true, first_encounter = true })
+    ch:tick(r, true, true, 0)
+    wild(m, 25, 0x13, 0x777); put(m, A.gEnemyParty + 300, mon(0x888, { met = 0x13 }))
+    battle(m, true); ch:tick(r, false, true, 8)
+    c.pair.pump = function() return { wild = true, outcome = pair.OUTCOME.CAUGHT, sent = 0, recv = 0 } end
+    c:_pump_pair()
+    if mine then put(m, A.gPlayerParty + 100, mon(0x888, { met = 0x13 })); m.write8(A.gPlayerPartyCount, 2) end
+    battle(m, false); ch:tick(r, true, true, 16)
+    assert(challenge.area_seen(ch.save, 0x13) and not challenge.area_failed(ch.save, 0x13), tostring(mine))
+  end
+end
+
+function T.a_shiny_second_wild_pokemon_stays_catchable()
+  local env, c = world({ mon(1) })
+  local m, r = env.mem, rules.merge({ first_encounter = true, shiny_clause = true })
+  challenge.area_mark(c.save, 0x14)
+  wild(m, 25, 0x14, 0x12340000, 7)
+  put(m, A.gEnemyParty + 300, mon(0x00070001, { species = 25, otid = 7 })) -- shiny: pid halves ^ otid halves < 8
+  battle(m, true); c:tick(r, false, true, 8)
+  assert(not c.no_catch, "the shiny one may be caught")
+end
+
+function T.a_fallen_one_with_no_hp_does_not_stop_the_whiteout()
+  local env = world({ mon(1, { hp = 0 }), mon(2, { hp = 0 }) })
+  local m, c = env.mem, client(env)
+  m.write16(A.gPlayerParty + 30, challenge.FALLEN) -- the one permadeath kept: the last must not be boxed
+  assert(c:_ko_none(), "nothing stands: the whiteout is due")
+  m.write16(A.gPlayerParty + 86, 20) -- the marked one has HP: it still fights alone
+  assert(not c:_ko_none() and c:_none_to_pair(), "but never in a pair battle")
+  m.write16(A.gPlayerParty + 186, 20) -- a healthy one beside it
+  assert(not c:_none_to_pair())
 end
 
 return T

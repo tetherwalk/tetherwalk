@@ -6,7 +6,7 @@
 --
 -- When: only in a PAIR (2v2) battle against trainers, on the game that runs the battle engine (the pair's master, o.id == 0: the other game
 -- only draws what it is sent), with the rules of that battle saying Extreme+ (rules.extreme_plus: the switch on, the Extreme level, the pair
--- level Extreme) and a game that has the oracle (aiplus.capable: English Emerald and FireRed). A wild pair battle has no AI to improve, the
+-- level Extreme) and a game that has the oracle (aiplus.capable: every vanilla dump and Radical Red 4.1). A wild pair battle has no AI to improve, the
 -- Final Duel (o.duel) is two players. A SOLO single trainer battle gets it too, through its own gate
 -- (M.wanted_solo: rules.extreme_plus_solo and a plain single trainer battle: the type flags are TRAINER, plus the IS_MASTER bit the game sets): one hook on battler 1, the same search and
 -- the same profile as the pair's team. It runs on the game that fights it, with no partner involved.
@@ -21,6 +21,7 @@
 -- frame (H:turn_state, Team:read) and only the search runs in slices. The memory handed to M.new is the plain {read8..write32} table.
 local rules = require("lib.rules")
 local aiplus = require("lib.aiplus")
+require("lib.aiplus_hook") -- read with the mod, not at the first battle: once another script has run, mGBA's require looks in that one's folder
 
 local M = {}
 
@@ -110,7 +111,7 @@ P.__index = P
 ---@return table driver
 function M.new(opts)
   return setmetatable({ mem = opts.mem, factory = opts.team or default_team, log = opts.log or function() end, what = opts.what or "pair",
-    team = nil, failed = false, frames = 0, battles = 0, errors = 0 }, P)
+    team = nil, failed = false, frames = 0, report = nil, battles = 0, errors = 0 }, P)
 end
 
 --- True while a team is playing the battle.
@@ -128,7 +129,8 @@ function P:release()
 end
 
 --- One call a frame. on = Extreme+ should be playing now (a pair battle that wants it, in its battle state). Off releases the team and
---- clears the failed mark, so the next battle starts clean.
+--- clears the failed mark, so the next battle starts clean. A battle that failed leaves `report` = true at its end, for
+--- the caller to tell the players and clear.
 ---@param on boolean
 function P:frame(on)
   if not on then
@@ -136,6 +138,7 @@ function P:frame(on)
       self.log(("extreme+: %s battle over after %d frames"):format(self.what, self.frames))
       self:release()
     end
+    if self.failed then self.report = true end
     self.failed, self.frames = false, 0
     return
   end

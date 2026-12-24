@@ -11,7 +11,7 @@ import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { A, MON, pos, posStr, inOverworld, givePokemon, flag, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
 import { sym, PLACE, REC, FAMILY } from '../lib/addr.mjs';
-import { msgRe } from '../lib/msg.mjs';
+import { msgRe, msgAny } from '../lib/msg.mjs';
 import { teleport } from '../lib/story-case.mjs';
 
 export const title = 'a drop in turn 2 of a pair battle: cancelled in both, nothing changed, B comes back by itself and both play on';
@@ -47,7 +47,7 @@ const role = (e) => e.lua('return tostring(coop.client.trade.s and coop.client.t
 const paused = async (e) => (await role(e)) === 'W';
 const settled = async (d) => (await pairState(d.A)) === 'nil' && (await pairState(d.B)) === 'nil' &&
   ((await free(d.A)) || (await paused(d.A))) && ((await free(d.B)) || (await paused(d.B)));
-const notice = (e, from) => e.logs.slice(from).find((l) => msgRe('note.pair_cancelled').test(l));
+const notice = (e, from) => e.logs.slice(from).find((l) => msgAny(['note.pair_cancelled', 'note.pair_cancelled_lost', 'note.pair_cancelled_silent']).test(l));
 
 // one press per tick on whoever is in the battle: FIGHT and the first move (the cursor kept on FIGHT), texts passed
 async function pressTurn(d) {

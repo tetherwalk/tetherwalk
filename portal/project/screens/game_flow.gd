@@ -7,6 +7,7 @@
 
 extends RefCounted
 
+const SavesScreen := preload("res://saves_screen.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const CrashLog := preload("res://crash_log.gd")
 const JoinGame := preload("res://join_game.gd")
@@ -24,8 +25,11 @@ const VoiceChat := preload("res://voice_chat.gd")
 const VoiceHost := preload("res://voice_host.gd")
 const VoicePerm := preload("res://voice_perm.gd")
 const VoicePrefs := preload("res://voice_prefs.gd")
+const VoiceTalk := preload("res://voice_talk.gd")
+const TouchPad := preload("res://touch_pad.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
+var voice_talk: Node = null # the box that says who is talking (voice_talk.gd), while there is a voice node
 
 
 func _init(main) -> void:
@@ -85,6 +89,38 @@ func _cycle_speed() -> void:
 	_send_extras()
 	_show_speed(shell.extras_prefs.value("fast_forward"), Portal.fast_factor(shell.extras_prefs.value("fast_forward"), shell.status.get("x"), false))
 
+var _speed_held_told := false # said once per session
+
+var speed_hold := false # the hold-to-fast-forward key or button is down (main.gd _process)
+
+# Held: the client is told the top factor, so it works out what the current state and the partner allow; the preference stays as it is
+func _set_speed_hold(on: bool) -> void:
+	if on != speed_hold:
+		speed_hold = on
+		_send_extras()
+
+var _speed_ran := false # the chosen speed has run faster than x1 once
+var _speed_scene_told := false # said once per session
+
+# The first time the chosen speed drops to x1 by itself (a battle, a menu, a shared scene: x.ff false), one notice says so
+func _tell_speed_scene(want: int, covered: bool) -> void:
+	var x: Variant = shell.status.get("x")
+	if _speed_scene_told or covered or want <= 1 or not x is Dictionary:
+		return
+	if x.get("ff") == true:
+		_speed_ran = true
+	elif x.get("ff") == false and _speed_ran:
+		_speed_scene_told = true
+		shell.panels_ctl._notice(Lang.t("Battles, menus and shared scenes run at normal speed. Your chosen speed comes back afterwards"))
+
+# The first time the slower player holds this one back, one notice says why the chosen speed does not run
+func _tell_speed_held(want: int, covered: bool) -> void:
+	_tell_speed_scene(want, covered)
+	if _speed_held_told or not Portal.speed_held(want, shell.status.get("x"), covered):
+		return
+	_speed_held_told = true
+	shell.panels_ctl._notice(Lang.t("Your partner plays slower: you both play at the same speed while you can see each other"))
+
 # The badge and the pad's pill: `want` is the chosen factor, `got` what runs (1 in a shared scene, a battle with the partner, ...)
 func _show_speed(want: int, got: int) -> void:
 	if shell.pad != null:
@@ -108,7 +144,8 @@ func _send_extras() -> void:
 # The game reads the route guide while its page is open or the OBS view runs (the OBS card shows what the player revealed). The
 # streamer panel alone asks for the snapshot only (it draws no route guide: a phone does not read it for nothing).
 func _extras_call() -> String:
-	return shell.extras_prefs.lua_call(shell.obs_ctl.wants_data(), shell.route_guide != null or shell.obs_ctl.is_on(), shell.ach_on)
+	var call: String = shell.extras_prefs.lua_call(shell.obs_ctl.wants_data(), shell.route_guide != null or shell.obs_ctl.is_on(), shell.ach_on)
+	return call.replace("ff=%d" % int(shell.extras_prefs.value("fast_forward")), "ff=4") if speed_hold else call
 
 func _quit_to_lobby() -> void:
 	CrashLog.note("game", "quit to menu")
@@ -123,6 +160,7 @@ func _quit_to_lobby() -> void:
 	shell.obs_ctl.game_left()
 	shell.core.unload() # runs the client's shutdown callbacks and flushes the battery save
 	shell.core = null
+	shell.diary.end()
 	shell.play_ctl._release_wifi() # only now: the client's socket was closed while the host could still hear it (else its seat stays taken)
 	shell.game_wifi = {}
 	shell.game_hotspot = false
@@ -149,8 +187,8 @@ func _status_text() -> String:
 		return Lang.t("Waiting for your partner... (opening your Wi-Fi again)")
 	if shell.status.get("in_room", false):
 		if shell.status.get("host", false):
-			return Lang.t("Room %s (you host). Partner: %s") % [shell.status.room, Portal.partner_state(shell.status, shell.had_partner)]
-		return Lang.t("Room %s. Partner: %s") % [shell.status.room, Portal.partner_state(shell.status, shell.had_partner)]
+			return _slow_line(Lang.t("Room %s (you host). Partner: %s") % [shell.status.room, Portal.partner_state(shell.status, shell.had_partner)])
+		return _slow_line(Lang.t("Room %s. Partner: %s") % [shell.status.room, Portal.partner_state(shell.status, shell.had_partner)])
 	if shell.status.get("reconnecting", false):
 		return Lang.t("Waiting for your partner... (reconnecting)") if shell.playing_local else Lang.t("Connection lost. Reconnecting...")
 	if shell.connect_started > 0:
@@ -159,11 +197,14 @@ func _status_text() -> String:
 		return Lang.t("Could not enter a room: check the code and the server.")
 	return Lang.t("Not in a room.")
 
+func _slow_line(line: String) -> String:
+	return "%s - %s" % [line, Lang.t("Slow connection")] if shell.link_quality.slow else line
+
 # The status band's text: the status line, without the room code when the player left it out (overlay_prefs.gd band_room). The menu always
 # shows the whole line.
 func _band_text() -> String:
 	if not shell.overlay_prefs.value("band_room") and shell.status.get("in_room", false) and not shell.wifi_lost and not shell.hotspot_lost:
-		return Lang.t("Partner: %s") % Portal.partner_state(shell.status, shell.had_partner)
+		return _slow_line(Lang.t("Partner: %s") % Portal.partner_state(shell.status, shell.had_partner))
 	return _status_text()
 
 func _refresh_hud() -> void:
@@ -198,7 +239,7 @@ func _on_event(ev: Dictionary) -> void:
 			h = {"create": _create_room}
 		"D16":
 			h = {"retry": _retry_connect, "local": _go_local}
-		"D17":
+		"D17", "D54":
 			h = {"quit": _quit_to_lobby}
 		"D18":
 			h = {"retry": _repeat_save.bind(int(p.get("slot", 0)))}
@@ -211,6 +252,7 @@ func _on_event(ev: Dictionary) -> void:
 				return # the client asks it in the game's own yes/no box (Coop:_cp_ask); the menu keeps Accept and Reject
 			p["who"] = Lang.t("Your partner")
 			h = {"load": shell.panels_ctl._answer_save.bind(true)}
+	p["interrupts"] = shell.core != null # nobody pressed anything to get here
 	Notices.open(str(m.id), shell, p, h)
 
 func _create_room() -> void:
@@ -260,9 +302,18 @@ func _voice_status(st: Dictionary) -> void:
 		VoiceBridge.install(shell.core)
 		shell.voice_failed = ""
 	elif not want and shell.voice != null:
+		_voice_let_go() # the next room starts with nobody pressing Talk
 		shell.voice.queue_free()
 		shell.voice = null
+	_voice_talk_sync()
 	_voice_sync()
+
+# Push to talk is let go: nothing is sent until the player presses the key or the Talk button again
+func _voice_let_go() -> void:
+	shell.voice_key = false
+	shell.voice_ptt = false
+	if shell.voice != null:
+		shell.voice.ptt_down = false
 
 func _voice_fail(why: String) -> void:
 	shell.voice_failed = why
@@ -289,8 +340,12 @@ func _voice_sync() -> void:
 		shell.voice_failed = "" # flipping the switch is a fresh start
 	if shell.voice == null:
 		return
+	if is_instance_valid(voice_talk):
+		voice_talk.set_on(VoicePrefs.value("show_talking"))
 	shell.voice.local_game = shell.playing_local and not _voice_remote(shell.tracked_room)
 	shell.voice.open_mic = VoicePrefs.open_mic()
+	if not on:
+		_voice_let_go()
 	shell.voice.ptt_down = shell.voice_ptt
 	for sn in 3:
 		shell.voice.set_volume(sn, VoicePrefs.volume(sn))
@@ -299,6 +354,72 @@ func _voice_sync() -> void:
 		shell.voice.join()
 	elif not on and shell.voice.state != VoiceChat.State.OFF:
 		shell.voice.leave("off")
+
+# The box that says who is talking (voice_talk.gd): there with the voice node, over the game and under the menu and the keys
+func _voice_talk_sync() -> void:
+	if shell.voice == null:
+		if is_instance_valid(voice_talk):
+			voice_talk.queue_free()
+		voice_talk = null
+		return
+	if is_instance_valid(voice_talk):
+		voice_talk.voice = shell.voice
+		return
+	if not is_instance_valid(shell.game) or not is_instance_valid(shell.menu):
+		return
+	voice_talk = VoiceTalk.new()
+	voice_talk.voice = shell.voice
+	voice_talk.name_of = _voice_name
+	voice_talk.keys = _voice_talk_keys
+	voice_talk.others = _voice_talk_others
+	voice_talk.area = func(): return shell.screen.get_global_rect()
+	voice_talk.set_on(VoicePrefs.value("show_talking"))
+	shell.game.add_child(voice_talk)
+	shell.game.move_child(voice_talk, shell.menu.get_index())
+	for box: Control in [shell.notice, shell.invite_box, shell.partner_hint, shell.extras_box]:
+		box.visibility_changed.connect(voice_talk.replace, CONNECT_DEFERRED)
+	shell.screen.item_rect_changed.connect(voice_talk.replace, CONNECT_DEFERRED)
+	if shell.pad != null:
+		shell.pad.laid_out.connect(voice_talk.replace, CONNECT_DEFERRED)
+
+func _voice_talk_keys() -> Array:
+	var out := []
+	if shell.pad != null:
+		for c: Control in shell.pad.controls.values():
+			if c.is_visible_in_tree():
+				out.append(c.get_global_rect().grow(VoiceTalk.GROW))
+	return out
+
+# The menu handle and the request count are along the top; the status band and the boxes over the game are where the player put them
+func _voice_talk_others() -> Array:
+	var out := []
+	for c: Variant in [shell.hud, shell.menu_badge, shell.notice, shell.invite_box, shell.partner_hint, shell.extras_box]:
+		if is_instance_valid(c) and c.is_visible_in_tree():
+			out.append(c.get_global_rect())
+	if shell.pad != null:
+		var safe: Rect2 = shell.pad.safe_rect()
+		out.append(Rect2(safe.get_center().x - TouchPad.HANDLE.x / 2.0, safe.position.y, TouchPad.HANDLE.x, TouchPad.HANDLE.y))
+	return out
+
+## The name of the player in a seat of the room: a trio room's own, the slot's partner in a room of two, else "Player N"
+func _voice_name(seat: int) -> String:
+	var n := ""
+	if shell.trio_room.active:
+		n = SlotStore.clean_name(str(shell.trio_room.seats[seat].name))
+	elif shell.playing_slot > 0 and shell.settings.sha1 != "":
+		n = SlotStore.clean_name(str(shell.roms_ctl._slot_store().get_slot(shell.settings.sha1, shell.playing_slot, shell.cfg).get("partner", "")))
+	return n if n != "" else Lang.t("Player %d") % (seat + 1)
+
+## The seats of the other players who are in the room now
+func _voice_others() -> Array:
+	var own: int = shell.voice.seat if shell.voice != null and shell.voice.seat >= 0 else -1
+	if shell.trio_room.active:
+		own = own if own >= 0 else shell.trio_room.you
+		return range(TrioRoom.SEATS).filter(func(s: int): return s != own and shell.trio_room.seats[s].state == TrioRoom.HERE)
+	if shell.status.get("partner", false) != true:
+		return []
+	own = own if own >= 0 else (0 if shell.status.get("host", false) else 1)
+	return [1 if own == 0 else 0]
 
 # Gives a settings screen what the Voice section needs
 func _voice_wire(s: SettingsScreen) -> void:
@@ -312,6 +433,8 @@ func _on_status(st: Dictionary) -> void:
 	if shell.watch_state.take_status(st):
 		shell.menu_ctl._watch_changed()
 	shell.trio_room.take_status(st)
+	if st.get("in_room", false) == true and shell.trio_room.remember(shell.cfg, str(st.get("room", "")), st.get("host")):
+		shell.roms_ctl._save_cfg()
 	shell.reserve_cmd.set_you(shell.trio_room.you)
 	for i in TrioRoom.SEATS:
 		shell.reserve_cmd.set_name(i, shell.trio_room.seats[i].name)
@@ -323,6 +446,8 @@ func _on_status(st: Dictionary) -> void:
 	shell.obs_ctl.on_status(st)
 	if shell.battle_link != null:
 		var bsrv = Portal.parse_server(shell.server_text)
+		if not bsrv.has("error"):
+			bsrv = shell.play_ctl.dial(bsrv)
 		shell.battle_link.on_status(st, str(bsrv.get("host", "")), int(bsrv.get("port", 0)))
 	shell.menu_ctl._cmd_changed()
 	if shell.battle_link != null and shell.reserve_cmd.can_answer():
@@ -347,7 +472,7 @@ func _on_status(st: Dictionary) -> void:
 	var rq: Variant = shell.saves_view.get("req")
 	var rkey := (str(rq.get("id", "")) + "|" + str(rq.get("label", ""))) if rq is Dictionary else ""
 	if rkey != "" and rkey != shell.last_req_key:
-		_on_event({"code": "load_asked", "label": str(rq.get("label", Lang.t("a save")))})
+		_on_event({"code": "load_asked", "label": SavesScreen.source_text(rq.get("label"))})
 	shell.last_req_key = rkey
 	if shell.route_guide != null:
 		shell.route_guide.refresh(st)
@@ -377,7 +502,7 @@ func _on_status(st: Dictionary) -> void:
 	var ans: Variant = shell.settings_view.get("answer", {})
 	if ans is Dictionary and ans.has("n") and int(ans.n) != shell.last_answer_n: # the host answered a request of this player
 		shell.last_answer_n = int(ans.n)
-		shell.panels_ctl._notice((Lang.t("The host accepted: %s -> %s") if ans.get("ok", false) else Lang.t("The host rejected: %s -> %s")) % [shell.settings.title(str(ans.k)), shell.settings.value_text(str(ans.k), ans.v)])
+		shell.panels_ctl._notice((Lang.t("The host accepted: %s (%s)") if ans.get("ok", false) else Lang.t("The host rejected: %s (%s)")) % [shell.settings.title(str(ans.k)), shell.settings.value_text(str(ans.k), ans.v)])
 	shell.boxes_ctl._extras_status(st)
 	if shell.solo_ctl.note_status(st, shell.playing_slot) and shell.settings.sha1 != "": # the starter is chosen and a battle is over: the guest may play this game alone
 		shell.roms_ctl._slot_store().update(shell.settings.sha1, shell.playing_slot, {"alone_ok": true}, shell.cfg)
@@ -397,6 +522,7 @@ func _on_status(st: Dictionary) -> void:
 				shell.roms_ctl._save_cfg()
 				_note_guest(room)
 			shell.had_partner = true
+			shell.diary.partner_seen()
 			if shell.friends.set_pair(shell.server_text, room, shell.pair_of_view(shell.saves_view), shell.playing_local): # the slot picker selects this game next time
 				shell.roms_ctl._save_cfg()
 			var pr = shell.pair_of_view(shell.saves_view)
@@ -468,6 +594,11 @@ func _on_core_line(raw: String) -> void:
 			_on_event(r.event)
 		"perf":
 			shell.perf.rtt = int(r.rtt)
+			if shell.link_quality.add(int(r.rtt)):
+				_refresh_hud()
+				if shell.link_quality.slow and not shell.link_quality.told: # said once a game; the status line keeps saying it
+					shell.link_quality.told = true
+					shell.panels_ctl._notice(Lang.t("Slow connection: your partner may move a little late."))
 		"chunk":
 			pass # a piece of a longer line (the spoiler log, a long status line): taken by route_line; no print, no notice
 		"debug":

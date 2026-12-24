@@ -47,6 +47,7 @@ var inputs: Array = [] # per seat: the SubViewport the shell pushes the seat's p
 var size_mult: Array = [] # per seat: its "UI size" setting
 var rects: Array = [] # per seat: where it is now (an empty rect: hidden, still running)
 var pads := {} # connected controller device -> {name, guid}: Input's, plus the ones a check adds (add_pad)
+var left_by := {} # model (guid) of an unplugged controller -> the seat that held it; -1: two seats held that model
 var density := 1.0
 var mode := "split": # "split" | "one_view" | "phone"; apply is what a mode ends in
 	set(v):
@@ -81,6 +82,8 @@ static func enter(first: Node) -> String:
 		return "unsupported"
 	if active != null and is_instance_valid(active):
 		return "busy"
+	if Seats.free_seat() == 0:
+		return "full" # before anything moves: a shell that cannot start would take the first player's screen down with it
 	var shell: Control = (load("res://two_players.gd") as GDScript).new()
 	shell.name = "TwoPlayers"
 	first.get_tree().root.add_child(shell)
@@ -93,7 +96,7 @@ static func enter(first: Node) -> String:
 
 func _ready() -> void:
 	process_priority = 1000 # last of the frame: whatever seat ran before, the next code starts on seat 1 (Seats.current = 0)
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT) # already in the tree: the anchors alone would keep the size of now, 0 x 0
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	theme = UITheme.build()
 	var w := get_window()
@@ -120,6 +123,7 @@ func start(first: Node, seats := 2) -> String:
 		return "unsupported" # only the process's own seat can be adopted
 	var parent := first.get_parent()
 	if parent != null:
+		first.set("moving", true)
 		parent.remove_child(first) # its Gamepad leaves the tree: its ui scope is rebuilt below (gamepad.sync_ui_buttons)
 	add_seat(first)
 	first.rehome()
@@ -526,6 +530,11 @@ func add_pad(device: int, dev_name := "", guid := "") -> void: # a controller ap
 func auto_assign() -> void:
 	var ids := pads.keys()
 	ids.sort()
+	for d in ids: # a controller that comes back goes to the player who held it
+		var was: int = left_by.get(pads[d].guid, -1)
+		if not router.pad_seat.has(d) and was >= 0 and was < mains.size() and not router.pad_seat.values().has(was):
+			router.pad_seat[d] = was
+			left_by.erase(pads[d].guid)
 	for d in ids:
 		if router.pad_seat.has(d):
 			continue
@@ -558,6 +567,7 @@ func sync_pads() -> void:
 ## "Player 1, press a button": the pads are let go and each seat claims the next press in turn
 func start_claims() -> void:
 	router.pad_seat.clear()
+	left_by.clear()
 	router.claims.clear()
 	for i in mains.size():
 		router.claim(i)
@@ -585,9 +595,17 @@ func _on_pad(device: int, connected: bool) -> void:
 		if router.claims.is_empty():
 			auto_assign()
 	else:
-		pads.erase(device)
-		router.release(device)
-		sync_pads()
+		drop_pad(device)
+
+
+## A controller is gone. Its seat is remembered by model, unless two players held the same model: then nothing tells them apart
+func drop_pad(device: int) -> void:
+	var id: String = pads.get(device, {}).get("guid", "")
+	if id != "" and router.pad_seat.has(device):
+		left_by[id] = -1 if left_by.has(id) else router.pad_seat[device]
+	pads.erase(device)
+	router.release(device)
+	sync_pads()
 
 
 func set_keyboard_seat(i: int) -> void: # -1: the keyboard drives nobody
@@ -640,7 +658,7 @@ func play_together() -> String:
 		b.selected_rom = a.selected_rom # the ROM library is shared; each seat has its own saves
 	a._as_seat()
 	a.room_seats = mains.size() # the relay fixes a room's size when it is created: a trio room when three seats play
-	a._play("", "127.0.0.1:%d" % Portal.LOCAL_PORT, true, false)
+	a._play("", "127.0.0.1:%d" % Portal.own_port, true, false)
 	Seats.current = 0
 	stage = "hosting" if a.core != null else "failed"
 	return "" if stage == "hosting" else "failed"
@@ -660,10 +678,11 @@ func _process(_delta: float) -> void:
 		for i in range(1, mains.size()):
 			var b: Node = mains[i]
 			b._as_seat()
-			b._play(Portal.ANY_ROOM, "127.0.0.1:%d" % Portal.LOCAL_PORT, true, false)
+			b._play(Portal.ANY_ROOM, "127.0.0.1:%d" % Portal.own_port, true, false)
 			Seats.current = 0
 			if b.core == null:
 				stage = "failed"
+				_stage_note = Lang.t("The game could not start.")
 	elif stage == "joining" and all_in_room():
 		stage = "together"
 	_refresh_status()
@@ -790,6 +809,7 @@ func _fill_panel() -> void:
 		box.add_child(_three_tag())
 	_status = Label.new()
 	_status.name = "status"
+	_status.accessibility_live = AccessibilityServer.LIVE_POLITE
 	box.add_child(_status)
 
 

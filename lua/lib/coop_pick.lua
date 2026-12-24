@@ -29,11 +29,12 @@
 -- runs the native whiteout (CB2_WhiteOut) and pays as the fighters do. State (self.lend, the reserve's game):
 --   k         the lend key (`rm` and `rb` carry it as `s`)
 --   f         the fighters { first, second } (the first is the battle's master, who sends `rb`)
---   money0    the money before the battle (a loss pays from it)
+--   money0    the money right before the whiteout (a loss pays from it)
 --   state     "out" (lent, held), "white" (a loss, the whiteout is due), "whiting", "evolve"
 --   evo, ev   the party slots to evolve, and the one under way ("sent", "in", "back")
 local peers = require("lib.peers")
 local pair = require("lib.pair")
+local mon = require("lib.mon")
 local mailbox = require("lib.mailbox")
 local tune = require("lib.tune")
 local N = require("lib.names")
@@ -213,12 +214,15 @@ return function(Coop, D)
 
   --- The pick ends without a result: cancelled by a seat, or a drop. The script of the challenged game ends and the trainer stays.
   --- `inside`: called from Coop:_pair_lost (do not enter it again). `told`: it came from a `bx` (nothing more to send).
+  --- Not while the battle goes on here without the other fighter (Pair:goes_on): it ends by itself and its result still counts
+  --- (Coop:_bpk_finished); one that is cut in the end closes the pick then.
   ---@param why string
   ---@param inside? boolean
   ---@param told? boolean
   function Coop:_bpk_clear(why, inside, told)
     local bp = self.bp
     if not bp then return end
+    if bp.began and self.pair:goes_on() then self.pair:abort(why); return end
     self.bp = nil
     if not told then self:send({ t = "bx", s = self.seat, why = why, echo = true }) end
     local pr = self.pb_request
@@ -229,8 +233,25 @@ return function(Coop, D)
     self:event("bx", { why = why })
   end
 
+  --- This game was loaded (or started) again with the card open: the script that asked is gone, and the seat with it, so the card
+  --- closes for the three. With the order fixed, a reserve's load stops nobody; a battle that began ends by the pair's own way.
+  function Coop:_bpk_loaded()
+    local bp = self.bp
+    if bp and bp.began then return end
+    if bp and bp.go and bp.q[3] == self.seat then self.bp = nil; return end
+    if bp then
+      bp.held_script = false -- no script waits in the loaded game: nothing to release
+      self:_bpk_clear("a game was loaded")
+    elseif self.bp_mine then
+      self:send({ t = "bx", s = self.seat, why = "a game was loaded", echo = true }) -- after our own "bq", still on its way
+    end
+    self.bp_mine = nil
+  end
+
   function Coop:_bpk_drop(why)
     if self.bp_mine then
+      -- our "bq" may have reached the others before its echo was lost: the card it opened there closes with ours
+      self:send({ t = "bx", s = self.seat, why = why, echo = true })
       self.bp_mine = nil
       self.pb_release = true
     end
@@ -297,7 +318,8 @@ return function(Coop, D)
       return
     end
     local l = self.lend
-    if l and s ~= nil and s == l.f[1] and l.state == "out" then -- the master left before it sent `rb`: nothing comes back
+    -- (only "out" names the fighters: once `rb` came nothing more is owed)
+    if l and s ~= nil and l.state == "out" and s == l.f[1] then -- the master left before it sent `rb`: nothing comes back
       self:_lend_free("the first fighter left")
     end
     if self.bp or self.bp_mine then self:_bpk_drop("a player left") end
@@ -333,7 +355,8 @@ return function(Coop, D)
       self.env.log("trainer pick: the reserve has no Pokemon that can fight, it lends none")
       return
     end
-    self.lend = { k = k, f = { bp.q[1], bp.q[2] }, mons = mons, money0 = self.save:money(), state = "out", frame = self.frame }
+    self.lend = { k = k, f = { bp.q[1], bp.q[2] }, mons = mons, state = "out", frame = self.frame }
+    self.lent_out = { k = k, mons = mons, items = {} } -- what went out: outlives the hold (a late `rb` is compared with it)
     self.env.log(string.format("trainer pick: the reserve lends %d Pokemon", math.min(#elig, 2)))
     self:event("rm", { n = math.min(#elig, 2) })
   end
@@ -389,6 +412,32 @@ return function(Coop, D)
     end
   end
 
+  -- Whether this game's own Pokémon changed since it was lent: experience, species, held item or moves. `sent`: the bytes that went
+  -- out (two may be alike), nil when this game has no record of the loan: then the one with more experience counts.
+  local function trained(old, sent, back)
+    if not sent then return pair.mon_exp(old) > pair.mon_exp(back) end
+    local function sum_up(b)
+      return string.format("%d %d %d %s", pair.mon_exp(b), mon.subs_species(mon.subs(b)), mon.item(b), table.concat(mon.moves(b), ","))
+    end
+    for i = 1, 2 do
+      if sent[i] and pair.same_mon(old, sent[i]) and sum_up(sent[i]) == sum_up(old) then return false end
+    end
+    return true
+  end
+
+  --- The items the reserve spent in a battle that then counted for nothing go back into its bag, once; and out again if the
+  --- battle turns out to count (its `rb` came after this game had given it up).
+  ---@param give boolean
+  function Coop:_lend_items(give)
+    local lo = self.lent_out
+    if not lo or #lo.items == 0 or (lo.given or false) == give then return end
+    lo.given = give
+    for _, i in ipairs(lo.items) do
+      if give then self.save:return_item(i) else self.save:remove_item(i) end
+    end
+    self.env.log(string.format("trainer pick: %d item(s) of the reserve %s", #lo.items, give and "back in the bag" or "spent after all"))
+  end
+
   --- `rb` (a delivery, so the relay keeps it until this game takes it): the reserve's Pokémon and its part. A late one (after
   --- the hold let go) is still taken: the copies are this game's own Pokémon, found by personality and trainer id.
   ---@param msg table
@@ -399,9 +448,14 @@ return function(Coop, D)
     self.lend_seen[k] = true
     local l = self.lend
     if l and l.k ~= k then l = nil end
-    local money0 = l and l.money0 or self.save:money()
     if l then self.lend = nil end
+    local lo = self.lent_out and self.lent_out.k == k and self.lent_out or nil
+    if lo then
+      self:_lend_items(msg.x == true)
+      self.lent_out = nil
+    end
     if msg.x == true then
+      if lo then self.rc_item = nil end -- a word about an item of that battle that is still to come spends nothing
       self.env.log("trainer pick: the battle ended without the reserve's Pokemon, nothing comes back")
       self:event("rb", { x = true })
       return
@@ -416,9 +470,12 @@ return function(Coop, D)
         for slot = 1, count do -- in the lend's order: two alike (the same personality and id) go back to their own slots
           local old = mon_of(party, slot)
           if not used[slot] and pair.same_mon(old, b) then
+            used[slot] = true
+            -- this game went on without the others meanwhile (its connection dropped) and its Pokémon gained something: it stays
+            if trained(old, lo and lo.mons, b) then break end
             pair.write_party_at(m, A.gPlayerParty + (slot - 1) * pair.MON_BYTES, b)
-            used[slot], back = true, back + 1
-            if msg.won == true and b:byte(pair.MON_LEVEL) > old:byte(pair.MON_LEVEL) then evo[#evo + 1] = slot - 1 end
+            back = back + 1
+            if msg.won == true and b:byte(pair.MON_LEVEL) > old:byte(pair.MON_LEVEL) then evo[#evo + 1] = { slot = slot, id = b:sub(1, 8) } end
             break
           end
         end
@@ -428,8 +485,9 @@ return function(Coop, D)
     if msg.won == true and share > 0 then self.save:set_money(self.save:money() + share) end
     self.env.log(string.format("trainer pick: %d of the reserve's Pokemon back%s", back,
       msg.lost == true and ", the trio lost" or (", +" .. share)))
+    self.challenge:faints(self:_rules()) -- before the heal below: the rules look only every 8 frames
     if msg.lost == true then
-      self.lend = { k = k, state = "white", money0 = money0, ml = int(msg.ml) or 50, frame = self.frame }
+      self.lend = { k = k, state = "white", ml = int(msg.ml) or 50, frame = self.frame }
     elseif #evo > 0 then
       self.lend = { k = k, state = "evolve", evo = evo, frame = self.frame }
     end
@@ -442,6 +500,7 @@ return function(Coop, D)
     if not self.lend then return end
     self.env.log("trainer pick: the reserve's lend ends: " .. why)
     self.lend = nil
+    self:_lend_items(true)
   end
 
   --- Whether the reserve's lend holds this game's controls (Coop:_hold_controls). Out and back in the room: until `rb`. Not while a
@@ -473,6 +532,7 @@ return function(Coop, D)
           l.state = "heal"
           return
         end
+        l.money0 = self.save:money()
         l.bld = m.read16(REG_BLDCNT)
         m.write16(REG_BLDCNT, 0xFF) -- every layer darkened while the routine counts
         m.write16(REG_BLDY, 0)
@@ -517,8 +577,10 @@ return function(Coop, D)
       return { cmd = mailbox.CMD.HEAL_PARTY, arg = 0, lend = "heal" }
     elseif l.state == "evolve" and l.ev == nil and #l.evo > 0 and not self.bp and not self.pb_continue and self:_free_for_pair()
       and m.read8(A.gPlayerAvatar + 2) == 0 and m.read8(A.gPlayerAvatar + 3) == 0 then
+      local slot = pair.next_evo(m, l.evo) -- where that Pokémon is now: the reserve may have reordered its party
+      if not slot then return nil end
       l.ev = "sent"
-      return { cmd = mailbox.CMD.EVOLVE, arg = table.remove(l.evo, 1), lend = "evolve" }
+      return { cmd = mailbox.CMD.EVOLVE, arg = slot, lend = "evolve" }
     end
     return nil
   end
@@ -530,7 +592,7 @@ return function(Coop, D)
     local l = self.lend
     if not l then return end
     if p.lend == "heal" then
-      self.save:set_money(pair.loss_money(l.money0, l.ml))
+      self.save:set_money(pair.loss_money(self.save:money(), l.ml))
       self.lend = nil
     elseif p.lend == "evolve" then
       l.ev = res == 0 and "in" or nil -- 1: it does not evolve

@@ -209,6 +209,49 @@ function T.stage_delta()
   assert(#pair.stage_delta(x, x) == 0)
 end
 
+-- A battle cut while the two games are still meeting: the code gives callback1 back from gPreBattleCallback1, which the game has
+-- not written yet (zero after a boot). It gets the callback1 the game has now; once the battle has taken callback1, it is left alone.
+-- The game's link error screen leaves callback1 empty: without one the world comes back frozen, so it gets the mod's.
+function T.abort_before_the_battle_keeps_callback1()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local save = { money = function() return 0 end, bag_raw = function() return nil end }
+  local overworld = A.CB1_Overworld | 1
+  for _, c in ipairs({ { cb1 = overworld, want = overworld }, { cb1 = 0, want = require("lib.loader").entry() or overworld },
+    { cb1 = 0x08000101, want = 0x1234 } }) do
+    local env = { mem = F.mem() }
+    local p = pair.new(env, function() end, save)
+    p:begin({ id = 0, role = 0, a = 1, b = 2, lone = false, keep_b = true, tids = { [0] = 1, [1] = 2 }, sid = 1 })
+    p.state = "starting"
+    env.mem.write32(A.gMain, c.cb1)
+    env.mem.write32(A.gPreBattleCallback1, c.want == 0x1234 and 0x1234 or 0)
+    p:abort("the partner has disconnected")
+    p:pump(false, false)
+    assert(p.box:u8("PB_ABORT") == 1)
+    assert(env.mem.read32(A.gPreBattleCallback1) == c.want, string.format("%08x", env.mem.read32(A.gPreBattleCallback1)))
+  end
+end
+
+-- Whoever is asked for a battle has their controls held from the acceptance on: a script of theirs would go on under the battle's start.
+-- A battle cancelled before it began gives them back; controls somebody else holds, or a script's, are not touched.
+function T.asked_player_is_held_until_the_battle()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local save = { money = function() return 0 end, bag_raw = function() return nil end, set_money = function() end, set_bag_raw = function() end }
+  for _, c in ipairs({ { role = 0, lock = 0, status = 2, held = 1, after = 0 }, { role = 0, lock = 1, status = 1, held = 1, after = 1 },
+    { role = 1, lock = 1, status = 1, held = 1, after = 1 }, { role = 0, lock = 0, status = 0, held = 0, after = 0 } }) do
+    local env = { mem = F.mem() }
+    local m, p = env.mem, pair.new(env, function() end, save)
+    m.write8(A.sLockFieldControls, c.lock)
+    m.write8(A.sGlobalScriptContextStatus, c.status)
+    p:begin({ id = 1, role = c.role, a = 1, b = 2, lone = false, keep_b = true, tids = { [0] = 1, [1] = 2 }, sid = 1 })
+    assert(m.read8(A.sLockFieldControls) == c.held, "held from the first frame")
+    p:abort("the partner has disconnected")
+    p:pump(true, true)
+    assert(m.read8(A.sLockFieldControls) == c.after, "given back, and only what was held here")
+  end
+end
+
 -- Each battle is a session; what comes from another session is dropped and the outgoing queue starts empty.
 function T.session_id()
   local F = require("test.fake")
@@ -342,6 +385,29 @@ end
 
 -- Pair wild battle. No menu (the first 3 standing), the two wild Pokémon and the party sizes into the mailbox, no prize,
 -- the caught one for whoever threw it, and evolution only for our own that levelled up on winning.
+-- The partner may be on a Pokemon Center's ground floor: the game's wireless task there must have ended before the battle starts
+function T.union_room_ends_first()
+  local A = require("data.symbols").addr
+  local env = { mem = require("test.fake").mem() }
+  local m, U = env.mem, pair.UNION_ROOM
+  local p = pair.new(env, function() end, {})
+  assert(p:end_union_room() == true, "no such task: nothing to wait for")
+  local task, room = A.gTasks + 5 * 0x28, 0x02010000
+  m.write32(task, A.Task_InitUnionRoom | 1)
+  assert(p:end_union_room() == true, "a slot that is not active does not count")
+  m.write8(task + 4, 1)
+  m.write32(A.sWirelessLinkMain, room)
+  for s = 0, U.LISTENING - 1 do
+    m.write8(room + U.STATE, s)
+    assert(p:end_union_room() == false and m.read8(room + U.STATE) == s, "still starting: waits, touches nothing")
+  end
+  m.write8(room + U.STATE, U.LISTENING)
+  assert(p:end_union_room() == false and m.read8(room + U.STATE) == U.CLOSE, "listening: asked to close")
+  assert(p:end_union_room() == false and m.read8(room + U.STATE) == U.CLOSE, "the game has not closed it yet")
+  m.write8(task + 4, 0)
+  assert(p:end_union_room() == true, "gone: the battle may start")
+end
+
 function T.wild_flow()
   local F = require("test.fake")
   local mailbox = require("lib.mailbox")
@@ -391,6 +457,8 @@ function T.wild_flow()
   for k = 1, 100 do env.mem.write8(A.gEnemyParty + k - 1, caught:byte(k)) end
   box:set_u8("CATCH_WHO", 2)
   env.mem.write8(A.gBattleOutcome, pair.OUTCOME.CAUGHT)
+  local fought = pair.arrange(table.concat(party), p.sel) -- the party the stub leaves in the battle: the slave's in 3-5
+  for k = 1, 300 do env.mem.write8(A.gPlayerParty + 300 + k - 1, fought:byte(k)) end
   env.mem.write8(A.gPlayerParty + 3 * 100 + 84, 6)
   p:pump(true, false)
   assert(p.state == "merge" and p.catch == caught and p.r.wild and p.r.catch_who == 2 and money == 500, "no prize")
@@ -399,7 +467,7 @@ function T.wild_flow()
   assert(p.state == "give" and #p.evo == 0, "caught: not a victory, no evolution")
   p.r.outcome = pair.OUTCOME.WON
   p:merge()
-  assert(#p.evo == 1 and p.evo[1] == 0, "slot 0 of our own party levelled up")
+  assert(#p.evo == 1 and pair.next_evo(env.mem, p.evo) == 0, "slot 0 of our own party levelled up")
   assert(p.pickup and p.r.payday == 0, "on winning: Pickup; no Pay Day")
   p.partner_pd, p.amulet = 101, true
   p:merge()
@@ -541,6 +609,245 @@ function T.items_mask_kept_when_asked()
   assert(p:patch_literals(true, { items_mask = true }) and not now("getexp_mask") and now("items_mask"))
   assert(p:patch_literals(true) and not now("items_mask"))
   assert(p:patch_literals(false) and now("getexp_mask") and now("items_mask"))
+end
+
+-- An evening of battles: only the newest result is read, and each holds its battle's rules, so the older ones are let go
+function T.old_results_are_let_go()
+  local p = pair.new({ mem = {} }, function() end, {})
+  for i = 1, 3 do
+    p.r = { outcome = i }
+    assert(p:close().outcome == i)
+  end
+  assert(#p.results == 3 and p.results[3].outcome == 3, "the count and the newest result stay")
+  assert(p.results[1] == false and p.results[2] == false, "older results are not held")
+end
+
+-- The battle is over and the player opens the menu at once: what still has to come (the partner's copy, an evolution) goes to the
+-- Pokémon it is for, wherever it is by then.
+local function after_battle(id, sel, mons)
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local money = 1000
+  local save = { money = function() return money end, set_money = function(_, v) money = v end, bag_raw = function() return nil end,
+    var = function() return 0 end, flag = function() return 0 end, add_stat = function() end }
+  local env = { mem = F.mem(), rom_write8 = function() end, notify = function() end }
+  local p = pair.new(env, function() end, save)
+  local m = env.mem
+  local w = { p = p, m = m, A = A }
+  function w.put(slot, s) for k = 1, 100 do m.write8(A.gPlayerParty + (slot - 1) * 100 + k - 1, s:byte(k)) end end
+  function w.at(slot) return m.readRange(A.gPlayerParty + (slot - 1) * 100, 100) end
+  function w.menu(order) -- the party screen: closed again, with the party in another order
+    local was = {}
+    for i = 1, #order do was[i] = w.at(order[i]) end
+    m.write8(A.sLockFieldControls, 1)
+    p:pump(false, true)
+    for i = 1, #order do w.put(i, was[i]) end
+    m.write8(A.sLockFieldControls, 0)
+  end
+  for i = 1, 6 do w.put(i, mons[i] or EMPTY) end
+  m.write8(A.gPlayerPartyCount, #mons)
+  p:begin({ id = id, role = 1, a = 0, b = 0, wild = true, tids = { [0] = 1, [1] = 2 }, sid = 7 })
+  p.sel, p.partner_sel, p.active_rules = sel, { sel = { 1 }, sp = {} }, { money_loss = 50, prize_split = 50 }
+  p.locked, p.held = false, false
+  p.r, p.end_frame, p.state = { outcome = pair.OUTCOME.WON }, p.frame, "merge"
+  m.write8(A.sLockFieldControls, 0); m.write8(A.sGlobalScriptContextStatus, 2)
+  return w
+end
+local function level(m, l) return m:sub(1, 84) .. string.char(l) .. m:sub(86) end
+local function hexed(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
+local NONE3 = string.rep("\0", 300)
+
+function T.the_partners_copy_finds_a_pokemon_the_player_moved()
+  local one, two, three = level(mon(1, 1, 277, 100), 15), level(mon(2, 1, 280, 100), 15), level(mon(3, 1, 283, 100), 7)
+  local up = level(mon(1, 1, 277, 900), 16)
+  local w = after_battle(1, { 1 }, { one, two, three })
+  w.p.battle = NONE3 .. one .. string.rep("\0", 200)
+  w.p:pump(true, true) -- the master's party is still on its way
+  assert(w.p.state == "merge")
+  w.menu({ 3, 2, 1 }) -- the first and the third, switched
+  w.p:on_pm({ s = 7, p = hexed(NONE3 .. up .. string.rep("\0", 200)) })
+  w.p:pump(true, false)
+  assert(w.at(1) == three, "the Pokemon that is first now is not written over")
+  assert(w.at(2) == two and w.at(3) == up, "the experience goes to the one that fought")
+  assert(w.p.r.taken == 1 and w.p.r.exp[1] == 800)
+  assert(#w.p.evo == 1 and pair.next_evo(w.m, w.p.evo) == 2, "and its evolution, to the slot it is in")
+  -- left in the PC meanwhile: nobody takes its place, and nothing evolves in its name
+  w = after_battle(1, { 1 }, { one, two, three })
+  w.p.battle = NONE3 .. one .. string.rep("\0", 200)
+  w.p:pump(true, true)
+  w.put(1, two); w.put(2, three); w.put(3, EMPTY); w.m.write8(w.A.gPlayerPartyCount, 2)
+  w.p:on_pm({ s = 7, p = hexed(NONE3 .. up .. string.rep("\0", 200)) })
+  w.p:pump(true, false)
+  assert(w.at(1) == two and w.at(2) == three and w.at(3) == EMPTY and w.p.r.taken == 0, "the party as the player left it")
+  assert(pair.next_evo(w.m, w.p.evo) == nil)
+end
+
+function T.the_partners_copy_keeps_what_the_player_did_meanwhile()
+  local mon_lib = require("lib.mon")
+  local function holding(x, item)
+    local pid, otid = string.unpack("<I4I4", x)
+    return mon_lib.pack(x, pid, otid, mon_lib.with_item(mon_lib.subs(x), item))
+  end
+  local one, two = level(mon(1, 1, 277, 100), 15), level(mon(2, 1, 280, 100), 15)
+  local up = level(mon(1, 1, 277, 900), 16)
+  local w = after_battle(1, { 1, 2 }, { one, two })
+  w.p.battle = NONE3 .. one .. two .. string.rep("\0", 100)
+  w.p:pump(true, true)
+  w.put(1, holding(one, 13)); w.put(2, holding(two, 14)) -- an item given to each from the bag
+  w.p:on_pm({ s = 7, p = hexed(NONE3 .. up .. two .. string.rep("\0", 100)) })
+  w.p:pump(true, false)
+  assert(mon_lib.item(w.at(1)) == 13 and mon_lib.exp(w.at(1)) == 900, "the experience comes and the item stays")
+  assert(w.at(2) == holding(two, 14), "nothing to take for the other: not written")
+  -- a stone used meanwhile: the evolved one stays
+  local stone = level(mon(1, 1, 278, 100), 15)
+  w = after_battle(1, { 1 }, { one, two })
+  w.p.battle = NONE3 .. one .. string.rep("\0", 200)
+  w.p:pump(true, true)
+  w.put(1, stone)
+  w.p:on_pm({ s = 7, p = hexed(NONE3 .. up .. string.rep("\0", 200)) })
+  w.p:pump(true, false)
+  assert(w.at(1) == stone and w.p.r.taken == 0)
+end
+
+function T.an_evolution_waits_for_its_pokemon_and_not_for_its_slot()
+  local mailbox = require("lib.mailbox")
+  local one, two = level(mon(1, 1, 277, 100), 15), level(mon(2, 1, 280, 100), 15)
+  local up = level(mon(1, 1, 277, 900), 16)
+  local function walking() -- the battle over, the player still holding a direction
+    local w = after_battle(0, { 1, 2 }, { one, two })
+    w.p.battle = up .. two .. string.rep("\0", 400)
+    w.put(1, up) -- as end_battle leaves it
+    w.p.partner_pm = string.rep("\0", 600)
+    w.m.write8(w.A.gPlayerAvatar + 2, 2)
+    for _ = 1, 100 do w.p:pump(true, true) end
+    assert(w.p.state == "evolve" and w.p.evolving == nil, "it waits for the player to stand still")
+    return w
+  end
+  local w = walking()
+  w.menu({ 2, 1 })
+  w.m.write8(w.A.gPlayerAvatar + 2, 0)
+  w.p:pump(true, true)
+  assert(w.p.box:u8("CMD") == mailbox.CMD.EVOLVE and w.p.box:u8("CMD_ARG") == 1, "the one that levelled up, in slot 1 now")
+  -- in the PC by then: nothing is asked, and the battle's end goes on
+  w = walking()
+  w.put(1, two); w.put(2, EMPTY)
+  w.m.write8(w.A.gPlayerAvatar + 2, 0)
+  w.p:pump(true, true); w.p:pump(true, true)
+  assert(w.p.box:u8("CMD") ~= mailbox.CMD.EVOLVE and w.p.state ~= "evolve", "no evolution of another one")
+end
+
+-- A save that counts what a battle's ending does to the player's money and statistics
+local function counting_save(money)
+  local save = { cash = money, stats = 0, bags = 0 }
+  function save.money() return save.cash end
+  function save.set_money(_, v) save.cash = v end
+  function save.bag_raw() return "bag" end
+  function save.set_bag_raw() save.bags = save.bags + 1 end
+  function save.add_stat() save.stats = save.stats + 1 end
+  function save.flag() return false end
+  return save
+end
+
+-- The partner drops just as the Final Duel returns to the field: the cut arrives too late and the battle ends by itself.
+-- It ends as a duel: nothing paid, nothing counted, and the result goes to the duel record.
+function T.a_duel_that_ended_before_the_cut_ends_as_a_duel()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local save = counting_save(1000)
+  local env = { mem = F.mem(), rom_write8 = function() end }
+  local p = pair.new(env, function() end, save)
+  p:begin({ id = 0, role = 0, a = 0, b = 0, lone = false, keep_b = false, duel = 1, tids = { [0] = 1, [1] = 2 }, sid = 1 })
+  p.state, p.sel, p.partner_sel = "battle", {}, { sel = {}, sp = {} }
+  p.active_rules = { money_loss = 50, prize_split = 50 }
+  env.mem.write8(A.gBattleOutcome, pair.OUTCOME.LOST)
+  p.box:set_u8("PB_DUEL_OUT", pair.OUTCOME.LOST)
+  p:abort("the partner has disconnected")
+  local r = p:pump(true, false) -- the cut is left for the code: the game is already in the field
+  r = r or p:pump(true, false)
+  assert(save.cash == 1000, "a lost duel costs nothing: " .. save.cash)
+  assert(save.stats == 0, "a duel is in no statistic: " .. save.stats)
+  assert(r, "the duel finished")
+  assert(r.duel == 1 and r.outcome == pair.OUTCOME.LOST, "it goes to the duel record")
+end
+
+-- A partner lost once the battle ended here undoes nothing, so the abort reports nothing cancelled (the caller tells the player
+-- "pair battle cancelled" when it does). The wait for the partner's party still ends.
+function T.a_partner_lost_after_the_battle_cancels_nothing()
+  local F = require("test.fake")
+  local save = counting_save(0)
+  for _, state in ipairs({ "closing", "merge", "heal", "give", "evolve", "done" }) do
+    local p = pair.new({ mem = F.mem() }, function() end, save)
+    p.state = state
+    assert(p:abort("the partner has disconnected") == false, state)
+    assert(p.aborting, "no longer waited for: " .. state)
+  end
+  for _, state in ipairs({ "select", "ready", "queued", "starting", "battle" }) do
+    local p = pair.new({ mem = F.mem() }, function() end, save)
+    p.state = state
+    assert(p:abort("the partner has disconnected") == true, state)
+  end
+end
+
+-- The thrower's battle is cut before its end arrives, while the partner's game, which keeps no caught Pokemon, may have ended: the
+-- catch stands. The other player's battle, or one with nothing caught, is cancelled as always.
+function T.a_catch_already_made_stands_when_the_partner_goes()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  for _, case in ipairs({ { id = 1, who = 2, keeps = true }, { id = 0, who = 1, keeps = true }, { id = 0, who = 2 }, { id = 1, who = 1 }, { id = 1, who = 0 } }) do
+    local save, said = counting_save(1000), {}
+    local env = { mem = F.mem(), rom_write8 = function() end, notify = function(s) said[#said + 1] = s end }
+    local p, m = pair.new(env, function() end, save), env.mem
+    p:begin({ id = case.id, role = case.id + 1, a = 0, b = 0, wild = true, tids = { [0] = 1, [1] = 2 }, sid = 7 })
+    p.state, p.sel, p.partner_sel = "battle", { 1 }, { sel = { 1 }, sp = {} }
+    p.active_rules = { money_loss = 50, prize_split = 50 }
+    p.box:set_u8("CATCH_WHO", case.who)
+    local tag = case.id .. "/" .. case.who
+    assert(p:abort("the partner has disconnected") == not case.keeps, "cancelled is said only when it is: " .. tag)
+    p:pump(false, false)
+    assert(p.box:u8("PB_ABORT") == 1, "the battle is cut: " .. tag)
+    p.box:set_u8("PB_ABORT", 2) -- the code took it, and leaves "ran"
+    m.write8(A.gBattleOutcome, pair.OUTCOME.RAN)
+    local r = p:pump(true, false) or p.r -- a cancelled one is over at once; the catch is still to be handed over
+    assert((p.catch ~= nil) == (case.keeps == true), "who keeps it: " .. tag)
+    assert(r.outcome == (case.keeps and pair.OUTCOME.CAUGHT or 0) and (r.aborted == nil) == (case.keeps == true), "result: " .. tag)
+  end
+end
+
+-- The partner's game ended the battle, sent its party and then went, while this one is still on its last texts: the partner keeps
+-- what it won, so this battle ends by itself and counts too. A Pokemon this player caught is in no other game.
+function T.a_partner_who_finished_first_and_left_takes_nothing_back()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local function battle()
+    local save, said = counting_save(1000), {}
+    local env = { mem = F.mem(), rom_write8 = function() end, notify = function(s) said[#said + 1] = s end }
+    local p = pair.new(env, function() end, save)
+    p:begin({ id = 0, role = 1, a = 0, b = 0, wild = true, tids = { [0] = 1, [1] = 2 }, sid = 7 })
+    p.state, p.sel, p.partner_sel = "battle", { 1 }, { sel = { 1 }, sp = {} }
+    p.active_rules = { money_loss = 50, prize_split = 50 }
+    return p, env.mem, save, said
+  end
+  local party = string.rep("00", 600)
+  local p, m, save, said = battle()
+  p:on_pm({ s = 7, p = party })
+  assert(p.partner_pm, "their party is in")
+  assert(p:abort("the partner has disconnected") == false, "nothing is cancelled")
+  assert(p:pump(false, false) == nil and p.box:u8("PB_ABORT") == 0, "the battle is not cut")
+  m.write8(A.gBattleOutcome, pair.OUTCOME.CAUGHT)
+  p.box:set_u8("CATCH_WHO", 1) -- this player's ball
+  p:pump(true, false)
+  assert(p.catch and p.r.outcome == pair.OUTCOME.CAUGHT, "the caught Pokemon is kept")
+  assert(save.bags == 0, "the bag is not put back")
+  -- one that does not end is cut all the same, and the player is told
+  p, m, save, said = battle()
+  p:on_pm({ s = 7, p = party })
+  p:abort("the partner has disconnected")
+  for _ = 1, pair.FINISH_WAIT + 2 do p:pump(false, false) end
+  assert(p.aborting and p.box:u8("PB_ABORT") == 1, "cut after a while")
+  assert(#said == 1, "told once: " .. #said)
+  -- without their party nobody knows how it ended there: cut at once, as always
+  p = battle()
+  assert(p:abort("the partner has disconnected") == true and p.aborting)
 end
 
 return T

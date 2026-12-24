@@ -17,8 +17,7 @@ export const SIGNATURES = [0x08012025, 0x01121999]; // vanilla; CFRU-based hacks
 // Radical Red keeps its own, larger sections: measured on real files of its bench, every sector's checksum covers a length inside these
 // ranges (the intersection over the sectors seen); the checksum, the footer, the signature and the counter still have to agree.
 const RR = { 0: [2780, 4084], 4: [3476, 3804], 13: [1104, 1324] };
-let family = 'vanilla';
-export const useFamily = (name) => { family = name === 'rr' ? 'rr' : 'vanilla'; };
+const family = process.env.COOP_PATCH ? 'rr' : 'vanilla'; // a patched ROM on this bench is Radical Red
 // the lengths (as [low, high] ranges, multiples of 4) the checksum of section id may cover
 const SIZES = (id) => {
   if (family === 'rr') return [RR[id] || [3968, 4084]];

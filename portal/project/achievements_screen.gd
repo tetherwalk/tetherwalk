@@ -197,14 +197,7 @@ func export_file() -> void:
 
 ## The store as text into the picked path (a path, or a content:// URI on Android)
 func write_export(path: String) -> void:
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		_info("export_error_dialog", Lang.t("Could not save the file there. Try another location."))
-		return
-	f.store_string(store.to_text())
-	var err := f.get_error()
-	f.close()
-	if err != OK:
+	if preload("res://portal.gd").write_whole(path, store.to_text().to_utf8_buffer()) != OK:
 		_info("export_error_dialog", Lang.t("Could not save the file there. Try another location."))
 		return
 	_info("export_done_dialog", Lang.t("Saved as %s.") % path.get_file())

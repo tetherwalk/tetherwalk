@@ -9,6 +9,7 @@
 ## row of friends.list, -1 when none), last (unix time of the last play or save, 0 = unknown)}.
 extends RefCounted
 
+const CpIndex := preload("res://cp_index.gd")
 const SlotStore := preload("res://slot_store.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const Lang := preload("res://lang.gd")
@@ -62,13 +63,8 @@ static func newer_first(a: Dictionary, b: Dictionary) -> bool:
 
 ## The pair ids the joint checkpoints of one slot hold (checkpoints/<sha1><tag>/index.json "pairs", lua/lib/checkpoint.lua)
 static func pairs_of(lib: RomLibrary, sha1: String, slot: int) -> Dictionary:
-	var f := lib.checkpoints_path(sha1, slot).path_join("index.json")
-	if not FileAccess.file_exists(f):
-		return {}
-	var j: Variant = JSON.parse_string(FileAccess.get_file_as_string(f))
-	if j is Dictionary and j.get("pairs") is Dictionary:
-		return j.pairs
-	return {}
+	var j := CpIndex.read(lib.checkpoints_path(sha1, slot))
+	return j.pairs if j.get("pairs") is Dictionary else {}
 
 
 ## "Together with Ana" / "Together" / "Alone"

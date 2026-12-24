@@ -3,12 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, renameSync, copyFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findGodot, scratchEnv, ownPorts } from '../harness/lib/platform.mjs';
+import { startChromium, NO_CHROMIUM } from '../harness/lib/chromium.mjs';
 import { findRom, readRoms } from '../tools/story-lib.mjs';
 import { hacksDir } from '../tools/report-load.mjs';
 
@@ -31,17 +30,7 @@ function patchOf(h) {
   return f ? join(dir, f) : '';
 }
 
-async function startPlaywright() {
-  for (const dir of [process.env.PLAYWRIGHT_DIR, join(homedir(), '.cache', 'mods-playwright'), null].filter((d) => d !== undefined)) {
-    try {
-      const pw = (dir ? createRequire(join(dir, 'package.json')) : createRequire(import.meta.url))('playwright');
-      const browser = await pw.chromium.launch();
-      return { pw, browser };
-    } catch { /* next */ }
-  }
-  return null;
-}
-const PW = await startPlaywright();
+const PW = await startChromium();
 if (PW) test.after(() => PW.browser.close());
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -232,7 +221,7 @@ for (const fam of only) {
   const local = join(ROOT, `.local-${fam}`);
   const sav = join(local, 'bl4', 'solo.sav');
   const state = join(local, 'states', 'littleroot.ss0');
-  const skip = !PW ? 'no headless Chromium (set PLAYWRIGHT_DIR to a folder with playwright installed)' : !existsSync(GODOT) ? 'no Godot' : !base ? `no ${def.base.gameCode} dump`
+  const skip = !PW ? NO_CHROMIUM : !existsSync(GODOT) ? 'no Godot' : !base ? `no ${def.base.gameCode} dump`
     : def.hack && !patch ? 'no patch' : !existsSync(sav) && !existsSync(state) ? `no bench state for ${fam}` : false;
   test(`${fam}: a phone (Android by the link, iPhone by the code) plays seat 2 of the real game (check_phone_controller_e2e.gd)`, { skip, timeout: 1200000 }, async () => {
     const scratch = scratchEnv('bl9b');

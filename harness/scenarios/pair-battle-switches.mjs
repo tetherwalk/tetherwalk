@@ -11,6 +11,7 @@
 // poisoned; in (4), the opponents only with Roar. To finish each battle the action and move cursors are set
 // to FIGHT and Tackle (gActionSelectionCursor, gMoveSelectionCursor) and A is pressed.
 // Single sections: COOP_P13=1,3
+import { fileURLToPath } from 'node:url';
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { A, inOverworld, givePokemon, PLAYER_PARTY, PLAYER_PARTY_COUNT, BM, MON } from '../lib/game.mjs';
@@ -109,9 +110,18 @@ export async function fightToEnd(d, { max = 1500, each = null } = {}) {
   await d.step(60);
   return n;
 }
+// COOP_PRELOAD=1 (to run a build older than the fix): the bench's own eval scripts move mGBA's require folder, which a player's
+// game does not have, so the mod's files are read by hand before the battle
+export async function preload(d) {
+  const lua = fileURLToPath(new URL('../../lua', import.meta.url)).replace(/\\/g, '/');
+  for (const e of [d.A, d.B]) await e.lua(`package.path = [[${lua}/?.lua;]] .. package.path; require("lib.aiplus_hook"); pcall(require, "data.tune"); coop.client.knobs = nil; return "ok"`);
+}
+// COOP_STARTER=B: the guest walks into the sight instead, so the guest's game starts the battle
 export async function startBattle(d) {
-  for (const [dir, n] of PLACE.trainer.sight) await d.walk(d.A, dir, n); // the route trainer sees A (Calvin; Ben on FireRed); with their pair
-  for (let i = 0; i < 60 && (await pairState(d.A)) !== 'battle'; i++) { await d.A.press(KEY.A, 4, 4); await d.step(14); }
+  if (process.env.COOP_PRELOAD) await preload(d);
+  const e = process.env.COOP_STARTER === 'B' ? d.B : d.A;
+  for (const [dir, n] of PLACE.trainer.sight) await d.walk(e, dir, n); // the route trainer sees A (Calvin; Ben on FireRed); with their pair
+  for (let i = 0; i < 60 && (await pairState(d.A)) !== 'battle'; i++) { await e.press(KEY.A, 4, 4); await d.step(14); }
   return waitTurn(d);
 }
 // In the master (A, which runs the battle): the two opponents only with `move` (gBattleMons: moves +0x0C, PP +0x24 in pret, BM.pp)

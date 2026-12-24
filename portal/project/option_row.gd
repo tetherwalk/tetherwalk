@@ -51,6 +51,7 @@ static func build(spec: Dictionary) -> Dictionary:
 		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cb.toggled.connect(func(on: bool): commit.call(on))
 		top.add_child(cb)
+		cb.accessibility_description = spec.get("desc", "")
 		h.ctl = cb
 		h.controls.append(cb)
 	else:
@@ -66,6 +67,7 @@ static func build(spec: Dictionary) -> Dictionary:
 		top.add_child(info)
 	var reset := UI.button(Lang.t("Reset"), func(): commit.call(default))
 	reset.name = "reset_" + id
+	UI.speak(reset, "%s: %s" % [Lang.t("Reset"), spec.label])
 	reset.hide()
 	top.add_child(reset)
 	var scope: String = spec.get("scope", "")
@@ -91,6 +93,8 @@ static func build(spec: Dictionary) -> Dictionary:
 		for i in values.size():
 			opt.add_item(values[i][1], i)
 		opt.item_selected.connect(func(i: int): commit.call(values[i][0]))
+		UI.speak_option(opt, spec.label)
+		opt.accessibility_description = desc
 		card.add_child(opt)
 		h.ctl = opt
 		h.controls.append(opt)
@@ -121,6 +125,10 @@ static func build(spec: Dictionary) -> Dictionary:
 		slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		slider.custom_minimum_size.y = 40
+		UI.speak(minus, Lang.t("Decrease %s") % spec.label)
+		UI.speak(plus, Lang.t("Increase %s") % spec.label)
+		UI.speak(slider, spec.label)
+		slider.accessibility_description = desc
 		var chip := UI.label("", "", false)
 		chip.name = "chip_" + id
 		chip.custom_minimum_size.x = CHIP_WIDTH

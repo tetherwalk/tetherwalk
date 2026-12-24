@@ -5,38 +5,56 @@
  *
  * Protocol: docs/protocol.md (one JSON message per line; two seats per room, seat 0 is the host;
  * a trio room, `create {n:3}`, has three). The relay forwards game messages without reading them,
- * except the few it needs for delivery bookkeeping (`gf`, `hi`, `sd`) and the viewer channel (`view`, `fr`).
+ * except the few it needs for delivery bookkeeping (`gf`, `hi`, `sd`; a `gf` with `uid` is answered `ga`) and the viewer channel (`view`, `fr`).
  * Used by index.mjs (the executable) and by the tests.
  */
+import { writeState, readState, createStateWriter, ID_JUMP } from './restart.mjs';
+import { isUid, memory, remember, forget, promote, release } from './deliveries.mjs';
+import { askPairKey, isKey, pairOfKey, pairRoom } from './pairkeys.mjs';
 import net from 'node:net';
-import { randomInt } from 'node:crypto';
+import { randomInt, randomBytes } from 'node:crypto';
 
 export const MAX_LINE = 65536; // longest accepted line, in characters
 export const IDLE_MS = 120_000; // a connection that sends nothing for this long is closed
 export const SEAT_SILENT_MS = 4_000; // a seat not heard for this long goes back to the player who names it (players send twice a second)
 export const MAX_ROOMS = 1000; // rooms held at once
+export const PROTO = 4; // the protocol version a current client names in create and join (`v`)
+const STRIKE_MEMORY_MS = 24 * 3600_000; // how long an address that was locked out keeps its count of lockouts
+const MAX_GUESS_ENTRIES = 100_000; // addresses remembered for wrong codes; past it the oldest is forgotten
 export const ROOM_TTL_MS = 24 * 3600_000; // how long a room with no connected seat is kept for its players to come back
+const RELAY_ONLY = new Set(['joined', 'error', 'promoted', 'peer_joined', 'peer_left', 'trio', 'voice_peer', 'viewing', 'pong']); // never forwarded
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I
 
 export const FRAME_MS = 66; // the viewer channel: at most about 15 frames a second from one publisher
+export const MAX_VIEWS = 24; // viewer connections of one room
 export const MAX_FRAME = 48 * 1024; // and 48 KB a frame (the encoded line)
 
 // Public-server limits; each one can be set by an environment variable in index.mjs (see server/README.md).
 // 0 turns a limit off. A loopback address (127.x, ::1) is exempt from the per-address limits unless exemptLoopback is false.
 export const LIMITS = {
-  maxRoomsPerIp: 5, // rooms one address may hold at once (a room counts for the address that created it)
+  // The per-address numbers leave room for many homes behind one carrier address (CGNAT); the totals below hold the server
+  maxRoomsPerIp: 64, // rooms one address may hold at once (a room counts for the address that created it)
   roomSpareMs: 10 * 60_000, // at that cap, the address's oldest room with nobody in it for this long and nothing waiting makes way for the new one
-  maxConnsPerIp: 30, // connections one address may hold at once (two players of a room behind one router, their viewers and phones fit)
+  maxConnsPerIp: 256, // connections one address may hold at once (players, their viewers and phones)
   maxMsgPerSec: 400, // messages a connection may send a second, sustained (a burst of twice that is allowed): the game sends a few small lines per frame
-  roomIdleMs: 30 * 60_000, // a room whose seats are all connected but where no game message has gone for this long is closed (pings do not count)
-  badJoinsMax: 8, // wrong room codes one address may try ...
-  badJoinsWindowMs: 60_000, // ... in this window; past it every join from that address is refused for the same time
+  roomIdleMs: 2 * 3600_000, // a room with a seat connected but no game message for this long: its connections are closed, the room is kept empty for roomTtlMs (pings do not count)
+  badJoinsMax: 20, // wrong room codes one address may try ...
+  badJoinsWindowMs: 60_000, // ... in this window; past it every join from that address is refused for the same time,
+  badJoinsMaxLockMs: 900_000, // and twice as long each time it happens again within a day, up to this
+  guessGlobalMax: 200, // wrong codes from all addresses together in one window; past it each address gets a single wrong code before its lockout
+  maxConns: 6000, // connections open at once, all addresses together
+  muteMs: 300_000, // a connection (not a viewer) from which nothing has arrived for this long is closed, even while things are being sent to it
+  noRoomMs: 60_000, // a connection that is in no room and watches none for this long is closed, pings or not (never later than idleMs)
   badMessagesMax: 20, // consecutive malformed lines before the connection is dropped
   // Memory bounds. An honest room sends 0.2-1 KB/s of game lines and a `gf` delivery is a few dozen bytes; a joint save (`sd`)
   // clears the queue every few minutes. So the caps sit orders of magnitude above honest use and only a client that never acks reaches them.
   maxQueueItems: 2000, // unconfirmed `gf` deliveries kept for one seat (about 30 minutes at one a second, with no save)
   maxQueueBytes: 1024 * 1024, // and their total size (a delivery line is at most maxLine, so this holds at least 16 of the largest)
   maxBacklogBytes: 4 * 1024 * 1024, // bytes written to one socket and not yet taken by its peer: past it the slow socket is closed (the seat is kept, the deliveries wait)
+  maxPartialBytes: 64 * 1024 * 1024, // unfinished lines of all connections together: past it whoever holds over 4 KB of one is closed
+  maxBytesPerSec: 1024 * 1024, // bytes a connection may send a second, sustained (a burst of four times that): a viewer channel sends up to 720 KB
+  maxTotalBytes: 32 * 1024 * 1024, // queued deliveries and unread bytes of the whole process (so the per-seat caps cannot add up past the container's memory)
+  pairKeyGapMs: 60_000, // a room is given at most one new pair key in this long (pairkeys.mjs)
   statsMs: 60_000, // one counters line a minute through `log` (0 turns it off)
 };
 
@@ -67,13 +85,24 @@ export function addressKey(addr) {
  * @param {number} [opts.frameMs] minimum gap between two viewer frames from one publisher.
  * @param {object|null} [opts.voice] the optional UDP voice forwarder (voice.mjs); the relay only hands it `voice` messages and the seats that leave.
  * @param {boolean} [opts.exemptLoopback] exempt loopback addresses from the per-address limits.
+ * @param {number} [opts.codeLength] characters of a new room code.
+ * @param {number} [opts.minProto] create and join with an older protocol version (`v`, none counts as 0) are refused.
+ * @param {boolean} [opts.requireViewKey] a `view` without the room's secret is refused (a wrong secret always is).
+ * @param {boolean} [opts.maintenance] start refusing new rooms (also `setMaintenance`).
  * Any key of LIMITS can also be passed to override it (0 turns a limit off).
  * @returns {{server: import('node:net').Server, rooms: Map, stats: object, report: () => void}}
  */
-export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = IDLE_MS, seatSilentMs = SEAT_SILENT_MS, maxLine = MAX_LINE, roomTtlMs = ROOM_TTL_MS, frameMs = FRAME_MS, voice = null, exemptLoopback = true, ...limitOpts } = {}) {
+export function createServer({ codeLength = 4, minProto = 0, requireViewKey = false, maintenance = false, log = () => {}, maxRooms = MAX_ROOMS, idleMs = IDLE_MS, seatSilentMs = SEAT_SILENT_MS, maxLine = MAX_LINE, roomTtlMs = ROOM_TTL_MS, frameMs = FRAME_MS, voice = null, exemptLoopback = true, ...limitOpts } = {}) {
   const L = { ...LIMITS, ...Object.fromEntries(Object.entries(limitOpts).filter(([, v]) => v !== undefined)) };
   const conns = new Map(); // address -> open connections
-  const guesses = new Map(); // address -> { n: wrong codes in the window, since, until: refused until }
+  const guesses = new Map(); // address -> { n: wrong codes in the window, since, until: refused until, strikes: lockouts so far }
+  const allGuesses = { n: 0, since: 0 }; // wrong codes of all addresses in the current window
+  let closedToNew = !!maintenance;
+  // long codes or a required view key mean a public server: a proxy on this machine would hand every player a loopback address
+  if (exemptLoopback && (codeLength > 4 || requireViewKey)) log('warning: loopback addresses are exempt from the per-address limits; on a public server set EXEMPT_LOOPBACK=0 (required behind a local proxy)');
+  let writer = null; // keeps the state file, once persist() is called
+  const changed = (urgent) => writer?.touch(urgent);
+  let open = 0; // connections held
   const addrOf = (sock) => addressKey(sock.remoteAddress);
   const exempt = (ip) => exemptLoopback && (ip.startsWith('127.') || ip === '::1' || ip === '');
   // code -> { n: 2|3, seats: [socket|null, socket|null(, socket|null)] (seat 0 is the host), saved: the last joint save of each seat,
@@ -81,14 +110,24 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
   //           views: the viewer connections of the room (they hold no seat), ip: the address that created it, active: the last game message }
   const rooms = new Map();
   // Counters for the one-line-a-minute report: no address and no room code in them. The drop counts are totals since the start.
+  // what a delivery takes: its text, and about 40 bytes for each value in it (3 bytes of `{},` take 75 in memory)
+  const cost = (text) => text.length + 1 + 40 * (text.match(/[{[,]/g)?.length ?? 0);
   const sizes = new WeakMap(); // queued delivery -> its line size
-  const stats = { bytesIn: 0, bytesOut: 0, queueDrops: 0, backlogDrops: 0, rateDrops: 0, otherRefusals: 0 };
+  const answers = new WeakMap(); // queued delivery whose sender is still to be told `ga` -> what tells it
+  const stats = { bytesIn: 0, bytesOut: 0, queueDrops: 0, backlogDrops: 0, rateDrops: 0, otherRefusals: 0, badCodes: 0 };
 
   // A socket whose peer does not read: past maxBacklogBytes it is closed with a logged reason, never grown without bound.
   // Its seat is kept like any dropped connection (the deliveries wait for its return), so an honest slow phone only reconnects.
+  // What all queues and all unread sockets hold: counted once a second, and added to as deliveries are queued. Past the total,
+  // only whoever already holds much is turned away (an honest seat holds tens of bytes)
+  const SHARE_QUEUE = 4096;
+  const SHARE_BACKLOG = 64 * 1024;
+  let heldTotal = 0;
+  let partial = 0; // characters of unfinished lines, all connections
+  const overTotal = (more = 0) => !!L.maxTotalBytes && heldTotal + more > L.maxTotalBytes;
   const send = (sock, msg) => {
     if (!sock || sock.destroyed) return;
-    if (L.maxBacklogBytes && sock.writableLength > L.maxBacklogBytes) {
+    if (L.maxBacklogBytes && (sock.writableLength > L.maxBacklogBytes || (sock.writableLength > SHARE_BACKLOG && overTotal()))) {
       stats.backlogDrops++;
       log(`connection closed: ${sock.writableLength} bytes waiting for a peer that does not read`);
       sock.destroy();
@@ -100,7 +139,9 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
   };
   const fail = (sock, code, msg) => send(sock, { t: 'error', code, msg });
   const int = (v) => (Number.isInteger(v) ? v : null);
+  const count = (v) => (Number.isInteger(v) && v >= 0 && v <= 2 ** 52 ? v : null); // what the state file takes, with room to go on
 
+  const tooLong = (text) => text.length * 3 > maxLine && Buffer.byteLength(text) > maxLine; // the limit is in bytes
   const occupied = (r) => r.seats.flatMap((s, i) => (s ? [i] : []));
   // Trio rooms (a mesh): where a game message from `me` goes. echo:true = all three seats (the sender too, in the order the relay took them);
   // to:<seat> = that seat only; otherwise both other seats. A pair room has one other seat.
@@ -120,7 +161,7 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
   function newCode() {
     for (;;) {
       let c = '';
-      for (let i = 0; i < 4; i++) c += ALPHABET[randomInt(ALPHABET.length)];
+      for (let i = 0; i < codeLength; i++) c += ALPHABET[randomInt(ALPHABET.length)];
       if (!rooms.has(c)) return c;
     }
   }
@@ -128,21 +169,36 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
   // A room whose players dropped is kept (they come back to their seat, the deliveries wait) for roomTtlMs
   function sweep() {
     const now = Date.now();
-    for (const [code, r] of rooms) if (r.empty && now - r.empty > roomTtlMs) { rooms.delete(code); log(`room ${code} expired`); }
-    for (const [ip, g] of guesses) if (g.until <= now && now - g.since > L.badJoinsWindowMs) guesses.delete(ip);
+    for (const [code, r] of rooms) if (r.empty && now - r.empty > roomTtlMs) { rooms.delete(code); changed(); log('a room expired'); }
+    for (const [ip, g] of guesses) if (g.until <= now && now - g.since > L.badJoinsWindowMs && (!g.strikes || now - g.until > STRIKE_MEMORY_MS)) guesses.delete(ip);
   }
 
-  // A room whose seats are connected but silent (no game message for roomIdleMs): its players are told and dropped, the room closes
+  // A room whose seats are connected but silent (no game message for roomIdleMs): its players are told and dropped. The room stays,
+  // empty, with its seat secrets and deliveries, like one whose players dropped (roomTtlMs, and it can make way under a cap).
   function sweepIdle() {
     if (!L.roomIdleMs) return;
     const now = Date.now();
-    for (const [code, r] of rooms) {
+    for (const r of rooms.values()) {
       if (r.empty || now - r.active <= L.roomIdleMs) continue;
-      rooms.delete(code);
-      log(`room ${code} closed (idle)`);
-      for (const s of [...r.seats, ...r.views]) if (s) { s.room = null; voice?.drop(s); fail(s, 'room_idle', 'the room was closed: nobody played in it for a long time'); s.end(); }
+      const gone = [...r.seats, ...r.views].filter(Boolean);
+      if (r.away) r.away = r.away.map((a, i) => a || !!r.seats[i]); // a trio's seats stay their players'
+      r.seats = r.seats.map(() => null);
+      r.empty = now;
+      changed();
+      log('a room was put away (idle)');
+      for (const s of gone) {
+        stopView(s);
+        s.room = null;
+        voice?.drop(s);
+        fail(s, 'room_idle', 'nobody played in this room for a long time: join it again to carry on');
+        s.end();
+        setTimeout(() => s.destroy(), 2000).unref();
+      }
     }
   }
+
+  // the open viewers that came in with this seat secret
+  const dropViews = (r, key) => { for (const s of [...r.views]) if (key && s.view.key === key) { stopView(s); s.destroy(); } };
 
   // quit: the player left on purpose ("leave"); otherwise their connection dropped and the seat waits for them
   function leaveRoom(sock, quit) {
@@ -150,13 +206,16 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
     if (!code) return;
     voice?.drop(sock);
     sock.room = null;
+    sock.loose = Date.now();
     const r = rooms.get(code);
     if (!r) return;
     r.active = Date.now();
+    changed(quit); // leaving on purpose forgets secrets and deliveries: soon
     if (r.n === 3) return leaveTrio(sock, code, r, quit);
     r.seats[sock.seat] = null;
+    if (quit) { dropViews(r, r.vk[sock.seat]); r.vk[sock.seat] = null; forget(r, sock.seat); } // whoever left on purpose can watch the room no more
     const other = r.seats[1 - sock.seat];
-    if (!other && quit) { rooms.delete(code); log(`room ${code} closed`); return; }
+    if (!other && quit) { rooms.delete(code); log('a room closed'); return; }
     if (!other) { r.empty = Date.now(); return; }
     send(other, quit ? { t: 'peer_left', quit: true } : { t: 'peer_left' });
     if (!quit) return;
@@ -164,6 +223,8 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
     Object.assign(r, { saved: [0, 0], q: [[], []], next: [0, 0] });
     if (sock.seat === 0) {
       r.seats = [other, null];
+      r.vk = [r.vk[1], null, null];
+      promote(r);
       other.seat = 0;
       send(other, { t: 'promoted' });
     }
@@ -176,46 +237,81 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
     r.seats[seat] = null;
     r.away[seat] = !quit; // a seat that only dropped stays reserved for its player until they quit or the room closes
     if (!occupied(r).length) {
-      if (quit) { rooms.delete(code); log(`room ${code} closed`); } else r.empty = Date.now();
+      if (quit) { rooms.delete(code); log('a room closed'); } else r.empty = Date.now();
       return;
     }
-    if (quit) { r.saved[seat] = 0; r.q[seat] = []; r.next[seat] = 0; }
+    if (quit) { dropViews(r, r.vk[seat]); r.saved[seat] = 0; r.q[seat] = []; r.next[seat] = 0; r.vk[seat] = null; forget(r, seat); }
     for (const i of occupied(r)) send(r.seats[i], quit ? { t: 'peer_left', quit: true, seat } : { t: 'peer_left', seat });
     trioNews(r, quit ? 'quit' : 'left', seat);
   }
 
-  function join(sock, code, r, seat) {
+  function join(sock, code, r, seat, v) {
     r.seats[seat] = sock;
+    if (occupied(r).length > 1) r.met = true; // two have played here: what waits in it is worth keeping
+    r.have = null; // whoever was asked about the pair key: both ask again
     if (r.away) r.away[seat] = false;
     r.empty = null;
     r.active = Date.now();
     sock.room = code;
     sock.seat = seat;
+    sock.greeted = false; // until its `hi`, its deliveries wait in the queue: a new one sent now would overtake those the `hi` brings
+    // a client that names a protocol version gets the seat's secret for the viewer channel (older ones get the answer they know)
+    changed(v && !r.vk[seat]); // a new secret soon: its player is about to be given it
+    // `ga: true` in the join: the client keeps and sends again what is not answered `ga`, so it is told that this relay answers
+    const key = { ...(v ? { vk: (r.vk[seat] ??= randomBytes(12).toString('hex')) } : {}), ...(sock.ga ? { ga: true } : {}) };
     if (r.n === 3) {
       const others = occupied(r).filter((i) => i !== seat);
-      send(sock, { t: 'joined', room: code, host: seat === 0, peer: others.length > 0, saved: Math.min(...occupied(r).map((i) => r.saved[i])), n: 3, seat });
+      send(sock, { t: 'joined', room: code, host: seat === 0, peer: others.length > 0, saved: Math.min(...occupied(r).map((i) => r.saved[i])), n: 3, seat, ...key });
       for (const i of others) send(r.seats[i], { t: 'peer_joined', seat });
       return trioNews(r, 'joined', seat);
     }
     const other = r.seats[1 - seat];
-    send(sock, { t: 'joined', room: code, host: seat === 0, peer: !!other, saved: Math.min(...r.saved) });
+    send(sock, { t: 'joined', room: code, host: seat === 0, peer: !!other, saved: Math.min(...r.saved), ...key });
     if (other) send(other, { t: 'peer_joined' });
+  }
+
+  const lockedOut = (sock) => {
+    const ip = addrOf(sock);
+    const g = L.badJoinsMax && !exempt(ip) ? guesses.get(ip) : null;
+    return !!g && g.until > Date.now();
+  };
+  const tooMany = (sock) => { fail(sock, 'too_many_attempts', 'too many wrong room codes: wait and try again'); return null; };
+
+  // Counts a wrong code (or a `meet` refused as room_full) of this address; true when it is now locked out
+  function wrongCode(sock) {
+    const ip = addrOf(sock);
+    const g = L.badJoinsMax && !exempt(ip) ? guesses.get(ip) : null;
+    const now = Date.now();
+    stats.badCodes++;
+    if (L.badJoinsMax && !exempt(ip)) {
+      if (now - allGuesses.since > L.badJoinsWindowMs) { allGuesses.n = 0; allGuesses.since = now; }
+      const attacked = L.guessGlobalMax && ++allGuesses.n > L.guessGlobalMax;
+      if (attacked && allGuesses.n === L.guessGlobalMax + 1) log('many wrong room codes from all addresses together: one try each for a while');
+      const e = g ?? { n: 0, since: 0, until: 0, strikes: 0 };
+      if (!g) {
+        if (guesses.size >= MAX_GUESS_ENTRIES) guesses.delete(guesses.keys().next().value);
+        guesses.set(ip, e);
+      }
+      if (e.strikes && now - e.until > STRIKE_MEMORY_MS) e.strikes = 0;
+      if (now - e.since > L.badJoinsWindowMs) { e.n = 0; e.since = now; }
+      if (++e.n > (attacked ? 1 : L.badJoinsMax)) {
+        e.until = now + Math.min(L.badJoinsWindowMs * 2 ** e.strikes, Math.max(L.badJoinsMaxLockMs || Infinity, L.badJoinsWindowMs));
+        e.strikes++;
+        e.n = 0;
+        log('an address is guessing room codes: refused for a while');
+        return true;
+      }
+    }
+    return false;
   }
 
   // The room of a code somebody typed. Guessing one is limited: the wrong codes are counted per address, by `join` and `view` together;
   // past the limit every code from it is refused for a while. No room: the refusal is already sent.
   function findRoom(sock, code) {
-    const ip = addrOf(sock);
-    const g = L.badJoinsMax && !exempt(ip) ? (guesses.get(ip) ?? guesses.set(ip, { n: 0, since: 0, until: 0 }).get(ip)) : null;
-    const now = Date.now();
-    const tooMany = () => { fail(sock, 'too_many_attempts', 'too many wrong room codes: wait a minute and try again'); return null; };
-    if (g && g.until > now) return tooMany();
+    if (lockedOut(sock)) return tooMany(sock);
     const r = rooms.get(code);
     if (r) return r;
-    if (g) {
-      if (now - g.since > L.badJoinsWindowMs) { g.n = 0; g.since = now; }
-      if (++g.n > L.badJoinsMax) { g.until = now + L.badJoinsWindowMs; log('an address is guessing room codes: refused for a while'); return tooMany(); }
-    }
+    if (wrongCode(sock)) return tooMany(sock);
     fail(sock, 'no_such_room', 'that room does not exist');
     return null;
   }
@@ -229,7 +325,11 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
     if (!r) return;
     const seat = int(msg.seat);
     if (seat === null || seat < 0 || seat >= r.n) return fail(sock, 'bad_message', 'seat must be a seat of the room');
-    sock.view = { r, seat, pub: msg.pub === true, last: 0, pending: null, timer: null, next: null };
+    // the seat's own secret to publish its screen, any seat's of the room to watch
+    const mine = typeof msg.k === 'string' && msg.k && (msg.pub === true ? r.vk[seat] === msg.k : r.vk.includes(msg.k));
+    if (!mine && (msg.k !== undefined || requireViewKey)) return fail(sock, 'view_denied', 'this device is not a player of that room');
+    if (r.views.size >= MAX_VIEWS) return fail(sock, 'room_full', 'too many viewers in that room');
+    sock.view = { r, key: msg.k, seat, pub: msg.pub === true, last: 0, pending: null, timer: null, next: null };
     r.views.add(sock);
     send(sock, { t: 'viewing', room: String(msg.room).trim().toUpperCase(), seat, pub: sock.view.pub });
   }
@@ -238,6 +338,7 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
     const v = sock.view;
     if (!v) return;
     sock.view = null;
+    sock.loose = Date.now();
     v.r.views.delete(sock);
     clearTimeout(v.timer);
   }
@@ -281,13 +382,26 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
       return fail(sock, 'view_only', 'a viewer connection only watches');
     }
     if (t === 'fr') return fail(sock, 'bad_message', 'frames travel on a viewer connection (view)');
-    if (t === 'create' || t === 'join') {
+    if (t === 'create' || t === 'join' || t === 'meet') {
+      if (t === 'meet' && rooms.get(sock.room)?.n === 3) return fail(sock, 'not_available', 'a room of three has no pair key');
       if (sock.room) return fail(sock, 'already_in_room', 'you are already in a room');
+      const v = int(msg.v) ?? 0;
+      sock.ga = msg.ga === true;
+      if (v < minProto) return fail(sock, 'update_required', 'this version of the game is too old to play on this server: update the app');
       sweep();
       const ip = addrOf(sock);
-      if (t === 'create') {
-        if (msg.n !== undefined && msg.n !== 2 && msg.n !== 3) return fail(sock, 'bad_message', 'n must be 2 or 3');
-        if (rooms.size >= maxRooms) return fail(sock, 'server_busy', 'server full');
+      // `meet`: the room of the pair that holds this key; with none, one is made for it as `create` would
+      let pair = null;
+      let met = null;
+      if (t === 'meet') {
+        if (!isKey(msg.k)) return fail(sock, 'bad_message', 'k must be 64 hex digits');
+        pair = pairOfKey(msg.k);
+        met = pairRoom(rooms, pair);
+      }
+      if (t === 'create' || (t === 'meet' && !met)) {
+        const n = t === 'create' ? msg.n : 2;
+        if (n !== undefined && n !== 2 && n !== 3) return fail(sock, 'bad_message', 'n must be 2 or 3');
+        if (closedToNew) return fail(sock, 'maintenance', 'the server is closing for maintenance: no new rooms for now');
         if (L.maxRoomsPerIp && !exempt(ip)) {
           let mine = 0;
           let spare = null; // an app closed without leaving keeps its room for a day: the one empty the longest makes way (its players can make another)
@@ -296,18 +410,43 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
             mine++;
             if (x.empty && Date.now() - x.empty > L.roomSpareMs && x.q.every((q) => !q.length) && (!spare || x.empty < rooms.get(spare).empty)) spare = c;
           }
-          if (mine === L.maxRoomsPerIp && spare) { rooms.delete(spare); log(`room ${spare} closed (its address made a new one)`); } else if (mine >= L.maxRoomsPerIp) return fail(sock, 'too_many_rooms', 'too many rooms from this address');
+          if (mine === L.maxRoomsPerIp && spare) { rooms.delete(spare); changed(); log('a room closed (its address made a new one)'); } else if (mine >= L.maxRoomsPerIp) return fail(sock, 'too_many_rooms', 'too many rooms from this address');
+        }
+        // a full server: the room empty the longest makes way (pairs that closed the game without leaving keep theirs for a day)
+        if (rooms.size >= maxRooms) {
+          let spare = null;
+          for (const [c, x] of rooms) if (x.empty && Date.now() - x.empty > L.roomSpareMs && (!x.met || x.q.every((q) => !q.length)) && (!spare || x.empty < rooms.get(spare).empty)) spare = c;
+          if (!spare) return fail(sock, 'server_busy', 'server full');
+          rooms.delete(spare);
+          changed();
+          log('a room closed (the server was full)');
         }
         const code = newCode();
-        const common = { empty: null, views: new Set(), ip, active: Date.now() };
-        rooms.set(code, msg.n === 3
+        const common = { ...memory(n === 3 ? 3 : 2), empty: null, views: new Set(), ip, active: Date.now(), vk: [null, null, null] };
+        rooms.set(code, n === 3
           ? { n: 3, seats: [null, null, null], saved: [0, 0, 0], q: [[], [], []], next: [0, 0, 0], away: [false, false, false], ...common }
           : { n: 2, seats: [null, null], saved: [0, 0], q: [[], []], next: [0, 0], ...common });
-        log(`room ${code} created`);
-        return join(sock, code, rooms.get(code), 0);
+        if (pair) rooms.get(code).pair = pair;
+        log('a room was created');
+        changed(true);
+        // the guest of a pair who arrives first takes its own seat, so that the host's is left to the host
+        return join(sock, code, rooms.get(code), pair && msg.seat === 1 ? 1 : 0, v);
       }
-      const code = String(msg.room ?? '').trim().toUpperCase();
-      const r = findRoom(sock, code);
+      const code = met ?? String(msg.room ?? '').trim().toUpperCase();
+      const secret = met ? msg.sk : msg.k; // in `meet` the pair key is `k`, the seat's secret `sk`
+      const k = typeof secret === 'string' ? secret : '';
+      const known = k ? rooms.get(code) : null;
+      const own = known ? known.vk.indexOf(k) : -1;
+      if (own >= 0) {
+        const held = known.seats[own];
+        if (held) { leaveRoom(held, false); held.destroy(); }
+        return join(sock, code, known, own, v);
+      }
+      const claimed = int(msg.seat) ?? int(msg.was);
+      const wrong = !met && known?.vk.some(Boolean) // the pair key already says who it is: a stale seat secret is no guess
+        && (claimed === null || claimed === undefined || known.vk[claimed]);
+      if (met && lockedOut(sock)) return tooMany(sock);
+      const r = met ? rooms.get(met) : findRoom(sock, wrong ? '' : code);
       if (!r) return;
       // the seat it asks for (coming back after a drop), otherwise the free one
       const want = Number.isInteger(msg.seat) && msg.seat >= 0 && msg.seat < r.n ? msg.seat : null;
@@ -316,7 +455,7 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
       // player, back by a new one and naming the seat, gets it instead of `room_full`. A join that names no seat frees none.
       const old = r.seats[want ?? was];
       if (old && Date.now() - old.heard > seatSilentMs) {
-        log(`room ${code} seat ${old.seat} silent: back to its player`);
+        log('a silent seat went back to its player');
         leaveRoom(old, false);
         old.destroy();
       }
@@ -327,12 +466,15 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
       if (want === null && was !== null && !r.seats[was] && (r.n === 2 || (r.away && r.away[was]))) seat = was;
       // a join with no seat (an app opened again) into a room with no free seat takes the lowest seat reserved for a dropped player
       if (seat < 0 && r.n === 3 && want === null) seat = r.seats.findIndex((s, i) => !s && r.away && r.away[i]);
+      if (seat < 0 && met && wrongCode(sock)) return tooMany(sock);
       if (seat < 0) return fail(sock, 'room_full', r.n === 3 ? 'the room already has three players' : 'the room already has two players');
-      return join(sock, code, r, seat);
+      return join(sock, code, r, seat, v);
     }
     if (!sock.room) return fail(sock, 'not_in_room', 'join a room first');
     const r = rooms.get(sock.room);
+    if (t === 'pairkey') return askPairKey(sock, r, sock.seat, msg, { gapMs: L.pairKeyGapMs, send, fail, changed, log });
     if (t === 'voice') return voice ? voice.handle(sock, msg, { send, room: r }) : fail(sock, 'no_voice', 'this relay has no voice chat');
+    if (RELAY_ONLY.has(t)) return fail(sock, 'bad_message', 'only the relay says that');
     r.active = Date.now();
     const me = sock.seat;
     const to = targets(r, me, msg);
@@ -342,42 +484,113 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
       // a delivery: kept for each receiver until their joint save says it is in their game, and resent when they ask
       // bounded per seat: a client that never confirms (`sd`) cannot grow the relay's memory; it is closed with a reason, and the
       // receiver's queue keeps what it had (nothing is silently lost for an honest pair)
-      for (const i of to) {
-        const item = { ...out, id: ++r.next[i] };
-        const size = JSON.stringify(item).length + 1;
-        const held = L.maxQueueBytes ? r.q[i].reduce((n, it) => n + (sizes.get(it) ?? 0), 0) : 0; // at most maxQueueItems terms
-        if ((L.maxQueueItems && r.q[i].length >= L.maxQueueItems) || (L.maxQueueBytes && held + size > L.maxQueueBytes)) {
-          stats.queueDrops++;
-          log(`delivery queue full (${r.q[i].length} items, ${held} bytes): the sender is closed`);
-          r.next[i]--;
+      const { uid, ...body } = out; // the sender's name for the delivery is between it and the relay: not forwarded
+      if (uid !== undefined) {
+        if (!isUid(uid)) return fail(sock, 'bad_message', 'uid must be 8 to 32 hex digits');
+        // a repeat: what the relay already holds is not given again. One not yet safe is answered when it is
+        if (r.seen[me].includes(uid)) { if (!r.unsaved[me].has(uid)) send(sock, { t: 'ga', uid }); return; }
+      }
+      const plan = to.map((i) => {
+        const item = { ...body, id: r.next[i] + 1 };
+        return { i, item, size: cost(JSON.stringify(item)) };
+      });
+      const held = (i) => (L.maxQueueBytes || L.maxTotalBytes ? r.q[i].reduce((n, it) => n + (sizes.get(it) ?? 0), 0) : 0); // at most maxQueueItems terms
+      const full = ({ i, size }) => {
+        const bytes = held(i);
+        return (L.maxQueueItems && r.q[i].length >= L.maxQueueItems) || (L.maxQueueBytes && bytes + size > L.maxQueueBytes) || (bytes + size > SHARE_QUEUE && overTotal(size));
+      };
+      const dropped = (i) => {
+        stats.queueDrops++;
+        return `delivery queue full (${r.q[i].length} items, ${held(i)} bytes)`;
+      };
+      // a named delivery is taken by all its receivers or by none; its sender keeps it, so the connection stays
+      const no = uid === undefined ? undefined : plan.find(full);
+      if (no) {
+        const why = dropped(no.i);
+        if (!sock.fullLogged) { sock.fullLogged = true; log(`${why}: a delivery is refused for now`); }
+        send(sock, { t: 'error', code: 'queue_full', msg: 'too many unconfirmed deliveries', uid });
+        return;
+      }
+      let onItsWay = false;
+      for (const p of plan) {
+        const { i, item, size } = p;
+        if (uid === undefined && full(p)) {
+          log(`${dropped(i)}: the sender is closed`);
           stats.otherRefusals--; // refuse() counts it; the queue drops have their own counter
           sock.refuse('queue_full', 'too many unconfirmed deliveries');
           return;
         }
+        r.next[i]++;
         sizes.set(item, size);
         r.q[i].push(item);
-        send(r.seats[i], item);
+        heldTotal += size;
+        const seat = r.seats[i];
+        if (seat?.greeted) { send(seat, item); onItsWay ||= !seat.destroyed; }
+        changed(true);
       }
+      if (uid === undefined) return;
+      remember(r, me, uid);
+      // `ga` makes the sender forget it. Once it is on its way to a receiver, or with no state file, at once; while the only copy is
+      // in this process's memory, when the state file holds it (or the receiver's `hi` takes it, below)
+      if (onItsWay || !writer) return send(sock, { t: 'ga', uid });
+      r.unsaved[me].add(uid);
+      const answer = () => { const seat = release(r, uid); if (seat >= 0) send(r.seats[seat], { t: 'ga', uid }); };
+      for (const { item } of plan) answers.set(item, answer);
+      writer.after(answer);
       return;
     }
     if (t === 'hi') {
       const n = int(msg.n) ?? 0;
       // this game was loaded again from its save n: what it sent after that save never happened (to either of the others)
-      if (msg.f === true) for (let i = 0; i < r.n; i++) if (i !== me) r.q[i] = r.q[i].filter((it) => !((r.n === 2 || it.from === me) && int(it.b) !== null && it.b >= n));
-      const from = int(msg.q) ?? 0;
-      for (const it of r.q[me]) if (it.id > from) send(sock, it);
-      // a game that already applied ids up to q (a room made again): new ids go on after it
-      if (from > r.next[me]) r.next[me] = from;
+      if (msg.f === true) {
+        for (let i = 0; i < r.n; i++) if (i !== me) r.q[i] = r.q[i].filter((it) => !((r.n === 2 || it.from === me) && int(it.b) !== null && it.b >= n));
+        changed(true);
+      }
+      const from = count(msg.q) ?? 0;
+      // a game that already applied ids up to q (a room made again): new ids go on after it, and what waits here was numbered from the
+      // start, so none of it is in that game yet
+      if (from > r.next[me]) {
+        r.next[me] = from;
+        for (const it of r.q[me]) it.id = ++r.next[me];
+        changed(true);
+      }
+      const again = r.q[me].filter((it) => it.id > from);
+      if (again.reduce((n, it) => n + (sizes.get(it) ?? 0), 0) > SHARE_QUEUE && !sock.mayReplay()) return sock.refuse('rate_limited', 'the same deliveries were asked for too often');
+      for (const it of again) send(sock, it);
+      for (const it of r.q[me]) answers.get(it)?.(); // they have left the relay: their senders need not wait for the state file
+      sock.greeted = true;
     } else if (t === 'sd') {
       // a joint save: its number, and the deliveries now inside that game's save
-      r.saved[me] = int(msg.n) ?? r.saved[me];
+      r.saved[me] = count(msg.n) ?? r.saved[me];
       const upto = int(msg.q);
       if (upto !== null) r.q[me] = r.q[me].filter((it) => it.id > upto);
+      changed(true);
     }
     // any other message is forwarded to the other seats (the game layer's messages: the relay does not read them)
     for (const i of to) send(r.seats[i], out);
   }
 
+  // The socket timeout restarts on every write: a peer that is gone but still has things forwarded to it never reaches it. This does.
+  // It also closes, without a word, whoever only holds a connection: in no room and watching none. An honest client joins at once.
+  const live = new Set();
+  const noRoomMs = L.noRoomMs ? Math.min(L.noRoomMs, idleMs || Infinity) : 0;
+  const shortest = Math.min(L.muteMs || Infinity, noRoomMs || Infinity);
+  const muteSweeper = shortest < Infinity ? setInterval(() => {
+    const now = Date.now();
+    for (const s of live) {
+      if (s.view) continue;
+      if ((L.muteMs && now - s.heard > L.muteMs) || (noRoomMs && !s.room && now - s.loose > noRoomMs)) s.destroy();
+    }
+  }, Math.max(50, Math.min(10_000, Math.floor(shortest / 2)))) : null;
+  muteSweeper?.unref();
+
+  const counter = L.maxTotalBytes ? setInterval(() => {
+    let n = 0;
+    for (const r of rooms.values()) for (const q of r.q) for (const it of q) n += sizes.get(it) ?? 0;
+    for (const s of live) n += s.writableLength;
+    heldTotal = n;
+  }, 1000) : null;
+  counter?.unref();
   const sweeper = L.roomIdleMs ? setInterval(sweepIdle, Math.max(50, Math.min(60_000, Math.floor(L.roomIdleMs / 2)))) : null;
   sweeper?.unref();
   // One counters line a minute: how many rooms, seats, viewers and voice slots, the bytes moved in the minute and the drops so far. No address, no room code.
@@ -390,25 +603,35 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
     const d = (n) => Math.round(n / 1024);
     log(`stats rooms=${rooms.size} seats=${seats} views=${views} voice_slots=${voice?.slots?.() ?? 0} voice_queued=${voice?.queued?.() ?? 0} ` +
       `in_kb=${d(stats.bytesIn - lastIn)} out_kb=${d(stats.bytesOut - lastOut)} drops_queue=${stats.queueDrops} drops_backlog=${stats.backlogDrops} ` +
-      `drops_rate=${stats.rateDrops} refusals_other=${stats.otherRefusals} rss_mb=${Math.round(process.memoryUsage.rss() / 1048576)}`);
+      `drops_rate=${stats.rateDrops} refusals_other=${stats.otherRefusals} bad_codes=${stats.badCodes} rss_mb=${Math.round(process.memoryUsage.rss() / 1048576)}`);
     lastIn = stats.bytesIn;
     lastOut = stats.bytesOut;
   };
   const reporter = L.statsMs ? setInterval(report, L.statsMs) : null;
   reporter?.unref();
 
-  const server = net.createServer((sock) => {
+  const onConnection = (sock) => {
     const ip = addrOf(sock);
-    if (L.maxConnsPerIp && !exempt(ip) && (conns.get(ip) ?? 0) >= L.maxConnsPerIp) { fail(sock, 'too_many_connections', 'too many connections from this address'); sock.end(); sock.on('error', () => {}); return; }
+    if (L.maxConns && open >= L.maxConns) { fail(sock, 'server_busy', 'server full'); sock.end(); sock.on('error', () => {}); setTimeout(() => sock.destroy(), 2000).unref(); return; }
+    if (L.maxConnsPerIp && !exempt(ip) && (conns.get(ip) ?? 0) >= L.maxConnsPerIp) { fail(sock, 'too_many_connections', 'too many connections from this address'); sock.end(); sock.on('error', () => {}); setTimeout(() => sock.destroy(), 2000).unref(); return; }
     conns.set(ip, (conns.get(ip) ?? 0) + 1);
     sock.setEncoding('utf8');
     sock.setNoDelay(true);
     sock.setTimeout(idleMs, () => sock.destroy());
+    open++;
+    live.add(sock);
     sock.room = null;
     sock.view = null;
     sock.heard = Date.now();
+    sock.loose = sock.heard; // since when it has been in no room
     sock.on('drain', () => { const v = sock.view; if (v?.next) { const l = v.next; v.next = null; deliver(sock, l); } });
     let buf = '';
+    let mine = 0; // of `partial`
+    let byteTokens = L.maxBytesPerSec * 4;
+    let bytesAt = Date.now();
+    let replays = 0; // `hi` answered with much, lately
+    let replayAt = 0;
+    sock.mayReplay = () => { const now = Date.now(); if (now - replayAt > 10_000) { replays = 0; replayAt = now; } return ++replays <= 5; };
     let skipping = false;
     let bad = 0; // malformed lines in a row
     let closing = false; // refused and being closed: what it still sends is ignored
@@ -427,6 +650,12 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
       if (closing) return;
       sock.heard = Date.now();
       stats.bytesIn += chunk.length;
+      if (L.maxBytesPerSec && !exempt(ip)) {
+        const now = Date.now();
+        byteTokens = Math.min(L.maxBytesPerSec * 4, byteTokens + (now - bytesAt) * L.maxBytesPerSec / 1000) - chunk.length;
+        bytesAt = now;
+        if (byteTokens < 0) return refuse('rate_limited', 'too many bytes a second');
+      }
       buf += chunk;
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
@@ -434,9 +663,9 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
         buf = buf.slice(nl + 1);
         if (closing) return;
         if (skipping) { skipping = false; continue; }
-        if (line.length > maxLine) return refuse('line_too_long', 'message too long');
-        if (!line.trim()) continue;
+        if (tooLong(line)) return refuse('line_too_long', 'message too long');
         if (overRate()) return refuse('rate_limited', 'too many messages a second');
+        if (!line.trim()) continue;
         let msg;
         try { msg = JSON.parse(line); } catch { msg = null; }
         if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.t !== 'string') {
@@ -447,17 +676,82 @@ export function createServer({ log = () => {}, maxRooms = MAX_ROOMS, idleMs = ID
         bad = 0;
         try { handle(sock, msg); } catch (e) { log(`handler error: ${e?.message}`); fail(sock, 'bad_message', 'the message could not be handled'); }
       }
-      if (buf.length > maxLine) refuse('line_too_long', 'message too long');
+      partial += buf.length - mine;
+      mine = buf.length;
+      if (tooLong(buf) || (L.maxPartialBytes && mine > 4096 && partial > L.maxPartialBytes)) refuse('line_too_long', 'message too long');
     });
     sock.on('error', () => {});
     sock.on('close', () => {
+      open--;
+      partial -= mine;
+      mine = 0;
+      buf = '';
+      live.delete(sock);
       const n = (conns.get(ip) ?? 1) - 1;
       if (n > 0) conns.set(ip, n); else conns.delete(ip);
       stopView(sock);
       leaveRoom(sock, false);
     });
-  });
-  server.on('close', () => { clearInterval(sweeper); clearInterval(reporter); });
+  };
+  const server = net.createServer(onConnection);
+  server.on('close', () => { clearInterval(sweeper); clearInterval(muteSweeper); clearInterval(reporter); });
 
-  return { server, rooms, stats, report };
+  // refuse new rooms while the running ones carry on (before stopping the server)
+  const setMaintenance = (on) => { closedToNew = !!on; log(`maintenance ${closedToNew ? 'on: no new rooms' : 'off'}`); };
+  // counts only: no room code, no address
+  const status = () => {
+    let players = 0;
+    let views = 0;
+    for (const r of rooms.values()) { players += occupied(r).length; views += r.views.size; }
+    return { rooms: rooms.size, players, viewers: views, connections: open, maintenance: closedToNew, proto: PROTO, uptime_s: Math.round(process.uptime()) };
+  };
+
+  // The state file (restart.mjs): the rooms as they stand, every seat to be taken again. The address that made a room is not kept.
+  const record = (code, r) => ({ code, n: r.n, saved: r.saved, next: r.next, q: r.q, vk: r.vk,
+    ...(r.seen.some((s) => s.length) ? { seen: r.seen } : {}),
+    ...(r.met ? { met: true } : {}),
+    ...(r.pair ? { pair: r.pair } : {}), // the hash of the pair key's hash, never the key
+    ...(r.n === 3 ? { away: r.away.map((a, i) => a || !!r.seats[i]) } : {}) }); // a connected seat stays its player's
+  function* records() { for (const [code, r] of rooms) yield record(code, r); }
+
+  // the last write of an orderly stop: nothing is written after it
+  function saveState(file) {
+    writer?.stop();
+    const out = [...records()];
+    writeState(file, out);
+    log(`${out.length} rooms saved for the next start`);
+  }
+
+  function loadState(file) {
+    let n = 0;
+    const { rooms: kept, unplanned } = readState(file, log, roomTtlMs);
+    for (const { code, ...saved } of kept) {
+      if (rooms.size >= maxRooms) break;
+      // a crash: ids given out after the last write may already be in a partner's game, which would drop them if given again
+      if (unplanned) saved.next = saved.next.map((x) => x + ID_JUMP);
+      for (const q of saved.q) for (const item of q) sizes.set(item, cost(JSON.stringify(item)));
+      rooms.set(code, { ...saved, ...memory(saved.n, saved.seen), seats: saved.q.map(() => null), empty: Date.now(), views: new Set(), ip: null, active: Date.now() });
+      n++;
+    }
+    if (n) log(`${n} rooms back from before the ${unplanned ? 'crash' : 'restart'}`);
+  }
+
+  // From here on the file follows the rooms. Rooms brought back are written at once, so another crash starts from their new ids.
+  function persist(file, opts = {}) {
+    if (rooms.size) {
+      try { writeState(file, [...records()], { unplanned: true }); } catch (e) { log(`the rooms could not be saved (${e.code ?? e.name})`); }
+    }
+    writer = createStateWriter({ file, records, log, ...opts });
+    return writer;
+  }
+
+  // the size of everything the relay keeps, for the soak (soak.mjs)
+  const kept = () => {
+    let views = 0;
+    let queued = 0;
+    for (const r of rooms.values()) { views += r.views.size; for (const q of r.q) queued += q.length; }
+    return { rooms: rooms.size, views, queued, addresses: conns.size, guesses: guesses.size, sockets: live.size };
+  };
+
+  return { server, onConnection, rooms, stats, report, setMaintenance, status, saveState, loadState, persist, kept };
 }

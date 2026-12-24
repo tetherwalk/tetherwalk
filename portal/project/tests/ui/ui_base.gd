@@ -137,7 +137,8 @@ class FakeCore extends RefCounted:
 		return PackedStringArray(['@@coop-perf {"rtt":2}'])
 
 	func run_lua(code: String) -> bool:
-		lua.append(code)
+		if code != "coop.perf()": # main.gd asks it by the clock, whatever the check just pressed
+			lua.append(code)
 		return true
 
 	func unload() -> void:
@@ -801,7 +802,8 @@ func too_wide(n: Node, view_w: float, text_cap: float, field_cap: float) -> Arra
 		if not in_strip and (r.position.x < -0.5 or r.end.x > view_w + 0.5):
 			bad.append(["outside the view", r.size.x, c.get("text")])
 		var is_bar_title: bool = c is Label and c.get_parent() is HBoxContainer and c.get_parent().get_child(0) is Button and c.theme_type_variation.begins_with("HeadingLabel") # a bar header's title takes the row (UI2d: it was counted as body text)
-		if c is Label and c.autowrap_mode != TextServer.AUTOWRAP_OFF and r.size.x > text_cap + 0.5 and not is_bar_title:
+		var one_line_title: bool = c is Label and (c.theme_type_variation.begins_with("HeadingLabel") or c.theme_type_variation.begins_with("TitleLabel")) and c.get_line_count() == 1 # the cap keeps paragraphs readable; a title in one line has nothing to wrap
+		if c is Label and c.autowrap_mode != TextServer.AUTOWRAP_OFF and r.size.x > text_cap + 0.5 and not is_bar_title and not one_line_title:
 			bad.append(["text", r.size.x, c.text])
 		if c is LineEdit and r.size.x > field_cap + 0.5:
 			bad.append(["field", r.size.x, c.placeholder_text])
@@ -843,7 +845,7 @@ func layouts() -> void:
 		ok("local_%s_host_open_nothing_too_wide" % tag, bad.is_empty(), str(bad))
 		# the waiting screen: one centred card, capped
 		s.main_box.hide()
-		s.wait_title.text = "Waiting for player 1 to enter the game"
+		s.wait_title.text = "Waiting for your partner to enter the game"
 		s.wait_box.show()
 		await settle_layout()
 		var wr: Rect2 = s.wait_box.get_global_rect()
@@ -900,7 +902,7 @@ func layouts() -> void:
 		var cat_count: int = screen.cat_buttons.get_child_count()
 		ok("settings_%s_every_page_reachable" % tag, screen.page_buttons.get_child_count() == 15 and cat_count == screen.cat_list.get_child_count() and cat_count >= 8 and out.is_empty(), "%d categories, %s" % [cat_count, out])
 		var tools_h: float = screen.tools.get_global_rect().size.y + 8.0 # the search row and the drop-downs above the page, and the gap under them
-		ok("settings_%s_drop_down_or_rail" % tag, screen.cat_scroll.is_visible_in_tree() == compact and not screen.page_pick.is_visible_in_tree() and screen.rail.is_visible_in_tree() == not compact,
+		ok("settings_%s_drop_down_or_rail" % tag, screen.cat_scroll.is_visible_in_tree() == compact and screen.page_pick.is_visible_in_tree() == (cls.short and not compact) and screen.rail.is_visible_in_tree() == not compact,
 			"pick %s rail %s" % [screen.page_pick.is_visible_in_tree(), screen.rail.is_visible_in_tree()])
 		var room: float = screen.tabs.get_global_rect().size.y
 		if compact:
@@ -1170,6 +1172,8 @@ func start_run() -> bool:
 		printerr("ui check: set COOP_PORTAL_CFG to a scratch file (node portal/check.mjs ui does): refusing to touch user://portal.cfg")
 		quit(2)
 		return false
+	if OS.get_environment("COOP_PORTAL_LANG") == "": # the checks find controls by their English text, whatever the system speaks
+		OS.set_environment("COOP_PORTAL_LANG", "en")
 	OS.set_environment("COOP_PORTAL_ROMS", "user://check_ui_roms") # main.gd reads it: the real library is never touched
 	BetaScope.active = false # these checks cover every game and option the code keeps; the public release's own offer is checked in beta_scope_checks
 	wipe("user://check_ui_roms")
@@ -1177,6 +1181,8 @@ func start_run() -> bool:
 	# a new device starts at the Basic level, which hides options these rows count and reach; they run at Advanced (check_reach.gd checks the levels)
 	var seed_cfg := ConfigFile.new()
 	var seed_path := OS.get_environment("COOP_PORTAL_CFG")
+	# the last run's breadcrumb (crash_log.gd) would add its notice to Settings > About, which then no longer fits the heights measured here
+	DirAccess.remove_absolute(seed_path.get_base_dir().path_join("last_session.json"))
 	seed_cfg.load(seed_path)
 	seed_cfg.set_value("ui", "settings_level", "advanced")
 	seed_cfg.save(seed_path)

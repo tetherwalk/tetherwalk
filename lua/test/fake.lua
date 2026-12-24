@@ -111,13 +111,15 @@ function F.stub_frame(env)
   elseif m.read8(B + O.SV_STATE) == mailbox.SV.CANCEL then
     m.write8(B + O.SV_STATE, mailbox.SV.IDLE)
   end
-  -- env.tr_auto: our script answers every step at once (SAVE succeeds; END releases the player; RESET is noted)
+  -- env.tr_auto: our script answers every step at once (SAVE succeeds; END releases the player; RESET is noted), but env.tr_hold:
+  -- that step is taken and not answered (a message still being printed)
   local ui = m.read8(B + O.TR_UI)
   if env.tr_auto and ui ~= 0 and m.read8(B + O.TR_ACTIVE) == 1 then
     env.tr_steps = env.tr_steps or {}
     env.tr_steps[#env.tr_steps + 1] = ui
     if ui == mailbox.TR.RESET then env.reset = true; return end
     m.write8(B + O.TR_UI, 0)
+    if ui == env.tr_hold then return end
     if ui == mailbox.TR.END then
       m.write8(B + O.TR_ACTIVE, 0)
       m.write8(A.sLockFieldControls, 0)
@@ -485,13 +487,28 @@ function F.world(env, esc)
   end
 end
 
+-- Deliveries named by their sender (docs/protocol.md), shared by both relays. relay.ga = false: an older relay, which never
+-- says `ga` and forwards `uid` unread. For a `gf`: relay.cut: it never arrives (cut on its way up); relay.full: no room for it;
+-- relay.mute_ga: taken, its `ga` lost. Returns false when the `gf` is not to be forwarded.
+local function take(relay, deliver, s, msg)
+  if relay.cut then return false end
+  if relay.ga == false or msg.uid == nil then return true end
+  if relay.full then deliver(s, { t = "error", code = "queue_full", uid = msg.uid }); return false end
+  local key = s.room .. " " .. tostring(s.seat) .. " " .. msg.uid
+  local again = relay.seen[key]
+  relay.seen[key] = true
+  if not relay.mute_ga then deliver(s, { t = "ga", uid = msg.uid }) end
+  msg.uid = nil
+  return not again
+end
+
 -- opts.net (the race tests, lua/test/race_test.lua): a controlled network. net.delay(from, to) gives the frames a message from
 -- one socket waits before it reaches the other (both legs through the server); net.now() is the clock. Like TCP (and
 -- harness/lib/netsim.mjs), one direction never reorders: a message leaves no earlier than the one before it on that link;
 -- messages of the two directions cross freely.
 function F.relay(opts)
   local rooms, n = {}, 0
-  local relay = { rooms = rooms, ids = {} }
+  local relay = { rooms = rooms, ids = {}, seen = {}, given = {} } -- given: every `gf` passed on
   local net = opts and opts.net
   local sender -- the socket whose message is being handled
 
@@ -537,20 +554,27 @@ function F.relay(opts)
       n = n + 1
       local code = string.format("R%03d", n)
       rooms[code] = { s }
-      s.room = code
-      deliver(s, { t = "joined", room = code, host = true, peer = false })
+      s.room, s.seat, s.ga = code, 0, msg.ga and relay.ga ~= false
+      deliver(s, { t = "joined", room = code, host = true, peer = false, ga = s.ga or nil, vk = s.ga and "k0" or nil })
     elseif msg.t == "join" then
       local r = rooms[msg.room]
       if not r then deliver(s, { t = "error", code = "no_such_room" }); return end
       if #r >= 2 then deliver(s, { t = "error", code = "room_full" }); return end
+      -- the seat of a `vk` it gave goes back to its holder; without one, the lowest free seat
+      local host = msg.k == "k0"
+      if msg.k == nil then host = not (r[1] and r[1].seat == 0) and not (r[2] and r[2].seat == 0) end
       r[#r + 1] = s
-      s.room = msg.room
-      deliver(s, { t = "joined", room = msg.room, host = false, peer = true })
-      deliver(r[1], { t = "peer_joined" })
-    elseif msg.t == "ping" or msg.t == "leave" then
-      if msg.t == "leave" then relay.drop(s, true) end
+      s.room, s.seat, s.ga = msg.room, host and 0 or 1, msg.ga and relay.ga ~= false
+      deliver(s, { t = "joined", room = msg.room, host = host, peer = #r > 1, ga = s.ga or nil, vk = s.ga and ("k" .. s.seat) or nil })
+      if #r > 1 then deliver(r[1], { t = "peer_joined" }) end
+    elseif msg.t == "ping" then
+      deliver(s, { t = "pong" }) -- the real server always answers: a test on a slow machine is not a server gone silent
+    elseif msg.t == "leave" then
+      relay.drop(s, true)
     elseif s.room then
       if msg.t == "gf" then -- the server numbers the deliveries for each player
+        if not take(relay, deliver, s, msg) then return end
+        relay.given[#relay.given + 1] = msg
         relay.ids[s.room] = (relay.ids[s.room] or 0) + 1
         msg.id = relay.ids[s.room]
       end
@@ -579,6 +603,7 @@ end
 function F.trio_relay()
   local rooms, n = {}, 0
   local relay = { rooms = rooms, log = {} }
+  relay.seen = {}
 
   local function deliver(sock, msg)
     if sock then sock.inbox[#sock.inbox + 1] = json.encode(msg) .. "\n" end
@@ -602,7 +627,7 @@ function F.trio_relay()
       if i ~= seat then others[#others + 1] = i end
       saved = math.min(saved, r.saved[i])
     end
-    deliver(s, { t = "joined", room = code, host = seat == 0, peer = #others > 0, saved = saved, n = 3, seat = seat })
+    deliver(s, { t = "joined", room = code, host = seat == 0, peer = #others > 0, saved = saved, n = 3, seat = seat, ga = s.ga or nil })
     for _, i in ipairs(others) do deliver(r.seats[i], { t = "peer_joined", seat = seat }) end
     news(r, "joined", seat)
   end
@@ -631,6 +656,7 @@ function F.trio_relay()
 
   function relay.handle(s, msg)
     local t = msg.t
+    if t == "create" or t == "join" then s.ga = msg.ga and relay.ga ~= false end
     if t == "create" then
       n = n + 1
       local code = string.format("T%03d", n)
@@ -645,7 +671,7 @@ function F.trio_relay()
       if not seat then return deliver(s, { t = "error", code = "room_full" }) end
       return join(s, msg.room, r, seat)
     elseif t == "ping" then
-      return
+      return deliver(s, { t = "pong" })
     elseif t == "leave" then
       return relay.drop(s, true)
     end
@@ -656,6 +682,7 @@ function F.trio_relay()
     if msg.echo == true then to = { 0, 1, 2 }
     elseif int(msg.to) and msg.to ~= me and msg.to >= 0 and msg.to < 3 then to = { msg.to }
     else for i = 0, 2 do if i ~= me then to[#to + 1] = i end end end
+    if t == "gf" and not take(relay, deliver, s, msg) then return end
     local out = {}
     for k, v in pairs(msg) do out[k] = v end
     out.from = me

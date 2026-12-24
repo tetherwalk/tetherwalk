@@ -153,8 +153,7 @@ function T.each_class_goes_where_its_row_says()
   assert(routed(w, "kl", 1, i) == "0", "a checkpoint hello goes to the host only")
   w.b:send({ t = "rq", id = 1, k = "x", v = 1 })
   assert(routed(w, "rq", 1, i) == "0", "a settings request goes to the host")
-  w.a.rq_from[1] = 2
-  w.a:send({ t = "ra", id = 1, k = "x", v = 1, ok = true })
+  w.a:send({ t = "ra", id = 1 * 3 + 2, k = "x", v = 1, ok = true }) -- the host's numbers carry the asker's seat
   assert(routed(w, "ra", 0, i) == "2", "its answer to the asker")
   w.a:send({ t = "rq", id = 5, k = "x", v = 1, lock = true })
   assert(routed(w, "rq", 0, i) == "1,2", "the host's own request asks both guests")
@@ -278,6 +277,17 @@ function T.a_guest_drop_leaves_the_other_two_together()
   assert(w.cc.in_room and w.cc.seat == 2 and w.synced(), "C is back in its seat, all together")
 end
 
+-- The app of a player was closed: the portal remembers the seat and the join carries it, also when that join has to be tried again
+function T.a_join_says_the_seat_the_app_remembers()
+  local w = trio()
+  local c, sent = w.c[3], {}
+  c.send = function(_, m) sent[#sent + 1] = m; return true end
+  assert(c:join("AB12", "127.0.0.1", nil, 2))
+  assert(sent[1].t == "join" and sent[1].was == 2 and sent[1].seat == nil and c.joining.was == 2)
+  assert(c:join("AB12", "127.0.0.1"))
+  assert(sent[2].was == nil, "nothing remembered, nothing said")
+end
+
 function T.the_host_drop_leaves_the_guests_together()
   local w = trio()
   w.drop(1)
@@ -384,6 +394,25 @@ function T.the_guests_save_while_the_host_is_away()
   w.frames(20)
   assert(w.env[2].saves == 1 and w.env[3].saves == 1 and (w.env[1].saves or 0) == 0)
   assert(F.var(w.env[2], SAVE_VAR) == 3 and F.var(w.env[3], SAVE_VAR) == 3)
+end
+
+-- The coordinator's "go" is lost for both others because its own link goes: they owe the same save, and had asked for it in the
+-- same frame, each refusing the other, for ever
+function T.a_save_two_games_missed_is_made_once_the_third_is_back()
+  local w = trio(3)
+  local handle, cut = w.relay.handle, false
+  w.relay.handle = function(s, m)
+    if m.t == "sg" and not cut then cut = true; return end
+    return handle(s, m)
+  end
+  ask_save(w.env[1])
+  for _ = 1, 90 do if cut then break end; w.frames(1) end
+  assert(cut, "A said go")
+  w.drop(1)
+  w.frames(2500)
+  local n = F.var(w.env[1], SAVE_VAR)
+  assert(n >= 4 and F.var(w.env[2], SAVE_VAR) == n and F.var(w.env[3], SAVE_VAR) == n, "the three hold the same joint save")
+  assert(not w.b.trade.owed and not w.cc.trade.owed, "nothing owed")
 end
 
 function T.a_follower_that_leaves_mid_save_cancels_it_for_all()
@@ -649,6 +678,297 @@ function T.a_spawn_names_its_ghost_and_never_leaves_a_stale_one()
   box:set_u8("CMD", 0)
   box:send({ cmd = mailbox.CMD.SPAWN, gfx = 1, x = 1, y = 1, elev = 0, dir = 1 })
   assert(box:u8("CMD_LID") == mailbox.PARTNER_LOCAL_ID, "a spawn without a lid is the first ghost")
+end
+
+-- Each guest numbers its own settings requests from 1: the host's answer goes to the seat that asked for that setting.
+function T.two_guests_settings_requests_are_answered_each_to_its_asker()
+  local w = trio()
+  assert(w.b:request_rule("seen", "shared"))
+  w.frames(3)
+  assert(w.cc:request_rule("exp", "half"))
+  w.frames(3)
+  assert(#w.a.reqs == 2, "the host has both: " .. #w.a.reqs)
+  assert(w.a:answer_request(w.a.reqs[1].id, false))
+  w.frames(5)
+  assert(#w.b.mine == 0 and w.b.answer and w.b.answer.k == "seen", "the first asker has its answer")
+  assert(#w.cc.mine == 1 and not w.cc.answer, "the other one still waits for its own")
+end
+
+-- A seat that leaves takes its battle with it: the panel watching it closes while the third player stays.
+function T.watching_a_seat_that_leaves_closes_the_panel()
+  local w = trio()
+  w.a:_on_bs({ t = "bs", k = "no" }, 1)
+  w.a.watching = 1
+  assert(w.a:watch_view(), "the panel is open")
+  w.drop(2)
+  w.frames(5)
+  assert(w.a.partner_present, "the third is still here")
+  assert(w.a:watch_view() == nil and not (w.a.bs_peer and w.a.bs_peer[1]), "nothing of the seat that left is shown or offered")
+end
+
+-- Every game sends "pk" all the time: the third player's, idle, says nothing about the game the pair battle is with.
+function T.the_third_players_heartbeats_do_not_end_the_pair_battle()
+  local w = trio()
+  local lost
+  w.a._pair_lost = function() lost = true end
+  w.a.pair.state, w.a.pair.o, w.a.sid_seat[77] = "battle", { sid = 77, id = 0 }, 1
+  for _ = 1, 100 do w.a:_handle({ t = "pk", from = 2 }) end
+  assert(not lost, "seat 2 is not in this battle")
+  for _ = 1, 100 do w.a:_handle({ t = "pk", from = 1 }) end
+  assert(lost, "the battle's own partner, out of it for 10 s, still ends it")
+end
+
+-- "Ask first" with three players: two press into the same story door, the third answers once and both go on
+local function two_ask_the_third()
+  local w = trio()
+  local at = { group = 0, map = 9, x = 12, y = 9 }
+  w.a:_invite_send(at, 0x08123456, true); w.frames(3)
+  assert(w.cc.invite_in and w.cc.invite_in.from == 0, "C is asked by A")
+  w.b:_invite_send(at, 0x08123456, true); w.frames(3)
+  assert(w.a.invite_in == nil and w.b.invite_in == nil, "A and B have answered each other")
+  assert(w.a.invite_out and not w.a.invite_out.ok and w.b.invite_out and not w.b.invite_out.ok, "both still wait for C")
+  return w
+end
+
+function T.one_go_answers_the_two_who_asked_about_the_same_moment()
+  local w = two_ask_the_third()
+  assert(w.cc:invite_answer(true)); w.frames(3)
+  assert(w.a.invite_out.ok, "A goes on")
+  assert(w.b.invite_out.ok, "B goes on")
+  assert(w.cc.invite_in == nil, "nothing left to answer")
+end
+
+function T.the_first_question_comes_back_when_the_second_asker_walks_away()
+  local w = two_ask_the_third()
+  w.b:_invite_clear("away"); w.frames(3)
+  assert(w.cc.invite_in and w.cc.invite_in.from == 0, "A's question is still there")
+  assert(w.cc:invite_answer(false)); w.frames(3)
+  assert(w.a.invite_out == nil, "A is told: later")
+end
+
+-- B is in a battle, so C's story snapshot waits there with what A had just given C; A resets without saving. C is sent back
+-- and so is B: the waiting snapshot (and any C sends until it has loaded) is the story of a game that is being thrown away
+function T.a_waiting_snapshot_of_a_seat_sent_back_is_not_applied_to_the_loaded_save()
+  local w = trio(3)
+  local met = policy.named.FLAG_BADGE01_GET
+  w.frames(30)
+  w.env[2].mem.write32(A.gMain + 4, 0x08000001) -- B in a battle
+  F.set_flag(w.env[1], met)
+  w.frames(30)
+  assert(F.flag(w.env[3], met) == 1, "C has the badge from A")
+  w.cc.state_due = true
+  w.frames(10)
+  assert(w.b.peers[2] and w.b.peers[2].state, "C's snapshot waits in B")
+  reset(w.env[1]); w.frames(5)
+  F.clear_flag(w.env[1], met) -- A's save lacks it
+  w.frames(30)
+  continue(w.env[1]); w.frames(70)
+  assert(w.b.must_reload and w.cc.must_reload, "B and C go back")
+  w.cc.state_due = true -- a hello (someone reconnecting) asks C for its story again, before C has loaded
+  w.frames(10)
+  F.clear_flag(w.env[2], met); F.clear_flag(w.env[3], met) -- their saves lack it
+  reset(w.env[2]); reset(w.env[3]); w.frames(5)
+  continue(w.env[2]); continue(w.env[3]); w.frames(120)
+  assert(F.flag(w.env[2], met) == 0, "the lost story did not come into B's loaded save")
+  assert(F.flag(w.env[1], met) == 0, "nor into A's")
+  assert(F.flag(w.env[3], met) == 0, "nor back into C's")
+end
+
+-- The same with B the one who resets: C's snapshot waiting in B is not applied to the save B loads, before C even knows
+function T.a_snapshot_waiting_in_the_seat_that_reset_is_not_applied_to_its_loaded_save()
+  local w = trio(3)
+  local met = policy.named.FLAG_BADGE01_GET
+  w.frames(30)
+  w.env[2].mem.write32(A.gMain + 4, 0x08000001) -- B in a battle
+  F.set_flag(w.env[3], met)
+  w.cc.state_due = true
+  w.frames(10)
+  assert(w.b.pending_state, "C's snapshot waits in B")
+  reset(w.env[2]); w.frames(5)
+  F.clear_flag(w.env[2], met) -- B's save lacks it
+  continue(w.env[2]); w.frames(90)
+  assert(w.a.must_reload and w.cc.must_reload, "A and C go back")
+  assert(F.flag(w.env[2], met) == 0, "the lost story did not come into B's loaded save")
+end
+
+-- The story writes of a seat that is sent back do not enter the save another seat has just loaded, those of a seat that keeps
+-- its game do
+function T.the_story_writes_of_a_seat_sent_back_do_not_enter_the_loaded_save()
+  local w = trio(3)
+  local met = policy.named.FLAG_BADGE01_GET
+  w.frames(30)
+  reset(w.env[2]); w.frames(5)
+  F.set_flag(w.env[3], met) -- C goes on while B loads
+  w.frames(20)
+  continue(w.env[2]); w.frames(90)
+  assert(w.a.must_reload and w.cc.must_reload, "A and C go back")
+  assert(F.flag(w.env[2], met) == 0, "C's lost story is not in B's loaded save")
+  F.clear_flag(w.env[1], met); F.clear_flag(w.env[3], met) -- their saves lack it
+  for _, i in ipairs({ 1, 3 }) do reset(w.env[i]); w.frames(5); continue(w.env[i]) end
+  w.frames(90)
+  assert(w.synced(), "all three from save 3")
+  F.set_flag(w.env[3], met); w.frames(30)
+  assert(F.flag(w.env[2], met) == 1 and F.flag(w.env[1], met) == 1, "together again, C's story arrives")
+end
+
+-- A seat that resets to the title is in the room still, but its copy of the shared scene is gone: the others do not wait for it
+-- at a per-player step, nor past a warp.
+function T.a_seat_that_reset_is_not_waited_for_at_a_step()
+  local w = trio()
+  F.field_start(w.env[1], 0x081E811F); w.frames(12)
+  for i = 1, 3 do if not w.c[i].scene then w.c[i].scene = { p = 0x081E811F, sid = 1, state = "shared" } end end
+  local N, stand = require("lib.names"), mailbox.ADDR + mailbox.OFF.UI_SCRIPT
+  for i = 1, 3 do
+    w.env[i].mem.write32(A.sGlobalScriptContext + 8, 0x08F16004); w.env[i].mem.write8(A.sGlobalScriptContextStatus, 0)
+    w.env[i].mem.write32(A.gMain + 4, N("CB2_StartWallClock"))
+  end
+  w.frames(1)
+  local function close(i)
+    local env = w.env[i]
+    env.mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+    env.mem.write32(A.sGlobalScriptContext + 8, stand + 1); env.mem.write8(A.sGlobalScriptContextStatus, 1)
+  end
+  close(2); w.frames(5)
+  assert(w.env[2].mem.read8(A.sGlobalScriptContextStatus) ~= 0, "B waits for both others")
+  reset(w.env[1]); w.frames(5); continue(w.env[1]); w.frames(30)
+  assert(w.env[2].mem.read8(A.sGlobalScriptContextStatus) ~= 0, "B still waits for C")
+  close(3); w.frames(90)
+  for i = 2, 3 do assert(w.env[i].mem.read8(A.sGlobalScriptContextStatus) ~= 1, "seat " .. (i - 1) .. " goes on without A") end
+end
+
+-- ...nor when it reset while this seat's own connection was down: the hello of before the drop is forgotten, the life is not
+function T.a_seat_that_reset_while_this_one_was_away_is_not_waited_for_at_a_step()
+  local w = trio()
+  F.field_start(w.env[1], 0x081E811F); w.frames(12)
+  for i = 1, 3 do if not w.c[i].scene then w.c[i].scene = { p = 0x081E811F, sid = 1, state = "shared" } end end
+  local N, stand = require("lib.names"), mailbox.ADDR + mailbox.OFF.UI_SCRIPT
+  for i = 1, 3 do
+    w.env[i].mem.write32(A.sGlobalScriptContext + 8, 0x08F16004); w.env[i].mem.write8(A.sGlobalScriptContextStatus, 0)
+    w.env[i].mem.write32(A.gMain + 4, N("CB2_StartWallClock"))
+  end
+  w.frames(1)
+  local function close(i)
+    local env = w.env[i]
+    env.mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+    env.mem.write32(A.sGlobalScriptContext + 8, stand + 1); env.mem.write8(A.sGlobalScriptContextStatus, 1)
+  end
+  w.drop(1); w.frames(3)
+  reset(w.env[2]); w.frames(5); continue(w.env[2]); w.frames(30)
+  close(3); w.frames(Coop.RECONNECT_EVERY + 30)
+  assert(w.c[1].in_room, "A is back")
+  close(1); w.frames(90)
+  for _, i in ipairs({ 1, 3 }) do assert(w.env[i].mem.read8(A.sGlobalScriptContextStatus) ~= 1, "seat " .. (i - 1) .. " goes on without B") end
+end
+
+function T.a_seat_that_reset_is_not_waited_for_past_a_warp()
+  local w = trio()
+  w.b.wait = { g = 0, m = 9, g0 = 0, m0 = 8, seats = { [0] = true, [2] = true } }
+  w.b.lead = { seats = { [0] = true, [2] = true } }
+  w.b.follow_in = { from = 0 }
+  w.env[2].mem.write8(A.sLockFieldControls, 1) -- B is busy: the crossing waits
+  reset(w.env[1])
+  w.a:on_frame(); w.frames(1)
+  w.frames(3)
+  assert(not (w.b.wait and w.b.wait.seats[0]) and not (w.b.lead and w.b.lead.seats[0]) and w.b.follow_in == nil, "nothing of seat 0 left")
+end
+
+-- Three players: of what a reset leaves in the others, only seat 0's goes -- its waiting story snapshot and its battle
+function T.a_reset_seat_takes_only_its_own_snapshot_and_battle()
+  local w = trio(3)
+  w.frames(30)
+  w.env[2].mem.write32(A.gMain + 4, 0x08000001) -- B in a battle
+  w.a.state_due, w.cc.state_due = true, true
+  w.frames(10)
+  local ps = w.b.peers
+  assert(ps[0].state and ps[2].state, "both queued")
+  local lost = ps[0].state
+  local tune = require("lib.tune") -- A and C fight: their own `bz` says so (the summaries are put in by hand)
+  for _, i in ipairs({ 1, 3 }) do w.env[i].mem.write8(A.gMain + tune.GMAIN_INBATTLE, tune.INBATTLE_BIT) end
+  w.frames(30)
+  assert(w.b.bz_peer[0] == "battle" and w.b.bz_peer[2] == "battle", "both in a battle")
+  for _, s in ipairs({ 0, 2 }) do w.b:_handle({ t = "bs", k = "on", from = s }) end
+  w.b.watching = 2
+  reset(w.env[1]); w.frames(3) -- before C's own pause screen ends its bubble
+  assert(w.b.bs_peer[0] == nil and w.b.bz_peer[0] == nil, "seat 0's battle is over")
+  assert(w.b.watching == 2 and w.b.bs_peer[2] and w.b.bz_peer[2] == "battle", "seat 2's goes on")
+  w.frames(60)
+  w.b.watching = 0; w.b.bs_peer[0] = { k = "on" }
+  w.b:_partner_game_left(0)
+  assert(w.b.watching == nil, "the panel on seat 0 closes")
+  continue(w.env[1]); w.frames(30)
+  assert(w.b.must_reload, "B goes back")
+  -- C was together with A too, so it goes back as well: what waits from it is of a game it throws away
+  assert(w.cc.must_reload and ps[0].state ~= lost and ps[2].state == nil, "both waiting snapshots are of lost games")
+  assert(ps[0].state, "seat 0 tells the story of the game it loaded")
+end
+
+-- A story snapshot still waiting here (a battle) was for the game that is reset: a later one from the third player must not bring
+-- it into the loaded game along with its own
+function T.a_reset_drops_every_seats_waiting_snapshot()
+  local w = trio()
+  local met = policy.named.FLAG_BADGE01_GET
+  w.frames(30)
+  local send = w.b.send
+  w.b.send = function(self, msg) -- B's story reaches seat 0 only, as a snapshot
+    if msg.t == "flags" then return end
+    if msg.t == "state" then msg.to = 0 end
+    return send(self, msg)
+  end
+  w.env[1].mem.write32(A.gMain + 4, 0x08000001) -- A in a battle
+  F.set_flag(w.env[2], met)
+  w.b.state_due = true; w.frames(10)
+  assert(w.a.pending_state and w.a.peers[1].state, "queued in A")
+  reset(w.env[2]); w.frames(5) -- B leaves without saving and stays at the title: that badge is gone
+  reset(w.env[1]); w.frames(5); continue(w.env[1]); w.frames(30)
+  w.cc.state_due = true; w.frames(30)
+  assert(F.flag(w.env[3], met) == 0, "C never had it")
+  assert(F.flag(w.env[1], met) == 0, "the snapshot of before the reset entered the loaded game")
+end
+
+-- B went back to before a shared scene while it was cut off; A and C, whose copies had ended, told B their story at the join and go
+-- back too once they hear it: B takes neither story in before both have answered.
+function T.the_stories_after_a_scene_taken_back_stay_out_of_the_one_who_went_back()
+  local V = 0x92 -- VAR_LITTLEROOT_INTRO_STATE: a shared story var
+  local w = trio()
+  for i = 1, 3 do F.set_var(w.env[i], V, 5) end
+  w.frames(Coop.SYNC_EVERY + 2)
+  w.b.rb_told = "1:1"
+  for _, i in ipairs({ 1, 3 }) do
+    local env, c, kept = w.env[i], w.c[i], {}
+    env.state_mem_save = function()
+      for a, v in pairs(env.mem.bytes) do if a < 0x08000000 then kept[a] = v end end
+      return "kept"
+    end
+    env.state_mem_load = function()
+      for a in pairs(env.mem.bytes) do if a < 0x08000000 then env.mem.bytes[a] = nil end end
+      for a, v in pairs(kept) do env.mem.bytes[a] = v end
+      return true
+    end
+    c:_snap_take(1, 1)
+    c.snap.started, c.snap.ended, c.state_due = true, c.frame, true
+    F.set_var(env, V, 6)
+  end
+  w.frames(3)
+  assert(w.b.rb_told and F.var(w.env[2], V) == 5, "B waits for both")
+  w.frames(Coop.SYNC_EVERY + 60)
+  for i = 1, 3 do assert(F.var(w.env[i], V) == 5, "game " .. i .. ": " .. F.var(w.env[i], V)) end
+  assert(not w.b.rb_told, "both answered")
+  F.set_var(w.env[3], V, 7); w.frames(Coop.SYNC_EVERY + 5)
+  assert(F.var(w.env[2], V) == 7, "C's story reaches B again")
+end
+
+-- The asker of a story scene leaves while the asked player is in a menu, the third one still in the room: the request goes with
+-- the asker. Back in the field nobody walks to it or holds still for a "go" nobody sends.
+function T.a_scene_request_goes_with_the_seat_that_asked_for_it()
+  local w = trio()
+  w.env[2].mem.write32(A.gMain + 4, 0x08000001) -- B opens a menu
+  F.field_start(w.env[1], 0x081E811F) -- a story script
+  w.frames(6)
+  assert(w.b.ls_in and w.b.ls_in.from == 0, "B holds A's request")
+  w.drop(1); w.frames(2)
+  w.env[2].mem.write32(A.gMain + 4, A.CB2_Overworld | 1); w.frames(30)
+  assert(w.b.ls_in == nil, "A's request left with A, not " .. tostring(w.b.ls_in and w.b.ls_in.state))
+  assert(w.env[2].mem.read8(A.sLockFieldControls) == 0, "and nothing holds B")
 end
 
 return T

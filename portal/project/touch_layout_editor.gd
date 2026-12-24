@@ -66,6 +66,7 @@ func _ready() -> void:
 	panel.set_anchors_preset(Control.PRESET_TOP_LEFT) # placed by _place_panel: a bar that never covers a control
 	var head := HBoxContainer.new() # the title, and the help behind an (i): no explanation sits in the bar
 	_title = UI.label("", "HeadingLabel")
+	UITheme.sized(_title, 20) # one long word (Spanish, Italian) at a larger size ran under the (i) on a phone
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(_title)
 	head.add_child(UI.info_button(Lang.t("Touch layout"), Lang.t("Drag a control to move it. Rotate the phone to edit the other layout.")))
@@ -77,6 +78,7 @@ func _ready() -> void:
 	for step in [["-", -STEP], ["+", STEP]]:
 		var b := UI.button(step[0], resize.bind(step[1]))
 		b.custom_minimum_size.x = UITheme.MIN_BUTTON # one character is narrower than a thumb: as wide as it is tall
+		UI.speak(b, Lang.t("Make the control smaller") if step[1] < 0 else Lang.t("Make the control bigger"))
 		row.add_child(b)
 	row.add_child(UI.button(Lang.t("Reset to default"), _ask_reset, "ghost"))
 	var done := UI.button(Lang.t("Done"), func(): closed.emit(), "primary")

@@ -16,6 +16,8 @@ const UI := preload("res://ui.gd")
 const Lang := preload("res://lang.gd")
 const BuildInfo := preload("res://build_info.gd")
 
+const MB := 1048576.0
+
 var host: Node # main.gd: cfg, lobby, _game_running
 var pending := {} # the last "newer" answer
 var declined := "" # the version the player said "Later" to, this run
@@ -118,15 +120,36 @@ func _download() -> void:
 		return
 	busy = true
 	var holder := {}
-	var state := {"over": false}
+	var state := {"over": false, "cancelled": false}
+	var progress := VBoxContainer.new()
+	var bar := ProgressBar.new()
+	bar.name = "update_bar"
+	bar.max_value = 1.0
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 12
+	progress.add_child(bar)
+	var sizes := UI.label("", "", true)
+	sizes.name = "update_size"
+	progress.add_child(sizes)
 	var wait := UI.choice(Lang.t("Updates"), Lang.t("Downloading the update..."), [
 		{"text": Lang.t("Cancel"), "cancel": true, "name": "update_cancel", "on": _cancel_download.bind(holder, state)},
-	], {"name": "update_progress_dialog"})
-	var res := await UC.download(_tree(), pending.file, "Tetherwalk-update-%s.%s" % [str(pending.version), "apk" if _platform() == "android" else "zip"], holder)
+	], {"name": "update_progress_dialog", "content": progress})
+	var on_progress := func(received: int, total: int):
+		if not is_instance_valid(bar):
+			return
+		bar.visible = total > 0
+		if total > 0:
+			bar.value = float(received) / total
+			sizes.text = Lang.t("%.1f of %.1f MB") % [received / MB, total / MB]
+		else:
+			sizes.text = Lang.t("%.1f MB received") % (received / MB)
+	var res := await UC.download(_tree(), pending.file, "Tetherwalk-update-%s.%s" % [str(pending.version), "apk" if _platform() == "android" else "zip"], holder, on_progress)
 	state.over = true
 	if is_instance_valid(wait):
 		wait.cancel()
 	busy = false
+	if state.cancelled:
+		return # the player's own choice needs no error
 	if not res.ok:
 		_notice(_why(str(res.error)))
 		return
@@ -135,6 +158,7 @@ func _download() -> void:
 
 func _cancel_download(holder: Dictionary, state: Dictionary) -> void:
 	if not state.over and holder.has("request") and is_instance_valid(holder.request):
+		state.cancelled = true
 		var req := holder.request as HTTPRequest
 		req.cancel_request() # it emits nothing itself: the awaiting download is released by hand
 		req.request_completed.emit(HTTPRequest.RESULT_REQUEST_FAILED, 0, PackedStringArray(), PackedByteArray())
@@ -153,7 +177,11 @@ func _hand_off(path: String) -> void:
 		if code == "":
 			return # the system installer is open
 		if code == "need_permission":
-			_notice(Lang.t("Allow Tetherwalk to install apps in the screen that opens, then press Update again."))
+			# Android's own page is open over the app: the same checked file is handed over again from here, without a second download
+			UI.choice(Lang.t("Updates"), Lang.t("Allow Tetherwalk to install apps in the screen that opens, then press Update again."), [
+				{"text": Lang.t("Update"), "kind": "primary", "name": "update_again", "on": _hand_off.bind(path)},
+				{"text": Lang.t("Later"), "cancel": true, "name": "update_again_later"},
+			], {"name": "update_permission_dialog"})
 		else:
 			_notice(Lang.t("The update could not be installed."))
 		return

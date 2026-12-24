@@ -236,8 +236,8 @@ func _initialize() -> void:
 	ok("position_is_nintendo_way", lay.values[0][1].contains("Nintendo") and lay.values[0][1].contains("Circle accepts, Cross goes back"))
 	ok("label_is_sony_xbox_way", lay.values[1][1].contains("Sony") and lay.values[1][1].contains("Xbox") and lay.values[1][1].contains("Cross accepts, Circle goes back"))
 	var es: Variant = JSON.parse_string(src("res://lang/es.json"))
-	ok("spanish_label_says_x_acepta_circulo_atras", es is Dictionary and str(es.get(lay.values[1][1], "")).contains("X acepta, círculo atrás"))
-	ok("spanish_position_says_circulo_acepta", es is Dictionary and str(es.get(lay.values[0][1], "")).contains("círculo acepta, X atrás"))
+	ok("spanish_label_says_cruz_acepta_circulo_atras", es is Dictionary and str(es.get(lay.values[1][1], "")).contains("cruz acepta, círculo atrás"))
+	ok("spanish_position_says_circulo_acepta", es is Dictionary and str(es.get(lay.values[0][1], "")).contains("círculo acepta, cruz atrás"))
 	ok("default_map_unchanged", Gamepad.default_map("position")["A"] == "b:1" and Gamepad.default_map("label")["A"] == "b:0")
 
 	print("SND done failed=%d" % failed)

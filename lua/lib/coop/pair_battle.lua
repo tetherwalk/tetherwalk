@@ -256,7 +256,7 @@ function Coop:_on_pair_request(msg, from)
     elseif self.pair:busy() or not self.save:overworld() or not loader.installed(self.env) then why = "busy"
     else bypass = true end
   elseif not cross and not self:_free_for_pair() then why = "busy"
-  elseif not duel_f and self:_ko_none() then why = "no_mons" end -- no Pokémon that can fight never battles (lib/coop_ko.lua)
+  elseif not duel_f and self:_none_to_pair() then why = "no_mons" end -- no Pokémon that can fight never battles (lib/coop_ko.lua)
   if why then self:send({ t = "pb_no", why = why, s = sid }); return end
   if cross then self.pb_request, self.pb_retry_at = nil, nil end
   if duel_f then self.duel_ok = nil end
@@ -288,7 +288,7 @@ function Coop:_on_wild_battle()
   else
     together = self:_partner_ok() and self.real_gate == 0
   end
-  if together and self:_ko_none() then -- this player has nothing that can fight: no pair battle asked for (lib/coop_ko.lua)
+  if together and self:_none_to_pair() then -- this player has nothing that can fight: no pair battle asked for (lib/coop_ko.lua)
     together = false
   end
   if together and (pct >= 100 or math.random(1, 100) <= pct) then
@@ -319,7 +319,7 @@ function Coop:_on_trainer_battle()
     -- the rival already defeated together: in the partner's game the rival is still on the map until it reloads
     self.env.log(string.format("trainer battle %d: none (%s)", req.a, why))
     self.pb_release = true
-  elseif d and self:_partner_ok() and (not self.free or self.real_gate == 0) and not self:_ko_none() then
+  elseif d and self:_partner_ok() and (not self.free or self.real_gate == 0) and not self:_none_to_pair() then
     -- (free mode, far away: the original, alone; with nothing that can fight, no pair battle is asked for, lib/coop_ko.lua)
     if self:_bpk_ready() and not self:_trio_pinned() then -- three together: the card decides who fights (also in split play)
       self:_bpk_open(d)
@@ -361,7 +361,8 @@ end
 ---@param why string
 ---@param tell? boolean
 ---@param silent? boolean
-function Coop:_pair_lost(why, tell, silent)
+---@param note? string the key of the notice that says why (default: only that it was cancelled)
+function Coop:_pair_lost(why, tell, silent, note)
   -- no news from them: until something arrives again, as if they were not there (no pair battles or one-time
   -- trainers; otherwise the trainer that sees you on returning to the overworld would request it again and wait another 10 s)
   if silent then self.peer_silent, self.remote = true, nil end
@@ -380,15 +381,37 @@ function Coop:_pair_lost(why, tell, silent)
   end
   if not any then return end
   self:dbg("pair battle cancelled: " .. tostring(why))
-  self:notify(say("note.pair_cancelled"))
+  self:notify(say(note or "note.pair_cancelled"))
   if tell and self.sock then self:send({ t = "pc", why = why, s = sid }) end
 end
 
 --- Every frame: advances the pair battle and handles its end (duel record, prize, notices).
 ---@return table? r the duel's result when a duel just ended
 function Coop:_pump_pair()
+  -- The game was started again under a pair battle (a reset): the mailbox is gone, and nothing of that battle may be written
+  -- into the save loaded next. Seen here, before the patch is back; the partner is told to cancel theirs.
+  if (self.pair:busy() or self.pb_request) and self.box:u32("MAGIC") ~= mailbox.MAGIC then
+    self:send({ t = "pc", why = "the game was started again", s = self:_pair_sid() })
+    -- a trio's reserve waits for this master's `rb`: nothing of the battle comes back. b = 0: no load drops it
+    local o = self.pair.o
+    if self.trio and self.pair:busy() and o.pick and o.lend and o.id == 0 and o.lk and o.rs ~= nil and not o.lb_sent then
+      o.lb_sent = true
+      self:send({ t = "gf", k = "rb", s = o.lk, to = o.rs, x = true, b = 0 })
+    end
+    self.pair:forget()
+    self.pb_request, self.pb_retry_at = nil, nil
+    -- the pick closes for the three: a partner whose battle goes on to its end cancels nothing, so nobody else would say it
+    if self.bp and self.bp.began then self:_bpk_clear("the game was started again") end
+  end
+  -- what waited to be written into the game that is gone is dropped too, also with no battle and no request under way
+  if self.box:u32("MAGIC") ~= mailbox.MAGIC then
+    self.pb_fallback, self.pb_release, self.pb_continue, self.duel_go = false, false, false, nil
+    self.snap, self.rbf = nil, nil -- the state kept for a shared scene is the lost game's: loading it would undo the reset
+    self.rb_msg = nil -- and so is the message of a going back, still to be shown
+  end
   local free = loader.installed(self.env) and self.box:idle() and not self.pending
   local r = self.pair:pump(self.save:overworld(), free)
+  if self.pair:room_stuck() then self:_pair_lost("the game's wireless task did not end (10 s)", true) end
   if self.trio then self:_lend_pump(r) end -- the master sends the reserve its part (or the cancel)
   if r and r.duel and not r.aborted then
     self.last_pair = r
@@ -400,11 +423,15 @@ function Coop:_pump_pair()
   end
   if r and r.aborted then
     self.last_pair = r
+    -- cut once the battle was under way: what it spent of the Challenge rules is undone (before that nothing was spent,
+    -- and the finder's 1v1 that follows counts)
+    if r.at == "starting" or r.at == "battle" then self.challenge:void() end
     if self.trio and self.bp and self.bp.began then self:_bpk_clear("aborted", true) end
     self.env.log("pair battle cancelled (" .. tostring(r.at) .. "): " .. tostring(r.aborted))
   elseif r then
     self.last_pair = r
     if self.trio then self:_bpk_finished(r) end
+    if r.wild and r.outcome == pair.OUTCOME.CAUGHT then self.challenge:caught() end
     if r.outcome == pair.OUTCOME.WON then
       self:_x_won()
       local po = self.pair.o
@@ -436,6 +463,7 @@ function Coop:_apply_state()
   local f, v = self.save:flags_raw(), self.save:vars_raw()
   if not f or not v then return end -- there is no loaded game yet
   self.pending_state = nil
+  if self:_peer_goes_back() then return end -- the story of a game it throws away; it sends the loaded one's when it is back
   local theirs = { flags = flagsync.unhex(msg.flags), vars = flagsync.unhex(msg.vars) }
   if not theirs.flags or not theirs.vars then return end
   local fch, vch = flagsync.reconcile({ flags = f, vars = v }, theirs, self.is_host)

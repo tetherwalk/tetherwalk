@@ -26,4 +26,9 @@ end
 
 function T.empty() assert(json.encode({}) == "[]" and #json.decode("[]") == 0) end
 
+-- A number too large for a double would decode as infinity, which encode refuses: it is refused on the way in.
+function T.a_number_beyond_a_double_is_refused()
+  for _, bad in ipairs({ '{"why":1e999}', "-1e999", "[1e999]" }) do assert(json.decode(bad) == nil, bad) end
+end
+
 return T

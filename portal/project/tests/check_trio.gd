@@ -105,6 +105,10 @@ func state_rows() -> void:
 	ok("bw_away_holds_the_battle_for_the_dropped_reserve", r.hold == 2 and r.go_on_seat() == 2)
 	r.apply({"t": "bw", "who": 1, "why": "away"})
 	ok("a_hold_on_a_seat_that_is_here_is_refused", r.hold == -1 and r.go_on_seat() == -1)
+	r.apply({"t": "bw", "who": 0, "why": "slow"})
+	ok("a_reserve_that_does_not_answer_can_be_left_out", r.hold == 0 and r.go_on_seat() == 0)
+	r.apply({"t": "bw", "who": "", "why": ""})
+	ok("its_answer_ends_the_hold", r.hold == -1 and r.go_on_seat() == -1)
 	r.apply({"t": "bw", "who": 2, "why": "away"})
 	r.apply({"t": "peer_joined", "seat": 2})
 	ok("the_rejoin_ends_the_hold", r.seats[2].state == TrioRoom.HERE and r.hold == -1)
@@ -131,7 +135,14 @@ func state_rows() -> void:
 	ok("snapshot_hold_and_split", s.hold == 2 and s.go_on_seat() == 2 and s.split)
 	s.take_status({"in_room": true, "trio": {"you": 0, "hold": 1, "seats": [{"state": "here"}, {"state": "here"}, {"state": "empty"}]}})
 	ok("snapshot_hold_on_a_present_seat_is_dropped_and_split_stays", s.hold == -1 and s.split)
+	var cfg := ConfigFile.new()
+	ok("a_known_seat_is_kept_without_the_rooms_secret", s.remember(cfg, "ab12~KEY") and str(cfg.get_value("trio", "room")) == "AB12")
+	ok("the_same_seat_is_not_written_twice", not s.remember(cfg, "AB12"))
+	ok("the_seat_is_asked_for_in_that_room_only", TrioRoom.seat_in(cfg, "ab12~KEY") == 0 and TrioRoom.seat_in(cfg, "CD34") == -1 and TrioRoom.seat_in(cfg, "") == -1)
 	s.take_status({"in_room": false})
+	ok("leaving_keeps_the_seat_and_a_room_that_names_none_writes_nothing", not s.remember(cfg, "CD34") and TrioRoom.seat_in(cfg, "AB12") == 0)
+	ok("a_duo_seat_is_kept_too", s.remember(cfg, "EF56", false) and TrioRoom.seat_in(cfg, "EF56") == 1 and TrioRoom.seat_in(cfg, "AB12") == -1
+		and s.remember(cfg, "GH78", true) and TrioRoom.seat_in(cfg, "GH78") == 0 and not s.remember(cfg, "GH78", true))
 	ok("leaving_the_room_resets", not s.active and not s.split)
 	s.take_status({"in_room": true, "trio": {"you": 9, "seats": "no"}})
 	ok("a_bad_snapshot_does_not_crash", s.active and s.you == -1 and s.empty_seats().size() == 3)
@@ -268,7 +279,7 @@ func card_rows() -> void:
 	var kept := Gamepad.focus_key(main.menu_box)
 	ok("focus_survives_a_rebuild", kept != "", kept)
 	# every string in the five languages
-	for code in ["es", "fr", "de", "it"]:
+	for code in Lang.CODES.slice(1):
 		Lang.set_code(code)
 		var card := TrioCard.build(main.trio_room, func(_s): pass, func(_o): pass)
 		var all := texts(card, [])

@@ -11,6 +11,7 @@ const SlotStore := preload("res://slot_store.gd")
 const Lang := preload("res://lang.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
 const UI := preload("res://ui.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
 
 var failed := 0
 var client: StreamPeerTCP = null
@@ -145,6 +146,12 @@ func case_s4() -> void:
 		(shell.inputs[1] as Viewport).push_input(ev)
 		Seats.current = 0
 		await frames(1)
+	await frames(4)
+	for d in ChoiceDialog.pending(): # the reset asks first
+		if d.name == "reset_overlays_dialog":
+			Seats.current = 2
+			(d.find_child("ok", true, false) as Button).pressed.emit()
+			Seats.current = 0
 	await frames(4)
 	var ov := texts(s2, [])
 	ok("s4_overlays_reset_refills_in_seat2_language", ov.has(de_place) and not ov.has("Place the overlays"), "de=%s en=%s" % [ov.has(de_place), ov.has("Place the overlays")])

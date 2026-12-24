@@ -127,6 +127,30 @@ function T.the_guest_counts_the_host_rules_for_the_portal()
   assert(rh and rh.digest == "abcdef01" and rh.late == true and rh.hack_config == "portal" and rh.hack_mode == nil, "the vanilla run's report")
 end
 
+-- A third player joins (or a partner is back before the host noticed it was gone): the host says hello again, and its own
+-- randomizer and mode, sent only on change, must go out again with it
+function T.a_hello_sends_the_hosts_own_randomizer_again()
+  local rnd = require("lib.randomizer")
+  local keep = { rnd.TID_SYNC, rnd.tid_read, rnd.tid_write, rnd.OWN_SYNC, rnd.own_read, rnd.own_write }
+  rnd.TID_SYNC, rnd.OWN_SYNC = true, true
+  rnd.tid_read = function() return { m = 1, id = 7 } end
+  rnd.tid_write = function() return false end
+  rnd.own_read = function() return { m = 1, s = 9 } end
+  rnd.own_write = function() return false end
+  local ok, err = pcall(function()
+    local w = setup()
+    local send, sent = w.a.send, { rt = 0, ro = 0 }
+    w.a.send = function(self, m) if sent[m.t] then sent[m.t] = sent[m.t] + 1 end return send(self, m) end
+    w.frames(40)
+    assert(sent.rt == 1 and sent.ro == 1, "sent once while nothing changes")
+    w.a:_hello()
+    w.frames(40)
+    assert(sent.rt == 2 and sent.ro == 2, ("sent again: rt %d, ro %d"):format(sent.rt, sent.ro))
+  end)
+  rnd.TID_SYNC, rnd.tid_read, rnd.tid_write, rnd.OWN_SYNC, rnd.own_read, rnd.own_write = table.unpack(keep, 1, 6)
+  if not ok then error(err, 0) end
+end
+
 -- the host's whole hack configuration in "rt": the guest writes it until its starter; an older host's dm/dv only still works
 function T.the_guest_takes_the_whole_hack_configuration()
   local rnd, rules = require("lib.randomizer"), require("lib.rules")
@@ -249,6 +273,73 @@ function T.the_guest_follows_the_hosts_start_answers()
   end)
   rules.hack, rnd.tid_read, rnd.TID_SYNC = keep_hack, keep_tid, keep_sync
   if not ok then error(err, 0) end
+end
+
+-- SAVE-MOVING. The engine moves the save blocks at every map load and battle start, through the heap, and a frame can end half way: the
+-- record is then not where the pointer says. A client that looked there wrote a new record with another digest, told it, and the
+-- partner refused this game for some frames as another run: a pair battle that started in them lost its first commands and ended in
+-- the game's link error screen.
+function T.a_frame_that_ends_while_the_save_blocks_move_is_let_pass()
+  local w = setup()
+  local dg = { value = 0x11112222, late = false }
+  w.a:_my_dg(dg); w.b:_my_dg(dg)
+  w.frames(20)
+  local HEAP, PTR = 0x02000000, require("data.symbols").addr.gSaveBlock1Ptr
+  local mem, looks, heard = w.envA.mem, 0, 0
+  local handle = w.a._handle
+  w.a._run_tick = function(c) looks = looks + 1; c:_my_dg({ value = c.save:sb1() == HEAP + 0x3000 and 0x33334444 or 0x11112222, late = false }) end
+  w.a._handle = function(c, m) if m.t == "vl" then heard = heard + 1 end; return handle(c, m) end
+  mem.write32(HEAP, 0xA3A30001) -- the heap's first block, as at any other moment
+  w.frames(16)
+  assert(looks > 0, "looked at while the heap is whole")
+  -- half way: the player's name is where the heap's header was, and the new place holds nothing yet
+  local at = mem.read32(PTR)
+  for _, n in ipairs({ 1, 2, require("lib.coop").MOVING_MAX }) do
+    looks, heard = 0, 0
+    mem.write32(HEAP, 0xBFCDC9BB); mem.write32(PTR, HEAP + 0x3000)
+    local f = w.a.frame
+    w.b:send({ t = "vl", c = { "00" } })
+    w.frames(n)
+    assert(w.a.frame == f and looks == 0 and heard == 0, ("nothing is read or taken half way (%d frames, %d looks, %d messages)"):format(w.a.frame - f, looks, heard))
+    mem.write32(HEAP, 0xA3A30001); mem.write32(PTR, at)
+    w.frames(10)
+    assert(looks > 0 and heard == 1, "and all of it goes on after, what arrived meanwhile included")
+    assert(w.b.peer_bad == nil and count(w.envB, "note.peer_cfg") == 0, "the partner was never told of another run")
+  end
+end
+
+-- What the partner's story message writes in the middle of a move is lost with the old place of the blocks, and the change detector then
+-- reads the missing flag as this player's own clear and tells the partner: the flag was gone from BOTH games, for good.
+function T.a_story_flag_that_arrives_while_the_save_blocks_move_is_kept_in_both_games()
+  local w = setup()
+  local HEAP, PTR = 0x02000000, require("data.symbols").addr.gSaveBlock1Ptr
+  local BADGE = require("lib.flagpolicy").named.FLAG_BADGE01_GET
+  local mem = w.envA.mem
+  mem.write32(HEAP, 0xA3A30001)
+  w.frames(60)
+  assert(w.a.save:flag(BADGE) == 0 and w.b.save:flag(BADGE) == 0, "neither has it")
+  local at = mem.read32(PTR)
+  mem.write32(HEAP, 0xBFCDC9BB); mem.write32(PTR, HEAP + 0x3000) -- A's blocks are on the move...
+  w.b.save:write_flag(BADGE, 1)
+  w.b:send({ t = "flags", f = { { BADGE, 1 } }, v = {} }) -- ...as the partner's flag arrives
+  w.frames(2)
+  mem.write32(HEAP, 0xA3A30001); mem.write32(PTR, at)
+  w.frames(60)
+  assert(w.a.save:flag(BADGE) == 1, "it is written once the blocks are in place")
+  assert(w.b.save:flag(BADGE) == 1, "and the partner is not told to clear its own")
+end
+
+function T.a_heap_used_another_way_does_not_stop_the_client()
+  local w = setup()
+  local mem, f = w.envA.mem, w.a.frame
+  mem.write32(0x02000000, 0x12345678)
+  w.frames(require("lib.coop").MOVING_MAX + 30)
+  assert(w.a.frame == f + 30, "the client goes on after MOVING_MAX frames: " .. (w.a.frame - f))
+  mem.write32(0x02000000, 0xA3A30000); w.frames(2)
+  mem.write32(0x02000000, 0xBFCDC9BB); f = w.a.frame; w.frames(2)
+  assert(w.a.frame == f, "a later move is let pass again")
+  mem.write32(0x02000000, 0); w.frames(1)
+  assert(w.a.frame == f + 1, "a heap nobody opened yet is no move")
 end
 
 return T

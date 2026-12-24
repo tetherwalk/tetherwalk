@@ -6,15 +6,40 @@
 ## COOP_RELAY=godot node --test server/ (see server/relay-under-test.mjs).
 extends RefCounted
 
+const LanBeacon := preload("res://lan_beacon.gd")
+
 const MAX_BACKLOG := 4 * 1024 * 1024 # bytes waiting for one client: past it the client is closed
 const CLOSE_GRACE_MS := 5000 # how long a refused client has to take what was queued for it
 const MAX_LINE := 65536
 const IDLE_MS := 120000
 const SEAT_SILENT_MS := 4000 # a seat not heard for this long goes back to the player who names it (as in the Node relay)
-const MAX_ROOMS := 1000
+const MAX_ROOMS := 64 # this relay serves the two or three players of one Local game
 const ROOM_TTL_MS := 24 * 3600000
 const FRAME_MS := 66 # the viewer channel: at most about 15 frames a second from one publisher
 const MAX_FRAME := 48 * 1024 # and 48 KB a frame (the encoded line)
+# Limits against another device of the network, or a partner with a changed game: far above what an honest player does, small enough
+# for a phone. This device's own game (loopback) is exempt from the per-address ones and from the rates. server/abuse.test.mjs.
+const MAX_CONNS := 128 # connections of other devices at once (64 KB of unfinished line each: 8 MB at most)
+const MAX_CONNS_PER_IP := 64 # a player holds a handful: its game, the screens it shows and watches
+const MAX_ROOMS_PER_IP := 8
+const NO_ROOM_MS := 60000 # a connection that is in no room and watches none for this long is closed, pings or not
+const MAX_MSG_PER_SEC := 400 # messages of one connection a second, sustained (a burst of twice that)
+const MAX_BYTES_PER_SEC := 1024 * 1024 # and bytes (a burst of four times that): a shown screen sends up to 720 KB a second
+const MAX_READ := 256 * 1024 # bytes taken from one connection in one poll
+const STALL_MS := 500 # polls further apart than this: the app was held still, and what piled up meanwhile is allowed for
+const MAX_BACKLOG_TOTAL := 16 * 1024 * 1024 # and MAX_BACKLOG for all together: past it who holds over BACKLOG_SHARE is closed
+const BACKLOG_SHARE := 64 * 1024
+const MAX_QUEUE_ITEMS := 2000 # unconfirmed deliveries of one seat
+const MAX_QUEUE_CHARS := 512 * 1024 # and their lines (a String takes 4 bytes a character)
+const MAX_TOTAL_CHARS := 4 * 1024 * 1024 # of all rooms: past it a seat already holding QUEUE_SHARE takes no more
+const QUEUE_SHARE := 4096
+const MAX_REPLAYS := 5 # `hi` answered with over QUEUE_SHARE, in REPLAY_MS
+const REPLAY_MS := 10000
+const MAX_VIEWS := 24 # viewer connections of one room
+const MAX_MISSES := 20 # joins and views of a Local game without its secret that one address may get refused in MISS_MS ...
+const MISS_MS := 60000 # ... and as long it is then told nothing about a code (as the beacon slows guesses: lan_beacon.gd)
+const RELAY_ONLY := ["joined", "error", "promoted", "peer_joined", "peer_left", "trio", "voice_peer", "viewing", "pong"] # never forwarded
+const SEEN_MAX := 256 # delivery names (`gf` uid) remembered for each sending seat (server/deliveries.mjs)
 const ALPHABET := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # no 0/O or 1/I; 32 letters, so a random byte % 32 is unbiased
 
 # Voice (Local game only, docs/protocol.md "Voice"): the UDP forwarder of server/voice.mjs, ported. Same token protocol over the TCP line.
@@ -38,6 +63,16 @@ var idle_ms := IDLE_MS
 var seat_silent_ms := SEAT_SILENT_MS
 var room_ttl_ms := ROOM_TTL_MS
 var frame_ms := FRAME_MS
+var max_conns := MAX_CONNS
+var max_conns_per_ip := MAX_CONNS_PER_IP
+var max_rooms := MAX_ROOMS
+var max_rooms_per_ip := MAX_ROOMS_PER_IP
+var no_room_ms := NO_ROOM_MS
+var max_msg_per_sec := MAX_MSG_PER_SEC
+var max_bytes_per_sec := MAX_BYTES_PER_SEC
+var max_total_bytes := MAX_TOTAL_CHARS # characters
+var _polled := 0 # tick of the last poll
+var _misses := {} # address -> {n, since}
 # Local game: this relay hosts one room, so a join without a room code ("" as the scanned-QR join sends) enters it: the one with
 # somebody in it. The joining phone also uses that join to ask whether the host is in its game yet (no_such_room = not yet).
 # Off by default: the online relay never lets anyone into a room they did not name.
@@ -55,17 +90,20 @@ const KEY_LEN := 14
 var loopback_is_local := true # false only in a check: its clients dial from 127.0.0.1 and stand for other phones
 var log_line := func(_m: String) -> void: pass
 # code -> { n: 2|3, seats: [Client|null, Client|null(Client|null)] (seat 0 is the host), saved: the last joint save of each seat,
-#           q: the deliveries waiting for each seat ({id, b, from, line}), next: their last id, empty: tick when it
+#           q: the deliveries waiting for each seat ({id, b, from, line}), held: the characters of each q, ip: who created it
+#           (not this device), met: two have been in it, next: their last id, empty: tick when it
 #           was left empty (-1 = never) }. A trio room (create {n:3}) is a mesh of three seats; viewer connections (view) hold no seat.
 var rooms := {}
 var _server := TCPServer.new()
 var _clients: Array[Client] = []
 var _crypto := Crypto.new()
+var _uid_form := RegEx.create_from_string("^[0-9a-fA-F]{8,32}\\z")
+var _uid_field := RegEx.create_from_string("\"uid\"\\s*:\\s*\"[0-9a-fA-F]{8,32}\"\\s*,\\s*|,\\s*\"uid\"\\s*:\\s*\"[0-9a-fA-F]{8,32}\"")
 var _udp: PacketPeerUDP = null # the voice socket (single_room_join only); null = this relay has no voice
 var _voice_port := 0
 var voice_idle_ms := V_IDLE_MS
 var voice_stats := {"rx": 0, "fwd": 0, "hello": 0, "drop_unknown": 0, "drop_addr": 0, "drop_rate": 0, "drop_size": 0}
-var _v_by_token := {} # token hex -> entry {token, c, code, addr, port, tokens, bytes, at, last_audio}
+var _v_by_token := {} # token hex -> entry {token, c, code, addr, port, tokens, bytes, at, last_audio (of its room: speech or a game message)}
 var _v_by_client := {} # Client -> entry
 var _v_sweep_at := 0
 
@@ -78,10 +116,20 @@ class Client: # compared by reference
 	var last := Time.get_ticks_msec()
 	var heard := Time.get_ticks_msec() # the last time this client sent something (last also counts what was sent to it)
 	var closing := false
+	var greeted := false # its hi arrived since it took the seat
 	var view = null # a viewer connection (view {room, seat}): {code, seat, pub, last, pending, next}; it holds no seat
 	var out := PackedByteArray() # what this client has not taken yet, in order (never a blocking write: the host's app would freeze)
 	var closing_since := 0 # tick of the first poll that saw `closing`
 	var overflowed := false # past MAX_BACKLOG: nothing more is queued for it
+	var ip := ""
+	var local := false # this device's own game
+	var loose := Time.get_ticks_msec() # since when it has been in no room
+	var tokens := 0.0 # the message and byte budgets
+	var byte_tokens := 0.0
+	var refilled := Time.get_ticks_msec()
+	var replays := 0 # `hi` answered with much, lately
+	var replay_at := -REPLAY_MS
+	var voice_budget := {} # it outlives the voice token, or each new token would bring a new burst
 
 
 func listen(port: int, bind := "*") -> Error:
@@ -114,27 +162,30 @@ func stop() -> void:
 
 
 func poll() -> void:
+	var tick := Time.get_ticks_msec()
+	var stall := tick - _polled if _polled > 0 and tick - _polled > STALL_MS else 0
+	_polled = tick
 	_voice_poll()
 	while _server.is_connection_available():
-		var peer := _server.take_connection()
-		peer.set_no_delay(true)
-		var c := Client.new()
-		c.peer = peer
-		_clients.append(c)
+		_admit(_server.take_connection())
 	for c: Client in _clients.duplicate():
 		var peer := c.peer
 		peer.poll()
 		if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 			_drop(c)
 			continue
-		var n := peer.get_available_bytes()
+		if stall > 0: # beyond the burst: what was sent at an honest pace while nothing was read
+			c.tokens += stall * max_msg_per_sec / 1000.0
+			c.byte_tokens += stall * max_bytes_per_sec / 1000.0
+		var n := mini(peer.get_available_bytes(), MAX_READ)
 		if n > 0 and not c.closing:
 			var got := peer.get_data(n)
 			if got[0] == OK:
 				c.last = Time.get_ticks_msec()
 				c.heard = c.last
-				c.buf.append_array(got[1])
-				_read_lines(c)
+				if _within_rate(c, got[1].size()):
+					c.buf.append_array(got[1])
+					_read_lines(c)
 		_flush(c)
 		if c.view != null:
 			if c.view.pub and c.view.pending != "" and Time.get_ticks_msec() - c.view.last >= frame_ms:
@@ -149,17 +200,72 @@ func poll() -> void:
 				_drop(c)
 		elif Time.get_ticks_msec() - c.last > idle_ms:
 			_drop(c)
+		elif c.room != "" or c.view != null:
+			c.loose = Time.get_ticks_msec()
+		elif Time.get_ticks_msec() - c.loose > no_room_ms:
+			_drop(c)
+
+
+# A new connection, unless its device or all the others together hold too many: then it is told so and closed at once
+func _admit(peer: StreamPeerTCP) -> void:
+	peer.set_no_delay(true)
+	var c := Client.new()
+	c.peer = peer
+	c.ip = peer.get_connected_host()
+	c.local = _is_local(c)
+	c.tokens = max_msg_per_sec * 2.0
+	c.byte_tokens = max_bytes_per_sec * 4.0
+	if not c.local:
+		var all := 0
+		var same := 0
+		for o: Client in _clients:
+			if not o.local:
+				all += 1
+				same += int(o.ip == c.ip)
+		if all >= max_conns or same >= max_conns_per_ip:
+			peer.put_partial_data(('{"t":"error","code":"%s","msg":"too many connections"}\n' % ("server_busy" if all >= max_conns else "too_many_connections")).to_utf8_buffer())
+			peer.disconnect_from_host()
+			return
+	_clients.append(c)
+
+
+# Takes `size` bytes from the connection's budget; past it the connection is refused
+func _within_rate(c: Client, size: int) -> bool:
+	if c.local:
+		return true
+	var now := Time.get_ticks_msec()
+	var dt := (now - c.refilled) / 1000.0
+	c.refilled = now
+	if c.tokens < max_msg_per_sec * 2.0:
+		c.tokens = minf(max_msg_per_sec * 2.0, c.tokens + dt * max_msg_per_sec)
+	if c.byte_tokens < max_bytes_per_sec * 4.0:
+		c.byte_tokens = minf(max_bytes_per_sec * 4.0, c.byte_tokens + dt * max_bytes_per_sec)
+	c.byte_tokens -= size
+	if c.byte_tokens < 0:
+		_refuse(c, "rate_limited", "too many bytes a second")
+		return false
+	return true
+
+
+func _refuse(c: Client, code: String, msg: String) -> void:
+	_fail(c, code, msg)
+	c.closing = true
 
 
 func _read_lines(c: Client) -> void:
+	var from := 0 # the buffer is cut once, at the end: a cut at each line would copy what follows again and again
 	var nl := c.buf.find(10)
-	while nl >= 0:
-		var line := c.buf.slice(0, nl)
-		c.buf = c.buf.slice(nl + 1)
+	while nl >= 0 and not c.closing:
+		var line := c.buf.slice(from, nl)
+		from = nl + 1
 		if line.size() > max_line:
-			_fail(c, "line_too_long", "message too long")
-			c.closing = true
-			return
+			_refuse(c, "line_too_long", "message too long")
+			break
+		if not c.local: # counted before the line is looked at: an empty one costs too
+			c.tokens -= 1.0
+			if c.tokens < 0.0:
+				_refuse(c, "rate_limited", "too many messages a second")
+				break
 		var text := line.get_string_from_utf8().strip_edges()
 		if text != "":
 			var j := JSON.new() # not JSON.parse_string: a bad line is a normal outcome, not an engine error
@@ -168,10 +274,10 @@ func _read_lines(c: Client) -> void:
 				_fail(c, "bad_message", 'expected a JSON object with "t"')
 			else:
 				_handle(c, msg, text)
-		nl = c.buf.find(10)
+		nl = c.buf.find(10, from)
+	c.buf = PackedByteArray() if c.closing else c.buf.slice(from)
 	if c.buf.size() > max_line:
-		_fail(c, "line_too_long", "message too long")
-		c.closing = true
+		_refuse(c, "line_too_long", "message too long")
 
 
 func _handle(c: Client, msg: Dictionary, text: String) -> void:
@@ -192,13 +298,23 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 			_fail(c, "view_only", "a viewer connection only watches")
 	elif t == "fr":
 		_fail(c, "bad_message", "frames travel on a viewer connection (view)")
+	elif t == "pairkey" or t == "meet":
+		# only the online relay keeps pair keys: said here, so that it is neither forwarded to the partner nor taken for silence
+		_fail(c, "not_available", "this relay has no pair keys")
+	elif t == "find" and c.room == "" and LanBeacon.for_relay(port()) != null:
+		_find(c, msg)
 	elif t == "create" or t == "join":
 		if c.room != "":
 			_fail(c, "already_in_room", "you are already in a room")
 			return
 		_sweep()
 		if t == "create":
-			if rooms.size() >= MAX_ROOMS:
+			if not c.local:
+				var mine := rooms.keys().filter(func(k: String) -> bool: return rooms[k].get("ip", "") == c.ip)
+				if mine.size() >= max_rooms_per_ip and not _make_way(mine):
+					_fail(c, "too_many_rooms", "too many rooms from this address")
+					return
+			if rooms.size() >= max_rooms and not _make_way(rooms.keys()):
 				_fail(c, "server_busy", "server full")
 				return
 			var n = msg.get("n")
@@ -207,12 +323,14 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 				return
 			var code := _new_code()
 			if _int(n) == 3:
-				rooms[code] = {"n": 3, "seats": [null, null, null], "saved": [0, 0, 0], "q": [[], [], []], "next": [0, 0, 0], "away": [false, false, false], "empty": -1}
+				rooms[code] = {"n": 3, "seats": [null, null, null], "saved": [0, 0, 0], "q": [[], [], []], "next": [0, 0, 0], "held": [0, 0, 0], "seen": [[], [], []], "away": [false, false, false], "empty": -1}
 			else:
-				rooms[code] = {"n": 2, "seats": [null, null], "saved": [0, 0], "q": [[], []], "next": [0, 0], "empty": -1}
+				rooms[code] = {"n": 2, "seats": [null, null], "saved": [0, 0], "q": [[], []], "next": [0, 0], "held": [0, 0, 0], "seen": [[], []], "empty": -1}
 			rooms[code]["key"] = _new_key()
+			if not c.local:
+				rooms[code]["ip"] = c.ip
 			log_line.call("room %s created" % code)
-			_join(c, code, rooms[code], 0)
+			_join(c, code, rooms[code], 0, msg)
 		else:
 			var code := str(msg.get("room", "")).strip_edges().to_upper()
 			var key := ""
@@ -239,12 +357,32 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 			elif code == "" and single_room_join:
 				_fail(c, "bad_key", "a join needs the game's code")
 				return
+			# past too many refusals, only who has a secret of the room is told anything: otherwise a code could be found by trying
+			if single_room_join and _guessing(c) and not (rooms.has(code) and (_key_ok(rooms[code], key) or rooms[code].get("vk", {}).values().has(str(msg.get("k", ""))))):
+				_fail(c, "too_many_attempts", "too many wrong codes: wait a minute")
+				return
 			if not rooms.has(code):
+				_miss(c)
 				_fail(c, "no_such_room", "that room does not exist")
 				return
 			var r: Dictionary = rooms[code]
+			var k := str(msg.get("k", ""))
+			if k != "":
+				var keys: Dictionary = r.get("vk", {})
+				var own = keys.find_key(k)
+				if own != null:
+					if r.seats[own] != null:
+						_drop(r.seats[own])
+					if rooms.has(code):
+						_join(c, code, r, own, msg)
+						return
+				var claimed = _int(msg.get("seat", msg.get("was")))
+				if own == null and not keys.is_empty() and (claimed == null or keys.has(claimed)):
+					_fail(c, "no_such_room", "that room does not exist")
+					return
 			if single_room_join and not _authorised(c, r, key):
 				log_line.call("room %s: a join without its secret was refused" % code)
+				_miss(c)
 				_fail(c, "bad_key", "that join code is not valid")
 				return
 			var seats: Array = r.seats
@@ -272,39 +410,71 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 			if seat < 0:
 				_fail(c, "room_full", "the room already has three players" if r.n == 3 else "the room already has two players")
 				return
-			_join(c, code, r, seat)
+			_join(c, code, r, seat, msg)
 	elif c.room == "":
 		_fail(c, "not_in_room", "join a room first")
+	elif t in RELAY_ONLY:
+		_fail(c, "bad_message", "only the relay says that")
 	else:
 		var r: Dictionary = rooms[c.room]
 		if t == "voice": # never forwarded to the partner: the relay answers it itself
 			_voice_handle(c, msg, r)
 			return
+		_voice_used(c.room)
 		var me := c.seat
 		var to := _targets(r, me, msg)
 		if t == "gf":
-			# a delivery: kept for each receiver until their joint save says it is in their game, and resent when they ask
+			# a delivery: kept for each receiver until their joint save says it is in their game, and resent when they ask.
+			# `uid` is the sender's name for it: answered `ga`, given once, not forwarded. No state file here, so at once
+			var uid = msg.get("uid")
+			var body := msg
+			var line_in := text
+			if msg.has("uid"):
+				if not (uid is String and _uid_form.search(uid) != null):
+					_fail(c, "bad_message", "uid must be 8 to 32 hex digits")
+					return
+				if r.seen[me].has(uid):
+					_send(c, {"t": "ga", "uid": uid})
+					return
+				body = msg.duplicate()
+				body.erase("uid")
+				line_in = _without_uid(text, body)
+			# a named delivery is taken by all its receivers or by none; its sender keeps it, so the connection stays
+			var size := line_in.length() + 16 # what "from" and "id" add
+			if msg.has("uid") and to.any(func(i: int) -> bool: return _queue_full(r, i, size)):
+				_send(c, {"t": "error", "code": "queue_full", "msg": "too many unconfirmed deliveries", "uid": uid})
+				return
 			for i: int in to:
+				if not msg.has("uid") and _queue_full(r, i, size):
+					log_line.call("delivery queue full: the sender is closed")
+					_refuse(c, "queue_full", "too many unconfirmed deliveries")
+					return
 				r.next[i] += 1
 				var id: int = r.next[i]
 				var line := ""
-				if r.n == 3 and not msg.has("id") and not msg.has("from"):
+				if r.n == 3 and not body.has("id") and not body.has("from"):
 					# the original line with from and the id added: Godot's JSON would turn every integer into a float
-					line = text.substr(0, text.length() - 1) + ',"from":%d,"id":%d}' % [me, id]
-				elif r.n == 2 and not msg.has("id"):
-					line = text.substr(0, text.length() - 1) + ',"id":%d}' % id
+					line = line_in.substr(0, line_in.length() - 1) + ',"from":%d,"id":%d}' % [me, id]
+				elif r.n == 2 and not body.has("id"):
+					line = line_in.substr(0, line_in.length() - 1) + ',"id":%d}' % id
 				else:
-					var m2 := msg.duplicate()
+					var m2 := body.duplicate()
 					m2["id"] = id
 					if r.n == 3:
 						m2["from"] = me
 					line = JSON.stringify(m2)
 				r.q[i].append({"id": id, "b": _int(msg.get("b")), "from": me, "line": line})
-				if r.seats[i] != null:
+				r.held[i] += line.length()
+				if r.seats[i] != null and r.seats[i].greeted:
 					_send_line(r.seats[i], line)
+			if msg.has("uid"):
+				r.seen[me].append(uid)
+				if r.seen[me].size() > SEEN_MAX:
+					r.seen[me].pop_front()
+				_send(c, {"t": "ga", "uid": uid})
 			return
 		if t == "hi":
-			var n = _int(msg.get("n"))
+			var n = _count(msg.get("n"))
 			if n == null:
 				n = 0
 			# this game was loaded again from its save n: what it sent after that save never happened (to either of the others)
@@ -312,30 +482,55 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 				for i in r.n:
 					if i != me:
 						r.q[i] = r.q[i].filter(func(it: Dictionary) -> bool: return it.from != me or it.b == null or it.b < n)
-			var from = _int(msg.get("q"))
+						_weigh(r, i)
+			var from = _count(msg.get("q"))
 			if from == null:
 				from = 0
-			for it: Dictionary in r.q[me]:
-				if it.id > from:
-					_send_line(c, it.line)
-			# a game that already applied ids up to q (a room made again): new ids go on after it
+			# a game that already applied ids up to q (a room made again): new ids go on after it, and what waits here was
+			# numbered from the start, so none of it is in that game yet
 			if from > r.next[me]:
 				r.next[me] = from
+				for it: Dictionary in r.q[me]:
+					r.next[me] += 1
+					var old := '"id":%d' % it.id
+					var at: int = it.line.rfind(old)
+					it.line = it.line.substr(0, at) + '"id":%d' % r.next[me] + it.line.substr(at + old.length())
+					it.id = r.next[me]
+			var again: Array = r.q[me].filter(func(it: Dictionary) -> bool: return it.id > from)
+			if not c.local and again.reduce(func(sum: int, it: Dictionary) -> int: return sum + it.line.length(), 0) > QUEUE_SHARE:
+				if Time.get_ticks_msec() - c.replay_at > REPLAY_MS:
+					c.replays = 0
+					c.replay_at = Time.get_ticks_msec()
+				c.replays += 1
+				if c.replays > MAX_REPLAYS:
+					_refuse(c, "rate_limited", "the same deliveries were asked for too often")
+					return
+			for it: Dictionary in again:
+				_send_line(c, it.line)
+			c.greeted = true
 		elif t == "sd":
 			# a joint save: its number, and the deliveries now inside that game's save
-			var n = _int(msg.get("n"))
+			var n = _count(msg.get("n"))
 			if n != null:
 				r.saved[me] = n
 				log_line.call("room %s saved %d,%d" % [c.room, r.saved[0], r.saved[1]])
 			var upto = _int(msg.get("q"))
 			if upto != null:
 				r.q[me] = r.q[me].filter(func(it: Dictionary) -> bool: return it.id > upto)
+				_weigh(r, me)
 		# any other message goes to the other seats. A pair room forwards the original line, not a re-encoding (Godot's JSON
 		# would turn every integer into a float, "3" into "3.0"); a trio room adds from to that line.
 		var out := text if r.n == 2 else _with_from(text, msg, me)
 		for i: int in to:
 			if r.seats[i] != null:
 				_send_line(r.seats[i], out)
+
+
+# The delivery's line without its "uid", keeping the integers' shape; a line that writes it some other way is re-encoded
+func _without_uid(text: String, body: Dictionary) -> String:
+	var out := _uid_field.sub(text, "")
+	var parsed = JSON.parse_string(out)
+	return out if parsed is Dictionary and not parsed.has("uid") else JSON.stringify(body)
 
 
 # Where a game message from `me` goes. A trio room is a mesh: echo:true = all three seats (the sender too, in the order the relay
@@ -392,7 +587,13 @@ func _start_view(c: Client, msg: Dictionary) -> void:
 		_fail(c, "already_in_room", "you are already in a room")
 		return
 	var code := str(msg.get("room", "")).strip_edges().to_upper()
+	var keys: Dictionary = rooms[code].get("vk", {}) if rooms.has(code) else {}
+	var k := str(msg.get("k", ""))
+	if single_room_join and not keys.values().has(k) and _guessing(c): # a made-up secret is held back like none
+		_fail(c, "too_many_attempts", "too many wrong codes: wait a minute")
+		return
 	if not rooms.has(code):
+		_miss(c)
 		_fail(c, "no_such_room", "that room does not exist")
 		return
 	var seat = _int(msg.get("seat"))
@@ -400,7 +601,22 @@ func _start_view(c: Client, msg: Dictionary) -> void:
 		_fail(c, "bad_message", "seat must be a seat of the room")
 		return
 	var pub: bool = msg.get("pub") is bool and msg.get("pub")
-	c.view = {"code": code, "seat": seat, "pub": pub, "last": -1000000, "pending": "", "next": ""}
+	# A Local game: without a seat secret, only this device and who joined with the room's secret (a room code is four letters)
+	if single_room_join and not msg.has("k") and not _same_device(c) and not rooms[code].get("trusted", {}).has(c.ip):
+		_miss(c)
+		_fail(c, "view_denied", "this device is not a player of that room")
+		return
+	if _clients.filter(func(w: Client) -> bool: return w.view != null and w.view.code == code).size() >= MAX_VIEWS:
+		_fail(c, "room_full", "too many viewers in that room")
+		return
+	# The seat's own secret to publish its screen, any seat's of the room to watch. A missing one is accepted here (the public relay can require it)
+	if msg.has("k"):
+		if not (keys.get(seat, "") == k if pub else keys.values().has(k)):
+			if not keys.values().has(k):
+				_miss(c)
+			_fail(c, "view_denied", "this device is not a player of that room")
+			return
+	c.view = {"code": code, "key": k, "seat": seat, "pub": pub, "last": -1000000, "pending": "", "next": ""}
 	_send(c, {"t": "viewing", "room": code, "seat": seat, "pub": pub})
 
 
@@ -450,6 +666,74 @@ func _flush(w: Client) -> void:
 			return
 
 
+# The viewers that came in with this seat secret are closed
+func _drop_views(code: String, key: String) -> void:
+	if key == "":
+		return
+	for w: Client in _clients.duplicate():
+		if w.view != null and w.view.code == code and w.view.key == key:
+			_drop(w)
+
+
+# Full of rooms: the one empty the longest among `codes` goes, if it is worth nothing (nobody met in it, or nothing waits). Never the
+# room waiting for this device's host.
+func _make_way(codes: Array) -> bool:
+	var spare := ""
+	for code: String in codes:
+		var r: Dictionary = rooms[code]
+		if r.empty >= 0 and not r.get("hold", false) and (not r.get("met", false) or r.q.all(func(q: Array) -> bool: return q.is_empty())) \
+				and (spare == "" or r.empty < rooms[spare].empty):
+			spare = code
+	if spare == "":
+		return false
+	rooms.erase(spare)
+	log_line.call("room %s closed" % spare)
+	return true
+
+
+func _weigh(r: Dictionary, seat: int) -> void:
+	r.held[seat] = r.q[seat].reduce(func(sum: int, it: Dictionary) -> int: return sum + it.line.length(), 0)
+
+
+func _queue_full(r: Dictionary, seat: int, size: int) -> bool:
+	var after: int = r.held[seat] + size
+	if r.q[seat].size() >= MAX_QUEUE_ITEMS or after > MAX_QUEUE_CHARS:
+		return true
+	if after <= QUEUE_SHARE:
+		return false
+	var total := size
+	for code: String in rooms:
+		for n: int in rooms[code].held:
+			total += n
+	return total > max_total_bytes
+
+
+func _guessing(c: Client) -> bool:
+	var m: Dictionary = _misses.get(c.ip, {})
+	return not c.local and not m.is_empty() and m.n >= MAX_MISSES and Time.get_ticks_msec() - m.since < MISS_MS
+
+
+func _miss(c: Client) -> void:
+	if c.local or not single_room_join:
+		return
+	var now := Time.get_ticks_msec()
+	var m: Dictionary = _misses.get(c.ip, {})
+	if m.is_empty() or now - m.since >= MISS_MS:
+		m = {"n": 0, "since": now}
+		_misses[c.ip] = m
+		if _misses.size() > 256:
+			_misses.erase(_misses.keys()[0])
+	m.n += 1
+	if m.n == MAX_MISSES:
+		m.since = now
+
+
+# A number of the game's (a save, a delivery id): an integer from 0, with room to go on counting
+func _count(v) -> Variant:
+	var n = _int(v)
+	return n if n != null and n >= 0 and n <= (1 << 52) else null
+
+
 # JSON numbers arrive as floats: an integer value is an integer, anything else is null
 func _int(v) -> Variant:
 	if v is int:
@@ -485,13 +769,23 @@ func _away_seat(r: Dictionary) -> int:
 	return -1
 
 
-func _join(c: Client, code: String, r: Dictionary, seat: int) -> void:
+func _join(c: Client, code: String, r: Dictionary, seat: int, msg: Dictionary) -> void:
 	r.seats[seat] = c
+	if _occupied(r).size() > 1:
+		r["met"] = true # two have played here: what waits in it is worth keeping
+	c.greeted = false # until its hi, its deliveries wait in the queue: a new one would overtake those the hi brings
 	if r.has("away"):
 		r.away[seat] = false
 	r.empty = -1
 	c.room = code
 	c.seat = seat
+	# A client that names a protocol version gets the seat's secret for the viewer channel (older ones get the answer they know)
+	var v = _int(msg.get("v"))
+	var keyed: bool = v != null and v != 0
+	if not r.has("vk"):
+		r.vk = {}
+	if keyed and not r.vk.has(seat):
+		r.vk[seat] = _crypto.generate_random_bytes(12).hex_encode()
 	if r.n == 3:
 		var saved := 1 << 40
 		var others := []
@@ -499,15 +793,29 @@ func _join(c: Client, code: String, r: Dictionary, seat: int) -> void:
 			saved = mini(saved, r.saved[i])
 			if i != seat:
 				others.append(i)
-		_send(c, {"t": "joined", "room": code, "host": seat == 0, "peer": not others.is_empty(), "saved": saved, "n": 3, "seat": seat})
+		var m := {"t": "joined", "room": code, "host": seat == 0, "peer": not others.is_empty(), "saved": saved, "n": 3, "seat": seat}
+		if keyed:
+			m["vk"] = r.vk[seat]
+		_say_ga(m, msg)
+		_send(c, m)
 		for i: int in others:
 			_send(r.seats[i], {"t": "peer_joined", "seat": seat})
 		_trio_news(r, "joined", seat)
 		return
 	var other = r.seats[1 - seat]
-	_send(c, {"t": "joined", "room": code, "host": seat == 0, "peer": other != null, "saved": mini(r.saved[0], r.saved[1])})
+	var m := {"t": "joined", "room": code, "host": seat == 0, "peer": other != null, "saved": mini(r.saved[0], r.saved[1])}
+	if keyed:
+		m["vk"] = r.vk[seat]
+	_say_ga(m, msg)
+	_send(c, m)
 	if other != null:
 		_send(other, {"t": "peer_joined"})
+
+
+# `ga: true` in the join: the client keeps and sends again what is not answered `ga`, so it is told that this relay answers
+func _say_ga(joined: Dictionary, msg: Dictionary) -> void:
+	if msg.get("ga") is bool and msg.get("ga"):
+		joined["ga"] = true
 
 
 # quit: the player left on purpose ("leave"); otherwise their connection dropped and the seat waits for them
@@ -524,6 +832,11 @@ func _leave_room(c: Client, quit := false) -> void:
 		_leave_trio(c, code, r, quit)
 		return
 	r.seats[c.seat] = null
+	if quit and r.has("vk"):
+		_drop_views(code, r.vk.get(c.seat, ""))
+		r.vk.erase(c.seat) # whoever left on purpose can watch the room no more
+	if quit:
+		r.seen[c.seat] = [] # nor is anything it sent remembered
 	var other = r.seats[1 - c.seat]
 	if other == null and quit:
 		rooms.erase(code)
@@ -538,9 +851,14 @@ func _leave_room(c: Client, quit := false) -> void:
 	# the pair is over: what was kept for it goes, and if the host left the one who remains becomes it
 	r.saved = [0, 0]
 	r.q = [[], []]
+	r.held = [0, 0, 0]
 	r.next = [0, 0]
 	if c.seat == 0:
 		r.seats = [other, null]
+		r.seen = [r.seen[1], []] # the memory moves with its player
+		if r.has("vk") and r.vk.has(1):
+			r.vk[0] = r.vk[1]
+			r.vk.erase(1)
 		other.seat = 0
 		_send(other, {"t": "promoted"})
 
@@ -550,6 +868,9 @@ func _leave_room(c: Client, quit := false) -> void:
 func _leave_trio(c: Client, code: String, r: Dictionary, quit: bool) -> void:
 	var seat := c.seat
 	r.seats[seat] = null
+	if quit and r.has("vk"):
+		_drop_views(code, r.vk.get(seat, ""))
+		r.vk.erase(seat)
 	r.away[seat] = not quit # a seat that only dropped stays reserved for its player until they quit or the room closes
 	if _occupied(r).is_empty():
 		if quit:
@@ -561,7 +882,9 @@ func _leave_trio(c: Client, code: String, r: Dictionary, quit: bool) -> void:
 	if quit:
 		r.saved[seat] = 0
 		r.q[seat] = []
+		r.held[seat] = 0
 		r.next[seat] = 0
+		r.seen[seat] = []
 	for i in _occupied(r):
 		_send(r.seats[i], {"t": "peer_left", "quit": true, "seat": seat} if quit else {"t": "peer_left", "seat": seat})
 	_trio_news(r, "quit" if quit else "left", seat)
@@ -589,10 +912,10 @@ func _drop(c: Client) -> void:
 ## "" when the relay is full. It expires like an emptied room when nobody uses it.
 func reserve_room() -> String:
 	_sweep()
-	if rooms.size() >= MAX_ROOMS:
+	if rooms.size() >= max_rooms and not _make_way(rooms.keys()):
 		return ""
 	var code := _new_code()
-	rooms[code] = {"n": 2, "seats": [null, null], "saved": [0, 0], "q": [[], []], "next": [0, 0], "empty": Time.get_ticks_msec(), "hold": true, "key": _new_key()}
+	rooms[code] = {"n": 2, "seats": [null, null], "saved": [0, 0], "q": [[], []], "next": [0, 0], "held": [0, 0, 0], "seen": [[], []], "empty": Time.get_ticks_msec(), "hold": true, "key": _new_key()}
 	log_line.call("room %s reserved" % code)
 	return code
 
@@ -611,6 +934,17 @@ func has_room(code: String) -> bool:
 func release_room(code: String) -> void:
 	if rooms.has(code) and rooms[code].seats.all(func(s) -> bool: return s == null):
 		rooms.erase(code)
+
+
+# The beacon's question over TCP (docs/protocol.md "find"): its answer and its backoff, only for a room code or a pair, and then the
+# line is closed whether it was answered or not, so asking holds nothing open
+func _find(c: Client, msg: Dictionary) -> void:
+	if str(msg.get("room", "")).strip_edges() != "" or str(msg.get("pair", "")).strip_edges() != "":
+		var reply: Dictionary = LanBeacon.for_relay(port()).answer(msg, c.peer.get_connected_host())
+		if not reply.is_empty():
+			_send(c, reply)
+	c.buf.clear()
+	c.closing = true
 
 
 # A client connected from this device itself (the host's own game dials 127.0.0.1)
@@ -677,7 +1011,7 @@ func _send_line(c: Client, line: String) -> void:
 	if c.overflowed or c.peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 		return
 	# A peer that does not read is closed, as the Node relay does (server.mjs maxBacklogBytes): its seat is kept, the deliveries wait
-	if c.out.size() > MAX_BACKLOG:
+	if c.out.size() > MAX_BACKLOG or (c.out.size() > BACKLOG_SHARE and _clients.reduce(func(sum: int, o: Client) -> int: return sum + o.out.size(), 0) > MAX_BACKLOG_TOTAL):
 		log_line.call("connection closed: %d bytes waiting for a peer that does not read" % c.out.size())
 		c.overflowed = true
 		c.closing = true
@@ -749,7 +1083,9 @@ func _voice_handle(c: Client, msg: Dictionary, r: Dictionary) -> void:
 		_voice_release(c, "again")
 	var token := _crypto.generate_random_bytes(V_TOKEN_BYTES).hex_encode()
 	var now := Time.get_ticks_msec()
-	var e := {"token": token, "c": c, "code": c.room, "addr": "", "port": 0, "tokens": V_RATE_BURST, "bytes": V_RATE_BPS, "at": now, "last_audio": now}
+	if c.voice_budget.is_empty():
+		c.voice_budget = {"tokens": V_RATE_BURST, "bytes": V_RATE_BPS, "at": now}
+	var e := {"token": token, "c": c, "code": c.room, "addr": "", "port": 0, "budget": c.voice_budget, "last_audio": now}
 	_v_by_token[token] = e
 	_v_by_client[c] = e
 	_send(c, {"t": "voice", "token": token, "port": _voice_port, "seat": c.seat})
@@ -789,6 +1125,13 @@ func _voice_poll() -> void:
 				_voice_release(e.c, "idle")
 
 
+# Somebody of this room spoke or played: every seat of it keeps its voice, also who only listens
+func _voice_used(code: String) -> void:
+	for e: Dictionary in _v_by_client.values():
+		if e.code == code:
+			e.last_audio = Time.get_ticks_msec()
+
+
 func _voice_packet(buf: PackedByteArray, ip: String, prt: int) -> void:
 	voice_stats.rx += 1
 	if buf.size() < V_IN_HEADER or buf[0] != VOICE_VERSION or (buf[1] != V_AUDIO and buf[1] != V_HELLO):
@@ -808,15 +1151,16 @@ func _voice_packet(buf: PackedByteArray, ip: String, prt: int) -> void:
 		voice_stats.drop_addr += 1
 		return
 	var now := Time.get_ticks_msec()
-	var dt: float = (now - e.at) / 1000.0
-	e.at = now
-	e.tokens = minf(V_RATE_BURST, e.tokens + dt * V_RATE_PPS)
-	e.bytes = minf(V_RATE_BPS, e.bytes + dt * V_RATE_BPS)
-	if e.tokens < 1.0 or e.bytes < buf.size():
+	var b: Dictionary = e.budget
+	var dt: float = (now - b.at) / 1000.0
+	b.at = now
+	b.tokens = minf(V_RATE_BURST, b.tokens + dt * V_RATE_PPS)
+	b.bytes = minf(V_RATE_BPS, b.bytes + dt * V_RATE_BPS)
+	if b.tokens < 1.0 or b.bytes < buf.size():
 		voice_stats.drop_rate += 1
 		return
-	e.tokens -= 1.0
-	e.bytes -= buf.size()
+	b.tokens -= 1.0
+	b.bytes -= buf.size()
 	var seq := (buf[2 + V_TOKEN_BYTES] << 8) | buf[3 + V_TOKEN_BYTES]
 	var c: Client = e.c
 	if buf[1] == V_HELLO:
@@ -824,7 +1168,7 @@ func _voice_packet(buf: PackedByteArray, ip: String, prt: int) -> void:
 		_udp.set_dest_address(e.addr, e.port)
 		_udp.put_packet(PackedByteArray([VOICE_VERSION, V_HELLO_ACK, c.seat, seq >> 8, seq & 0xff]))
 		return
-	e.last_audio = now
+	_voice_used(e.code)
 	var out := PackedByteArray([VOICE_VERSION, V_AUDIO_OUT, c.seat, seq >> 8, seq & 0xff])
 	out.append_array(buf.slice(V_IN_HEADER)) # opaque: copied, never read
 	for o: Dictionary in _v_by_client.values():

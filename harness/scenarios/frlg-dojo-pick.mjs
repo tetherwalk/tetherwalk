@@ -32,7 +32,7 @@ async function unset(e, f) {
 }
 
 // `e` walks to tile [x, y, dir] and faces dir (the object there blocks: the press only turns)
-async function face(d, e, [x, y, dir]) {
+export async function face(d, e, [x, y, dir]) {
   const p = await stepTo(e, x, y);
   if (p.x !== x || p.y !== y) throw new Error(`${e.name} does not reach (${x},${y}): ${posStr(p)}`);
   await d.step(24);
@@ -41,7 +41,7 @@ async function face(d, e, [x, y, dir]) {
 }
 
 // Both new games on the place's map, connected, A at its tile for object ia and B at its tile for object ib, facing them
-async function atThePlace(t, states, P, ia, ib, label) {
+export async function atThePlace(t, states, P, ia, ib, label) {
   const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot });
   await d.connect();
   for (const e of [d.A, d.B]) {

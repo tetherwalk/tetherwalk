@@ -112,6 +112,9 @@ export const stubGuards = {};
 const settled = {
   gEvolutionTable: ['tables', "Radical Red keeps its own evolution table (0x097CD9B0; kept-match finds no FireRed copy): the added trade evolutions and the evolution randomizer wait for it"],
   ItemUseOutOfBattle_CannotUse: ['tables', "withheld: the trade evolutions by stone wait for gEvolutionTable (lib/tweaks.lua turns them on when both callbacks are known)"],
+  // trade items as stones (trade_evo): the value is not offered on this hack (lib/tweaks.lua, roms.lua lacks)
+  'hook evo_item': ['none', 'not needed on this hack: it does not offer trade_evo'],
+  'hook evo_item_cb': ['none', 'not needed on this hack: it does not offer trade_evo'],
   // The Pokemon Center heal replay for the partner exists on the FireRed/LeafGreen ports only; a CFRU hack keeps GAME_SERVICES 0.
   // The reference build resolves both (FireRed's own), so they are withheld: written false, as the committed data always had them.
   FldEff_PokecenterHeal: ['none', 'not applicable: the mod replays the Pokemon Center heal effect for the partner on the FireRed/LeafGreen ports only; this CFRU hack keeps GAME_SERVICES 0'],

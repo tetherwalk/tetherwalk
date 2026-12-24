@@ -201,6 +201,8 @@ end
 ---@param pick string?
 ---@param ns boolean? the partner has no save
 function S:on_tm(a, pick, ns)
+  -- its NEW GAME started by itself: no save there, on a game whose menu is not shown without one (the checkpoint hold reads it)
+  self.peer_auto = a == "new" and ns == true and (self.I.menu or {}).auto == true
   if a == "title" then self.peer_nosave = nil end -- a new round at the title: the next pick says again
   if ns and self.saved == true and (a == "new" or (a == "ask" and pick == "new")) then
     local done = self.chose == "new" or self.picked == "new" or (self.stage and self.stage >= 5) -- already starting over: nothing to tell
@@ -268,7 +270,7 @@ function S:title_tick(frame, partner)
     elseif a and a.send then out = { t = "tm", a = "ask", pick = a.act } end
   end
   if a and a.send and out and out.a == "ask" then a.send = false end
-  if out and self.saved == false and (out.a == "new" or out.a == "ask") then out.ns = true end -- no save on this device (on_tm)
+  if out and (self.saved == false or self.auto_new) and (out.a == "new" or out.a == "ask") then out.ns = true end -- no save on this device (on_tm)
   self.reply = nil
   return out, note
 end
@@ -281,12 +283,18 @@ function S:_title_tick(frame, partner)
   self.stage = st
   if st ~= 5 and prev == 5 then -- the intro is over (or left)
     self.gender_peer, self.gender_mine, self.gsaid, self.named, self.first, self.hold = nil, nil, nil, nil, nil, nil
-    self.sib_told = nil
+    self.sib_told, self.gtask = nil, nil -- a gender menu left by a reset is not a choice confirmed in the next intro
+  end
+  -- back at the screens before the game after a scene (a reset): that life's waits go. Kept, a shared yes/no or menu left open
+  -- took A and B off the title screen and off the main menu, and in "both" mode every shared box did
+  if st and st <= 3 and self.was_running then
+    self:forget()
+    self.base, self.sub, self.auto_key, self.last, self.was_running = nil, 0, nil, nil, false
   end
   if st ~= 4 and st ~= 5 then self.picked = nil end
   -- `chose`: this game's last main-menu pick, kept into the game until the title shows again. A hack whose new game opens in the
   -- overworld (CFRU hacks: no speech, so no stage 5) is told from a CONTINUE only by it (lib/coop.lua's checkpoint hold).
-  if st and st <= 3 then self.chose = nil end
+  if st and st <= 3 then self.chose, self.auto_new, self.unshown = nil, nil, nil end
   self.where = st == 5 and (self.named and "named" .. (self.named > 1 and self.named or "") or "speech") or st and "pre" or "game"
   local ours = frame - self.inj_frame > 5 -- not something this module just pressed
   local out, note
@@ -295,6 +303,7 @@ function S:_title_tick(frame, partner)
   local mn = self.I.menu or {}
   local input = cb2 == mn.cb2 and task(mem, mn.input)
   if input then
+    if mn.auto then self.saved = true end -- this menu is only shown with a save
     self.menu_seen = { tdata(mem, input, 0), tdata(mem, input, 1) }
   elseif self.menu_seen and cb2 == mn.cb2 and task(mem, mn.pressed) then
     local act = M.action_of(self.menu_seen[1], self.menu_seen[2])
@@ -320,8 +329,11 @@ function S:_title_tick(frame, partner)
     end
   end
   -- a main menu that starts a new game without being shown (FireRed without a save): NEW GAME all the same
-  if mn.auto and partner and ours and prev == 4 and st == 5 and not self.picked then
-    self.picked, self.want, self.chose = "new", nil, "new"
+  -- `auto_new` says nobody picked it; a partner that comes (back) during the new game's intro is told too
+  if mn.auto and prev == 4 and st == 5 and not self.picked then self.unshown, self.auto_new = true, self.saved ~= true end
+  if not partner then self.told_new = nil end
+  if self.unshown and partner and st == 5 and not self.told_new then
+    self.told_new, self.picked, self.want, self.chose = true, "new", nil, "new"
     out = { t = "tm", a = "new" }
   end
   -- following the partner: until this game is on the same screen (or further on)
@@ -700,9 +712,17 @@ local function alone(w) return w.own or w.private end
 
 --- Clears the shared-scene sync state.
 function S:forget()
-  if self.mixed then self.base, self.sub = nil, 0 end
+  if self.mixed then self.base, self.sub, self.auto_key = nil, 0, nil end
   self.adv, self.pp, self.passed, self.inj, self.mine, self.waiting, self.round, self.again = {}, {}, {}, nil, nil, false, {}, {}
   self.peer_held, self.own_until, self.peer_end, self.seat_end = false, nil, nil, nil
+end
+
+--- The partner left or dropped: what was theirs goes. A press this player already gave here stays, and goes through on the next
+--- frame (_both): nobody is left to wait for, and the player is not asked to press again.
+function S:partner_left()
+  local m = self.mine
+  self:forget()
+  self.mine = m
 end
 
 -- This player's answer for the keys `ab` (A and/or B newly pressed) at the ready wait w: ok, r (r = nil for a box).
@@ -775,7 +795,7 @@ function S:scene_tick(frame, together)
   -- our scene ended: what the partner did in it is over. ended = it was a shared one: the partner hears it ("te"), so that a
   -- partner still waiting for both in it (their ways parted earlier) goes on alone instead of waiting for ever
   self.ended = self.was_running and not running and self.ran_shared or false
-  if self.was_running and not running then self:forget() end
+  self.ended_now = self.was_running and not running
   -- a new scene here: an end the partner sent is of the scene before (a shared scene starts only after a message of the
   -- partner's that left after its "te", so the "te" is in by now)
   if running and not self.was_running then self.peer_end = nil end
@@ -800,6 +820,9 @@ function S:scene_tick(frame, together)
       if last.kind ~= "box" then out.r = mem.read16(A.gSpecialVar_Result) end
     end
   end
+  -- the scene is over: everything of it goes, after its last wait is closed (that wait's key left in `passed` or counted in
+  -- `sub` or `again` gave one game another key, or a deaf one, the next time: both then waited at that box for ever)
+  if self.ended_now then self:forget(); self.base, self.sub, self.auto_key = nil, 0, nil end
   -- the key: the place (script position, kind, sub) and, when the script came back to a place whose wait already ended in this
   -- scene (a menu loop: rr41 Puzzle Battle's menu after its party screen), how many times it did. Without the count the second
   -- visit had the first one's key, which `passed` holds, so each game dropped the partner's answer and both waited for ever.

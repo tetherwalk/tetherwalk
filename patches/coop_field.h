@@ -495,8 +495,17 @@ void coop_cb1(void)
     }
     if (gate)
         nmasked = mask_trainers(masked);
+#ifdef ADDR_gQuestLogState
+    i = *(volatile u8 *)ADDR_gQuestLogState;
+#endif
     if (orig != NULL)
         orig();
+#ifdef ADDR_gQuestLogState
+    /* The Quest Log recap ended inside orig (2 playback, 3 its last scene): it has loaded the real save over the marks, and the
+     * flags are now the player's own. A trainer beaten after the recorded scene would lose its flag here. */
+    if (i == 2 && *(volatile u8 *)ADDR_gQuestLogState == 3)
+        nmasked = 0;
+#endif
     for (i = 0; i < nmasked; i++)
         ((FlagWriteFn)ADDR_FlagClear)(masked[i]);
 

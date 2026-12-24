@@ -10,7 +10,8 @@
 --   while the AI's mon has fainted (a replacement is coming), and the controller is idle, the hook points the battler's
 --   controller at BattleControllerDummy ("parked"). The engine's command then waits with the battler's exec bit set.
 -- - Parked, the hook answers CHOOSEACTION / CHOOSEMOVE / CHOOSEPOKEMON itself: it writes the reply into gBattleBufferB (what the
---   controller's own Emit would write) and clears the exec bit (what its ExecCompleted does). Any other command is lent to the
+--   controller's own Emit would write) and clears the exec bit (what its ExecCompleted does; in a link battle that function itself
+--   is run, H:answer). Any other command is lent to the
 --   native controller for one frame (exec still set, it runs it), and the hook parks again once it is idle.
 -- - The choice comes from lib/aiplus_search.lua over the damage oracle (lib/aiplus.lua): two requests, one a frame, from the
 --   moment the battler is parked, then the search itself, one slice a frame (search.spread: a bounded amount of work per
@@ -26,7 +27,8 @@ local search = require("lib.aiplus_search")
 local M = {}
 
 -- pret include/battle_controllers.h, include/constants/battle.h
-M.CMD = { CHOOSEACTION = 18, CHOOSEMOVE = 20, CHOOSEPOKEMON = 22, TWORETURNVALUES = 33, CHOSENMONRETURNVALUE = 34 }
+-- NONE: no command of any controller's table (0..0x38), so its RunCommand only calls its ExecCompleted
+M.CMD = { CHOOSEACTION = 18, CHOOSEMOVE = 20, CHOOSEPOKEMON = 22, TWORETURNVALUES = 33, CHOSENMONRETURNVALUE = 34, NONE = 0xFF }
 M.ACTION = { USE_MOVE = 0, USE_ITEM = 1, SWITCH = 2 }
 M.CHOSE_MOVE = 10 -- the B[1] the player's and opponent's move handlers send with a move (anything but 15 = cancel)
 M.AI_ITEM = { FULL_RESTORE = 1, HEAL_HP = 2 }
@@ -64,6 +66,8 @@ function M.addresses(over)
     moves = K.CFRU_MOVES or A.gBattleMoves,
     species = A.gSpeciesInfo, typeEff = A.gTypeEffectiveness, disable = A.gDisableStructs, statuses3 = A.gStatuses3,
     lastMoves = A.gLastMoves, sides = A.gSideStatuses, absent = A.gAbsentBattlerFlags, weather = A.gBattleWeather,
+    typeFlags = A.gBattleTypeFlags, twoFoes = K.BT_TWO_OPPONENTS and (K.BT_TWO_OPPONENTS | (K.BT_TOWER_LINK_MULTI or 0)), multi = (K.BT_LINK or 2) | (K.BT_MULTI or 64),
+    link = K.BT_LINK or 2,
     -- the player side's own, for the bench's head to head (a hook on battler 0 or 2; never in play)
     playerRun = A.PlayerBufferRunCommand, playerParty = A.gPlayerParty,
     -- CFRU's controller: its CHOOSEMOVE reply is CFRU_MOVE_REPLY bytes (bytes 4..7: the Mega, Ultra Burst, Z-move and Dynamax
@@ -242,11 +246,19 @@ function H:fallback(why)
   self:unpark("native")
 end
 
---- Writes the reply bytes to the battle buffer and clears the battler's exec flag.
+--- Writes the reply bytes to the battle buffer and ends the command: outside a link battle by clearing the battler's exec flag. In a link
+--- battle (the pair battle) both games wait for the word that this one is done, and only the controller's own ExecCompleted sends it (a bit
+--- cleared here leaves the partner's game waiting until the battle is cancelled): the native controller runs once on a command past its
+--- table (M.CMD.NONE), which calls exactly that, and the hook parks again when the word is back and the bit clears.
 ---@param bytes integer[]
 function H:answer(bytes)
-  local B = bufB(self)
+  local B, AD = bufB(self), self.AD
   for i, v in ipairs(bytes) do self.mem.write8(B + i - 1, v) end
+  if AD.typeFlags and self:r32(AD.typeFlags) & AD.link ~= 0 then
+    self.mem.write8(bufA(self), M.CMD.NONE)
+    self:unpark("lent")
+    return
+  end
   self.mem.write32(self.AD.exec, self:r32(self.AD.exec) & ~(1 << self.b))
 end
 
@@ -382,7 +394,25 @@ end
 local function party_base(self) if self.player then return self.AD.playerParty end return self.AD.enemyParty end
 local function party_mon(self, idx) return party_base(self) + idx * M.MON.bytes end
 
---- a party member that may come in: alive, not the one on the field
+function H:split_parties()
+  local AD = self.AD
+  if not (self.double and AD.partyIdx and AD.typeFlags) then return false end
+  local flags = self:r32(AD.typeFlags)
+  if AD.twoFoes then return flags & AD.twoFoes ~= 0 end
+  return flags & AD.multi == AD.multi
+end
+
+--- The half of the split party (0 = slots 0-2, 1 = slots 3-5) that is this battler's trainer's. Emerald: the one of the slot it has
+--- on the field. A plain link multi (FireRed/LeafGreen, Radical Red) goes by the multiplayer id, as the game's own switching does:
+--- battler 1 has the second half, battler 3 the first. The slot on the field cannot say it there: Radical Red leads each opponent
+--- with the other trainer's Pokémon
+---@return integer half
+function H:own_half()
+  if not self.AD.twoFoes and self.b & 1 == 1 then return self.b == 1 and 1 or 0 end
+  return self:r16(self.AD.partyIdx + self.b * 2) // 3
+end
+
+--- a party member that may come in: alive, not the one on the field, and of this battler's own half where the party is split
 ---@param idx integer party slot
 ---@return boolean
 function H:valid_pick(idx)
@@ -390,6 +420,7 @@ function H:valid_pick(idx)
   local p = party_mon(self, idx)
   if self:r16(p + M.MON.hp) == 0 or self:r16(p + M.MON.maxhp) == 0 then return false end
   if self.AD.partyIdx and idx == self:r16(self.AD.partyIdx + self.b * 2) then return false end
+  if self:split_parties() and idx // 3 ~= self:own_half() then return false end
   if self.double and self.AD.partyIdx and idx == self:r16(self.AD.partyIdx + (self.b ~ 2) * 2) then return false end -- the partner
   -- doubles: the mon the fainted partner was just given (both down in one turn: the engine asks one after the other)
   if self.team and self.team.claim[self.b ~ 2] == idx then return false end

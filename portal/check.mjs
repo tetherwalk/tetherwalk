@@ -23,6 +23,9 @@ const DLL = join(PROJECT, 'bin', process.platform === 'win32' ? 'libmgba_godot.w
 
 process.env.COOP_PORTAL_LANG = 'en'; // the checks find controls by their English text; the UI checks switch language themselves for the per-language pass
 const UI_ONLY = process.argv[2] === 'ui'; // node portal/check.mjs ui: only the UI logic check, no ROM, no emulation, no lock
+// node portal/check.mjs pages draws under a virtual screen: without xvfb-run it is skipped before anything else is asked for
+const PAGES = process.argv[2] === 'pages';
+if (PAGES && spawnSync('which', ['xvfb-run'], { windowsHide: true }).status !== 0) { console.log('SKIP  settings pages audit (needs xvfb-run)'); process.exit(0); }
 for (const [what, p, fix] of [['Godot', GODOT, 'set GODOT'], ...(UI_ONLY ? [] : [['ROM', ROM, 'set COOP_ROM'], ['extension', DLL, 'run sh portal/build.sh']])]) {
   if (!existsSync(p)) { console.error(`missing ${what}: ${p} (${fix})`); process.exit(2); }
 }
@@ -70,7 +73,7 @@ if (process.argv[2] === 'events') {
     const socks = new Set();
     server.on('connection', (c) => { socks.add(c); c.on('close', () => socks.delete(c)); });
     const watch = setInterval(() => { // the second scenario hosts a room: once it exists, drop every connection (the client must report lost_server)
-      if (!dropped && log.some((l) => /^room \w+ created$/.test(l))) {
+      if (!dropped && log.some((l) => /^a room was created$/.test(l))) {
         dropped = true;
         setTimeout(() => { for (const c of socks) { if (drop === 'fin') c.end(); else c.resetAndDestroy(); } }, 1500);
       }
@@ -241,6 +244,18 @@ function measuresGate(only, langs = ['en', 'es']) {
 }
 // VQ1 layer 0: `node portal/check.mjs gate` = the reduced sweep (phone, tablet, monitor; English; dark and light), run by check.sh.
 if (process.argv[2] === 'gate') process.exit(measuresGate(['phone-720', 'tablet-2560', 'monitor-2560'], ['en']) ? 0 : 1);
+// `node portal/check.mjs pages` = the settings audit (audp.mjs: every option of the portal's own settings pages with a real core, each
+// effect read back), as a phone and as a desktop; run by check.sh.
+if (PAGES) {
+  let good = true;
+  for (const profile of ['phone', 'desktop']) {
+    const r = spawnSync('node', [join(ROOT, 'portal', 'audp.mjs'), ROM, 'bpee', profile], { windowsHide: true, encoding: 'utf8', timeout: 900_000 });
+    const lines = (r.stdout ?? '').split('\n');
+    if (r.status !== 0) { good = false; console.log(lines.filter((l) => /FAIL|SCRIPT ERROR|^AUDP done/.test(l)).join('\n'), r.stderr ?? ''); }
+    console.log(`${r.status === 0 ? 'PASS' : 'FAIL'}  settings pages audit ${profile}  (${lines.filter((l) => /^AUDP \S+=ok/.test(l)).length} checks ok)`);
+  }
+  process.exit(good ? 0 : 1);
+}
 if (process.argv[2] === 'profiles') process.exit((profilesCheck(process.argv[3]) && measuresGate()) ? 0 : 1);
 
 // The UI logic checks (tests/ui/check_ui_*.gd, one file per area): settings, cheat-mode confirmation, friends, the Lua sent, the screens
@@ -250,10 +265,10 @@ const ui = { stdout: '', stderr: '', error: null, signal: null };
 let uiDone = uiGroups.length > 0;
 for (const g of uiGroups) {
   const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', `res://tests/ui/${g}`],
-    { windowsHide: true, encoding: 'utf8', timeout: 900_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, `portal-${g}.cfg`) } }); // 400 s was cut short on a loaded machine
+    { windowsHide: true, encoding: 'utf8', timeout: 1_800_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, `portal-${g}.cfg`) } }); // 900 s was cut short on a loaded machine since the languages went from five to ten
   ui.stdout += r.stdout ?? ''; ui.stderr += r.stderr ?? '';
   if (!(r.stdout ?? '').split('\n').some((l) => l.startsWith('UI done'))) uiDone = false;
-  if (r.error?.code === 'ETIMEDOUT' || r.signal) { ui.error = r.error; ui.signal = r.signal; console.log(`FAIL portal UI logic ${g}: killed (${r.error?.code ?? r.signal}) after the 900 s limit, no "UI done" line; the machine was probably overloaded, run it again`); }
+  if (r.error?.code === 'ETIMEDOUT' || r.signal) { ui.error = r.error; ui.signal = r.signal; console.log(`FAIL portal UI logic ${g}: killed (${r.error?.code ?? r.signal}) after the 1800 s limit, no "UI done" line; the machine was probably overloaded, run it again`); }
 }
 const uiLines = ui.stdout.split('\n').filter((l) => l.startsWith('UI '));
 const uiBad = [...uiLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${ui.stdout}\n${ui.stderr}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))]; // a check function that aborted must not pass
@@ -440,16 +455,18 @@ const measuresOk = measuresGate(['phone-720', 'tablet-2560', 'monitor-2560']); /
 if (UI_ONLY) process.exit(uiBad.length === 0 && uiDone && ui4Ok && n9Ok && n10Ok && themeOk && lobbyOk && tg9Ok && tg8cOk && pfOk && ddOk && taOk && sndOk && obsOk && phoneOk && setupOk && reachOk && obswsOk && patOk && profOk && measuresOk && langs.status === 0 ? 0 : 1);
 
 const serverLog = [];
-const { server } = createServer({ log: (m) => serverLog.push(m) });
+const { server, rooms } = createServer({ log: (m) => serverLog.push(m) }); // the log never names a room: its code is read from the relay's own table
+let created = null; // the code of the room the client created
 await new Promise((res) => server.listen(0, '127.0.0.1', res));
 const port = server.address().port;
 const t0 = Date.now();
 // the second player: joins the room the client creates, stays 2 s, then closes (the client must see it come and go)
 let partnerSaw = '';
 const watcher = setInterval(() => {
-  const code = serverLog.map((l) => /^room (\w+) created$/.exec(l)?.[1]).find(Boolean);
+  const code = [...rooms.keys()][0];
   if (!code) return;
   clearInterval(watcher);
+  created = code;
   const s = net.connect(port, '127.0.0.1', () => s.write(JSON.stringify({ t: 'join', room: code }) + '\n'));
   s.on('data', (d) => { partnerSaw += d; });
   s.on('error', () => {});
@@ -462,19 +479,18 @@ server.close();
 server.closeAllConnections?.();
 
 const kv = Object.fromEntries([...r.out.matchAll(/^CHECK (\w+)=(.*)$/gm)].map((m) => [m[1], m[2].trim()]));
-const created = serverLog.map((l) => /^room (\w+) created$/.exec(l)?.[1]).filter(Boolean);
 const checks = [
   ['Godot loaded the extension, the ROM and the Lua client and ran the frames', Number(kv.frames) > 0 && !kv.error, kv.error ?? `${kv.frames} frames`],
   ['video frame 240x160', kv.image === '240x160', kv.image],
   ['audio produced', Number(kv.audio_frames) > 0, `${kv.audio_frames} stereo frames`],
-  ["the client's first message (create) reached the relay", created.length === 1, serverLog.join(' | ') || 'relay saw nothing'],
+  ["the client's first message (create) reached the relay", created !== null && serverLog.filter((l) => l === 'a room was created').length === 1, serverLog.join(' | ') || 'relay saw nothing'],
   ['the status channel reported no room before connecting', kv.first_status === 'in_room=false room=', kv.first_status],
   ['the settings reached the client (rules and the 6b options table)', kv.settings_sent === 'true' && kv.settings_read === 'true', `sent ${kv.settings_sent}, read back ${kv.settings_read}`],
-  ['the status channel reported the room code and that we host it', kv.room && kv.room === created[0] && kv.status_host === 'true', `client ${kv.room}, relay ${created[0]}, host ${kv.status_host}`],
+  ['the status channel reported the room code and that we host it', kv.room && kv.room === created && kv.status_host === 'true', `client ${kv.room}, relay ${created}, host ${kv.status_host}`],
   ['the second player joined and the portal saw "connected"', kv.seen_partner === 'true' && kv.partner_state === 'connected' && /"joined"/.test(partnerSaw), `${kv.partner_state}`],
   ['the second player left and the portal saw "disconnected"', kv.seen_gone === 'true' && kv.gone_state === 'disconnected', `${kv.gone_state}`],
   ['leaving the room is reported by the status channel', kv.left === 'true', kv.left],
-  ['the relay closed the room after we left', serverLog.some((l) => /^room \w+ closed$/.test(l)), serverLog.join(' | ')],
+  ['the relay closed the room after we left', serverLog.includes('a room closed'), serverLog.join(' | ')],
   ['a second game loads in the same process (quit to menu, play again)', kv.second_game === 'true', kv.second_game],
 ];
 let failed = (uiBad.length === 0 && uiDone ? 0 : 1) + (obsOk ? 0 : 1) + (patOk ? 0 : 1) + (langs.status === 0 && profOk && measuresOk ? 0 : 1) + (ddOk ? 0 : 1) + (taOk ? 0 : 1) + (sndOk ? 0 : 1) + (ui4Ok ? 0 : 1) + (n9Ok ? 0 : 1) + (n10Ok ? 0 : 1) + (themeOk ? 0 : 1) + (lobbyOk ? 0 : 1) + (tg9Ok ? 0 : 1) + (tg8cOk ? 0 : 1) + (pfOk ? 0 : 1) + (obswsOk ? 0 : 1) + (phoneOk ? 0 : 1) + (setupOk ? 0 : 1) + (reachOk ? 0 : 1); // BETA4-INT: UI4 counts too

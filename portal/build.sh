@@ -280,6 +280,7 @@ if [ ! -f "$EXT_BUILD/build.ninja" ]; then
     || { tail -30 "$BUILD/ext-configure.log"; exit 1; }
 fi
 cmake --build "$EXT_BUILD" --target mgba_godot >"$BUILD/ext-build.log" 2>&1 || { grep -E "error|Error" "$BUILD/ext-build.log" | head -30; exit 1; }
+sh "$P/native-stamp.sh" --write "$TARGET"
 case $TARGET in
   windows) ls -l "$P"/project/bin/*.dll ;;
   linux) ls -l "$P"/project/bin/*.linux.*.so ;;

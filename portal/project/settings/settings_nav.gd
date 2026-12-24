@@ -8,6 +8,8 @@ const Lang := preload("res://lang.gd")
 const OptionMeta := preload("res://option_meta.gd")
 const UI := preload("res://ui.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
+const ACCENTED := "áàâäãéèêëíìîïóòôöõúùûüñç"
+const BARE := "aaaaaeeeeiiiiooooouuuunc"
 
 var scr # the screen this helper works for
 
@@ -102,26 +104,53 @@ func _fill_search() -> void:
 	for c in box.get_children():
 		box.remove_child(c)
 		c.queue_free()
-	var q = scr.query.to_lower()
-	var hits := 0
+	var words := plain(scr.query).split(" ", false)
+	var found: Array = [[], []] # every word in the option's own name first, then what its category and keywords match
+	var above := 0 # matches the chosen level hides
 	for r in _cards():
-		if not _level_ok(r.key):
-			continue
 		var cat := OptionMeta.category_of(r.key) if OptionMeta.has(r.key) else _cat_of(str(r.page))
-		var words := OptionMeta.keywords_of(r.key) + " " + str(r.get("words", ""))
-		if not (str(r.label).to_lower().contains(q) or r.key.to_lower().contains(q) or words.to_lower().contains(q) or Lang.t(cat).to_lower().contains(q)):
+		var label := plain(str(r.label))
+		var all := " ".join([label, plain(r.key), plain(OptionMeta.keywords_of(r.key)), plain(str(r.get("words", ""))), plain(Lang.t(cat))])
+		if not _has_all(all, words):
 			continue
-		hits += 1
-		var key: String = r.key
-		var b := UI.button("%s  -  %s" % [r.label, Lang.t(cat)], func(): _go_to(key))
+		if not _level_ok(r.key):
+			above += 1
+			continue
+		found[0 if _has_all(label, words) else 1].append([r, cat])
+	var hits: int = found[0].size() + found[1].size()
+	for f in found[0] + found[1]:
+		var key: String = f[0].key
+		var b := UI.button("%s · %s" % [f[0].label, Lang.t(f[1])], func(): _go_to(key))
 		b.name = "hit_" + key.replace("/", "_")
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(b)
-	if hits == 0:
+	if hits == 0 and above == 0:
 		var none = scr._rows._note(Lang.t("No option matches your search."))
 		none.name = "no_match"
 		box.add_child(none)
+	if above > 0:
+		var more := UI.button(Lang.t("Show the Advanced options too (%d more)") % above, func():
+			set_level("advanced")
+			scr.search_field.grab_focus())
+		more.name = "more_in_advanced"
+		more.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		box.add_child(more)
+
+
+## A text as the search compares it: small letters, no accents ("musica" finds "Música")
+static func plain(t: String) -> String:
+	var out := t.to_lower()
+	for i in ACCENTED.length(): # (TextServer.strip_diacritics logs an engine error for some lengths, 4.7.2)
+		out = out.replace(ACCENTED[i], BARE[i])
+	return out.replace("ß", "ss")
+
+
+static func _has_all(text: String, words: PackedStringArray) -> bool:
+	for w in words:
+		if not text.contains(w):
+			return false
+	return true
 
 
 # Every card of the tree with its place: the catalog rules (rows) and the others (regs)
@@ -145,7 +174,7 @@ func _go_to(key: String) -> void:
 		scr.search_field.text = ""
 		scr.query = ""
 		scr.show_page(r.page)
-		if scr.rows.has(key) and scr.cfg.get_value(scr.UI_SECTION, scr._ui_key(r.page, _section_of(key)), false) == true:
+		if scr.rows.has(key) and is_same(scr.cfg.get_value(scr.UI_SECTION, scr._ui_key(r.page, _section_of(key)), false), true):
 			scr._toggle_section(r.page, _section_of(key))
 		var sc = scr.tabs.get_node(NodePath(r.page)) as ScrollContainer
 		if sc != null:

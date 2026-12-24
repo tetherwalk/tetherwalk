@@ -33,6 +33,8 @@
 #define ADDR_gLinkType 0x020229C6u
 #define ADDR_gReceivedRemoteLinkPlayers 0x03003124u
 #define ADDR_gBlockReceivedStatus 0x0300307Cu
+#define ADDR_Task_InitUnionRoom 0x0801697Cu
+#define ADDR_sWirelessLinkMain 0x02022C30u
 #define ADDR_gBattleTypeFlags 0x02022FECu
 #define ADDR_gTrainerBattleOpponent_A 0x02038BCAu
 #define ADDR_gTrainerBattleOpponent_B 0x02038BCCu
@@ -160,6 +162,7 @@
 #define ADDR_GiveMonToPlayer 0x0806B419u
 #define ADDR_GetEvolutionTargetSpecies 0x0806D09Du
 #define ADDR_BeginEvolutionScene 0x0813D67Du
+#define ADDR_ExecuteTableBasedItemEffect_ 0x081B6049u
 #define ADDR_FieldCB_ReturnToFieldNoScriptCheckMusic 0x080AF70Du
 #define ADDR_FuncIsActiveTask 0x080A9201u
 #define ADDR_CreateTasksForSendRecvLinkBuffers 0x08033249u

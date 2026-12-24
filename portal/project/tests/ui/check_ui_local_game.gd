@@ -4,6 +4,14 @@
 # Prints "UI name=ok|FAIL detail" and "UI done failed=N". COOP_PORTAL_CFG must point to a scratch cfg: the checks write settings.
 extends "res://tests/ui/ui_base.gd"
 
+const LanFind := preload("res://lan_find.gd")
+
+const LanBeacon := preload("res://lan_beacon.gd")
+
+const NewGame := preload("res://new_game.gd")
+
+const SlotStore := preload("res://slot_store.gd")
+
 func local_logic() -> void:
 	# the QR: this matrix is pinned by hash (the first version of this text was decoded by zxing-cpp); any change to the encoder shows here
 	var wifi := QR.wifi_text("AndroidShare_4821", "not-a-secret")
@@ -17,12 +25,13 @@ func local_logic() -> void:
 	# the help text follows the device
 	ok("help_android", Portal.local_help("Android").begins_with("You create the game"))
 	ok("help_iphone", Portal.local_help("iOS").contains("Multipeer") and Portal.local_help("iOS").contains("Camera"))
-	ok("help_pc", Portal.local_help("Windows").contains("Laptop") and Portal.local_help("Windows").contains("Desktop"))
+	ok("help_pc", Portal.local_help("Windows").contains("Same Wi-Fi") and not Portal.local_help("Windows").contains("Laptop") and Portal.local_help("Windows").length() < 90)
 	# UI3c: "this device" instead of "this phone"; the other devices' lines sit behind the fold, and a PC shows them as its help
 	ok("help_android_says_this_device", Portal.local_help("Android").contains("This device") and not Portal.local_help("Android").contains("This phone"))
 	ok("help_more_android_has_laptop_and_desktop", Portal.local_help_more("Android").contains("Laptop") and Portal.local_help_more("Android").contains("Desktop PC"))
 	ok("help_more_iphone_has_windows", Portal.local_help_more("iOS").contains("Windows") and not Portal.local_help("iOS").contains("Windows"))
-	ok("help_more_pc_is_empty", Portal.local_help_more("Windows") == "")
+	ok("help_more_pc_has_the_rest", Portal.local_help_more("Windows").contains("Laptop") and Portal.local_help_more("Windows").contains("Desktop PC") and Portal.local_help_more("Windows").contains("two homes"))
+	ok("help_two_homes_in_sight_on_phones_only", Portal.local_help_two_homes("Android").contains("two homes") and Portal.local_help_two_homes("iOS") != "" and Portal.local_help_two_homes("Windows") == "")
 	# Android copies the client out of the package: the same copy, here from the repository's lua/ to a scratch folder
 	var lua := ProjectSettings.globalize_path("res://").path_join("../../lua").simplify_path()
 	var main_lua := Portal.install_lua(lua, "user://check_lua")
@@ -84,7 +93,7 @@ func local_join() -> void:
 	# the QR was scanned before the host is in its game: a waiting screen, not a failure and not the game
 	fake.wifi_joined.emit("127.0.0.1")
 	ok("wait_screen_opens", s.waiting and s.wait_box.visible and not s.main_box.visible and got.is_empty(), s.join_status.text)
-	ok("wait_says_what_it_waits_for", s.wait_title.text == "Waiting for player 1 to enter the game" and not s.join_game.visible)
+	ok("wait_says_what_it_waits_for", s.wait_title.text == "Waiting for your partner to enter the game" and not s.join_game.visible)
 	ok("wait_has_cancel", button(s.wait_box, "Cancel") != null)
 	var texts := {}
 	var t_end := Time.get_ticks_msec() + 1000
@@ -110,7 +119,7 @@ func local_join() -> void:
 	var code := ""
 	ok("join_button_after_host_enters", await pump(relay, [host_game], func(): return s.host_ready), s.wait_note.text)
 	code = str(host_game.msgs[0].room) if host_game.msgs.size() > 0 else ""
-	ok("ready_shows_join_game", s.join_game.visible and s.join_game.is_visible_in_tree() and s.wait_title.text == "Player 1 is in the game" and not s.wait_dots.visible and got.is_empty())
+	ok("ready_shows_join_game", s.join_game.visible and s.join_game.is_visible_in_tree() and s.wait_title.text == "Your partner is in the game" and not s.wait_dots.visible and got.is_empty())
 	ok("ready_looked_without_taking_the_seat", await pump(relay, [host_game], func(): return relay.rooms.has(code) and relay.rooms[code].seats[1] == null and relay.rooms[code].seats[0] != null))
 	# the pairing is kept from the first successful join
 	var host := "127.0.0.1:%d" % relay.port()
@@ -321,14 +330,14 @@ func solo_start() -> void:
 	ok("solo_has_no_button_of_its_own", button(main.lobby, "Play alone (your own save)") == null and button(main.lobby, "New game") != null)
 	main._play_alone() # what the one play entry runs for a game of an alone slot
 	await process_frame
-	if main.relay == null: # port 7777 taken on this machine: the lobby says so
+	if main.relay == null: # every candidate port taken on this machine: the lobby says so
 		ok("solo_relay_busy_reported", dlg_named("D3") != null and dlg_text(dlg_named("D3")).contains("Port"), dlg_text(dlg_named("D3")))
 		clear_dialogs()
 	else:
 		ok("solo_without_a_game_says_so", (dlg_named("D1") != null or dlg_named("N2") != null) and main.core == null, str(open_dialogs().map(func(d): return d.name)))
 		clear_dialogs()
 		# the room the game asks its own relay for: a host seat, nobody else (the story gate stays closed)
-		var game := RelayClient.new(7777, {"t": "create"})
+		var game := RelayClient.new(Portal.own_port, {"t": "create"})
 		var until := Time.get_ticks_msec() + 5000
 		while game.msgs.is_empty() and Time.get_ticks_msec() < until:
 			game.poll()
@@ -376,6 +385,127 @@ func pacing_logic() -> void:
 	ok("clock_due_caps_a_stall", c.frames == Portal.MAX_CATCHUP, str(c))
 	ok("clock_due_nothing_yet", Portal.clock_due(0.0, 0.001).frames == 0)
 
+# The room code's field says what goes in it at every width: the whole text, or the short one where that would be cut.
+func short_placeholder() -> void:
+	var e := UI.edit("Room code (optional)")
+	e.theme = UITheme.build()
+	root.add_child(e)
+	UI.placeholder_or_nothing(e, "Code")
+	var shown := []
+	for w in [600.0, 110.0, 600.0]:
+		e.custom_minimum_size.x = 0.0
+		e.size.x = w
+		await process_frame
+		shown.append(e.placeholder_text)
+	ok("room_code_placeholder_short_when_cut", shown == ["Room code (optional)", "Code", "Room code (optional)"], "%s size %s" % [shown, e.size])
+	e.queue_free()
+	await process_frame
+
+
+# Start the game is on a phone's first screen, upright and lying down, without scrolling, and before the numbered steps. The networks
+# are made up: with a second one (a VPN on the machine that runs this) the choice and its caption are above the button on purpose.
+func start_in_view() -> void:
+	var before := root.size
+	var forced := UIScale.handheld_forced
+	var factor := root.content_scale_factor
+	UIScale.handheld_forced = 1
+	var home := {"name": "wlan0", "addresses": ["192.168.0.27"]}
+	var vpn := {"name": "tailscale0", "addresses": ["100.90.1.2"]}
+	for view: Vector2i in [Vector2i(390, 844), Vector2i(844, 390)]:
+		for nets: Array in [[home], [home, vpn]]:
+			var tag := "%dx%d_%d_networks" % [view.x, view.y, nets.size()]
+			root.size = view * 3 # a phone: {view} in dp, three pixels each, scaled as main.gd does it
+			UIScale.apply(root, Vector2(root.size), 3.0)
+			var s := LocalGame.new()
+			s.net_file = "user://check_ui_start_net.cfg"
+			s.theme = UITheme.build()
+			s.setup(func(): return "", func(_i): pass, "", FakePlugin.new())
+			s._host.ifaces = func() -> Array: return nets
+			root.add_child(s)
+			await process_frame
+			s._on_hotspot_started("AndroidShare_4821", "not-a-secret")
+			for i in 8:
+				await process_frame
+			var start := button(s.host_box, "Start the game")
+			var rect := start.get_global_rect() if start != null else Rect2()
+			ok("local_start_in_view_" + tag, start != null and s.scroll_vertical == 0 and s.get_global_rect().encloses(rect),
+				"button %s view %s scrolled %d" % [rect, s.get_global_rect(), s.scroll_vertical])
+			var steps := find_all(s.host_box, "Label", []).filter(func(l): return l.text.begins_with("1. ") or l.text.begins_with("2. "))
+			ok("local_start_before_the_steps_" + tag, start != null and steps.size() == 2 and steps.all(func(l): return l.get_global_rect().position.y >= rect.end.y),
+				str(steps.map(func(l): return l.get_global_rect().position.y)))
+			root.size = Vector2i(view.y, view.x) * 3 # turned over while hosting
+			UIScale.apply(root, Vector2(root.size), 3.0)
+			for i in 8:
+				await process_frame
+			start = button(s.host_box, "Start the game")
+			rect = start.get_global_rect() if start != null else Rect2()
+			ok("local_start_in_view_turned_from_" + tag, start != null and s.get_global_rect().encloses(rect),
+				"button %s view %s" % [rect, s.get_global_rect()])
+			s.queue_free()
+			await process_frame
+	# The page of a new game (the QR, the room code and the button): the same, and turning the phone over keeps it.
+	# Two networks add the choice, which may not push the QR off.
+	for view: Vector2i in [Vector2i(390, 844), Vector2i(844, 390)]:
+		for nets: Array in [[home], [home, vpn]]:
+			root.size = view * 3
+			UIScale.apply(root, Vector2(root.size), 3.0)
+			var s := LocalGame.new()
+			s.net_file = "user://check_ui_start_net.cfg"
+			s.theme = UITheme.build()
+			s.host_only = true
+			s.host_info = {"game": "f3ae088181bf583e55daf962a92bb46f4f1d07b7", "name": "Bea"}
+			s.reserve_room = func() -> String: return "ROOM42"
+			s.release_room = func(_c: String): pass
+			s.setup(func(): return "", func(_i): pass, "", FakePlugin.new())
+			s._host.ifaces = func() -> Array: return nets
+			root.add_child(s)
+			await process_frame
+			s._on_hotspot_started("AndroidShare_4821", "not-a-secret")
+			for turn in 2:
+				for i in 8:
+					await process_frame
+				var tag := "%dx%d%s" % [root.size.x / 3, root.size.y / 3, ("_turned" if turn == 1 else "") + ("_2_networks" if nets.size() == 2 else "")]
+				for part in ["host_qr", "host_code", "host_start"]:
+					var c := s.find_child(part, true, false) as Control
+					ok("new_game_%s_in_view_%s" % [part, tag], c != null and s.get_global_rect().encloses(c.get_global_rect()),
+						"%s view %s" % [c.get_global_rect() if c != null else Rect2(), s.get_global_rect()])
+				root.size = Vector2i(view.y, view.x) * 3
+				UIScale.apply(root, Vector2(root.size), 3.0)
+			s.queue_free()
+			await process_frame
+	# New game, how will you play: Create is on the first screen, lying down too
+	var lib := RomLibrary.new()
+	lib.dir = "user://check_ui_new_game/roms"
+	lib.saves_dir = "user://check_ui_new_game/saves"
+	lib.checkpoints_dir = "user://check_ui_new_game/cps"
+	DirAccess.make_dir_recursive_absolute(lib.saves_dir)
+	for view: Vector2i in [Vector2i(390, 844), Vector2i(844, 390)]:
+		root.size = view * 3
+		UIScale.apply(root, Vector2(root.size), 3.0)
+		var ng := NewGame.new()
+		ng.theme = UITheme.build()
+		ng.setup(SlotStore.new(lib), ConfigFile.new(), Settings.new(), [{"sha1": "f3ae088181bf583e55daf962a92bb46f4f1d07b7", "name": "Emerald"}],
+			func(_s: String) -> Dictionary: return {"name": "Emerald", "hack_id": ""})
+		root.add_child(ng)
+		ng._choose(SlotStore.KIND_TOGETHER)
+		for turn in 2:
+			for i in 8:
+				await process_frame
+			var tag := "%dx%d%s" % [root.size.x / 3, root.size.y / 3, "_turned" if turn == 1 else ""]
+			for part in ["ng_kind_together", "ng_kind_alone", "ng_create"]:
+				var c := ng.find_child(part, true, false) as Control
+				ok("%s_in_view_%s" % [part, tag], c != null and ng.get_global_rect().encloses(c.get_global_rect()),
+					"%s view %s" % [c.get_global_rect() if c != null else Rect2(), ng.get_global_rect()])
+			root.size = Vector2i(view.y, view.x) * 3
+			UIScale.apply(root, Vector2(root.size), 3.0)
+		ng.queue_free()
+		await process_frame
+	DirAccess.remove_absolute("user://check_ui_start_net.cfg")
+	UIScale.handheld_forced = forced
+	root.content_scale_factor = factor
+	root.size = before
+
+
 func local_screen() -> void:
 	var main = load("res://main.tscn").instantiate()
 	root.add_child(main)
@@ -394,11 +524,11 @@ func local_screen() -> void:
 	ok("local_host_button_on_pc", host != null and button(screen, "Join") != null)
 	host.pressed.emit()
 	await process_frame
-	if main.relay == null: # port 7777 taken on this machine: the screen must say so
+	if main.relay == null: # every candidate port taken on this machine: the screen must say so
 		ok("local_relay_busy_reported", dlg_named("D3") != null and dlg_text(dlg_named("D3")).contains("Port"), dlg_text(dlg_named("D3")))
 	else:
 		var peer := StreamPeerTCP.new()
-		peer.connect_to_host("127.0.0.1", 7777)
+		peer.connect_to_host("127.0.0.1", Portal.own_port)
 		var got := ""
 		for i in 200:
 			await process_frame
@@ -410,7 +540,7 @@ func local_screen() -> void:
 				got = peer.get_utf8_string(peer.get_available_bytes())
 				break
 		ok("local_relay_answers", got.strip_edges() == '{"t":"pong"}', got)
-		ok("local_start_button", button(screen, "Start the game") != null and main.local_info.server.ends_with(":7777"), str(main.local_info))
+		ok("local_start_button", button(screen, "Start the game") != null and main.local_info.server.ends_with(":%d" % Portal.own_port), str(main.local_info))
 		main.relay.stop()
 	button(screen, "Back").pressed.emit() # hosting: UI2c asks first (old: left at once), the answer leaves
 	await process_frame
@@ -488,15 +618,164 @@ func host_only_continue() -> void:
 	await process_frame
 
 
+# A TCP port nothing listens on right now, not one of `taken`
+func _free_port(taken: Array) -> int:
+	while true:
+		var s := TCPServer.new()
+		if s.listen(0) == OK and not taken.has(s.get_local_port()):
+			return s.get_local_port() # s is freed on return, which closes it
+	return 0
+
+func local_port_taken() -> void:
+	var was := [Portal.LOCAL_PORT, Portal.LOCAL_PORTS_MORE, Portal.FIND_PORT, Portal.own_port]
+	var usual := _free_port([])
+	var find := _free_port([usual])
+	var other := _free_port([usual, find])
+	Portal.LOCAL_PORT = usual
+	Portal.FIND_PORT = find
+	Portal.LOCAL_PORTS_MORE = [find, other]
+	var holder := TCPServer.new()
+	holder.listen(usual)
+	var main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	main.selected_rom = ""
+	main._open_local()
+	await process_frame
+	var screen: Node = null
+	for ch in main.get_children():
+		if ch.get_script() != null and ch.get_script().resource_path.ends_with("local_game.gd"):
+			screen = ch
+	var dialled := []
+	screen.play.connect(func(server: String, _room: String): dialled.append(server))
+	button(screen, "Host a game on this network (same Wi-Fi or router)").pressed.emit()
+	await process_frame
+	ok("port_taken_hosts_on_another", main.relay != null and main.relay.port() == other and Portal.own_port == other, str([usual, find, other, Portal.own_port]))
+	if main.relay != null:
+		var shown := str(main.local_info.get("server", ""))
+		ok("port_taken_shows_the_port", shown.ends_with(":%d" % other) and find_all(screen.host_box, "Label", []).any(func(l): return l.text.contains(":%d" % other)), shown)
+		ok("port_taken_beacon_tells_the_port", main.beacon.relay_port == other, str(main.beacon.relay_port))
+		var peer := StreamPeerTCP.new()
+		peer.connect_to_host("127.0.0.1", other)
+		var got := ""
+		for i in 200:
+			await process_frame
+			peer.poll()
+			if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED and got == "":
+				peer.put_data('{"t":"ping"}\n'.to_utf8_buffer())
+				got = "sent"
+			if peer.get_available_bytes() > 0:
+				got = peer.get_utf8_string(peer.get_available_bytes())
+				break
+		ok("port_taken_relay_answers", got.strip_edges() == '{"t":"pong"}', got)
+		peer.disconnect_from_host()
+		screen.join_only = true # no game chosen here: without this Start only says so
+		button(screen, "Start the game").pressed.emit()
+		ok("port_taken_game_dials_it", dialled == ["127.0.0.1:%d" % other], str(dialled))
+		clear_dialogs()
+		main.relay.stop()
+		main.beacon.stop()
+	main.queue_free()
+	await process_frame
+	# every candidate held: the notice, as before
+	var holder2 := TCPServer.new()
+	holder2.listen(other)
+	main = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	main.selected_rom = ""
+	main._play_alone()
+	await process_frame
+	ok("port_all_taken_says_so", main.relay == null and dlg_named("D3") != null and Portal.own_port == usual, str(open_dialogs().map(func(d): return d.name)))
+	clear_dialogs()
+	main.queue_free()
+	await process_frame
+	holder.stop()
+	holder2.stop()
+	await _port_discovery(usual, other, find)
+	Portal.LOCAL_PORT = was[0]
+	Portal.LOCAL_PORTS_MORE = was[1]
+	Portal.FIND_PORT = was[2]
+	Portal.own_port = was[3]
+
+# The joining side of a host on another port: its beacon is accepted and the dialled address carries its port; a port no host uses is not.
+func _port_discovery(usual: int, other: int, find: int) -> void:
+	Portal.LOCAL_PORTS_MORE = [find, other]
+	var beacon := LanBeacon.new()
+	ok("port_found_beacon_listens", beacon.listen(0, other, "127.0.0.1", false) == OK)
+	beacon.lookup = func(room: String) -> Dictionary: return {"game": "g", "name": "n"} if room == "ABCD" else {}
+	# by code
+	var by_code := LocalGame.new()
+	by_code.join_only = true
+	var got := []
+	by_code.prepare_join = func(info: Dictionary, _then: Callable): got.append(info.server)
+	by_code.setup(func(): return "", func(_i): pass, "")
+	by_code.find_port = beacon.port()
+	by_code.find_to = PackedStringArray(["127.0.0.1"])
+	root.add_child(by_code)
+	await process_frame
+	by_code._search_code("ABCD")
+	await wait_for_true(func():
+		beacon.poll()
+		return not got.is_empty())
+	ok("port_found_by_code", got == ["127.0.0.1:%d" % other], str(got))
+	by_code.queue_free()
+	# the typed or prefilled address has the usual port, which there is nothing (or another program) on
+	var typed := LocalGame.new()
+	typed.setup(func(): return "", func(_i): pass, "")
+	typed.cannot_play = func(_code: String, _owner: Node): pass
+	typed.join_only = true # no game chosen here: without this Join only says so
+	typed.find_port = beacon.port()
+	typed.find_to = PackedStringArray(["127.0.0.1"])
+	root.add_child(typed)
+	await process_frame
+	typed._join("127.0.0.1:%d" % usual, Portal.ANY_ROOM)
+	await wait_for_true(func():
+		beacon.poll()
+		return typed._pair.server.ends_with(":%d" % other))
+	ok("port_found_replaces_the_typed_one", typed._pair.server == "127.0.0.1:%d" % other and typed._look_host.port == other, typed._pair.server)
+	# the usual port answers: another program there is left for the beacon's port, a relay there is not (two copies of the app on one PC)
+	for foreign in [true, false]:
+		typed._stop_finding()
+		typed._look_host = {"host": "127.0.0.1", "port": usual, "room": "*", "key": "KEY"} # a room whose key is known
+		var speaker := TCPServer.new()
+		speaker.listen(usual, "127.0.0.1")
+		var look := LocalGame.Probe.new("127.0.0.1", usual, "", 3000)
+		var clients: Array = [] # a lambda keeps no local variable it sets
+		await wait_for_true(func():
+			look.poll()
+			if clients.is_empty() and speaker.is_connection_available():
+				clients.append(speaker.take_connection())
+				clients[0].put_data(("HTTP/1.1 400 Bad Request\r\n" if foreign else "{\"t\":\"error\",\"code\":\"no_such_room\"}\n").to_utf8_buffer())
+			return not look.result.is_empty())
+		speaker.stop()
+		typed._last_look = look.result
+		typed._found("127.0.0.1", other)
+		ok("port_found_%s" % ("leaves_another_program" if foreign else "keeps_a_host_that_answers"), clients.size() == 1 and typed._look_host.port == (other if foreign else usual), "%s %s" % [look.result, typed._look_host])
+	typed.queue_free()
+	# a port no host takes: another app's relay
+	beacon.relay_port = _free_port([usual, find, other])
+	var f := LanFind.new(beacon.port(), usual, PackedStringArray(["127.0.0.1"]), "ABCD")
+	for i in 30:
+		f.poll(i * LanFind.EVERY_MS)
+		beacon.poll()
+		await process_frame
+	ok("port_outside_the_list_is_ignored", f.found == "", "%s:%d" % [f.found, f.found_port])
+	f.close()
+	beacon.stop()
+
 func _initialize() -> void:
 	if not start_run():
 		return
 	await process_frame # the main loop is running before the first test builds nodes
 	local_logic()
 	await local_screen()
+	await short_placeholder()
+	await start_in_view()
 	await host_only_continue()
 	await local_pairing_in_the_portal()
 	await solo_start()
+	await local_port_taken()
 	await local_join()
 	await local_join_guards()
 	pacing_logic()

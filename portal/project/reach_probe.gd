@@ -11,6 +11,7 @@ var timeout_ms := 3000
 var host := ""
 var port := 0
 var result := "" # the last verdict
+var why := "" # of a "no": "dns" (the name did not resolve) or "no_answer"
 var _tcp := StreamPeerTCP.new()
 var _resolving := IP.RESOLVER_INVALID_ID
 var _started := 0
@@ -26,6 +27,7 @@ func start(h: String, p: int) -> void:
 	host = h
 	port = p
 	result = ""
+	why = ""
 	_busy = true
 	_started = Time.get_ticks_msec()
 	if h.is_valid_ip_address():
@@ -33,7 +35,15 @@ func start(h: String, p: int) -> void:
 	else:
 		_resolving = IP.resolve_hostname_queue_item(h)
 		if _resolving == IP.RESOLVER_INVALID_ID:
-			_finish("no")
+			_finish("no", "dns")
+
+
+## True when the device has no address another machine could be reached from: it is not on any network
+static func offline(addresses: PackedStringArray) -> bool:
+	for a in addresses:
+		if not (a.begins_with("127.") or a.begins_with("0.") or a.begins_with("169.254.") or a == "::1" or a == "0:0:0:0:0:0:0:1" or a.to_lower().begins_with("fe80")):
+			return false
+	return true
 
 
 func cancel() -> void:
@@ -59,7 +69,7 @@ func poll() -> String:
 			_:
 				IP.erase_resolve_item(_resolving)
 				_resolving = IP.RESOLVER_INVALID_ID
-				_finish("no")
+				_finish("no", "dns")
 	elif _busy:
 		_tcp.poll()
 		match _tcp.get_status():
@@ -77,7 +87,8 @@ func _open(ip: String) -> void:
 		_finish("no")
 
 
-func _finish(verdict: String) -> void:
+func _finish(verdict: String, reason := "no_answer") -> void:
+	why = reason if verdict == "no" else ""
 	_tcp.disconnect_from_host() # the relay sees a connection that says nothing and closes: it seats nobody
 	_busy = false
 	result = verdict

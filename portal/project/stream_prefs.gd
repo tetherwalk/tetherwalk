@@ -71,7 +71,7 @@ static func _clean(e: Dictionary, v: Variant) -> Variant:
 			return v if v is bool else e.default
 		"choice":
 			for pair in e.values:
-				if pair[0] == v:
+				if is_same(pair[0], v): # a hand-edited or damaged cfg may hold any type
 					return v
 			return e.default
 		_:

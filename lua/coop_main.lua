@@ -80,7 +80,18 @@ local c = Coop.new({
     if not f then return false end
     local s = f:read("a")
     f:close()
-    return type(s) == "string" and #s > 0 and emu:loadStateBuffer(s, 0) == true
+    if type(s) ~= "string" or #s == 0 then return false end
+    -- the game counts its saves in RAM and the state holds the count of its own moment: the count of now is kept, or the next save
+    -- is numbered under one the load left behind (CONTINUE gives that one back) or over it with its number (a cut then mixes both)
+    local N = require("lib.names")
+    local counter, sector = N("gSaveCounter"), N("gLastWrittenSector")
+    local saves, last = emu:read32(counter), emu:read16(sector)
+    if emu:loadStateBuffer(s, 0) ~= true then return false end
+    if saves > 0 then -- 0 = nothing saved, or a game so new that it has not read its save yet: the state's own count is the better one
+      emu:write32(counter, saves)
+      emu:write16(sector, last)
+    end
+    return true
   end,
   -- the game as it is, kept in memory, and back to it: a checkpoint of another build that gives no sound game
   state_snapshot = function()
@@ -100,14 +111,16 @@ local function emit_status(force)
   local room, host, connected = c.room and tostring(c.room) or "", c.is_host == true, c.sock ~= nil
   local in_room, partner, silent = c.in_room == true, c.partner_present == true, c.peer_silent == true
   local paused, reconnecting = c.seen ~= nil and c.synced ~= true, c.reconnect_at ~= nil
+  local away = c.partner_away == true
   local waiting = c.screen ~= nil and c.screen.waiting == true
   -- runs every frame: the JSON is built only when a field changed (it was a quarter of the client's remaining frame cost)
-  local key = string.format("%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%d|%d|%d|%d|%d|%d", room, host, connected, in_room, partner, silent, paused,
-    reconnecting, c.rules_rev or 0, waiting, c.view_rev or 0, c.cp_rev or 0, c.x and c.x.rev or 0, c.ov_rev or 0, c.leash_rev or 0, c:watch_key())
+  local key = string.format("%s|%s|%s|%s|%s|%s|%s|%s|%d|%s|%d|%d|%d|%d|%d|%d|%s", room, host, connected, in_room, partner, silent, paused,
+    reconnecting, c.rules_rev or 0, waiting, c.view_rev or 0, c.cp_rev or 0, c.x and c.x.rev or 0, c.ov_rev or 0, c.leash_rev or 0, c:watch_key(), away)
   -- a trio room: the room card and the battle picture; a duo room has neither, key and line as before
   local trio, battle, pick, rc
   if c.trio then
     trio, battle, pick = c:trio_view(), c:battle_view(), c:pick_view() -- pick: the trainer card, nil when closed
+    if battle then battle.vk = c.view_key end -- the portal views the battle picture with this seat's secret
     rc = c:reserve_view() -- the reserve's command card: the choice it has to make, nil when none
     -- keyed, not a list: battle is nil outside a battle while the pick card is open, and a list with a hole does not encode
     key = key .. "|" .. json.encode({ trio = trio, battle = battle, pick = pick, rc = rc })
@@ -118,7 +131,7 @@ local function emit_status(force)
   local view, log_lines = c:status_settings()
   for _, l in ipairs(log_lines or {}) do console:log(l) end
   local s = json.encode({
-    v = 1, room = room, host = host, connected = connected, in_room = in_room, partner = partner, silent = silent,
+    v = 1, room = room, host = host, connected = connected, in_room = in_room, partner = partner, silent = silent, away = away,
     paused = paused, reconnecting = reconnecting, waiting = waiting, settings = view,
     invite = c.view and c.view.invite, hint = c.view and c.view.hint, saves = c:saves_view(), x = c:x_view(),
     trio = trio, battle = battle, pick = pick, rc = rc, al = c:alone_view(), ov = c:ov_view(), leash = c:leash_view(), watch = c:watch_view(),
@@ -131,13 +144,13 @@ local function emit_status(force)
   end
 end
 
-callbacks:add("frame", function() c:on_frame(); emit_status() end)
+callbacks:add("frame", function() if c:on_frame() ~= false then emit_status() end end)
 callbacks:add("keysRead", function() c:on_keys_read() end)
 callbacks:add("shutdown", function() c:uninstall(); c:disconnect() end)
 
 coop = {
   host = function(addr, port, n) return c:host(addr, port, n) end, -- n = 3: a trio room
-  join = function(code, addr, port) return c:join(code, addr, port) end,
+  join = function(code, addr, port, was) return c:join(code, addr, port, was) end,
   switch = function(code, addr, port) return c:switch(code, addr, port) end, -- live, from this device's own room to the host's
   leave = function() c:leave() end,
   pick_join = function() return c:pick_join() end, -- X on the trainer card
@@ -156,6 +169,7 @@ coop = {
     console:log("@@coop-perf " .. json.encode({ rtt = rtt or -1 }))
   end,
   extras = function(o) c:set_extras(o) end, -- the portal's extras: { hp, pr, st, ob, rg, ff } (Coop:set_extras)
+  away = function(on) return c:away(on) end, -- the app went to the background (true) or came back (false)
   watch_stop = function() c:watch_stop() end, -- the portal's watch panel was closed
   panel = function(on) c:set_panel(on) end, -- a portal panel of this seat's is open (true) or closed: it needs its own view
   shown = function(on) c:set_shown(on) end, -- this seat's game is on screen (true) or not (false: it draws no ghosts)

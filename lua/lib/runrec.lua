@@ -273,18 +273,28 @@ end
 -- What a load must not erase, read BEFORE the state is loaded: the manual-load count and the bits that only ever void
 -- (lowered, easier, preset broken, mode changed, Extreme+ dropped). nil when there is no record in the game as it is.
 local STICKY = M.BIT.level_lowered | M.BIT.easier | M.BIT.preset_broken | M.BIT.mode_changed | M.BIT.plus_dropped
+-- The run a record belongs to: its trainer id (SaveBlock2 + 0x0A, four bytes, not 4-aligned).
+local function run_id(save)
+  local mem = save.mem
+  local sb2 = mem.read32(syms.addr.gSaveBlock2Ptr)
+  local id = 0
+  for i = 3, 0, -1 do id = (id << 8) | mem.read8(sb2 + 0x0A + i) end
+  return id
+end
+
 --- What a load must not erase, read before the state is loaded: the manual-load count and the sticky bits.
 ---@param save table lib/save.lua object
----@return table? sticky { loads, sticky }
+---@return table? sticky { loads, sticky, run }
 function M.before_load(save)
   local a = find(save)
   if not a then return nil end
-  return { loads = save.mem.read8(a + F.LOADS), sticky = save.mem.read8(a + F.BITS) & STICKY }
+  return { loads = save.mem.read8(a + F.LOADS), sticky = save.mem.read8(a + F.BITS) & STICKY, run = run_id(save) }
 end
 
 --- A state was loaded. The counter is written into the loaded game's record (so loading an older copy cannot erase the loads): the
 --- larger of the two counts, plus one when the load was a manual one (a pick on the Saves screen); the voiding bits of the game
 --- as it was are carried over. An auto-reconnect load (the newest checkpoint both have, a retry after a wipe) adds nothing.
+--- Nothing is carried into another run's state (another trainer id): a manual load of it still counts one.
 --- The record is created first if the loaded state has none. Returns the loads written, or nil (no home).
 ---@param save table lib/save.lua object
 ---@param before table? result of M.before_load
@@ -296,6 +306,7 @@ function M.after_load(save, before, manual, o)
   local a = find(save)
   if not a then return nil end
   local mem = save.mem
+  if before and before.run and before.run ~= run_id(save) then before = nil end
   local loads = math.max(before and before.loads or 0, mem.read8(a + F.LOADS))
   if manual then loads = math.min(loads + 1, M.LOADS_MAX) end
   mem.write8(a + F.LOADS, loads)

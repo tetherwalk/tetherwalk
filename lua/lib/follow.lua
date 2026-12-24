@@ -63,11 +63,26 @@ function M.header(mem, g, m)
   return rom(h) and h or nil
 end
 
+-- A script that only sets or clears flags and sets variables, then ends: nothing on screen, nothing to share as a scene.
+-- Holding it for the partner runs it after the step that entered the map has landed, so a trigger under that step is skipped
+-- (Emerald's Route 101: Birch's rescue).
+local QUIET_OPS = { [0x16] = 5, [0x29] = 3, [0x2A] = 3 } -- setvar, setflag, clearflag: opcode -> bytes
+function M.silent(mem, p)
+  if not rom(p) then return false end
+  for _ = 1, 8 do
+    local op = mem.read8(p)
+    if op == 0x02 then return true end -- end
+    if not QUIET_OPS[op] then return false end
+    p = p + QUIET_OPS[op]
+  end
+  return false
+end
+
 --- The story scene a map starts on arrival: the first entry of its ON_FRAME table whose condition holds (the engine runs only
 --- the first), when that entry's var is a story var (shared, lib/flagpolicy.lua) or, with flag(id) given, when its script writes
 --- the shared story now (a scene on a temp var, cleared on every load: the Hall of Fame's, the Champion's room). nil when nothing
 --- fires or what fires is not story. A scene on a per-player state (policy.own_var: a contest's) is that player's own, never
---- story. var(idx) reads the save var idx.
+--- story, and so is nothing a silent script (M.silent) does. var(idx) reads the save var idx.
 ---@param mem table memory reader
 ---@param h integer? MapHeader address
 ---@param var fun(idx:integer):integer reads a save var
@@ -91,7 +106,10 @@ function M.on_frame(mem, h, var, flag)
         if cur ~= nil and cur == var_get(u16(mem, a + 2), var) then
           local p = u32(mem, a + 4)
           if policy.own_var(v) then return nil end
-          if v >= M.VARS_START and v < 0x8000 and policy.base_var(v - M.VARS_START) then return p end
+          if v >= M.VARS_START and v < 0x8000 and policy.base_var(v - M.VARS_START) then
+            if M.silent(mem, p) then return nil end
+            return p
+          end
           return (flag and rom(p) and M.story_write(mem, p, var, flag)) and p or nil
         end
       end
@@ -342,7 +360,8 @@ function M.story_warp(mem, map_header, x, y, sb1, var, flag)
   local d = M.warp_at(mem, map_header, x, y, sb1)
   if not d then return nil end
   local h = M.header(mem, d.g, d.m)
-  local p = M.on_frame(mem, h, var, flag) or (flag and M.arrival_write(mem, h, var, flag))
+  local p = M.on_frame(mem, h, var, flag)
+  if not p and flag then p, d.quiet = M.arrival_write(mem, h, var, flag), true end -- quiet: nothing to watch together
   if not p then return nil end
   d.p = p
   return d
@@ -371,7 +390,10 @@ function M.story_scripts(mem, h, var, flag, max)
       local v = u16(mem, tab + j * 8)
       if v == 0 then break end
       if policy.own_var(v) then -- each player's own scene
-      elseif shared_var(v) then add(u32(mem, tab + j * 8 + 4)) else scan(u32(mem, tab + j * 8 + 4)) end
+      elseif shared_var(v) then
+        local p = u32(mem, tab + j * 8 + 4)
+        if not M.silent(mem, p) then add(p) end
+      else scan(u32(mem, tab + j * 8 + 4)) end
     end
   end
   local ev = h and events(mem, h)
@@ -474,50 +496,6 @@ function M.path(mem, x0, y0, x1, y1, blocked, max)
           from[k] = { x, y, dir }
           q[#q + 1] = { nx, ny, n + 1 }
         end
-      end
-    end
-  end
-  return nil
-end
-
---- The script of the coord event (trigger tile) that fires at (x, y) now, or nil: VarGet(trigger) == (u8)index, a script set
----@param mem table memory reader
----@param map_header integer
----@param x integer
----@param y integer
----@param var function
----@return integer? script
-function M.coord_at(mem, map_header, x, y, var)
-  local ev = events(mem, map_header)
-  if not ev then return nil end
-  local base = u32(mem, ev + 12)
-  for i = 0, mem.read8(ev + 2) - 1 do -- struct CoordEvent: u16 x, u16 y, u8 elevation, u16 trigger +6, u16 index +8, script +12
-    local a = base + i * 16
-    if s16(u16(mem, a)) == x and s16(u16(mem, a + 2)) == y then
-      local p, t = u32(mem, a + 12), u16(mem, a + 6)
-      if rom(p) and t ~= 0 and var_get(t, var) == (u16(mem, a + 8) & 0xFF) then return p end
-    end
-  end
-  return nil
-end
-
---- The script of the object template standing at (x, y) (map coordinates), or nil. objects: { { x, y, local_id } } of the live
---- object events (the game's own copy of where each one stands now).
----@param mem table memory reader
----@param map_header integer
----@param x integer
----@param y integer
----@param objects table[]
----@return integer? script
-function M.object_at(mem, map_header, x, y, objects)
-  local ev = events(mem, map_header)
-  if not ev then return nil end
-  for _, o in ipairs(objects) do
-    if o.x == x and o.y == y then
-      local base = u32(mem, ev + 4)
-      for i = 0, mem.read8(ev) - 1 do -- struct ObjectEventTemplate: 24 bytes; localId +0, script +0x10
-        local a = base + i * 24
-        if mem.read8(a) == o.local_id then return u32(mem, a + 0x10) end
       end
     end
   end

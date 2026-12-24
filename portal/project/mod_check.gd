@@ -1,0 +1,369 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# How far a modified game can go in co-op, decided from the image alone. res://mods/<record id>.bin describes what co-op
+# needs from the clean game of that code and revision: hashes, addresses, masks and numbers, no byte of any game.
+# check() answers {level, why, broken, refused, groups, scripts_changed, record}:
+#   level  "A" full co-op, "B" on trial (engine code changed elsewhere), "C" limited (the groups in `groups` are off),
+#          "S" play alone, "R" not a supported base
+#   why    a code for the caller to translate, never a sentence
+#   broken the names of the things co-op needs that the image no longer has, sorted
+# Static, no nodes, the image is only read: safe to call from a Thread (the hashing of a 16 MiB image takes a while).
+extends RefCounted
+
+const ROM := 0x08000000
+const MIN_IMAGE := 0x200
+const MAX_IMAGE := 0x2000000
+const MAX_MANIFEST := 0x100000
+const VERSION := 1
+const DIR := "res://mods/"
+
+# The only record ids the app ever hands to the client (COOP_ROM_BASE): one per manifest.
+const RECORDS := ["bped", "bpee", "bpef", "bpei", "bpes", "bpgd", "bpge", "bpge1", "bpgf", "bpgi", "bpgs", "bprd", "bpre", "bpre1",
+	"bprf", "bpri", "bprs"]
+
+static var manifest_dir := DIR # tests point it elsewhere
+
+
+# Which manifest a verdict was reached with: the format version and the manifest's own checksum (its last 20 bytes). A stored verdict
+# with another stamp is stale.
+static func stamp(record: String) -> String:
+	var f := FileAccess.open(manifest_dir + record + ".bin", FileAccess.READ) if RECORDS.has(record) else null
+	if f == null or f.get_length() < 20:
+		return "%d:none" % VERSION
+	f.seek(f.get_length() - 20)
+	return "%d:%s" % [VERSION, f.get_buffer(20).hex_encode()]
+
+
+# The verdict a modified game's entry holds, {level, why, record}; {} when there is none or its manifest changed since
+static func stored(cfg_path: String) -> Dictionary:
+	var cfg := ConfigFile.new()
+	if not FileAccess.file_exists(cfg_path) or cfg.load(cfg_path) != OK or not cfg.has_section_key("coop", "level"):
+		return {}
+	var record := str(cfg.get_value("coop", "record", ""))
+	if str(cfg.get_value("coop", "manifest", "")) != stamp(record):
+		return {}
+	return {"level": str(cfg.get_value("coop", "level", "")), "why": str(cfg.get_value("coop", "why", "")), "record": record}
+
+
+# The Lua that names the clean game of a modified image to the client, run before its entry point. Anything that is not one of RECORDS
+# clears it.
+static func base_lua(record: String) -> String:
+	return "COOP_ROM_BASE='%s'" % record if RECORDS.has(record) else "COOP_ROM_BASE=nil"
+
+
+# The record id a supported image of this header would have, "" when the header is not a GBA one.
+static func record_of(image: PackedByteArray) -> String:
+	if image.size() < MIN_IMAGE or image.size() > MAX_IMAGE or image[0xB2] != 0x96:
+		return ""
+	var code := ""
+	for i in 4:
+		var c := image[0xAC + i]
+		if c < 0x41 or c > 0x5A:
+			return ""
+		code += String.chr(c)
+	return code.to_lower() + (str(image[0xBC]) if image[0xBC] != 0 else "")
+
+
+static func check_image(image: PackedByteArray) -> Dictionary:
+	var id := record_of(image)
+	if id == "":
+		return _answer("R", "not_gba")
+	var path := manifest_dir + id + ".bin"
+	if not FileAccess.file_exists(path):
+		return _answer("R", "not_supported")
+	return check(image, FileAccess.get_file_as_bytes(path))
+
+
+# `full` skips the shortcut for an image identical to the clean game, so a test can see that every comparison passes.
+static func check(image: PackedByteArray, manifest: PackedByteArray, full := false) -> Dictionary:
+	var m := _parse(manifest)
+	if m.is_empty():
+		return _answer("R", "bad_manifest")
+	var size := image.size()
+	if size < MIN_IMAGE or size > MAX_IMAGE or image[0xB2] != 0x96:
+		return _answer("R", "not_gba", m)
+	if image.slice(0xAC, 0xB0) != m.code or image[0xBC] != m.rev:
+		return _answer("R", "not_this_game", m)
+	if not full and size == m.size and _sha1(image) == m.sha1:
+		return _answer("A", "identical", m)
+
+	var broken: Array = []  # [name, group]
+	var lost := 0
+	for f in m.fns:
+		var s := _function(image, f, m.text)
+		if s == "changed":
+			lost += 1
+		if s == "changed" or s == "hooked":
+			broken.append([f.name, f.group])
+	for d in m.data:
+		if _data_broken(image, d):
+			broken.append([d.name, d.group])
+	var refused: Array = []
+	for x in m.exact:
+		if _same(image, x.at, x.len, x.hash):
+			continue
+		if x.flags & 2:
+			refused.append(x.name)
+		if not (x.flags & 4) or (x.flags & 1):
+			broken.append([x.name, x.group])
+
+	var changed_scripts := 0
+	for s in m.scripts:
+		var off: int = s[0] - ROM
+		if off < 0 or off + 16 > size or _h(_strip(image.slice(off, off + 16))) != s[1]:
+			changed_scripts += 1
+
+	var room: bool = _free(image, m.stub_base, m.stub_max) and _free(image, m.table_base, m.table_max) \
+		and _free(image, ROM + m.size - 0x10000, 0x10000) and _ewram_words(image, m.ewram_lo, m.ewram_hi) == m.ewram_count
+
+	var names: Array = []
+	var groups: Array = []
+	for b in broken:
+		if b[1] == "cosmetic":
+			continue
+		names.append(b[0])
+		if not groups.has(b[1]):
+			groups.append(b[1])
+	names.sort()
+	groups.sort()
+
+	var out: Dictionary
+	if lost * 3 > m.fn_total:
+		out = _answer("S", "rebuilt", m)
+	elif not room:
+		out = _answer("S", "no_room", m)
+	elif groups.has("core") or groups.has("link"):
+		out = _answer("S", "core", m)
+	elif not refused.is_empty():
+		out = _answer("S", "loader_refuses", m)
+	elif not groups.is_empty():
+		out = _answer("C", "limited", m)
+	elif _engine_changed(image, m.text):
+		out = _answer("B", "engine", m)
+	else:
+		out = _answer("A", "data", m)
+	out.broken = names
+	out.groups = groups
+	out.refused = refused
+	out.scripts_changed = changed_scripts
+	return out
+
+
+static func _answer(level: String, why: String, m: Dictionary = {}) -> Dictionary:
+	return {"level": level, "why": why, "broken": [], "refused": [], "groups": [], "scripts_changed": 0, "record": m.get("id", "")}
+
+
+static func _sha1(b: PackedByteArray) -> PackedByteArray:
+	var c := HashingContext.new()
+	c.start(HashingContext.HASH_SHA1)
+	if not b.is_empty():
+		c.update(b)
+	return c.finish()
+
+
+static func _h(b: PackedByteArray) -> PackedByteArray:
+	return _sha1(b).slice(0, 8)
+
+
+static func _same(image: PackedByteArray, at: int, n: int, hash: PackedByteArray) -> bool:
+	var off := at - ROM
+	return off >= 0 and off + n <= image.size() and _h(image.slice(off, off + n)) == hash
+
+
+static func _in_text(text: Array, at: int) -> bool:
+	for t in text:
+		if at >= t[0] and at < t[1]:
+			return true
+	return false
+
+
+# "intact", "repointed" (only pointers to other ROM data differ), "hooked" or "changed".
+static func _function(image: PackedByteArray, f: Dictionary, text: Array) -> String:
+	var off: int = f.at - ROM
+	var n: int = f.size
+	if off < 0 or off + n > image.size():
+		return "changed"
+	var body := image.slice(off, off + n)
+	if f.plain:
+		return "intact" if _h(body) == f.masked else "changed"
+	if _h(body) == f.raw:
+		return "intact"
+	var codes: PackedByteArray = f.codes
+	var cut := body.duplicate()
+	for i in range(0, n - 1, 2):
+		var k := (codes[i >> 3] >> (i & 6)) & 3
+		if k == 1:  # a call: only the opcode bits count
+			cut[i] = 0
+			cut[i + 1] = cut[i + 1] & 0xF8
+		elif k == 2:  # a pointer
+			cut[i] = 0
+			cut[i + 1] = 0
+	if _h(cut) != f.masked:
+		return "changed"
+	var bits: PackedByteArray = f.bits
+	for w in n >> 2:
+		var at: int = w * 4 + ((4 - (f.at & 3)) & 3)
+		if at + 4 > n or not (bits[w >> 3] & (1 << (w & 7))):
+			continue
+		var v := body.decode_u32(at)
+		if v < ROM or _in_text(text, v & ~1):
+			return "hooked"
+		body.encode_u32(at, 0)
+	return "repointed" if _h(body) == f.blank else "hooked"
+
+
+# A table or variable: unchanged, or still pointed at from everywhere the clean game points at it.
+static func _data_broken(image: PackedByteArray, d: Dictionary) -> bool:
+	var in_rom: bool = d.at >= ROM
+	if in_rom and not d.hash.is_empty() and _same(image, d.at, d.size, d.hash):
+		return false
+	var seen: int = d.wits.size()
+	var kept := 0
+	for w in d.wits:
+		var off: int = w[0] - ROM
+		if off >= 0 and off + 4 <= image.size() and image.decode_u32(off) == ((d.at + w[1]) & 0xFFFFFFFF):
+			kept += 1
+	if in_rom:
+		return seen == 0 or kept < seen
+	return kept < seen
+
+
+# Sixteen bytes of a script with whatever looks like a ROM pointer blanked, byte position by byte position.
+static func _strip(b: PackedByteArray) -> PackedByteArray:
+	for i in b.size() - 3:
+		if b[i + 3] == 8 or b[i + 3] == 9:
+			b[i] = 0
+			b[i + 1] = 0
+			b[i + 2] = 0
+			b[i + 3] = 0
+	return b
+
+
+static func _free(image: PackedByteArray, at: int, n: int) -> bool:
+	var off := at - ROM
+	return off >= 0 and off + n <= image.size() and image.slice(off, off + n).count(0xFF) == n
+
+
+# Aligned words holding an address in [lo, hi). Searched by their top byte, which lo and hi - 1 share.
+static func _ewram_words(image: PackedByteArray, lo: int, hi: int) -> int:
+	var top := lo >> 24
+	var count := 0
+	var i := image.find(top, 3)
+	while i >= 0:
+		if (i & 3) == 3:
+			var v := image.decode_u32(i - 3)
+			if v >= lo and v < hi:
+				count += 1
+		i = image.find(top, i + 1)
+	return count
+
+
+static func _engine_changed(image: PackedByteArray, text: Array) -> bool:
+	for t in text:
+		if not _same(image, t[0], t[1] - t[0], t[2]):
+			return true
+	return false
+
+
+# The manifest as a dictionary, {} when it is not one: wrong magic, version or checksum, cut short or too large.
+static func _parse(bytes: PackedByteArray) -> Dictionary:
+	if bytes.size() < 64 or bytes.size() > MAX_MANIFEST or bytes.slice(0, 4).get_string_from_ascii() != "TWMC":
+		return {}
+	var end := bytes.size() - 20
+	if _sha1(bytes.slice(0, end)) != bytes.slice(end):
+		return {}
+	var r := Reader.new(bytes.slice(0, end))
+	r.skip(4)
+	if r.u16() != VERSION:
+		return {}
+	var m := {"id": r.text(), "code": r.raw(4), "rev": r.u8(), "size": r.u32(), "sha1": r.raw(20)}
+	for k in ["stub_base", "stub_max", "table_base", "table_max", "ewram_lo", "ewram_hi", "ewram_count"]:
+		m[k] = r.u32()
+	var groups: Array = []
+	for i in r.u16():
+		groups.append(r.text())
+		if not r.ok:
+			return {}
+	var group := func() -> String:
+		var g := r.u8()
+		if g >= groups.size():
+			r.ok = false
+			return ""
+		return groups[g]
+	var ranges: Array = []
+	for i in r.u16():
+		ranges.append([r.u32(), r.u32(), r.raw(8)])
+		if not r.ok:
+			return {}
+	m.text = ranges
+	m.fn_total = r.u16()
+	var fns: Array = []
+	for i in r.u16():
+		var f := {"at": r.u32(), "size": r.u32(), "group": group.call(), "name": r.text(), "plain": r.u8() == 1, "masked": r.raw(8)}
+		if not f.plain:
+			f.raw = r.raw(8)
+			f.blank = r.raw(8)
+			f.codes = r.raw((f.size + 7) >> 3)
+			f.bits = r.raw((f.size + 31) >> 5)
+		fns.append(f)
+		if not r.ok:
+			return {}
+	m.fns = fns
+	var data: Array = []
+	for i in r.u16():
+		var d := {"at": r.u32(), "size": r.u32(), "group": group.call(), "name": r.text()}
+		d.hash = r.raw(8) if r.u8() == 1 else PackedByteArray()
+		var wits: Array = []
+		for j in r.u8():
+			var at := r.u32()
+			wits.append([at, r.u32()])
+		d.wits = wits
+		data.append(d)
+		if not r.ok:
+			return {}
+	m.data = data
+	var exact: Array = []
+	for i in r.u16():
+		exact.append({"at": r.u32(), "len": r.u8(), "flags": r.u8(), "group": group.call(), "name": r.text(), "hash": r.raw(8)})
+		if not r.ok:
+			return {}
+	m.exact = exact
+	var scripts: Array = []
+	for i in r.u16():
+		scripts.append([r.u32(), r.raw(8)])
+		if not r.ok:
+			return {}
+	m.scripts = scripts
+	return m if r.ok and r.pos == end else {}
+
+
+# Little-endian reads that stop at the end instead of failing: past it they give zeros and `ok` turns false.
+class Reader:
+	var b: PackedByteArray
+	var pos := 0
+	var ok := true
+
+	func _init(bytes: PackedByteArray) -> void:
+		b = bytes
+
+	func skip(n: int) -> bool:
+		if not ok or n < 0 or pos + n > b.size():
+			ok = false
+			return false
+		pos += n
+		return true
+
+	func raw(n: int) -> PackedByteArray:
+		return b.slice(pos - n, pos) if skip(n) else PackedByteArray()
+
+	func u8() -> int:
+		return b[pos - 1] if skip(1) else 0
+
+	func u16() -> int:
+		return b.decode_u16(pos - 2) if skip(2) else 0
+
+	func u32() -> int:
+		return b.decode_u32(pos - 4) if skip(4) else 0
+
+	func text() -> String:
+		return raw(u8()).get_string_from_utf8()

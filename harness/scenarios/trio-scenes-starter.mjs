@@ -161,7 +161,7 @@ async function momScene(t) {
       const me = await storyFollow.rows(e, MOM);
       const c = storyFollow.compare(ma, me), per = storyFollow.perObject(ma, me);
       t.check(`(1) Mom's scene: Mom (#1) and the player (#255) move the same in A's and ${n}'s games, frame by frame from each start`,
-        per[1]?.order && per[255]?.order && c.n >= TRACE - 10, `Mom ${story-follow.cmpStr(per[1] || {})}; per object ${story-follow.objStr(per)}`);
+        per[1]?.order && per[255]?.order && c.n >= TRACE - 10, `Mom ${storyFollow.cmpStr(per[1] || {})}; per object ${storyFollow.objStr(per)}`);
     }
   } finally { await d.close(); }
 }
@@ -351,8 +351,9 @@ async function lab(t, states) {
       async (e, k) => { if (!rival[k] && (await e.r32(SYM.gMain + 4)) === BATTLE_MAIN) rival[k] = await enemySpecies(e); });
     t.check('(4) the rival stops the three at the exit row; each plays its own battle and the three get control back (var 4)', used >= 0,
       `${used} frames; ${(await Promise.all(d.all.map(async (e, i) => `${e.name} ${posStr(await pos(e))} var ${await labVar(e)}: ${tail(e, from4[i])}`))).join('; ')}`);
-    if (third) t.check('(4) the rival\'s lead is Squirtle, the ball nobody took, in the three games (C\'s too, where that ball gave the fourth)',
-      rival.every((s) => s === LAB.species[1]), `rival A ${rival[0]}, B ${rival[1]}, C ${rival[2]}`);
+    // the counter of the last ball, as in frlg-story-after-starters: Radical Red's balls hold Johto species while its rival keeps the Kanto line
+    if (third) t.check('(4) the rival\'s lead is Squirtle, the line of the ball nobody took, in the three games (C\'s too, where that ball gave the fourth)',
+      rival.every((s) => s === LAB.counter[2]), `rival A ${rival[0]}, B ${rival[1]}, C ${rival[2]}`);
     else {
       const want = [2, 0, 1].map((b) => LAB.counter[b]);
       t.check('(4) no rival line in this ROM: each game\'s rival leads with the counter of that game\'s own ball',

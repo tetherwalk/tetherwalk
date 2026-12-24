@@ -6,6 +6,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadavg } from 'node:os';
 import { DEFAULT_ROM, findGodot } from '../harness/lib/platform.mjs';
+import { CODES } from './lang.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
@@ -31,7 +32,7 @@ export const PROFILES = [
   { name: 'monitor-2560x1440-27in', w: 2560, h: 1440, inches: 27, dpi: 96, os_scale: 1.0, touch: false, handheld: false, os: 'windows' },
   { name: 'monitor-3840x2160-27in-win150', w: 3840, h: 2160, inches: 27, dpi: 144, os_scale: 1.5, touch: false, handheld: false, os: 'windows' },
 ];
-export const LANGS = ['es', 'en', 'fr', 'it', 'de'];
+export const LANGS = ['es', 'en', ...CODES.slice(1)]; // es first, as the shots always had it
 
 // What the sweep gate counts in one run's measures.json: buttons whose text is cut, overlapping controls, controls outside the view
 export function sweepCounts(m) {

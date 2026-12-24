@@ -32,7 +32,10 @@ func _initialize() -> void:
 	store()
 	any_kind()
 	save_safety()
+	get_back()
 	free_if_unplayed()
+	damaged_offer()
+	cut_index()
 	_wipe(ROOT)
 	print("G1 done (%d failed)" % failed)
 	quit(1 if failed > 0 else 0)
@@ -71,11 +74,214 @@ func _sav(seed_: int, signed := true) -> PackedByteArray:
 	return b
 
 
+# A save whose newest copy is complete: 14 signed sectors with one counter, section 0 with its checksum
+func _whole_sav(seed_: int) -> PackedByteArray:
+	var d := PackedByteArray()
+	d.resize(0x20000)
+	for id in 14:
+		var at: int = id * 0x1000
+		d.encode_u32(at, seed_)
+		var sum := seed_ & 0xFFFFFFFF
+		d.encode_u16(at + 0xFF4, id)
+		d.encode_u16(at + 0xFF6, ((sum >> 16) + sum) & 0xFFFF)
+		d.encode_u32(at + 0xFF8, 0x08012025)
+		d.encode_u32(at + 0xFFC, 7)
+	return d
+
+
 func _put(path: String, data: PackedByteArray) -> void:
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	var f := FileAccess.open(path, FileAccess.WRITE)
 	f.store_buffer(data)
 	f.close()
+
+
+# Everything a slot holds: its save, its checkpoints and the store's sidecar (what a failed restore must leave as it was)
+func _slot_state(lib: RomLibrary, sha: String, n: int) -> Dictionary:
+	var cp := lib.checkpoints_path(sha, n)
+	return {"save": FileAccess.get_file_as_bytes(lib.save_path(sha, n)) if FileAccess.file_exists(lib.save_path(sha, n)) else PackedByteArray(),
+		"cp": _snapshot(cp) if DirAccess.dir_exists_absolute(cp) else {},
+		"sidecar": FileAccess.get_file_as_string(lib.saves_dir.path_join(sha + ".slots.json"))}
+
+
+# What is offered before a game starts on a save that no longer reads (rom_library.gd damaged_save_offer)
+func damaged_offer() -> void:
+	var lib := _lib("offer")
+	var sha := SHA_A
+	var save := lib.save_path(sha, 1)
+	var dir := lib.slot_backups_dir(sha, 1)
+	var zeros := PackedByteArray()
+	zeros.resize(0x20000)
+	var blank := zeros.duplicate()
+	blank.fill(0xFF)
+	ok("do_no_save_file", lib.damaged_save_offer(sha, 1) == "")
+	_put(save, zeros)
+	ok("do_no_copy_at_all", lib.damaged_save_offer(sha, 1) == "")
+	_put(dir.path_join("100-0.sav"), _whole_sav(1))
+	_put(dir.path_join("200-0.sav"), _whole_sav(2))
+	_put(dir.path_join("300-0.sav"), _sav(3)) # newer, but not complete
+	ok("do_zero_filled_offers_the_newest_complete", lib.damaged_save_offer(sha, 1) == "200-0.sav", lib.damaged_save_offer(sha, 1))
+	_put(save, PackedByteArray())
+	ok("do_zero_length_is_damaged", lib.damaged_save_offer(sha, 1) == "200-0.sav")
+	_put(save, _whole_sav(9).slice(0, 0x6000)) # the write was cut
+	ok("do_cut_write_is_damaged", lib.damaged_save_offer(sha, 1) == "200-0.sav")
+	DirAccess.make_dir_recursive_absolute(dir.path_join("deleted-0000000400-00")) # New game: the file starts blank again
+	_put(save, blank)
+	ok("do_blank_save_after_new_game_is_not", lib.damaged_save_offer(sha, 1) == "")
+	DirAccess.remove_absolute(dir.path_join("deleted-0000000400-00"))
+	var half := _whole_sav(9) # one complete copy of the two; the other was cut
+	for i in range(14 * 0x1000, 20 * 0x1000):
+		half[i] = 0x5A
+	_put(save, half)
+	ok("do_one_good_half_is_not", lib.damaged_save_offer(sha, 1) == "")
+	var hack := _whole_sav(9) # a CFRU save: two sectors summed over their own sizes, with bytes past them
+	for pair: Array in [[4, 0xD98], [13, 0x450]]:
+		hack[pair[0] * 0x1000 + pair[1] + 8] = 0x77
+	_put(save, hack)
+	ok("do_hack_sector_sizes_are_not", lib.damaged_save_offer(sha, 1) == "")
+	var both := _whole_sav(9) # one sector of each copy half written: signed and numbered, its sum no longer right
+	var second := _whole_sav(10)
+	for i in 14 * 0x1000:
+		both[14 * 0x1000 + i] = second[i]
+	both[5 * 0x1000 + 40] = 0x5A
+	_put(save, both)
+	ok("do_one_bad_sector_in_one_copy_is_not", lib.damaged_save_offer(sha, 1) == "")
+	both[(14 + 7) * 0x1000 + 40] = 0x5A
+	_put(save, both)
+	ok("do_a_bad_sector_in_each_copy_is_damaged", lib.damaged_save_offer(sha, 1) == "200-0.sav", lib.damaged_save_offer(sha, 1))
+	_put(save, blank) # the copies are of a game that was never deleted: the file was wiped under it
+	ok("do_wiped_save_is_offered", lib.damaged_save_offer(sha, 1) == "200-0.sav", lib.damaged_save_offer(sha, 1))
+	var u := _lib("offer_unknown") # a format SavePeek does not read: its copies are never complete
+	_put(u.save_path(sha, 1), _sav(4))
+	_put(u.slot_backups_dir(sha, 1).path_join("100-0.sav"), _sav(5))
+	ok("do_unknown_format_is_not", u.damaged_save_offer(sha, 1) == "")
+
+
+# The checkpoint index after a cut at each step of its write (lua/lib/checkpoint.lua Store:flush): the app reads a whole one
+func cut_index() -> void:
+	var cp := preload("res://cp_index.gd")
+	var before := JSON.stringify({"v": 1, "pairs": {"0000abcd": {"seq": 1}}}).to_utf8_buffer()
+	var after := JSON.stringify({"v": 1, "pairs": {"0000abcd": {"seq": 2}}}).to_utf8_buffer()
+	var cases := {"in_the_new_file": [{"index.json": before, "index.json.tmp": after.slice(0, after.size() / 2)}, 1],
+		"between_the_renames": [{"index.json.tmp": after, "index.json.bak": before}, 2],
+		"after_both": [{"index.json": after, "index.json.bak": before}, 2],
+		"with_only_the_old_one_whole": [{"index.json.tmp": after.slice(0, 5), "index.json.bak": before}, 1]}
+	for name: String in cases:
+		var dir: String = _lib("cut_index_" + name).saves_dir
+		for f: String in cases[name][0]:
+			_put(dir.path_join(f), cases[name][0][f])
+		var seq: int = int(cp.read(dir).get("pairs", {}).get("0000abcd", {}).get("seq", 0))
+		ok("ci_" + name, seq == cases[name][1], str(seq))
+
+
+# Getting a save back (slot_store.gd restore_deleted / restore_backup)
+func get_back() -> void:
+	var sha := SHA_A
+	var lib := _lib("back")
+	var st := SlotStore.new(lib)
+	st.create(sha, SlotStore.KIND_ALONE, 3, {"trainer_level": -3}, {"name": "My run", "cheats_activated": true})
+	_put(lib.save_path(sha, 3), _sav(1))
+	_put(lib.checkpoints_path(sha, 3).path_join("index.json"), "{}".to_utf8_buffer())
+	_put(lib.checkpoints_path(sha, 3).path_join("pair/a.ss"), PackedByteArray([1, 2, 3]))
+	var was := _slot_state(lib, sha, 3)
+	var rec := st.get_slot(sha, 3)
+	ok("gb_delete", st.delete(sha, 3) == "" and not lib.slot_has_game(sha, 3) and st.get_slot(sha, 3).is_empty())
+	var gone := lib.list_deleted(sha, 3)
+	ok("gb_deleted_listed_with_its_record", gone.size() == 1 and str(lib.deleted_record(sha, 3, gone[0]).get("name", "")) == "My run", str(gone))
+	ok("gb_needs_no_kind_with_a_record", not st.restore_needs_kind(sha, 3, gone[0]))
+	ok("gb_restore_deleted", st.restore_deleted(sha, 3, gone[0]) == "")
+	var back := st.get_slot(sha, 3)
+	var now := _slot_state(lib, sha, 3)
+	ok("gb_save_and_checkpoints_back", now.save == was.save and now.cp == was.cp and now.cp.size() == 2, str(now.cp))
+	ok("gb_record_back", back.get("kind") == "alone" and back.get("name") == "My run" and back.get("cheats_activated") == true
+		and back.get("settings") == rec.get("settings") and back.get("created") == rec.get("created"), str(back))
+	ok("gb_trash_folder_stays", lib.list_deleted(sha, 3) == gone)
+	ok("gb_no_leftovers", DirAccess.get_files_at(lib.saves_dir).size() == 2 and DirAccess.get_directories_at(lib.checkpoints_dir).size() == 1,
+		"%s %s" % [DirAccess.get_files_at(lib.saves_dir), DirAccess.get_directories_at(lib.checkpoints_dir)])
+
+	# over a game in the slot: it goes to the trash first, with its own checkpoints and record
+	st.reset(sha, 3)
+	_put(lib.save_path(sha, 3), _sav(2))
+	_put(lib.checkpoints_path(sha, 3).path_join("b.ss"), PackedByteArray([9]))
+	var oldest: String = lib.list_deleted(sha, 3)[-1]
+	ok("gb_restore_over_a_game", st.restore_deleted(sha, 3, oldest) == "" and _slot_state(lib, sha, 3).save == _sav(1) and _slot_state(lib, sha, 3).cp == was.cp)
+	var newest: String = lib.list_deleted(sha, 3)[0]
+	var trashed := lib.slot_backups_dir(sha, 3).path_join(newest)
+	ok("gb_replaced_game_kept", FileAccess.get_file_as_bytes(trashed.path_join("game.sav")) == _sav(2) and FileAccess.file_exists(trashed.path_join("checkpoints/b.ss")))
+
+	# a full trash: restoring the oldest one does not lose it
+	var full := _lib("back_full")
+	full.backup_keep = 2
+	var fs := SlotStore.new(full)
+	for seed_ in [3, 4]:
+		_put(full.save_path(sha, 1), _sav(seed_))
+		full.delete_slot_game(sha, 1)
+	_put(full.save_path(sha, 1), _sav(5))
+	ok("gb_oldest_of_a_full_trash", fs.restore_deleted(sha, 1, full.list_deleted(sha, 1)[-1]) == "" and _slot_state(full, sha, 1).save == _sav(3)
+		and full.list_deleted(sha, 1).size() == 2)
+
+	# a failed write leaves the slot as it was: the new save cannot be staged, the trash cannot be written, the record cannot be written
+	var target: String = lib.list_deleted(sha, 3)[0]
+	var before := _slot_state(lib, sha, 3)
+	var kept := lib.list_deleted(sha, 3)
+	var block := lib.save_path(sha, 3) + ".restoring"
+	_put(block.path_join("x"), PackedByteArray([0]))
+	ok("gb_fail_staging", st.restore_deleted(sha, 3, target) == "cannot_write" and _slot_state(lib, sha, 3) == before and lib.list_deleted(sha, 3) == kept)
+	_wipe(block)
+	var sidecar_block := st.sidecar_path(sha) + ".tmp"
+	_put(sidecar_block.path_join("x"), PackedByteArray([0]))
+	ok("gb_fail_record", st.restore_deleted(sha, 3, target) == "cannot_write" and _slot_state(lib, sha, 3) == before and lib.list_deleted(sha, 3) == kept,
+		str(lib.list_deleted(sha, 3)))
+	_wipe(sidecar_block)
+	var backups := lib.backups_dir
+	lib.backups_dir = ROOT.path_join("back/not_a_folder")
+	DirAccess.make_dir_recursive_absolute(lib.slot_backups_dir(sha, 3).path_join("deleted-0000000001-00"))
+	_put(lib.slot_backups_dir(sha, 3).path_join("deleted-0000000001-00/game.sav"), _sav(6))
+	var real_stamp := "%010d" % int(Time.get_unix_time_from_system())
+	for i in 3: # a FILE where this second's trash folder would go
+		for k in 20:
+			var path := lib.slot_backups_dir(sha, 3).path_join("deleted-%010d-%02d" % [int(real_stamp) + i, k])
+			_put(path, PackedByteArray([0]))
+	ok("gb_fail_trash", st.restore_deleted(sha, 3, "deleted-0000000001-00") == "cannot_write" and _slot_state(lib, sha, 3) == before)
+	lib.backups_dir = backups
+	ok("gb_refuses_a_foreign_name", st.restore_deleted(sha, 3, "../../x") == "bad_request" and st.restore_backup(sha, 3, "../../x.sav") == "bad_request")
+
+	# a game deleted by an older build (no slot.json) into a free place: the kind is asked, and used
+	var old := _lib("back_old")
+	var os_ := SlotStore.new(old)
+	_put(old.slot_backups_dir(sha, 4).path_join("deleted-0000000100-00/game.sav"), _sav(7))
+	ok("gb_old_needs_a_kind", os_.restore_needs_kind(sha, 4, "deleted-0000000100-00"))
+	ok("gb_old_restored_as_asked", os_.restore_deleted(sha, 4, "deleted-0000000100-00", SlotStore.KIND_ALONE) == ""
+		and os_.get_slot(sha, 4).get("kind") == "alone" and _slot_state(old, sha, 4).save == _sav(7))
+
+	# a rotating copy: into a configured slot, and into a free place (which becomes a slot); a failure changes nothing
+	var rot := _lib("back_copy")
+	rot.backup_keep = 2
+	var rs := SlotStore.new(rot)
+	rs.create(sha, SlotStore.KIND_TOGETHER, 1)
+	for seed_ in [8, 9]:
+		_put(rot.save_path(sha, 1), _sav(seed_))
+		rot.backup_save(sha, 1)
+	_put(rot.save_path(sha, 1), _sav(10))
+	var copy_oldest: String = rot.list_backups(sha, 1)[-1]
+	var cur := _slot_state(rot, sha, 1)
+	var copy_block := rot.save_path(sha, 1) + ".restoring"
+	_put(copy_block.path_join("x"), PackedByteArray([0]))
+	ok("gb_copy_fail_keeps_all", rs.restore_backup(sha, 1, copy_oldest) == "cannot_write" and _slot_state(rot, sha, 1) == cur and rot.list_backups(sha, 1).has(copy_oldest))
+	_wipe(copy_block)
+	ok("gb_copy_restored", rs.restore_backup(sha, 1, copy_oldest) == "" and _slot_state(rot, sha, 1).save == _sav(8)
+		and FileAccess.get_file_as_bytes(rot.slot_backups_dir(sha, 1).path_join(rot.list_backups(sha, 1)[0])) == _sav(10))
+	var free := _lib("back_copy_free")
+	var frs := SlotStore.new(free)
+	_put(free.slot_backups_dir(sha, 5).path_join("0000000100-00.sav"), _sav(11))
+	ok("gb_copy_needs_a_kind", frs.restore_needs_kind(sha, 5))
+	var free_block := frs.sidecar_path(sha) + ".tmp"
+	_put(free_block.path_join("x"), PackedByteArray([0]))
+	ok("gb_copy_fail_record", frs.restore_backup(sha, 5, "0000000100-00.sav", SlotStore.KIND_ALONE) == "cannot_write"
+		and not FileAccess.file_exists(free.save_path(sha, 5)) and frs.get_slot(sha, 5).is_empty())
+	_wipe(free_block)
+	ok("gb_copy_into_a_free_place", frs.restore_backup(sha, 5, "0000000100-00.sav", SlotStore.KIND_ALONE) == ""
+		and frs.get_slot(sha, 5).get("kind") == "alone" and _slot_state(free, sha, 5).save == _sav(11))
 
 
 # Every file under `dir` (relative path -> sha256 of its bytes)
@@ -316,6 +522,19 @@ func store() -> void:
 	_put(st.sidecar_path(sha), "[1,2]".to_utf8_buffer())
 	ok("wrong_shape_rebuilt", SlotStore.new(lib).load_store(sha).slots.has("1"))
 
+	# a field of another type is dropped, the rest of the record stays, and every reader still answers
+	var intact := FileAccess.get_file_as_string(st.sidecar_path(sha))
+	var odd: Dictionary = JSON.parse_string(intact)
+	for f: String in SlotStore.FIELD_TYPES:
+		odd.slots["1"][f] = [1, null] if SlotStore.FIELD_TYPES[f] != TYPE_ARRAY else {"a": 1}
+	odd.slots["1"]["name"] = "Ruby"
+	odd.slots["1"]["kind"] = 7
+	_put(st.sidecar_path(sha), JSON.stringify(odd).to_utf8_buffer())
+	var l_odd := SlotStore.new(lib).list(sha)
+	ok("odd_types_dropped", l_odd.size() == 6 and l_odd[0].name == "Ruby" and l_odd[0].kind == "together" and l_odd[0].played == 0 and l_odd[0].preset == ""
+		and SlotStore.new(lib).get_slot(sha, 1).settings.is_empty() and SlotStore.new(lib).update(sha, 1, {"played": 5}) == "", str(l_odd[0] if not l_odd.is_empty() else {}))
+	_put(st.sidecar_path(sha), intact.to_utf8_buffer())
+
 	# unknown fields survive a write
 	var raw: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(st.sidecar_path(sha)))
 	raw["future"] = {"a": 1}
@@ -458,6 +677,25 @@ func save_safety() -> void:
 	ok("ss_delete_kept_a_copy", trashed.size() == 1, str(trashed))
 	ok("ss_trash_has_save_and_checkpoints", FileAccess.get_file_as_bytes(tdir.path_join(trashed[0]).path_join("game.sav")) == _sav(7)
 		and FileAccess.file_exists(tdir.path_join(trashed[0]).path_join("checkpoints/index.json")) and FileAccess.file_exists(tdir.path_join(trashed[0]).path_join("checkpoints/pair/a.ss")))
+	# a damaged save started again and again never pushes out the last copy that is whole
+	var g := _lib("damaged")
+	g.backup_keep = 3
+	var good := _whole_sav(41)
+	_put(g.save_path(sha, 1), good)
+	g.backup_save(sha, 1)
+	for k in 6:
+		var bad := _whole_sav(50 + k)
+		bad.encode_u16(5 * 0x1000 + 0xFF4, 0xFFFF) # one sector lost
+		_put(g.save_path(sha, 1), bad)
+		g.backup_save(sha, 1)
+	var after := g.list_backups(sha, 1)
+	ok("ss_last_whole_copy_stays", after.size() == 3 and FileAccess.get_file_as_bytes(g.slot_backups_dir(sha, 1).path_join(after[-1])) == good, str(after))
+	# once a newer copy is whole, the old one rotates out as always
+	for k in 3:
+		_put(g.save_path(sha, 1), _whole_sav(60 + k))
+		g.backup_save(sha, 1)
+	after = g.list_backups(sha, 1)
+	ok("ss_whole_copies_rotate", after.size() == 3 and FileAccess.get_file_as_bytes(g.slot_backups_dir(sha, 1).path_join(after[-1])) == _whole_sav(60), str(after))
 	# the trash keeps the newest `backup_keep` deleted games
 	for seed_ in [8, 9, 10]:
 		_put(d.save_path(sha, 3), _sav(seed_))

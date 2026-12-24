@@ -65,7 +65,7 @@ static func build(cmd: ReserveCmd, h: Dictionary) -> Control:
 	var head := HBoxContainer.new()
 	var who := UI.label("%s  %s  %s" % [str(on.get("name", "")), Lang.t("Lv %d") % int(on.get("lvl", 0)), hp_text(int(on.get("hp", 0)), int(on.get("max", 0)))])
 	head.add_child(who)
-	head.add_child(UI.info_button(Lang.t("Command card"), Lang.t("You command the Pokemon of the player who fell. Pick a move or a switch; their game plays it out.")))
+	head.add_child(UI.info_button(Lang.t("Command card"), Lang.t("You command the Pokémon of the player who fell. Pick a move or a switch; their game plays it out.")))
 	box.add_child(head)
 	if cmd.kind != ReserveCmd.STAGE_MON:
 		var grid := GridContainer.new()
@@ -96,7 +96,7 @@ static func build(cmd: ReserveCmd, h: Dictionary) -> Control:
 			bb.name = "cmd_bag"
 			bb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			bagrow.add_child(bb)
-			bagrow.add_child(UI.info_button(Lang.t("Bag"), Lang.t("Use an item from your own bag on one of the two Pokemon. It leaves your bag only when their game confirms it was used.")))
+			bagrow.add_child(UI.info_button(Lang.t("Bag"), Lang.t("Use an item from your own bag on one of the two Pokémon. It leaves your bag only when their game confirms it was used.")))
 			box.add_child(bagrow)
 		else:
 			box.add_child(_grey(Lang.t("Bag"), "cmd_bag", Lang.t("Bag"), Lang.t("The fighter's game cannot use items in a battle like this one.")))

@@ -13,9 +13,14 @@ const Motion := preload("res://motion.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const Lang := preload("res://lang.gd")
 const Seats := preload("res://seats.gd")
+const ScreenStack := preload("res://screen_stack.gd")
 
 const MAX_WIDTH := 560.0 # the panel is never wider than this, in units
+const MENU_WIDTH := 760.0 # ... but a long menu in two columns may grow up to this for its longest text
 const BUTTON_H := 56.0   # UITheme.MIN_BUTTON
+const GRACE_MS := 700    # opts.interrupts: a press this soon after it shows was for the game
+const GRACE_MORE_MS := 350 # ... and each of those presses keeps the wait going, for someone tapping A through a text
+const GRACE_MAX_MS := 2500 # ... never longer than this
 const SCROLL_SHARE := 0.5 # a long body scrolls inside this share of the window's height
 
 
@@ -39,11 +44,15 @@ var scrim: ColorRect
 var _scroll: ScrollContainer
 var _seat := Seats.cur() # The seat that opened it: the deferred entrance reads that seat's reduce_motion
 var _scroll_box: VBoxContainer
-var _row: Control          # the container that holds the buttons now (a VBox when compact, a flow row otherwise)
+var _row: Control          # the container that holds the buttons now (a VBox when compact, two columns for a long menu, a flow row otherwise)
 var _row_holder: Control
 var _primary := -1
 var _cancel := -1
 var _done := false
+var _shown_ms := 0         # when it showed
+var _deaf_until := 0       # opts.interrupts: presses before this time are swallowed
+var _opener: WeakRef = null # what had the focus when the dialog showed: it gets it back
+var _opener_ring := false
 var _stacked := true
 
 
@@ -90,7 +99,8 @@ static func _show_next(key: int) -> void:
 		if not is_instance_valid(d):
 			continue
 		var owner_node: Variant = d.opts.get("owner")
-		if owner_node != null and (not is_instance_valid(owner_node) or not (owner_node as Node).is_inside_tree()):
+		# typeof, not != null: a freed screen compares equal to null and its question would be shown, with nobody to answer to
+		if typeof(owner_node) == TYPE_OBJECT and (not is_instance_valid(owner_node) or not (owner_node as Node).is_inside_tree()):
 			d.free() # its screen is gone: it never showed
 			continue
 		var host: Node = null # the viewport of its screen (the window; a check's probe view), else the window
@@ -103,6 +113,10 @@ static func _show_next(key: int) -> void:
 			d.free()
 			continue
 		st["cur"] = d
+		var held: Control = (host as Viewport).gui_get_focus_owner() if host is Viewport else null
+		if held != null:
+			d._opener = weakref(held)
+			d._opener_ring = held.has_focus(true)
 		host.add_child(d)
 		return
 
@@ -246,7 +260,7 @@ func _ready() -> void:
 	if details != "":
 		details_button = UI.button(Lang.t("Copy the details"), _copy_details)
 		details_button.name = "details"
-		details_button.flat = true
+		details_button.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN # a secondary button, not a loose line of text
 		col.add_child(details_button)
 	_row_holder = MarginContainer.new() # a plain slot: the container inside it follows the size class
 	col.add_child(_row_holder)
@@ -266,6 +280,9 @@ func _ready() -> void:
 		(o as Node).tree_exiting.connect(_owner_left)
 	_fit()
 	_layout_buttons()
+	_shown_ms = Time.get_ticks_msec()
+	if bool(opts.get("interrupts", false)):
+		_deaf_until = _shown_ms + GRACE_MS
 	_focus_start.call_deferred()
 	_animate_in.call_deferred()
 
@@ -300,10 +317,12 @@ func _fit() -> void:
 	var m := SafeFrame.current(get_viewport_rect().size)
 	var avail := get_viewport_rect().size.x - float(m[0]) - float(m[2])
 	_apply_mode()
-	panel.custom_minimum_size.x = avail if _sheet else minf(MAX_WIDTH, avail)
+	var columns := _columns_width(avail)
+	var row := _row_width()
+	var stacked := _must_stack(avail)
+	panel.custom_minimum_size.x = avail if _sheet else maxf(columns, minf(maxf(MAX_WIDTH, 0.0 if stacked or columns > 0.0 else row), avail)) # the row's width counts only when the buttons are one row
 	_fit_scroll()
-	var stacked: bool = avail < MAX_WIDTH or UIScale.size_class(get_viewport_rect().size).width == UIScale.COMPACT
-	if stacked != _stacked:
+	if stacked != _stacked or (not stacked and (columns > 0.0) != (_row is GridContainer)):
 		_layout_buttons()
 
 
@@ -316,6 +335,26 @@ func _fit_scroll() -> void:
 		_scroll.custom_minimum_size.y = want
 
 
+# The panel's width that holds every button in one row
+func _row_width() -> float:
+	if panel == null or buttons.is_empty():
+		return 0.0
+	var font := panel.get_theme_font("font", "Button")
+	var size := panel.get_theme_font_size("font_size", "Button")
+	var frame := panel.get_theme_stylebox("normal", "Button").get_minimum_size().x
+	var sum := 12.0 * (buttons.size() - 1)
+	for b: Button in buttons:
+		sum += maxf(140.0, font.get_string_size(b.text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x + frame)
+	return ceilf(sum + panel.get_theme_stylebox("panel").get_minimum_size().x) + 2.0
+
+
+# Stacked on a compact view, and whenever one row would not fit the window: never a second row with one button alone
+func _must_stack(avail: float) -> bool:
+	if avail < MAX_WIDTH or UIScale.size_class(get_viewport_rect().size).width == UIScale.COMPACT:
+		return true
+	return _columns_width(avail) == 0.0 and _row_width() > avail
+
+
 # Buttons: stacked full width with the primary on top (compact), else in a row, right-aligned, with the primary on the right
 func _layout_buttons() -> void:
 	if _row_holder == null:
@@ -323,7 +362,9 @@ func _layout_buttons() -> void:
 	var view := get_viewport_rect().size
 	var m := SafeFrame.current(view)
 	var avail := view.x - float(m[0]) - float(m[2])
-	_stacked = avail < MAX_WIDTH or UIScale.size_class(view).width == UIScale.COMPACT
+	_stacked = _must_stack(avail)
+	if details_button != null: # over a stack of full-width buttons it is as wide as they are
+		details_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL if _stacked else Control.SIZE_SHRINK_BEGIN
 	var had_focus := false
 	for b: Button in buttons:
 		had_focus = had_focus or b.has_focus()
@@ -336,20 +377,38 @@ func _layout_buttons() -> void:
 		var v := VBoxContainer.new()
 		v.add_theme_constant_override("separation", 12)
 		_row = v
-		if _primary >= 0:
+		if _danger_in_menu():
+			_danger_last(order)
+		elif _primary >= 0:
 			order.erase(_primary)
 			order.push_front(_primary)
 		for i in order:
 			(buttons[i] as Button).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			(buttons[i] as Button).custom_minimum_size.x = 0.0
 			v.add_child(buttons[i])
+	elif _columns_width(avail) > 0.0:
+		var g := GridContainer.new()
+		g.columns = 2
+		g.add_theme_constant_override("h_separation", 12)
+		g.add_theme_constant_override("v_separation", 12)
+		_row = g
+		_danger_last(order)
+		var closing := 2 if _danger_in_menu() else 1 # the danger action and Cancel share the last row; Cancel alone takes its right half
+		for i in order:
+			if g.get_child_count() == buttons.size() - closing and (g.get_child_count() + closing) % 2 == 1:
+				g.add_child(Control.new())
+			(buttons[i] as Button).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			(buttons[i] as Button).custom_minimum_size.x = 0.0
+			g.add_child(buttons[i])
 	else:
 		var h := HFlowContainer.new()
 		h.alignment = FlowContainer.ALIGNMENT_END
 		h.add_theme_constant_override("h_separation", 12)
 		h.add_theme_constant_override("v_separation", 12)
 		_row = h
-		if _primary >= 0:
+		if _danger_in_menu():
+			_danger_last(order)
+		elif _primary >= 0:
 			order.erase(_primary)
 			order.push_back(_primary)
 		for i in order:
@@ -363,10 +422,39 @@ func _layout_buttons() -> void:
 		_focus_start.call_deferred()
 
 
+## The panel's width for a menu of five actions or more in two columns of one width, or 0: not such a menu, or its longest text
+## needs more than the window (or MENU_WIDTH) gives
+func _columns_width(avail: float) -> float:
+	if not bool(opts.get("menu", false)) or buttons.size() < 5 or panel == null:
+		return 0.0
+	var widest := 0.0
+	for b: Button in buttons:
+		widest = maxf(widest, panel.get_theme_font("font", "Button").get_string_size(b.text, HORIZONTAL_ALIGNMENT_LEFT, -1, panel.get_theme_font_size("font_size", "Button")).x)
+	var need := ceilf((widest + panel.get_theme_stylebox("normal", "Button").get_minimum_size().x) * 2.0 + 12.0 + panel.get_theme_stylebox("panel").get_minimum_size().x) + 2.0
+	return minf(maxf(need, MAX_WIDTH), avail) if need <= minf(MENU_WIDTH, avail) else 0.0
+
+
+## A menu (opts.menu) lists things to do, it is not a question about deleting: its danger action goes after the others, before Cancel
+func _danger_in_menu() -> bool:
+	return _primary >= 0 and actions[_primary].kind == "danger" and bool(opts.get("menu", false))
+
+
+func _danger_last(order: Array) -> void:
+	order.erase(_primary)
+	if _cancel >= 0:
+		order.erase(_cancel)
+	if _primary >= 0:
+		order.push_back(_primary)
+	if _cancel >= 0:
+		order.push_back(_cancel)
+
+
 # ---- focus -------------------------------------------------------------------------------------------------------------------------
 
 ## Where the focus starts: on the primary action, but on the cancel action when the primary is a danger action
 func start_index() -> int:
+	if _cancel >= 0 and str(opts.get("start", "")) == "cancel":
+		return _cancel
 	if _primary >= 0 and actions[_primary].kind == "danger" and _cancel >= 0:
 		return _cancel
 	if _primary >= 0:
@@ -384,7 +472,17 @@ func _focus_start() -> void:
 func _on_focus(c: Control) -> void:
 	if _done or not is_inside_tree() or c == null or self.is_ancestor_of(c) or not _is_current():
 		return
-	_focus_start()
+	_take_focus_back.call_deferred()
+
+
+# After the control outside has its focus, never while it is taking it: a text field that loses it in that moment asks for it again,
+# the dialog takes it again, and so on until the stack is full and the app closes.
+func _take_focus_back() -> void:
+	if _done or not is_inside_tree() or not _is_current():
+		return
+	var c := get_viewport().gui_get_focus_owner()
+	if c == null or not self.is_ancestor_of(c):
+		_focus_start()
 
 
 func _is_current() -> bool:
@@ -397,11 +495,28 @@ func _is_current() -> bool:
 func _input(event: InputEvent) -> void:
 	if _done or not _is_current():
 		return
+	if _meant_for_the_game(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("ui_cancel") and not event.is_echo():
 		var vp := get_viewport() # the dialog leaves the tree when it answers
 		cancel()
 		if vp != null:
 			vp.set_input_as_handled()
+
+
+# A press that was already on its way to the game when the dialog came up (opts.interrupts). Releases always pass: a button only
+# answers to a press it saw.
+func _meant_for_the_game(event: InputEvent) -> bool:
+	var now := Time.get_ticks_msec()
+	if now >= _deaf_until or not event.is_pressed():
+		return false
+	if event is InputEventJoypadMotion: # the stick that was walking: it neither moves the focus nor makes the wait longer
+		return true
+	if not (event is InputEventKey or event is InputEventJoypadButton or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventAction):
+		return false
+	_deaf_until = mini(maxi(_deaf_until, now + GRACE_MORE_MS), _shown_ms + GRACE_MAX_MS)
+	return true
 
 
 func _copy_details() -> void:
@@ -424,9 +539,16 @@ func _press(i: int) -> void:
 		return
 	_done = true
 	var a: Dictionary = actions[i]
+	var back_to := _opener
+	var ring := _opener_ring
 	hide()
 	if get_parent() != null:
 		get_parent().remove_child(self)
+	if back_to != null: # after the action ran: only if it opened nothing that took the focus
+		(func():
+			var held: Variant = back_to.get_ref()
+			if held != null and held.is_inside_tree() and held.get_viewport().gui_get_focus_owner() == null:
+				ScreenStack.give_back(back_to, ring)).call_deferred()
 	var on: Variant = a.get("on")
 	if on is Callable and (on as Callable).is_valid():
 		(on as Callable).call()
@@ -441,6 +563,23 @@ func _press(i: int) -> void:
 
 func _after_close() -> void:
 	_show_next(int(get_meta("host_key", 0)))
+
+
+## Takes it away unanswered, showing or waiting: no action runs (newer news replaces it). The next one in line shows.
+func dismiss() -> void:
+	if _done:
+		return
+	_done = true
+	var key := int(get_meta("host_key", 0))
+	_state(key)["q"].erase(self)
+	closed.emit(-1)
+	if not is_inside_tree():
+		queue_free() # never a bare free(): a release template does not compile it
+		return
+	hide()
+	get_parent().remove_child(self)
+	queue_free()
+	_show_next(key)
 
 
 ## Presses the cancel action (back, Esc, B). A notice with one button presses that button.

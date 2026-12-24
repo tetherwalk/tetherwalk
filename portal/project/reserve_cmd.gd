@@ -15,7 +15,7 @@
 ##                                                         refused (trapped); `bad` why the last answer was refused (the same request comes again).
 ##                                                         A request with the same from/q/kind as the open one changes nothing (the status line repeats
 ##                                                         it); a new one reopens the card at its first stage.
-##   bw  {who, why}                                        the "battle waits" line for the others: why is "choosing" or "away"; `who` is "" when it ends.
+##   bw  {who, why}                                        the "battle waits" line for the others: why is "choosing", "slow" or "away"; `who` is "" when it ends.
 ##   bx / end                                              the request is gone: the card closes.
 ## 
 ## THE ANSWERS (the `c` of a `bk {s, q, c}`; the portal hands it to coop.reserve_choose):
@@ -161,7 +161,7 @@ func _wait(who: Variant, why: String) -> void:
 	var s := _seat_of(who)
 	var w := -1
 	var y := ""
-	if s >= 0 and why in ["choosing", "away"]:
+	if s >= 0 and why in ["choosing", "slow", "away"]:
 		w = s
 		y = why
 	if w != wait_who or y != wait_why:
@@ -187,7 +187,7 @@ func take_status(st: Dictionary) -> void:
 		if ch >= 0:
 			_wait(ch, "choosing")
 		elif hold >= 0:
-			_wait(hold, "away")
+			_wait(hold, "slow" if tr.get("slow", false) == true else "away")
 		else:
 			_wait(-1, "")
 
@@ -199,6 +199,8 @@ func notice() -> String:
 		return ""
 	if wait_why == "choosing":
 		return Lang.t("%s is choosing") % name_of(wait_who)
+	if wait_why == "slow":
+		return Lang.t("%s has not answered for a minute. To go on without them, open the menu and choose Room") % name_of(wait_who)
 	return Lang.t("%s is disconnected: the battle waits") % name_of(wait_who)
 
 

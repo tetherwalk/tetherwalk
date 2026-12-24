@@ -66,6 +66,9 @@ test('a bundle the portal writes is read whole by tools/report-load.mjs', { skip
   assert.ok(b.files.get('checkpoints/' + EMERALD_SHA1 + '/solo-1.ss').equals(state));
   assert.match(b.files.get('crash.txt').toString('utf8'), /^Build: /, 'the crash text starts with the build');
   for (const f of m.files) assert.equal(sha1(b.files.get(f.path)), f.sha1);
+  const cfg = b.files.get('portal.cfg').toString('utf8');
+  assert.match(cfg, /name="tester"[\s\S]*"name": "Ana"[\s\S]*tls:\/\/x:443/, 'the settings travel');
+  assert.ok(!cfg.includes('abab') && cfg.includes('"secret": ""'), "a partner's secret never does: it opens their room");
   const cps = checkpointEntries(b);
   assert.equal(cps.length, 1);
   assert.equal(cps[0].id, 'solo-1');

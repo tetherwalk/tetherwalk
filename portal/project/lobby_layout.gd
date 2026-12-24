@@ -6,7 +6,7 @@
 ##   compact (< 600 units, a phone upright): one column, Play first, the library, partners; the page scrolls (full width, at most 720);
 ##   medium (600-839) and a short view (a phone sideways): the same one column, at most 640 / 720;
 ##   expanded, large and xlarge (840 and more): two columns, Play and the partners on the left, the library on the right, centred,
-##   at most 1200 units; the columns stretch to the frame and the library's list scrolls inside its card (no empty lower half).
+##   at most 1200 units; the library's list takes the height of its rows, and past the room of the view it scrolls inside its card.
 ## The legal block and the build line are not here any more: they live in Help and about.
 extends VBoxContainer
 
@@ -27,6 +27,7 @@ var play: Control
 var partners: Control
 var mine: Control # The My games card (optional: set before setup); the first card of the page, above Play
 var page_box: VBoxContainer # the lobby page (ui.gd page): its width follows the plan
+var mine_last := false # with no game yet My games has nothing to continue: the ways to start come first (set_mine_last)
 var plan := ""
 var need := {} # plan -> the narrowest the columns of that plan can be in this language (measured when they were built)
 var _row: HBoxContainer
@@ -137,7 +138,16 @@ func arrange(cls: Dictionary) -> void:
 			focus.set_caret_column.call_deferred(caret)
 
 
-# Every card, or the ones given with My games ahead of them
+## My games ahead of Play, or (nothing played yet) after it
+func set_mine_last(on: bool) -> void:
+	if on == mine_last:
+		return
+	mine_last = on
+	plan = "" # lay the cards again
+	arrange(UIScale.size_class(get_viewport_rect().size))
+
+
+# Every card, or the ones given with My games ahead of them (after Play while mine_last)
 func _cards(list: Array = []) -> Array:
 	if list.is_empty():
 		list = [game, play, partners]
@@ -145,11 +155,14 @@ func _cards(list: Array = []) -> Array:
 	if mine != null and is_instance_valid(mine):
 		out.append(mine)
 	out.append_array(list)
+	if mine_last and mine in out and play in out:
+		out.erase(mine)
+		out.insert(out.find(play) + 1, mine)
 	return out
 
 
-# The library's list: one column lets the page scroll (the list takes the height of its rows); two columns give the card the height of
-# the frame and the list scrolls inside it
+# The library's list: one column lets the page scroll (the list takes the height of its rows); with two columns the list takes the height
+# of its rows too, up to the room of the view, and scrolls inside its card past that
 func _fit_library(which: String) -> void:
 	var scroll := _library_scroll()
 	if scroll == null:
@@ -160,7 +173,24 @@ func _fit_library(which: String) -> void:
 	else:
 		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 		var view := get_viewport_rect().size if is_inside_tree() else Vector2(1920, 1080)
-		scroll.custom_minimum_size.y = maxf(160.0, view.y - LIBRARY_ROOM)
+		var rows := _rows(scroll)
+		var most := maxf(160.0, view.y - LIBRARY_ROOM)
+		scroll.custom_minimum_size.y = minf(rows.get_combined_minimum_size().y, most) if rows != null else most
+
+
+# The rows inside the library's scroll. A game added or removed, or a longer name, changes the height the card needs.
+func _rows(scroll: ScrollContainer) -> Control:
+	for n in scroll.get_children():
+		if n is Control:
+			if not (n as Control).minimum_size_changed.is_connected(_rows_changed):
+				(n as Control).minimum_size_changed.connect(_rows_changed)
+			return n
+	return null
+
+
+func _rows_changed() -> void:
+	if plan != "":
+		_fit_library(plan)
 
 
 func _library_scroll() -> ScrollContainer:

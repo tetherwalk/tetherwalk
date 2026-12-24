@@ -108,6 +108,7 @@ func _init() -> void:
 	await build_shows("release_apk", "Android", false, false)
 	await build_shows("voice_apk", "Android", true, true)
 	await build_shows("pc", "Linux", false, true)
+	await failure_says_why()
 	fresh()
 	VoicePerm.test_platform = ""
 	print("VPERM done failed=%d" % failed)
@@ -159,6 +160,58 @@ func build_shows(build: String, platform: String, declared: bool, shown: bool) -
 		ok(build + "_room_page_" + part, (main.menu_box.find_child(part, true, false) != null) == shown)
 	main.flow_ctl._voice_status(room)
 	ok(build + "_voice_node", (main.voice != null) == shown)
+	if shown:
+		await talk_ends_with_the_room(build, main, room)
+	main.queue_free()
+	await frames()
+
+
+# Push to talk is let go when the room ends, when voice is switched off and when the key's release goes to another window: the next
+# voice chat must never start with the microphone already sending.
+func talk_ends_with_the_room(build: String, main: Node, room: Dictionary) -> void:
+	main.voice_ptt = true # the Talk button, pressed and left on
+	main.flow_ctl._voice_status({"in_room": false})
+	ok(build + "_leaving_frees_the_voice", main.voice == null)
+	main.flow_ctl._voice_status(room)
+	ok(build + "_next_room_starts_silent", main.voice != null and not main.voice_ptt and not main.voice.ptt_down)
+	UiPrefs.write_in("voice", "on", false)
+	main.voice_ptt = true
+	main.flow_ctl._voice_sync()
+	ok(build + "_voice_off_lets_the_talk_button_go", not main.voice_ptt and not main.voice.ptt_down)
+	UiPrefs.write_in("voice", "mode", "ptt")
+	var key := InputEventKey.new()
+	key.keycode = VoicePrefs.PTT_KEY
+	key.pressed = true
+	main._input(key)
+	ok(build + "_the_key_talks", main.voice_ptt and main.voice.ptt_down)
+	main.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	ok(build + "_another_window_lets_the_key_go", not main.voice_ptt and not main.voice.ptt_down)
+	main.voice_ptt = true
+	main.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	ok(build + "_another_window_keeps_the_talk_button", main.voice_ptt)
+	main.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	ok(build + "_a_put_away_phone_lets_the_talk_button_go", not main.voice_ptt and not main.voice.ptt_down)
+	main.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	main.voice_ptt = false
+	UiPrefs.write_in("voice", "mode", null)
+
+
+# A failed voice chat says why on the room page, and how to try again.
+func failure_says_why() -> void:
+	fresh()
+	VoicePerm.test_platform = "Linux"
+	var main: Node = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	await frames()
+	main.online_rooms = true
+	main.status = {"in_room": true, "room": "ABCD"}
+	for why in [["blocked", "network blocks voice"], ["no_voice", "server has no voice chat"], ["idle", "Nobody spoke"], ["input_idle", "Nobody played"], ["else", "To try again"]]:
+		main.voice_failed = why[0]
+		main.menu_box = VBoxContainer.new()
+		main.add_child(main.menu_box)
+		main.menu_ctl._fill_room_page()
+		var label: Node = main.menu_box.find_child("VoiceWhy", true, false)
+		ok("voice_failed_%s_says_why" % why[0], label != null and label.text.contains(why[1]), "" if label == null else label.text)
 	main.queue_free()
 	await frames()
 

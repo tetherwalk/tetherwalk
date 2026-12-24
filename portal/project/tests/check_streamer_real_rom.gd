@@ -322,6 +322,8 @@ func run() -> void:
 			break
 		await hold(b, KEY_A if i % 2 == 0 else KEY_START, 120, 600)
 	ok("continue_reaches_the_overworld", reached)
+	for j in 12: # B skips FireRed's Quest Log recap: nothing is told from the save while it plays
+		await hold(b, KEY_B, 120, 600)
 	await wait_ms(2500)
 
 	# ---- 1. Pokelink: the socket carries the party the game holds ----

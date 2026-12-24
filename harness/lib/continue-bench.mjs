@@ -93,7 +93,7 @@ export const fingerStr = (f) => `${f.pos} badge ${f.badge} money ${f.money} part
 export const fingerDiff = (a, b) => sameFinger(a, b).map((k) => (k === 'story' ? `story ${diffList(a.story, b.story)}` : `${k} ${a[k]} -> ${b[k]}`)).join('; ') || 'equal';
 
 // FireRed and LeafGreen play the Quest Log recap on CONTINUE and put the player back at its end: wait for it, nothing pressed
-const recapOn = async (e) => (SYM.gQuestLogState ? (await e.r8(SYM.gQuestLogState)) !== 0 : false);
+export const recapOn = async (e) => (SYM.gQuestLogState ? (await e.r8(SYM.gQuestLogState)) !== 0 : false);
 
 // A fresh emulator that holds only a .sav: its title, CONTINUE, the recap over, the world settled. Returns the frames it took or -1.
 export async function continueAndSettle(d, e) {

@@ -437,17 +437,18 @@ u8 pool_has_no_mons(u8 battler, u8 id1, u8 id2)
 }
 
 #ifndef GAME_POOL_PARTS /* the expansion's is in its POOL part (1.9.2 inlines IsMultiBattle there) */
-/* Hook of the IsMultiBattle call in TrySwitchInPokemon: the party screen lets the partner's Pokémon be sent out. */
+/* Hook of the IsMultiBattle call in TrySwitchInPokemon: the party screen lets the partner's Pokémon be sent out in a voluntary
+ * switch, never in place of a fainted one: both players choose that replacement at once and could send out the same Pokémon. */
 u8 pool_is_multi(void)
 {
-    /* the trio keeps the multi's refusal of displays 1, 4 and 5 (pool_party_order puts the pool in 2-3), so it answers
-     * "multi" itself: Radical Red's IsMultiBattle (CFRU's, hooked over the reference's) says no in the link multi, and its party
+    /* the trio and a fainted Pokémon's replacement (the party is in battle order: slot 0 is the chooser's on the field) keep the
+     * multi's refusal of displays 1, 4 and 5 (own_order puts the pool in 2-3), so it answers "multi" itself: Radical Red's IsMultiBattle (CFRU's, hooked over the reference's) says no in the link multi, and its party
      * screen let a fighter send the reserve's Pokemon out before the claim. On CFRU the refusal runs through CFRU's thunk, whose
-     * link-multi branch hangs the screen: the trio's answer needs the ally_tag and ally_name hooks (frlg.c), which only Radical
+     * link-multi branch hangs the screen: that answer needs the ally_tag and ally_name hooks (frlg.c), which only Radical
      * Red has room for; the closed build keeps its own answer */
 #if !defined(GAME_CFRU) || defined(GAME_CFRU_ALLY_TAG_BL)
     if (PAIR_ON)
-        return TRIO_ON ? 1 : 0;
+        return TRIO_ON || !pool_alive(0);
 #else
     if (PAIR_ON)
         return 0;
@@ -601,50 +602,67 @@ __attribute__((naked)) static void orig_party_order(void)
 }
 #endif
 
-/* the trio's order for battler b. The multi's screen refuses displays 1, 4 and 5 (the partner's) and anyone fainted or on
- * the field: b's standing pool goes in 2-3, then those refused anyway (the partner's on the field, the fainted), then the rest, so
- * nobody outside the pool can be sent out. ids[0] is b's own on the field, as the native order has it. */
-static void trio_order(u8 b, u8 *ids)
+#define SLOT_EMPTY(n) (*(volatile u16 *)(ADDR_gPlayerParty + (n) * POKEMON_SIZE + 32) == 0)
+#ifdef GAME_CFRU
+#define SWITCH_EMPTY_LAST(n) SLOT_EMPTY(n)
+#else
+#define SWITCH_EMPTY_LAST(n) 0 /* the other games' cursor skips the empty slots wherever they are */
+#endif
+
+/* the order for battler b when it may not bring all six: the trio's, and a fainted Pokémon's replacement. The multi's screen
+ * refuses displays 1, 4 and 5 (the partner's) and anyone fainted or on the field: b's standing pool (pool_mine) goes in 2-3, then
+ * those refused anyway (the partner's on the field, the fainted), then the rest, so nobody outside the pool can be sent out.
+ * Empty slots go after everybody: one in display 1 made the game count a party of one, and the slave's screen never closed.
+ * ids[0] is b's own on the field, as the native order has it. */
+static void own_order(u8 b, u8 *ids)
 {
     volatile u16 *on_field = (volatile u16 *)ADDR_gBattlerPartyIndexes;
     u8 r, i, k = 0, rank;
 
     ids[0] = on_field[b];
-    for (r = 0; r < 3; r++)
+    for (r = 0; r < 4; r++)
         for (i = 0; i < PARTY_SIZE; i++) {
             if (i == ids[0])
                 continue;
-            rank = i == on_field[b ^ 2] || !pool_alive(i) ? 1 : pool_mine(b, i) ? 0 : 2;
+            rank = SLOT_EMPTY(i) ? 3 : i == on_field[b ^ 2] || !pool_alive(i) ? 1 : pool_mine(b, i) ? 0 : 2;
             if (rank == r) {
                 ids[k < 2 ? k + 2 : k == 2 ? 1 : k + 1] = i; /* displays 2, 3, 1, 4, 5 */
                 k++;
             }
         }
+    if (SLOT_EMPTY(ids[1])) { /* three Pokémon in all (the partner has one): the hole goes to display 3 */
+        i = ids[1];
+        ids[1] = ids[3];
+        ids[3] = i;
+    }
 }
 
 void pool_party_order(void)
 {
     volatile u16 *on_field = (volatile u16 *)ADDR_gBattlerPartyIndexes;
     volatile u8 *order = (volatile u8 *)ADDR_gBattlePartyCurrentOrder;
-    u8 b = *(volatile u8 *)ADDR_gBattlerInMenuId, ids[PARTY_SIZE], i, j = 2;
+    u8 b = *(volatile u8 *)ADDR_gBattlerInMenuId, ids[PARTY_SIZE], i, r, j = 2;
 
     if (PAIR_ON && !(b & 1) && on_field[b] < PARTY_SIZE && on_field[b ^ 2] < PARTY_SIZE
         && on_field[b] != on_field[b ^ 2]) {
         ids[0] = on_field[b];
         ids[1] = on_field[b ^ 2];
-        if (TRIO_ON)
-            trio_order(b, ids);
+        if (TRIO_ON || !pool_alive(ids[0]))
+            own_order(b, ids);
         else
-            for (i = 0; i < PARTY_SIZE; i++)
-                if (i != ids[0] && i != ids[1])
-                    ids[j++] = i;
+            /* CFRU's screen shows gPlayerPartyCount slots, and in a wild battle (its double layout) the cursor walks exactly those:
+             * the empty slots of the two halves go last, or the hole hides the Pokémon after it (the slave's own reserve) */
+            for (r = 0; r < 2; r++)
+                for (i = 0; i < PARTY_SIZE; i++)
+                    if (i != ids[0] && i != ids[1] && SWITCH_EMPTY_LAST(i) == r)
+                        ids[j++] = i;
         for (i = 0; i < PARTY_SIZE / 2; i++)
             order[i] = (ids[i * 2] << 4) | ids[i * 2 + 1];
 #ifdef GAME_CFRU
         /* CFRU's party screen walks gPlayerPartyCount slots (FireRed's counts the six): the count is the chosen Pokémon of both
-         * players, which UpdatePartyToBattleOrder is about to line up first */
+         * players, which the order above lines up first */
         for (i = 0, j = 0; i < PARTY_SIZE; i++)
-            if (*(volatile u16 *)(ADDR_gPlayerParty + i * 100 + 32))
+            if (!SLOT_EMPTY(i))
                 j++;
         *(volatile u8 *)ADDR_gPlayerPartyCount = j;
 #endif

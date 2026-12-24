@@ -184,13 +184,10 @@ static func _write(base: String, files: Dictionary, skin_dir: String) -> Diction
 		return _no("write")
 	var done: Array = []
 	for fn in files:
-		var f := FileAccess.open(dir.path_join(fn), FileAccess.WRITE)
-		if f == null:
+		done.append(fn) # before the write: a cut file goes too
+		if preload("res://portal.gd").write_whole(dir.path_join(fn), files[fn]) != OK:
 			_undo(dir, done)
 			return _no("write")
-		f.store_buffer(files[fn])
-		f.close()
-		done.append(fn)
 	return {"ok": true, "name": name, "files": done}
 
 

@@ -32,6 +32,8 @@
 #define ADDR_gLinkType 0x0202271Au
 #define ADDR_gReceivedRemoteLinkPlayers 0x03003EB4u
 #define ADDR_gBlockReceivedStatus 0x03003E0Cu
+#define ADDR_Task_InitUnionRoom 0x08119B6Cu
+#define ADDR_sWirelessLinkMain 0x0203B05Cu
 #define ADDR_gBattleTypeFlags 0x02022B4Cu
 #define ADDR_gTrainerBattleOpponent_A 0x020386AEu
 #define ADDR_gEnemyParty 0x0202402Cu
@@ -150,6 +152,7 @@
 #define ADDR_GiveMonToPlayer 0x080409EDu
 #define ADDR_GetEvolutionTargetSpecies 0x08042D9Du
 #define ADDR_BeginEvolutionScene 0x080CDFDDu
+#define ADDR_ExecuteTableBasedItemEffect_ 0x0812534Du
 #define ADDR_FuncIsActiveTask 0x08077675u
 #define ADDR_CreateTasksForSendRecvLinkBuffers 0x0800D8ADu
 #define ADDR_Task_HandleCopyReceivedLinkBuffersData 0x0800DDBDu
@@ -342,6 +345,9 @@
 #define ADDR_Task_ListMenuHandleInput 0x080CBD75u
 #define ADDR_CB2_HofIdle 0x080F20E1u
 #define ADDR_sMapNames 0x083EA0A4u
+#define ADDR_ItemUseCB_EvolutionStone 0x08126C45u
+#define ADDR_Task_DoUseItemAnim 0x08124EA5u
+#define ADDR_gPartyMenu 0x0203B0A1u
 #define ADDR_AI_CalcDmg 0x0801E5FDu
 #define ADDR_TypeCalc 0x0801ED65u
 #define ADDR_gCurrentMove 0x02023D4Au

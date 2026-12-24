@@ -416,6 +416,128 @@ function T.go_on_without_them()
   assert(a:reserve_go_on(2) and a.rc.gone and a.box:u8("RC_B") == 0)
 end
 
+-- The reserve is connected and does not answer: after a minute the fighters may go on, and an answer still counts until they do
+function T.a_reserve_that_does_not_answer()
+  local w = battle()
+  local a, b, c = w.c[1], w.c[2], w.c[3]
+  a.box:set_u8("RESERVE_FOR", 3)
+  w.frames(3)
+  command(w, 2, 2, reserve.CHOOSEACTION)
+  w.frames(3500)
+  assert(a:trio_view().hold == -1 and not a:reserve_go_on(2), "not yet a minute")
+  w.frames(200)
+  local v = a:trio_view()
+  assert(v.hold == 2 and v.slow and not v.choosing, "both fighters are told: " .. tostring(v.hold))
+  assert(b:trio_view().hold == 2 and c:reserve_view(), "the reserve can still answer")
+  assert(a:reserve_go_on(2), "the other fighter's button")
+  w.frames(3)
+  assert(b.rc.gone and b.box:u8("RC_B") == 0 and not c:reserve_view(), "the beaten fighter commands and the reserve's card closes")
+  assert(a:trio_view().hold == -1 and not a:trio_view().slow, "the hold ends")
+  -- it answers late: the battle goes on with its choice and nobody may leave it out
+  w = battle()
+  a, b, c = w.c[1], w.c[2], w.c[3]
+  a.box:set_u8("RESERVE_FOR", 3)
+  w.frames(3)
+  command(w, 2, 2, reserve.CHOOSEACTION)
+  w.frames(3700)
+  assert(a:trio_view().slow and c:reserve_choose({ a = "move", m = 0, tg = 1 }))
+  w.frames(3)
+  assert(not a:trio_view().slow and not b.rc.gone and not a:reserve_go_on(2), "back to normal")
+end
+
+-- The reserve's own connection drops while it chooses, the fighters go on without it and it comes back: the word that closed
+-- its card was lost on the way, so its controls are not held for a choice nobody waits for
+function T.a_reserve_left_behind_walks_again()
+  local w = battle()
+  local a, c = w.c[1], w.c[3]
+  a.box:set_u8("RESERVE_FOR", 3)
+  w.frames(3)
+  command(w, 2, 2, reserve.CHOOSEACTION)
+  w.frames(3)
+  assert(c.rc_req and c.holding)
+  -- a short cut with nothing settled meanwhile: the same choice is asked again
+  w.off[3] = true
+  w.relay.drop(c.sock)
+  c:disconnect("cut") -- its side of the cut
+  w.frames(3)
+  w.off[3] = nil
+  w.join(3, 2)
+  w.frames(40)
+  assert(c.rc_req and c.rc_req.kind == "action" and c.holding, "still wanted: asked again")
+  w.off[3] = true
+  w.relay.drop(c.sock)
+  c:disconnect("cut")
+  w.frames(3)
+  assert(a:reserve_go_on(2))
+  w.frames(3)
+  w.off[3] = nil
+  w.join(3, 2)
+  w.frames(40)
+  assert(c.in_room and not c.rc_req and not c:reserve_view(), "no choice is pending for it")
+  assert(not c:_rc_holds(), "no choice holds its controls (its Pokemon are still lent: _lend_holds is another thing)")
+end
+
+-- The reserve quits right after the bag used its item and before this game heard of it: the battle's flag, cleared so the
+-- item's native code takes the field, is put back
+function T.a_reserve_that_quits_as_its_item_is_used()
+  local w = battle()
+  local a, b, c = w.c[1], w.c[2], w.c[3]
+  c.save.item_count = function() return 1 end -- a Potion in the reserve's bag
+  a.box:set_u8("RESERVE_FOR", 3)
+  w.frames(3)
+  on_field(w, 2, 2, { { 33, 35 } })
+  command(w, 2, 2, reserve.CHOOSEACTION)
+  w.frames(3)
+  local addr = require("data.symbols").addr.gMain + 0x439
+  local before = w.env[2].mem.read8(addr) | 2 -- gMain.inBattle, as the battle has it
+  w.env[2].mem.write8(addr, before)
+  assert(c:reserve_choose({ a = "item", i = 13, p = 2 }))
+  w.frames(3)
+  replied(w, 2, 2)
+  command(w, 2, 2, reserve.OPENBAG) -- the item chosen: the game opens the bag, answered with it
+  w.frames(3)
+  assert(b.rc.used and w.env[2].mem.read8(addr) & 2 == 0, "cleared while the stub uses it")
+  w.off[3] = true
+  w.relay.drop(c.sock, true)
+  w.frames(3)
+  assert(w.env[2].mem.read8(addr) == before, "the battle flag is back: " .. w.env[2].mem.read8(addr))
+end
+
+-- The reserve's item is used and then the battle is cut: the fighters get everything back, and so does the reserve
+function T.an_item_spent_in_a_cancelled_battle_comes_back()
+  local w = battle()
+  local a, b, c = w.c[1], w.c[2], w.c[3]
+  local bag = 1
+  c.save.item_count = function() return bag end
+  c.save.remove_item = function() bag = bag - 1; return true end
+  c.save.return_item = function(_, i) assert(i == 13); bag = bag + 1; return true end
+  a.box:set_u8("RESERVE_FOR", 3)
+  w.frames(3)
+  on_field(w, 2, 2, { { 33, 35 } })
+  command(w, 2, 2, reserve.CHOOSEACTION)
+  w.frames(3)
+  assert(c:reserve_choose({ a = "item", i = 13, p = 2 }))
+  w.frames(3)
+  replied(w, 2, 2)
+  command(w, 2, 2, reserve.OPENBAG)
+  w.frames(3)
+  b.box:set_u8("RC_RES", 1) -- the stub: applied
+  w.frames(3)
+  assert(bag == 0, "spent")
+  local k = c.lent_out.k
+  c:_lend_free("test") -- the first fighter is gone: the battle is taken as cancelled
+  assert(bag == 1, "back in the bag")
+  c:_lend_free("test")
+  assert(bag == 1, "once")
+  -- the word that it did count comes later: spent after all; the word that it did not: nothing more
+  local lent = c.lent_out
+  c:_lend_on_rb({ s = k, mons = {}, won = true })
+  assert(bag == 0 and not c.lent_out, "that battle counted after all")
+  c.lent_out, c.lend_seen[k], lent.given = lent, nil, nil
+  c:_lend_on_rb({ s = k, x = true })
+  assert(bag == 1 and not c.lent_out, "cancelled: back")
+end
+
 -- The battle ends: the mailbox is clean and the reserve's card closes
 function T.the_end_cleans_up()
   local w = battle()
@@ -449,6 +571,41 @@ function T.an_item_choice_is_checked_against_the_list_and_the_pool()
   ctx.items = false
   assert(not reserve.check("action", { a = "item" }, ctx), "no items where the stub cannot use them")
   assert(not reserve.check("action", { a = "item", i = 13, p = 2 }, ctx))
+end
+
+-- The reserve's connection drops as its item is used: the word that it applied reaches nobody, so it goes again when the reserve
+-- is back, and the item leaves its bag once
+function T.an_item_used_while_the_reserve_is_away_is_spent_on_its_return()
+  local w = battle()
+  local a, b, c = w.c[1], w.c[2], w.c[3]
+  local removed = 0
+  c.save.item_count = function() return 1 end
+  c.save.remove_item = function() removed = removed + 1 end
+  a.box:set_u8("RESERVE_FOR", 3)
+  w.frames(3)
+  on_field(w, 2, 2, { { 33, 35 } })
+  command(w, 2, 2, reserve.CHOOSEACTION)
+  w.frames(3)
+  assert(c:reserve_choose({ a = "item", i = 13, p = 2 }))
+  w.frames(3)
+  replied(w, 2, 2)
+  w.off[3] = true -- its connection drops, its game keeps its memory
+  w.relay.drop(c.sock)
+  w.frames(3)
+  command(w, 2, 2, reserve.OPENBAG)
+  w.frames(3)
+  b.box:set_u8("RC_RES", 1) -- the stub: applied
+  w.frames(3)
+  assert(removed == 0)
+  w.off[3] = nil
+  w.join(3, 2)
+  w.frames(40)
+  assert(removed == 1, "spent once it is back: " .. removed)
+  -- told again at a later return: nothing more leaves the bag, also with the same item chosen again meanwhile
+  c.rc_item = { i = 13, from = 1, s = c.rc_item and c.rc_item.s or b.rc.sid, q = 99 }
+  b:_rc_joined(2)
+  w.frames(5)
+  assert(removed == 1 and c.rc_item, "an old word spends no new choice: " .. removed)
 end
 
 return T

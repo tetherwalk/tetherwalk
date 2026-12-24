@@ -90,4 +90,7 @@ static func apply(store: SlotStore, lib: RomLibrary, sha1: String, plan: Diction
 		if made.has("error"):
 			return made.error
 	DirAccess.make_dir_recursive_absolute(lib.saves_dir)
-	return "" if Portal.write_atomic(lib.save_path(sha1, to), data) == OK else "cannot_write"
+	if Portal.write_atomic(lib.save_path(sha1, to), data) != OK:
+		return "cannot_write"
+	lib.copy_diary(lib.diary_path(sha1, from), lib.diary_path(sha1, to))
+	return ""

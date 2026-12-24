@@ -102,7 +102,6 @@ end
 local DIRV = { [1] = { 0, 1 }, [2] = { 0, -1 }, [3] = { -1, 0 }, [4] = { 1, 0 } }
 
 local function valid_dir(d) return d == 1 or d == 2 or d == 3 or d == 4 end
-local function s16(v) return v >= 0x8000 and v - 0x10000 or v end
 local function int(v) return math.type(v) == "integer" and v or nil end
 local function poke(box, off, v) box.mem.write8(mailbox.ADDR + off, v) end
 
@@ -287,18 +286,20 @@ end
 function M.read_objects(mem, g, m)
   local out = {}
   local fslot = follower_slot(mem)
+  -- the whole table in one read: every emulator read is a script call that allocates, and this runs every frame
+  local all = mem.readRange(A.gObjectEvents, M.OBJ_COUNT * M.OBJ_SIZE)
   for i = 0, M.OBJ_COUNT - 1 do
-    local a = A.gObjectEvents + i * M.OBJ_SIZE
-    local f = mem.read8(a + O_FLAGS)
-    local lid = mem.read8(a + O_LID)
-    if f & 1 == 1 and lid ~= PLAYER_LID and lid < FOLLOWER_LID_MIN and i ~= fslot and not mailbox.is_ghost(lid) and mem.read8(a + O_MAP) == m
-        and mem.read8(a + O_GROUP) == g then
-      out[lid] = { slot = i, x = s16(mem.read16(a + O_X)) - K.MAP_OFFSET, y = s16(mem.read16(a + O_Y)) - K.MAP_OFFSET,
-        px = s16(mem.read16(a + O_PX)) - K.MAP_OFFSET, py = s16(mem.read16(a + O_PY)) - K.MAP_OFFSET,
-        d = mem.read8(a + O_DIR) & 0xF, type = mem.read8(a + O_TYPE),
+    local at = i * M.OBJ_SIZE + 1
+    local f = all:byte(at + O_FLAGS)
+    local lid = all:byte(at + O_LID)
+    if f & 1 == 1 and lid ~= PLAYER_LID and lid < FOLLOWER_LID_MIN and i ~= fslot and not mailbox.is_ghost(lid) and all:byte(at + O_MAP) == m
+        and all:byte(at + O_GROUP) == g then
+      out[lid] = { slot = i, x = string.unpack("<i2", all, at + O_X) - K.MAP_OFFSET, y = string.unpack("<i2", all, at + O_Y) - K.MAP_OFFSET,
+        px = string.unpack("<i2", all, at + O_PX) - K.MAP_OFFSET, py = string.unpack("<i2", all, at + O_PY) - K.MAP_OFFSET,
+        d = all:byte(at + O_DIR) & 0xF, type = all:byte(at + O_TYPE),
         -- its own single movement, or a held one not finished yet (heldMovementActive without heldMovementFinished)
         stepping = f & 0x02 ~= 0 or f & 0xC0 == 0x40,
-        act = mem.read8(a + O_ACT), done = f & 0x80 ~= 0 } -- the held action, and whether it has finished
+        act = all:byte(at + O_ACT), done = f & 0x80 ~= 0 } -- the held action, and whether it has finished
     end
   end
   return out
@@ -338,6 +339,7 @@ function M.new()
     sets = {},     -- a trio: seat -> its last snapshot's set, for each lower seat on this map (host_set: their union)
     q = {},        -- guest: lid -> the host's targets still to replay
     driven = {},   -- guest: lid -> true once the copy's own movement is off (false: to take over again)
+    given = {},    -- lid -> the movement type last given back (still on its way through the ring, see _keep_type)
     orig = {},     -- lid -> the movement type to give back (what the object had before we changed it)
     busy = {},     -- lid -> { dir, at, s }: the partner talks to it (held in this game)
     busy_key = nil, ended = {}, -- what the stub's busy list holds; [seat or 0][lid] -> the partner's last talk number that ended
@@ -359,7 +361,7 @@ function S:healed() self.heal, self.key = true, nil end
 -- Forget everything about the current map (its objects are gone or will be re-created).
 function S:_reset(g, m)
   self.key, self.g, self.m = g .. ":" .. m, g, m
-  self.prev, self.out, self.peer, self.host_set, self.q, self.driven, self.orig = {}, {}, {}, {}, {}, {}, {}
+  self.prev, self.out, self.peer, self.host_set, self.q, self.driven, self.orig, self.given = {}, {}, {}, {}, {}, {}, {}, {}
   self.busy, self.ended, self.want_snap, self.ask, self.snap_at, self.sets = {}, {}, true, true, 0, {}
   self.fo_act, self.fo_mute, self.fo = {}, {}, {}
   self.tw_base, self.tw_cand, self.tw = {}, {}, {}
@@ -374,6 +376,7 @@ end
 ---   paused (bool): a shared scene holds the objects (nothing is sent or driven; talks still are)
 ---   saving (bool): a save may happen now (the changed objects' bytes carry their own types)
 ---   script (bool): a script runs in this game; ours (bool): it is one of ours or a shared scene (not a talk to report)
+---   asking = the local id of the object whose shared scene this game asks the partner for, or nil
 ---   talk_check(objs) -> the local id of the object the player talks to, or nil; refused() shows the busy notice
 --- Returns the messages to send (a list).
 ---@param ctx table
@@ -394,7 +397,7 @@ function S:tick(ctx)
   self:_refused(ctx, box)
   if self.heal then self:_heal(ctx, objs) end
   for lid, b in pairs(self.busy) do -- a lost "ne"
-    if ctx.frame - b.at > M.BUSY_TIMEOUT then self:_unbusy(ctx, lid, objs) end
+    if not b.own and ctx.frame - b.at > M.BUSY_TIMEOUT then self:_unbusy(ctx, lid, objs) end
   end
   self:_talk_tick(ctx, objs, sends)
   self:_svc_scan(ctx, sends)
@@ -418,6 +421,7 @@ function S:tick(ctx)
     return sends
   end
   if ctx.lower then self:_keep_sets(ctx.lower) end
+  self:_asking(ctx, objs)
   self:_write_busy(box)
   if ctx.paused then
     self.q, self.want_snap = {}, true -- after a shared scene both stand where the same script left them: a snapshot heals the rest
@@ -556,7 +560,7 @@ function S:_drive(ctx, objs)
         -- its own movement off: a FACE type keeps it still. MOVEMENT_TYPE_NONE would not do: its callback never clears the
         -- single-movement flag, so a step the object had started would block every held movement after it (pret
         -- MovementType_FaceDirection_Step0 clears it)
-        if self.orig[lid] == nil then self.orig[lid] = o.type end
+        self:_keep_type(box, lid, o)
         if M.ring_push(box, lid, { kind = NPC.TYPE, arg = M.FACE_TYPE[valid_dir(o.d) and o.d or 1] }) then
           self.driven[lid] = true
           self.stats.types = self.stats.types + 1
@@ -588,12 +592,19 @@ end
 -- Counts one event in stats (true, for use inside a condition).
 function S:_count(k) self.stats[k] = self.stats[k] + 1 return true end
 
+-- Notes the movement type an object has before we change it. One given back but still in the ring (a script runs) counts as its
+-- own already: the object's byte still says our FACE type, and noting that one would leave the object still for good.
+function S:_keep_type(box, lid, o)
+  if self.orig[lid] ~= nil then return end
+  self.orig[lid] = M.ring_waits(box, lid) and self.given[lid] or o.type
+end
+
 -- Pushes the movement type an object had before we changed it; true when written (or when there is nothing to give back).
 function S:_give_back(box, lid)
   local t = self.orig[lid]
   if t == nil then return true end
   if not M.ring_push(box, lid, { kind = NPC.TYPE, arg = t }) then return false end
-  self.orig[lid] = nil
+  self.orig[lid], self.given[lid] = nil, t
   self.stats.types = self.stats.types + 1
   return true
 end
@@ -666,7 +677,9 @@ function S:_unbusy(ctx, lid, objs)
   self.busy[lid] = nil
   self:_write_busy(ctx.box) -- first: with the entry still there the stub would put the face type back
   if self.driven[lid] then
-    self.driven[lid] = false -- a guest's copy: taken over again, then its queue resumes
+    self.driven[lid] = false -- a guest's copy: taken over again, then its queue resumes from where the host's stands now
+    local p = self.peer[lid] -- (its moves were not queued while held)
+    if p and self.host_set[lid] and (p.from == nil or self:_owner(lid) == p.from) then self.q[lid] = { { x = p.x, y = p.y, d = p.d } } end
   elseif objs[lid] then
     self:_give_back(ctx.box, lid)
   else
@@ -689,14 +702,14 @@ function S:on_talk(t, msg, ctx)
   if t == "ne" then
     ended[lid] = math.max(ended[lid] or -1, s)
     local b = self.busy[lid]
-    if b and b.s <= s and b.from == from then self:_unbusy(ctx, lid, objs) end
+    if b and not b.own and b.s <= s and b.from == from then self:_unbusy(ctx, lid, objs) end
     return
   end
   if (ended[lid] or -1) >= s then return end -- its "ne" came first (reordered): no hold
   if self.talk and self.talk.lid == lid then return end
   local dir = M.OPPOSITE[int(msg.f)] or 1
   local o = objs[lid]
-  if o and self.orig[lid] == nil then self.orig[lid] = o.type end
+  if o then self:_keep_type(ctx.box, lid, o) end
   self.busy[lid] = { dir = dir, at = ctx.frame, s = s, from = from }
   self.q[lid] = nil
   self.stats.nt = self.stats.nt + 1
@@ -709,6 +722,26 @@ function S:on_talk(t, msg, ctx)
     M.ring_push(ctx.box, lid, { kind = NPC.FACE, arg = dir })
   end
   self:_write_busy(ctx.box)
+end
+
+-- The object of a shared scene this game asks for (ctx.asking) stands still until the scene starts, as the game's own `lock` would
+-- hold it: a step taken during the round trip (its own, or one of the host's still to replay) left the talk one tile off here,
+-- while the partner's copy was put on the tile it was talked on. A step under way ends first (the hold would cut it halfway).
+function S:_asking(ctx, objs)
+  local lid = ctx.asking
+  for l, b in pairs(self.busy) do
+    if b.own and l ~= lid then -- the scene starts (its script faces the object), or the request is over
+      self:_unbusy(ctx, l, objs)
+    end
+  end
+  local o = lid and objs[lid]
+  local t = self.tpl[lid]
+  if not o or self.busy[lid] or not (t and t.synced) then return end -- only what moves on its own needs holding
+  self.q[lid] = nil
+  M.ring_cancel_steps(ctx.box, lid)
+  if o.stepping then return end
+  self:_keep_type(ctx.box, lid, o)
+  self.busy[lid] = { dir = valid_dir(o.d) and o.d or 1, at = ctx.frame, s = 0, own = true }
 end
 
 -- This player's own talks: a script starts and ctx.talk_check names the object the player faces -> "nt"; the script ends -> "ne".

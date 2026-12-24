@@ -110,4 +110,42 @@ function T.party_reference_leaves_eggs_out()
   assert(g.ref and g.ref.highest == 31)
 end
 
+-- The rules are kept between calls (dozens a frame): the same table while nothing changes, and every change is seen on the next call.
+function T.the_rules_in_force_are_kept_until_something_changes()
+  local own = { hm_bag = true }
+  local v = rules.view(own)
+  assert(rules.view(own) == v and v.hm_bag == true, "nothing changed: the same table")
+  local copy = rules.merge(own)
+  copy.hm_bag = false
+  assert(rules.view(own).hm_bag == true and rules.merge(own).hm_bag == true, "merge's copy is the caller's")
+  own.hm_bag = false
+  assert(rules.view(own).hm_bag == false, "a value changed in place")
+  own.exp_mult = 150
+  assert(rules.view(own).exp_mult == 150, "a key put in")
+  own.exp_mult = nil
+  assert(rules.view(own).exp_mult == rules.defaults.exp_mult, "a key taken out")
+
+  local Coop = require("lib.coop")
+  local c = Coop.new(F.rom_env())
+  c.pair.rules, c.is_host = { hm_bag = true, conv_heal = true }, true
+  local r = c:_rules()
+  assert(c:_rules() == r and r.hm_bag and r.conv_heal)
+  c.pair.rules.hm_bag = false
+  assert(c:_rules().hm_bag == false, "this player's setting, changed in place")
+  c.is_host, c.host_rules = false, rules.merge({ hm_bag = true, conv_heal = false })
+  assert(c:_rules().hm_bag == true and c:_rules().conv_heal == true, "a guest: the host's shared ones, its own personal ones")
+  c.host_rules.hm_bag = false
+  assert(c:_rules().hm_bag == false, "the host's, changed in place")
+  c.rnd_lock = { rnd_wild = "total" }
+  assert(c:_rules().rnd_wild == "total", "the started game's randomizer")
+  c.rnd_lock = nil
+  assert(c:_rules().rnd_wild == rules.defaults.rnd_wild)
+  c.host_rules.soul_link, c.trio = true, true
+  assert(c:_rules().soul_link == false)
+  c.trio = nil
+  assert(c:_rules().soul_link == true)
+  c.host_rules.free_mode, c.cp_solo = false, true
+  assert(c:_rules().free_mode == true, "alone in an alone slot")
+end
+
 return T

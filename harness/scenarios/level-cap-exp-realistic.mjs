@@ -6,6 +6,7 @@ import { startBattle, enemyMoves, fightToEnd, strong, GROWL, TACKLE } from './pa
 import { last } from './wild-pair-battle.mjs';
 import { rule } from './wild-exp-money-settings.mjs';
 import { PLACE, REC, K, dataFile } from '../lib/addr.mjs';
+import { msgFmt } from '../lib/msg.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 
 export const unlocked = true;
@@ -51,7 +52,11 @@ async function battle(states, rules, sp = { a: TREECKO, b: MUDKIP, exp: EXP_L })
     let n = 0;
     n = await fightToEnd(d, { max: 3000, each: null });
     const x1 = [await exp(d.A), await exp(d.B)], l1 = await lvl(d.A);
-    return { gain: [x1[0] - x0[0], x1[1] - x0[1]], res: [await last(d.A), await last(d.B)], n, cap, l0, l1, awards };
+    // how many times each game was told what the cap costs (whichever effect applies)
+    const notes = ['half', 'quarter', 'hard'].map((k) => msgFmt(`note.cap_${k}`, cap));
+    const told = [d.A, d.B].map((e) => e.logs.filter((l) => notes.some((n) => l.includes(n))).length);
+    const right = rules.level_cap ? d.A.logs.some((l) => l.includes(msgFmt(`note.cap_${rules.level_cap_effect}`, cap))) : true;
+    return { told, right, gain: [x1[0] - x0[0], x1[1] - x0[1]], res: [await last(d.A), await last(d.B)], n, cap, l0, l1, awards };
   } finally { await d.close(); }
 }
 const show = (r) => `result A ${r.res[0]}, B ${r.res[1]} (${r.n} presses); EXP gained A ${r.gain[0]}, B ${r.gain[1]}; cap in the box ${r.cap}; A's level ${r.l0} -> ${r.l1}; awards ${r.awards}`;
@@ -66,6 +71,9 @@ export default async function (t, states) {
   const first = (r) => r.awards[0] ?? 0, b0 = first(base);
   const near = (r, div) => Math.abs(first(r) * div - b0) <= div; // the amount is floored once
   t.check('(1) defaults: they win and the first foe gives real EXP (more than 40, so halving and quartering show)', won(base) && b0 > 40, show(base));
+  t.check('(1) no cap, no cap notice', base.told.every((n) => n === 0), `told ${base.told}`);
+  const toldOnce = (n, r) => t.check(`(${n}) each player is told once in the session, with the right words, that the cap takes EXP`,
+    r.right && r.told.every((x) => x === 1), `told ${r.told}, cap ${r.cap}`);
   if (want(2)) {
     // The first award against (1)'s (the same foe at the same level; the amount does not depend on the species); B's Pokémon gets the
     // same amount by its own percent (XP_B), so its total equals A's. Totals against (1)'s cannot be compared on rr41: (1) reaches
@@ -79,9 +87,11 @@ export default async function (t, states) {
     const r = await battle(states, { level_cap: 'boss', level_cap_effect: effect });
     t.check(`(${n}) level cap boss, ${effect}: for a level ${LEVEL} at the cap: 1/${div} of the first award of (1)`,
       won(r) && r.cap <= LEVEL && first(r) > 0 && near(r, div), `defaults' first award ${b0}; ${show(r)}`);
+    toldOnce(n, r);
   }
   if (want(5)) {
     const r = await battle(states, { level_cap: 'boss', level_cap_effect: 'hard' });
     t.check(`(5) level cap boss, hard: no EXP for a level ${LEVEL} at the cap`, won(r) && r.cap <= LEVEL && r.gain.every((g) => g === 0), `defaults ${base.gain}; ${show(r)}`);
+    toldOnce(5, r);
   }
 }

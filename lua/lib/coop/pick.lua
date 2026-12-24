@@ -17,9 +17,12 @@ local screen = require("lib.screen")
 local sibtext = require("lib.sibtext")
 local rnd = require("lib.randomizer")
 local peers = require("lib.peers")
+local again = require("lib.again")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local FACING, M, Coop, int, STARTER_VAR, FIELD_PICKS, PICK_SID, PICK_N, species_name, CTX = C.FACING, C.M, C.Coop, C.int, C.STARTER_VAR, C.FIELD_PICKS, C.PICK_SID, C.PICK_N, C.species_name, C.CTX
+
+local HELD_KEYS, KEY_A = 0x2C, 1 -- struct Main's heldKeys (after L=A) and the A button
 
 -- ---- the per-player step barrier and the exclusive pick ------------
 -- A shared scene can hand each player a screen of their own (story.STEPS: the starter choice, which goes on into the first
@@ -93,9 +96,14 @@ end
 -- this game (a trio: a seat that left stops being waited for, so a drop releases the others)
 function Coop:_step_released(sid, n)
   local lost = self.step_lost and self.frame - self.step_lost
+  local gone = self.scene and self.scene.sid == sid and self.scene.gone or {} -- whose copy of this scene is gone (_partner_game_left)
   if self.trio then
-    return story.step_release_seats(sid, n, self:_trio_present(), self.step_seat, lost, M.SCENE_GRACE)
+    local here = {}
+    for _, s in ipairs(self:_trio_present()) do if not gone[s] then here[#here + 1] = s end end
+    if #here == 0 and next(gone) then return true end
+    return story.step_release_seats(sid, n, here, self.step_seat, lost, M.SCENE_GRACE)
   end
+  if gone.p then return true end
   return story.step_release(sid, n, self.step_peer, lost, M.SCENE_GRACE)
 end
 
@@ -114,6 +122,7 @@ function Coop:_step_tick()
     m.write32(CTX + 8, stand)
     s.steps = (s.steps or 0) + 1
     s.step = { n = s.steps, text = kind.text, back = back, stand = stand }
+    self.step_lost = nil -- the grace of an earlier wait
     self.env.log(string.format("story step %d of scene %d: %s (back to 0x%08X)", s.steps, s.sid,
       kind.special and ("both in before " .. kind.special) or "each player's own screen", back))
     return
@@ -122,14 +131,16 @@ function Coop:_step_tick()
   if self.save:overworld() and not st.sent and at ~= st.stand and at ~= st.stand + 1 then
     -- the script was replaced (a whiteout in the battle): the partner must not wait for a step that will never be parked
     s.step = nil
+    self:_step_done(s.sid, st.n)
     if self:_partner_ok() then self:send({ t = "zu", s = s.sid, n = st.n }) end
     self.env.log(string.format("story step %d of scene %d: left without parking (the script was replaced)", st.n, s.sid))
     return
   end
   if not self.save:overworld() or m.read8(STATUS) ~= 1 or at ~= st.stand + 1 then return end
-  if not st.sent then
-    st.sent = true
-    if self:_partner_ok() then self:send({ t = "zu", s = s.sid, n = st.n }) end
+  st.sent = true -- parked
+  if not st.told and self:_partner_ok() then
+    st.told = true
+    self:send({ t = "zu", s = s.sid, n = st.n })
   end
   if self:_partner_ok() then self.step_lost = nil else self.step_lost = self.step_lost or self.frame end
   if self:_step_released(s.sid, st.n) then
@@ -137,11 +148,31 @@ function Coop:_step_tick()
     for k = 0, 3 do m.write8(st.stand + M.STAND_GOTO + k, (st.back >> (8 * k)) & 0xFF) end
     m.write8(STATUS, 0) -- ScriptContext_Enable: the scene goes on
     s.step = nil
+    self:_step_done(s.sid, st.n)
     self.env.log(string.format("story step %d of scene %d: both done, the scene goes on", st.n, s.sid))
-  elseif not st.told then
-    st.told = true
+  elseif not st.again then
+    st.again = again.new(self.frame, again.FIRST, again.EVERY)
     self:notify(string.format(strings.get(st.text), self:_partner_name()))
+  elseif again.due(st.again, self.frame) and self:_partner_ok() then
+    self:send({ t = "zu", s = s.sid, n = st.n }) -- said again: the partner answers it if it has already gone on
+    self:notify(string.format(strings.get(st.text), self:_partner_name())) -- the screen stands still: why, again
   end
+end
+
+--- This game went past step n of shared scene s: a "zu" for it that arrives now is answered (the partner missed ours)
+---@param s integer scene number
+---@param n integer step
+function Coop:_step_done(s, n)
+  self.step_done = self.step_done or {}
+  self.step_done[s] = n
+end
+
+--- A new scene takes number s: the numbers are each asker's own count, so an earlier scene's steps may be under it
+---@param s integer scene number
+function Coop:_step_fresh(s)
+  self.step_peer[s] = nil
+  if self.step_done then self.step_done[s] = nil end
+  for _, got in pairs(self.step_seat) do got[s] = nil end
 end
 
 --- A pick group's state (`k` = its place in syms.picks; nil = 1): the host's claim table ({ h, g }; the guest's copy of it), the
@@ -168,6 +199,7 @@ end
 ---@param msg table
 function Coop:_on_claim(msg)
   local k = int(msg.k) or 1
+  if k < 1 or k > 16 then return end -- no game has as many groups: a bad number must not grow the table
   local st = self:_pst(k)
   if self.trio then return self:_trio_on_claim(msg, k, st) end
   if self.is_host then
@@ -202,6 +234,11 @@ function Coop:_pick_tick()
   local m, box = self.env.mem, self.box
   local pk = self.pick
   local taken, refuse = 0, 0
+  -- A press the stub refused makes only a sound: told once per press. The box still holds what the stub read this frame.
+  local down = m.read16(A.gMain + HELD_KEYS) & KEY_A ~= 0
+  local pressed = down and not self.pick_a
+  self.pick_a = down
+  local refused = pressed and box:u8("PICK_REFUSE") == 2
   if PICK.screen and m.read32(A.gMain + 4) == PICK.screen then
     pk = pk or {}
     self.pick = pk
@@ -220,6 +257,8 @@ function Coop:_pick_tick()
       local f = m.read32(t)
       local sel = PICK.sel and m.read16(m.read32(PICK.sel[1]) + PICK.sel[2]) or m.read16(t + 8)
       local want, confirm, on = nil, nil, nil
+      -- A on a ball shown taken leaves the screen on the balls
+      if pressed and not PICK.sel and f == PICK.choose and (box:u8("STARTER_TAKEN") >> sel) & 1 == 1 then refused = true end
       if PICK.sel and (f == PICK.choose or f == PICK.move) then
         on = sel -- a hack's screen: the stub cannot read its cursor, so the partner's ball is refused through PICK_REFUSE
       elseif PICK.sel then -- the confirm gives on A at once; past it the pick is final
@@ -238,6 +277,8 @@ function Coop:_pick_tick()
   elseif pk then
     self.pick = nil -- the screen is over: a claim made is the pick now (kept)
   end
+  -- over the game at once (the game's own box waits for a free player, and this one is in a menu)
+  if refused then self.env.notify(string.format(strings.get("note.pick_taken"), self:_partner_name())) end
   if box:u8("STARTER_TAKEN") ~= taken then box:set_u8("STARTER_TAKEN", taken) end
   if box:u8("PICK_REFUSE") ~= refuse then box:set_u8("PICK_REFUSE", refuse) end
 end
@@ -268,6 +309,19 @@ function Coop:_claim(pk, want, k)
     end
     pk.want, pk.at = want, self.frame
     self:send({ t = "sk", k = (k or 1) ~= 1 and k or nil, c = want or -1, n = st.claim_n })
+  end
+end
+
+--- A game just loaded or begun lets go of the picks it has not made: a claim of the game it replaced would keep that
+--- choice from the partner. One it has made (the starter in the party, the group's flag or var set) stays.
+function Coop:_claims_recheck()
+  for k = 1, math.max(1, #FIELD_PICKS) do
+    local st, g, made = self:_pst(k), FIELD_PICKS[k], true
+    local mine = st.claims[self:_ckey()]
+    if k == 1 then made = self.env.mem.read8(A.gPlayerPartyCount) > 0
+    elseif g.done_var then made = self.save:var(g.done_var - policy.VARS_START) == g.done_value
+    elseif g.done_flag then made = self.save:flag(g.done_flag) == 1 end
+    if mine ~= nil and not made then self:_claim({ want = mine }, nil, k) end
   end
 end
 
@@ -668,12 +722,25 @@ function Coop:_park_ranges(k, g)
   return { self.rival_range }
 end
 
+--- True while this game's script is parked in the field until the partner has made their own choice (`_field_park`)
+---@return boolean
+function Coop:_field_parked()
+  local m = self.env.mem
+  if m.read8(STATUS) ~= 1 then return false end
+  local pp = self.ppark
+  for _, st in pairs(self.pgs or {}) do
+    if st.ppark and not st.ppark.done then pp = st.ppark end
+  end
+  return pp ~= nil and not pp.done and m.read32(CTX + 8) == pp.stand + 1
+end
+
 function Coop:_field_park(k, g)
   local m = self.env.mem
   local st = self:_pst(k)
   local sid = PICK_SID[k]
   local pp = st.ppark
   local tag = k == 1 and "" or " (group " .. k .. ")"
+  if pp and not pp.done and m.read8(STATUS) == 2 then st.ppark, pp = nil, nil end -- its script is gone (a reset, a whiteout)
   if pp and pp.done then
     if m.read8(STATUS) == 2 then st.ppark = nil end -- the script ended: a later pick (another save) may park again
     return
@@ -694,6 +761,7 @@ function Coop:_field_park(k, g)
     for i = 1, #b do m.write8(stand + i - 1, b:byte(i)) end
     m.write32(CTX + 8, stand)
     st.ppark = { back = back, stand = stand }
+    self.step_lost = nil
     self.env.log(string.format("field pick: parked before the choice closes (back to 0x%08X)%s", back, tag))
     return
   end
@@ -707,14 +775,16 @@ function Coop:_field_park(k, g)
   local went_on
   if g.done_var then went_on = self.save:var(g.done_var - policy.VARS_START) == g.done_value
   elseif g.done_flag then went_on = self.save:flag(g.done_flag) == 1 end -- (neither: only the partner's "zu" or the grace)
-  if went_on or self:_step_released(sid, 1) then
+  -- must_reload: a partner went back to the joint save, so this pick is undone here too. The way back needs a free player, and the
+  -- partners choose nothing until this game is back: waiting on would hold everybody for ever.
+  if went_on or self.must_reload or self:_step_released(sid, 1) then
     if k == 1 then self:_rival_decide() end
     for i = 0, 3 do m.write8(pp.stand + M.STAND_GOTO + i, (pp.back >> (8 * i)) & 0xFF) end
     m.write8(STATUS, 0) -- ScriptContext_Enable: the scene goes on (the rival takes his ball, Miguel his fossil)
     pp.done = true
-    self.env.log("field pick: both picked, the scene goes on" .. tag)
-  elseif not pp.told then
-    pp.told = true
+    self.env.log((self.must_reload and "field pick: a partner went back to the save, the scene goes on" or "field pick: both picked, the scene goes on") .. tag)
+  elseif not pp.again or again.due(pp.again, self.frame) and self:_partner_ok() then
+    pp.again = pp.again or again.new(self.frame, again.FIRST, again.EVERY)
     self:notify(string.format(strings.get("story.wait_choice"), self:_partner_name()))
   end
 end
@@ -748,22 +818,33 @@ function Coop:_flags_in(msg)
   end
 end
 
---- The writes that arrived during the recap, applied once it is over (the game has loaded its saved values by then).
+--- The writes that arrived after a reset or during the recap, applied once the loaded game is in (its saved values are back by
+--- then), unless their player is sent back too: what it wrote in the game it leaves never happened.
 function Coop:_ql_release()
-  if not self.ql_held[1] or self:_ql_replaying() then return end
+  if not self.ql_held[1] or self:_ql_replaying() or (self.life and not self.ingame) or self.rb_told then return end
   local held = self.ql_held
   self.ql_held = {}
-  for _, msg in ipairs(held) do self:_flags_in(msg) end
+  for _, e in ipairs(held) do
+    if self.trio and self:_trio_old_story(e.from) then self.ql_held[#self.ql_held + 1] = e
+    elseif not self:_peer_goes_back(e.from) then self:_flags_in(e.msg) end
+  end
 end
 
 --- Every frame in the overworld: a scene that ran here is over once the script context is idle.
 ---@param pos table the player's position
 function Coop:_scene_watch(pos)
+  if self.claims_check and self.ingame and self.save:sb1() then
+    self.claims_check = nil
+    self:_claims_recheck()
+  end
   self:_ql_release()
   local s = self.scene
   if s and s.state == "shared" and self.env.mem.read8(A.sGlobalScriptContextStatus) == 2 then
     -- a step this player never parked in (the scene ended under it) still counts as done for the partner
-    if s.step and not s.step.sent and self:_partner_ok() then self:send({ t = "zu", s = s.sid, n = s.step.n }) end
+    if s.step then
+      self:_step_done(s.sid, s.step.n)
+      if not s.step.told and self:_partner_ok() then self:send({ t = "zu", s = s.sid, n = s.step.n }) end
+    end
     self.scene = nil
   end
   if self.flags_held[1] then -- the partner's writes held during the scene

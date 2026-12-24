@@ -41,6 +41,7 @@ func setup(p_host: bool, game: String, partner: String) -> void:
 	if is_host:
 		game_edit = UI.edit("", SlotStore.clean_name(game))
 		game_edit.name = "ns_game"
+		UI.speak(game_edit, Lang.t("Game name"))
 		game_edit.max_length = SlotStore.NAME_MAX * 2 # a longer paste is told it is too long instead of being cut silently
 		game_edit.text_changed.connect(func(_t: String): _refresh())
 		box.add_child(game_edit)
@@ -52,6 +53,7 @@ func setup(p_host: bool, game: String, partner: String) -> void:
 	box.add_child(UI.label(Lang.t("Partner's name"), "HeadingLabel"))
 	partner_edit = UI.edit("", SlotStore.clean_name(partner))
 	partner_edit.name = "ns_partner"
+	UI.speak(partner_edit, Lang.t("Partner's name"))
 	partner_edit.max_length = SlotStore.NAME_MAX * 2
 	partner_edit.text_changed.connect(func(_t: String): _refresh())
 	box.add_child(partner_edit)
@@ -95,6 +97,7 @@ static func rename_dialog(owner: Node, title: String, current: String, on_save: 
 	var field := UI.edit("", current)
 	field.name = str(names.get("field", "rename_field"))
 	field.max_length = SlotStore.NAME_MAX * 2
+	UI.speak(field, title)
 	col.add_child(field)
 	var why := UI.label("", "DimLabel")
 	why.name = "rename_why"

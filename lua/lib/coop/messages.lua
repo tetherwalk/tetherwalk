@@ -18,7 +18,7 @@ local own_view = require("lib.own_view")
 local bubble = require("lib.bubble")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
-local say, SERVER_NOTE, M, Coop, int = C.say, C.SERVER_NOTE, C.M, C.Coop, C.int
+local say, M, Coop, int = C.say, C.M, C.Coop, C.int
 local W = require("lib.coop.wire")
 local FROM_PEER, CP_TYPES, IDENT, CP_THROUGH, TRIO_SEAT = W.FROM_PEER, W.CP_TYPES, W.IDENT, W.CP_THROUGH, W.TRIO_SEAT
 
@@ -26,15 +26,19 @@ local FROM_PEER, CP_TYPES, IDENT, CP_THROUGH, TRIO_SEAT = W.FROM_PEER, W.CP_TYPE
 local H = {} -- message type -> handler(self, msg, from); false means "not mine": the trade tries it
 
 H.joined = function(self, msg)
-  self.joining = nil
+  self.joining, self.reconnect_at, self.retries, self.told = nil, nil, 0, {}
   self.in_room, self.room, self.is_host = true, msg.room, msg.host == true
+  if self.challenge_room ~= msg.room then self.challenge_room = msg.room; self.challenge:forget() end
   self.partner_present = msg.peer == true
+  self.x.peer_ff = nil -- as the peer's own hello will tell it again
   self.last_peer = self.frame
   self:_trio_joined(msg) -- a trio room's seat and peers
+  self.view_key = msg.vk -- nil on a relay that gives none
   if self.target then
     local seat = self.trio and self.seat or (self.is_host and 0 or 1)
-    self.link = { addr = self.target[1], port = self.target[2], room = msg.room, seat = seat }
+    self.link = { addr = self.target[1], port = self.target[2], room = msg.room, seat = seat, k = msg.vk }
   end
+  self:_ob_joined(msg)
   self.hi_key = nil
   self:_art()
   -- "Play alone" makes a room of its own on the device's relay; "Room X. Share this code with your partner" in a game
@@ -60,20 +64,52 @@ end
 
 H.promoted = function(self, msg)
   self.is_host, self.host_rules, self.mine = true, nil, {}
+  if self.link and not self.trio then self.link.seat = 0 end -- the seat that is now this game's
   self:_art()
 end
 
+-- The relay's error codes (server/server.mjs, docs/protocol.md) a player can meet: the notice each one gets and what the client
+-- does with it. stop: asking again gives the same answer, so it does not. slow: the server says "not now", ask again much later.
+-- A code with neither, or not listed (note.server_error), is retried as a lost connection is.
+local REFUSAL = {
+  no_such_room = { note = "note.server_no_room", stop = true },
+  room_full = { note = "note.server_full", stop = true },
+  update_required = { note = "note.update_required", stop = true },
+  queue_full = { note = "note.queue_full", stop = true },
+  server_busy = { note = "note.server_busy", slow = true },
+  maintenance = { note = "note.maintenance", slow = true },
+  too_many_attempts = { note = "note.too_many_attempts", slow = true },
+  too_many_connections = { note = "note.too_many_connections", slow = true },
+  too_many_rooms = { note = "note.too_many_rooms", slow = true },
+  room_idle = { note = "note.room_idle" },
+  rate_limited = { note = "note.rate_limited" },
+}
+
 H.error = function(self, msg)
   self:dbg("server error: " .. tostring(msg.code) .. " " .. tostring(msg.msg))
+  local code = tostring(msg.code)
+  -- about one delivery, which the relay has no room for yet: the connection stays (coop/outbox.lua)
+  if code == "queue_full" and msg.uid ~= nil then return self:_ob_full() end
+  local r = REFUSAL[code] or { note = "note.server_error" }
   local room = tostring(self.joining and self.joining.room or self.room or "")
-  if msg.code == "no_such_room" then self:event("no_room", { room = room }, SERVER_NOTE.no_such_room)
-  elseif msg.code == "room_full" then self:event("room_full", { room = room }, SERVER_NOTE.room_full)
-  elseif msg.code == "server_busy" then self:event("server_full", nil, SERVER_NOTE.server_busy)
-  else self:event("server_refused", { reason = tostring(msg.code) }, "note.server_error") end
-  if not self.in_room and self.link then -- going back to the room
-    if msg.code == "no_such_room" then self.link = nil; self:_unpair() else self:disconnect() end
+  if not r.stop and not self:first_time(code) then -- asked again and again: said already
+  elseif code == "no_such_room" then self:event("no_room", { room = room }, r.note)
+  elseif code == "room_full" then self:event("room_full", { room = room }, r.note)
+  elseif code == "server_busy" then self:event("server_full", nil, r.note)
+  else self:event("server_refused", { reason = code }, r.note) end
+  if code == "no_such_room" then self:_ob_drop(function() return true end, "the room is gone", true) end
+  if r.stop then
+    if self.in_room or self.link then self:_unpair() end -- no pause for a partner this game is not going back to
+    self.link, self.joining, self.reconnect_at = nil, nil, nil
+    if self.in_room then self:disconnect() end
+  elseif not self.in_room and (self.link or self.joining) then -- the refused join (or return) is asked again
+    self:disconnect()
+    if r.slow then self.reconnect_at = self.frame + self:_retry_delay(true) end
   end
-  self.joining = nil -- a join the server refused is not tried again
+end
+
+H.ga = function(self, msg)
+  self:_ob_ga(msg.uid)
 end
 
 H.pos = function(self, msg)
@@ -89,18 +125,22 @@ H.pos = function(self, msg)
   end
 end
 
-H.flags = function(self, msg)
+H.flags = function(self, msg, from)
+  if self:_peer_goes_back(from) then return end -- written in a game its player is sent back from: it never happened
   -- In a shared scene the partner's writes wait for this game's copy of the scene to end (Coop:_scene_watch). Both run the
   -- same script a few frames apart: a flag the partner's copy has just set would send this copy down the other way of a
   -- check it has not reached yet (Rustboro's rival: FLAG_MET_RIVAL_RUSTBORO; the flower shop's FLAG_MET_PRETTY_PETAL_SHOP_OWNER),
   -- to another yes/no than the partner's, and each game would wait for ever for the other's answer to its own.
   -- Each held write keeps this game's own value of what it carries: one this game writes again before its copy ends is dropped
   -- (lib/flagsync.lua fresh).
-  if self:_ql_replaying() then
+  if self:_ql_replaying() or (self.life and not self.ingame) or self.rb_told or self.trio and self:_trio_old_story(from) then
+    -- between a reset and the loaded game's new life there is no telling yet whether the partner keeps its own (_ql_release);
     -- while this game replays its Quest Log the recap rewrites flags and vars and its end reloads the saved ones, so a
     -- write applied now would be lost: it waits for the recap to end (Coop:_ql_release). A plain list: the recap itself writes
     -- values, so a "fresh" mark (own writes) would drop every held write.
-    self.ql_held[#self.ql_held + 1] = msg
+    -- rb_told: this game went back to before a shared scene, and what the partner writes may be of a story it is about to undo.
+    -- _trio_old_story: that seat is still in the game a checkpoint load replaced here.
+    self.ql_held[#self.ql_held + 1] = { msg = msg, from = from, n = self:_peer_n_of(from) }
   else
     self:_flags_in(msg)
   end
@@ -224,14 +264,25 @@ H.zq = function(self, msg, from)
   self:_on_ls_request(msg, from)
 end
 
--- the partner went back to before the shared scene k: this game too, if it still keeps that state
+-- the partner went back to before the shared scene k: this game too, if it still keeps that state. Either way it tells its story
+-- again (once it is back), marked with the same k: the partner waits for it before taking this game's story in (Coop:_rb_waits)
 H.zb = function(self, msg)
+  if type(msg.k) ~= "string" or #msg.k > 40 then return end
   if self.snap and self.snap.key == msg.k and not self.rbf then self:_rollback("the partner went back") end
+  self.state_due, self.state_zb = true, msg.k
 end
 
 H.iv = function(self, msg, from)
   local s = int(msg.s)
-  if s and not self.free then self.invite_in = { s = s, go = false, ask = msg.a == true, from = from } end
+  if not s or self.free then return end
+  local o = self.invite_out
+  if o and o.ask and msg.a == true and o.p == msg.p then -- both asked about the same moment: each asking is the other's Go
+    return self:send({ t = "iy", s = s, to = from })
+  end
+  local new = { s = s, p = msg.p, go = false, ask = msg.a == true, from = from }
+  local i = self.invite_in
+  if i and i.ask and new.ask and i.p == new.p and i.from ~= from then new.also = { s = i.s, from = i.from } end -- a trio: two ask about the same moment, one answer for both
+  self.invite_in = new
 end
 
 -- the partner said Go to this player's invitation (or accepted the "ask")
@@ -292,6 +343,11 @@ H.rt = function(self, msg)
   end
 end
 
+-- the partner's chosen fast-forward factor
+H.ff = function(self, msg, from)
+  self:_x_on_ff(msg, from)
+end
+
 H.xw = function(self, msg)
   self:_x_on_xw(msg)
 end
@@ -323,7 +379,9 @@ H.dx = function(self, msg)
   end
 end
 
-H.state = function(self, msg)
+H.state = function(self, msg, from)
+  if self.peer_hi and self.peer_hi.x == true then return end -- the partner has to load: the story of the game it throws away
+  self:_rb_heard(msg, from)
   self.pending_state = msg
   self.last_sent = nil -- their hello: they may have dropped our avatar (a silence only they noticed), our position again
 end
@@ -355,6 +413,7 @@ H.pb_no = function(self, msg)
   elseif msg.why ~= "no_mons" and (r.role == 1 or r.duel) and r.tries < (r.wild and M.WB_RETRIES or M.PB_RETRIES) then
     r.tries = r.tries + 1
     self.pb_retry_at = self.frame + (r.wild and M.WB_RETRY_EVERY or M.PB_RETRY_EVERY)
+    if r.tries == 2 and not r.wild then self:notify(say("note.wait_partner", self:_partner_name())) end -- up to ten seconds of a still screen: why
   else
     self.pb_request = nil
     if r.role == 1 then self.pb_fallback = r.wild and "wild" or "trainer" end
@@ -398,9 +457,12 @@ H.ct = function(self, msg)
   self.pair:in_order(self.pair.on_ct, msg)
 end
 
-H.pk = function(self, msg)
+H.pk = function(self, msg, from)
+  -- a trio: every game heartbeats, so only the one this battle is with says whether it is still in it
+  local with = self.trio and self.pair.o and self.sid_seat[self.pair.o.sid]
+  if with and from ~= with then return end
   if self.pair:on_pk(msg, M.KEEPALIVE_EVERY) then
-    self:_pair_lost("the battle got stuck (10 s waiting for your partner's game)", true)
+    self:_pair_lost("the battle got stuck (10 s waiting for your partner's game)", true, nil, "note.pair_cancelled_silent")
   end
 end
 
@@ -422,7 +484,13 @@ end
 
 H.pc = function(self, msg, from)
   if msg.s ~= self:_pair_sid() then return end -- from a previous battle
-  self:_pair_lost("your partner cancelled it (" .. tostring(msg.why) .. ")", false)
+  if msg.s == nil and not self.pb_request then return end -- names none, and there is none: a trade under way is left alone
+  -- (a partner only tells this when its game stopped hearing this one: see the `tell` callers of _pair_lost)
+  self:_pair_lost("your partner cancelled it (" .. tostring(msg.why) .. ")", false, nil, "note.pair_cancelled_silent")
+end
+
+H.away = function(self, msg, from)
+  if msg.on == true then self:_away_on(from or 0) else self:_away_back(from or 0) end
 end
 
 H.peer_joined = function(self, msg)
@@ -430,6 +498,8 @@ H.peer_joined = function(self, msg)
     self:_trio_peer_joined(msg)
   else
     self.partner_present = true
+    self:_away_drop(0)
+    self.x.peer_ff = nil -- it tells its own again; an older build never does
     self.last_peer = self.frame
     self:notify(say("note.partner_joined"))
     self.last_sent = nil
@@ -443,17 +513,29 @@ H.peer_left = function(self, msg)
     if s and self.peers and self.peers[s] and self.peers[s].present then self:_trio_left(s, msg.quit == true) end
   else
     self.partner_present, self.remote, self.host_rules, self.peer_sc = false, nil, nil, nil
+    self:_away_drop(0)
     self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil -- the next partner tells its own build (and its run)
     self.reqs, self.mine, self.lock_batch = {}, {}, nil -- a request does not outlive the pair
     self.rules_rev = self.rules_rev + 1
     self.peer_hi = nil
-    self.screen.want, self.screen.peer = nil, nil
-    self.screen:forget()
+    if self.cp_req then self.cp_req, self.cp_rev = nil, self.cp_rev + 1 end -- nobody left to answer (a trio: _trio_left)
+    self.pending_state = nil -- its story still waiting (this game at the title, or in a battle): told again if it comes back
+    self.x.peer_ff = nil
+    self.screen.want, self.screen.peer, self.screen.peer_auto = nil, nil, nil
+    self.screen:partner_left()
     self.invite_out, self.invite_in = nil, nil -- an invitation does not outlive the pair
     self.follow, self.lead, self.follow_in = nil, nil, nil -- nor a crossing to follow (a request or a wait lets go next frame)
-    if msg.quit == true then self:_unpair() end -- they left on purpose: no pause
-    self:notify(say("note.partner_gone"))
-    self:_pair_lost("the partner has disconnected")
+    local lost
+    if msg.quit == true then
+      self.challenge:forget(); self:_unpair() -- they left on purpose: no pause, and nothing waits for them
+      self:_ob_drop(function() return true end, "the partner left the room", true)
+      -- the story still waits for a partner while this game stays in the room (lib/together.lua), unless it is played freely
+      self:notify(say(self:_rules().free_mode and "note.seat_left" or "note.partner_quit", self:_partner_name()))
+    else
+      lost = "note.pair_cancelled_lost"
+      self:notify(say("note.partner_gone"))
+    end
+    self:_pair_lost("the partner has disconnected", nil, nil, lost)
   end
 end
 
@@ -559,9 +641,11 @@ function Coop:_handle(msg)
   local t, from = msg.t, nil
   if FROM_PEER[t] then
     self.last_peer = self.frame
-    if self.peer_silent then -- something from them arrives again: together once more (position and story again)
+    -- something from them arrives again: together once more (position and story again). Their going away is not that.
+    if self.peer_silent and not (t == "away" and msg.on == true) then
       self.peer_silent = false
-      self:notify(say("note.partner_back"))
+      local e = self.aways and self.aways[self.trio and int(msg.from) or 0]
+      if not (e and e.said) then self:notify(say("note.partner_back")) end -- else "back at the game" says it
       self.last_sent = nil
       self:_hello()
     end
@@ -584,6 +668,8 @@ function Coop:_handle(msg)
     drop, from = self:_trio_from(t, msg)
     if drop then return end
   end
+  -- any later message of a partner that put the game down ends that (an app that comes back without saying so)
+  if t ~= "away" and (FROM_PEER[t] or TRIO_SEAT[t]) then self:_away_back(from or 0) end
   if from and self:_trio_handle(t, msg, from) then return end
   if CP_TYPES[t] then return self:_cp_on_msg(t, msg) end
   local handler = H[t]

@@ -35,7 +35,7 @@ M.defaults = {
   wild_even = false,        -- every slot of a wild table equally likely
   catch_mult = 100,         -- percent of each species' catch rate (at most 255)
   wild_level = 0,           -- levels added to the wild tables' levels (1-100)
-  exp_share = "held",       -- "held" (Exp. Share as in Emerald); "none": it does nothing
+  exp_share = "held",       -- "held" (Exp. Share as in Emerald); "none": it does nothing; "party": every Pokemon in battle gains as a holder
   exp_mult = 100,           -- percent of the EXP of every battle
   level_cap = "off",        -- "off"; "boss": the level of the next leader's (or the League's) strongest Pokémon
   level_cap_margin = 0,     -- levels added to that cap
@@ -68,7 +68,7 @@ M.defaults = {
   clause_evasion = false,   -- Double Team and Minimize do nothing
   -- The difficulty keys. ai_level and ai_cat_* are live (lib/tweaks.lua writes
   -- each trainer's flags. ai_plus is live: Extreme is a real
-  -- level on the games that have Extreme+ (English Emerald and FireRed), M.extreme_plus() below says when it plays. ai_pair stays hidden
+  -- level on the games that have Extreme+ (every vanilla dump and Radical Red 4.1), M.extreme_plus() below says when it plays. ai_pair stays hidden
   -- (portal settings.gd live: false, never sent: every game plays it at its default).
   ai_level = "original",    -- the trainers' AI: "very_easy"; "easy"; "original" (each trainer's own flags); "hard"; "extreme"; "custom" (ai_cat_*)
   ai_cat_route = "original", -- Custom: route trainers (each category takes ai_level's values but "custom")
@@ -82,7 +82,7 @@ M.defaults = {
                             -- FireRed's doubles too; hard = the best AI available for all; extreme = improved to the maximum; with
                             -- ai_plus each rival as close to perfect as it can; Custom: each rival's category), or one level for all
   ai_plus = true,           -- Extreme+: the Extreme level in PAIR battles plays the joint plan (lib/aiplus_hook.lua), and in solo single trainer battles the same search; false: Extreme plays as Hard
-                            -- everywhere. Only English Emerald and FireRed have it (M.extreme_plus's `capable`; roms.lua lacks ai_plus on every other game)
+                            -- everywhere. A game has it when its data carries the damage oracle (M.extreme_plus's `capable`): every vanilla dump and Radical Red 4.1
   -- Settings: quality of life (I) and challenges (J). Every default is the original game.
   egg_hatch = 100,          -- percent of the hatching speed: 100; 200 (every egg cycle counts twice, Flame Body four times)
   egg_rate = 100,           -- percent of the chance that the Day Care makes an egg: 100; 150 (at most certain)
@@ -158,7 +158,7 @@ M.VALUES = {
   encounter_rate = { min = 25, max = 300, step = 25 },
   catch_mult = { min = 100, max = 200, step = 50 },
   wild_level = { min = -5, max = 10, step = 1 },
-  exp_share = { "held", "none" },
+  exp_share = { "held", "none", "party" },
   exp_mult = { min = 25, max = 200, step = 25 },
   level_cap = { "off", "boss" },
   level_cap_margin = { min = -5, max = 5, step = 1 },
@@ -229,7 +229,8 @@ end
 
 -- The loaded game's record id (lib/romselect.lua; nil before a ROM is routed, and in the tests unless one sets it)
 local function here_id()
-  local rec = require("lib.romselect").current
+  -- package.loaded first: mGBA's require allocates on every call, and this runs a dozen times a frame
+  local rec = (package.loaded["lib.romselect"] or require("lib.romselect")).current
   return rec and rec.id
 end
 M.here_id = here_id
@@ -322,16 +323,13 @@ function M.valid(k, v)
   return false
 end
 
---- A copy with the default values wherever t says nothing (t may be nil or come from the network: only known keys with a valid
---- value count; a false counts like any other value).
----@param t table?
----@return table rules
-function M.merge(t)
+local function build(t)
   local out = {}
   for k, v in pairs(M.defaults) do
     local x = nil
     if type(t) == "table" then x = t[k] end -- not `type(t) == "table" and t[k]`: a missing table would read as false
-    if x == nil or not M.valid(k, x) then out[k] = v -- (nil is never valid: the cheap test first, this runs every frame)
+    -- the cheap tests first, this runs several times a frame: a value that is the default (most are) needs no validation
+    if x == nil or x == v or not M.valid(k, x) then out[k] = v
     elseif type(x) == "number" then out[k] = math.tointeger(x)
     else out[k] = x end
   end
@@ -345,6 +343,51 @@ function M.merge(t)
       out.hack_config = "portal"
     end
   end
+  return out
+end
+
+function M.hold(t)
+  if t == nil then return nil end
+  local was, n = {}, 0
+  for k, v in pairs(t) do was[k] = v; n = n + 1 end
+  return { was = was, n = n }
+end
+--- Whether t still holds what M.hold saw
+---@param t table?
+---@param held table?
+---@return boolean
+function M.held(t, held)
+  if t == nil or held == nil then return t == nil and held == nil end
+  local was, n = held.was, 0
+  for k, v in pairs(t) do
+    if was[k] ~= v then return false end
+    n = n + 1
+  end
+  return n == held.n
+end
+
+local NOTHING = {}
+local memo = setmetatable({}, { __mode = "k" })
+--- M.merge without the copy: the same table on every call while t and the loaded game stay the same. READ ONLY.
+---@param t table?
+---@return table rules
+function M.view(t)
+  local key, id = type(t) == "table" and t or NOTHING, here_id()
+  local m = memo[key]
+  if not (m and m.id == id and M.held(key, m.held)) then
+    m = { id = id, held = M.hold(key), out = build(t) }
+    memo[key] = m
+  end
+  return m.out
+end
+
+--- A copy with the default values wherever t says nothing (t may be nil or come from the network: only known keys with a valid
+--- value count; a false counts like any other value). The caller may write into it.
+---@param t table?
+---@return table rules
+function M.merge(t)
+  local out = {}
+  for k, v in pairs(M.view(t)) do out[k] = v end
   return out
 end
 

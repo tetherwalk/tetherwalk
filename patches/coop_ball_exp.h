@@ -257,7 +257,12 @@ static void exp_split(volatile u8 *mon, u8 slot, u8 owner)
     calc = UDIV(((volatile u8 *)ADDR_gSpeciesInfo)[*(volatile u16 *)bm * SPECIES_INFO_SIZE + 9] * bm[BM_LEVEL], 7) & 0xFFFF;
     if (*(volatile u16 *)ADDR_gExpShareExp)
         for (i = owner * 3; i < owner * 3 + 3; i++)
-            if (pool_alive(i) && exp_hold((volatile u8 *)(ADDR_gPlayerParty + i * POKEMON_SIZE)) == GAME_HOLD_EFFECT_EXP_SHARE)
+#ifdef COOP_EXP_PARTY
+            if (exp_party_on() ? (MB8(MB_CODE_EXP_SET) >> i) & 1 :
+#else
+            if (
+#endif
+                pool_alive(i) && exp_hold((volatile u8 *)(ADDR_gPlayerParty + i * POKEMON_SIZE)) == GAME_HOLD_EFFECT_EXP_SHARE)
                 h++;
     if (MB8(MB_OFF_RULES) & RULE_HALF) {
         pool = n ? (n0 && n1 ? calc >> 1 : calc) : 0;
@@ -276,7 +281,11 @@ static void exp_split(volatile u8 *mon, u8 slot, u8 owner)
     if (e == 0)
         e = 1;
     d = ((sent >> slot) & 1) ? e : 0;
+#ifdef COOP_EXP_PARTY
+    if (exp_party_on() ? (MB8(MB_CODE_EXP_SET) >> slot) & 1 : hold == GAME_HOLD_EFFECT_EXP_SHARE)
+#else
     if (hold == GAME_HOLD_EFFECT_EXP_SHARE)
+#endif
         d += s;
     if (hold == GAME_HOLD_EFFECT_LUCKY_EGG)
         d += d >> 1;

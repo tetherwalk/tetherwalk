@@ -47,7 +47,7 @@ Three-player rooms, a phone used as a controller through its browser and a one-w
 and the protocol stayed compatible through an explicit version field.
 
 ### 10. Playing whole games as a test
-The most valuable test turned out to be an emulator bench that plays every story interaction in co-op through the relay and chains the key battles up to the credits.
+The most valuable test turned out to be an emulator bench that plays story scripts in co-op through the relay and chains the key battles up to the credits (not every story interaction, and not as a continuous walk).
 It found real bugs. A local-network join failed on home routers because the app pre-filled the router's address as the host; that is right only on a phone's own hotspot,
 so the host now shows its own address for the guest to use. Flaky runs were treated as defects with a root cause, not retried until green.
 

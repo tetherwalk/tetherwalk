@@ -23,6 +23,7 @@ func _init() -> void:
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.accessibility_live = AccessibilityServer.LIVE_POLITE
 	add_child(label)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	hide()

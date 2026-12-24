@@ -11,12 +11,14 @@
 
 A free, open-source co-op mod for Game Boy Advance adventures, built on mGBA, an open-source Game Boy Advance core.
 
+**It is the original story, played together. Every rule and challenge is an option, and challenges start off:** nobody has to play a Nuzlocke or a Soul Link.
+
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange?style=flat-square)](docs/stability.md)
 [![CI](https://img.shields.io/github/actions/workflow/status/tetherwalk/tetherwalk/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/tetherwalk/tetherwalk/actions/workflows/ci.yml)
 [![Built with Godot 4](https://img.shields.io/badge/built%20with-Godot%204-478cbf?style=flat-square&logo=godotengine&logoColor=white)](https://godotengine.org)
 
-[**Website**](https://tetherwalk.com) · [**Download**](https://github.com/tetherwalk/tetherwalk/releases) · [**Docs**](docs/README.md) · [**X**](https://x.com/tetherwalk) · [**Discussions**](https://github.com/tetherwalk/tetherwalk/discussions)
+[**Website**](https://tetherwalk.com) · [**Download**](https://github.com/tetherwalk/tetherwalk/releases) · [**Quick start**](#quick-start) · [**Docs**](docs/README.md) · [**X**](https://x.com/tetherwalk) · [**Discussions**](https://github.com/tetherwalk/tetherwalk/discussions)
 
 </div>
 
@@ -26,9 +28,21 @@ A free, open-source co-op mod for Game Boy Advance adventures, built on mGBA, an
 
 ## What it is
 
-- **Real co-op through the story.** Two players play the same adventure together, each on their own device, instead of side by side with one of them carrying the story.
+- **Real co-op through the story.** Two players play the same adventure together, each on their own device and with their own game: neither of them watches the other play.
 - **Faithful to the original games.** The aim is to stay as close as possible to what makes the games what they are. What would spoil that is put to the community.
 - **Your own ROM, untouched.** You bring a ROM dumped from a cartridge you own. Nothing of the games is shipped, and the ROM file is never modified: the mod is applied in memory while the game runs.
+
+## What you can choose
+
+With nothing changed you get the original story, together. Co-op needs a few choices of its own (for example, pair battles give some extra EXP so that you level like a solo player), and you can change those too.
+
+- **Who plays:** two players together, or one alone in a game of their own. Three players is experimental.
+- **Story:** advance it together (the default), or let each player follow their own.
+- **Challenges** (all off at the start): Nuzlocke, Hardcore Nuzlocke, Soul Link, Monolocke, Randomlocke, lives, IronMON and more, as ready-made profiles or one rule at a time.
+- **Difficulty:** the original to begin with. Trainers can be made easier or harder, up to Extreme, and you can add a level cap.
+- **Comforts** (all off at the start): running indoors, faster text, reusable TMs, Repel renewal, healing or the PC from anywhere and others.
+
+Every option is described in [settings](docs/settings.md). Some do not exist in every game, and the app leaves those out.
 
 ## The portal
 
@@ -44,13 +58,27 @@ A free, open-source co-op mod for Game Boy Advance adventures, built on mGBA, an
 
 ## Quick start
 
-1. **Download** the app for your device from [Releases](https://github.com/tetherwalk/tetherwalk/releases): an Android app (Android 10 or newer), a Windows folder or a Linux archive.
-2. **Verify your ROM.** Dump it yourself from a cartridge you own; the app checks it against the [supported games](#supported-games) when you pick it.
-3. **Pair.** On one device create a room; on the other join with the code or the QR. Both devices need the same app version and the same network.
+Each player needs a device and their own ROM of the game.
+
+1. **Download** the app for your device from [Releases](https://github.com/tetherwalk/tetherwalk/releases): an Android app (Android 10 or newer), a Windows folder or a Linux archive. Both devices need the same version.
+2. **Add your ROM.** Dump it yourself from a cartridge you own; the app checks it against the [supported games](#supported-games) when you pick it.
+3. **Pair.** Put both devices on the same Wi-Fi, or on a phone's hotspot. One player starts a new game; the other joins with the QR or the code on that screen.
 4. **Play.** The [player's guide](docs/guide.md) walks through the first game; every option is in [settings](docs/settings.md).
 
 > [!NOTE]
-> Uninstalling the Android app deletes your saves, and this version cannot export them: see the [release notes](RELEASE-alpha.md) and the [guide](docs/guide.md).
+> Uninstalling the Android app deletes your saves, and 0.1.0-alpha.1 cannot export them; the release after it can. See the [release notes](RELEASE-alpha.md) and the [guide](docs/guide.md).
+
+## What works with what
+
+| You ask about | Today |
+|---|---|
+| Games | Emerald, FireRed, LeafGreen, and the ROM hack Radical Red 4.1 |
+| Game languages | English (Beta); Spanish, French, German, Italian (Experimental). Radical Red: English only |
+| Devices | Android 10 or newer, Windows, Linux, in any mix. Android and Windows are Experimental. iPhone and iPad only as a controller for a PC (experimental). No macOS |
+| Same Wi-Fi or a phone's hotspot | Works. This is the usual way |
+| Virtual network (VPN) between two homes | From the release after 0.1.0-alpha.1, set up by you: see [the guide](docs/guide.md#playing-from-two-different-homes). Experimental: connection tested on Linux with Tailscale, WireGuard and Hamachi, and on one Android tablet with Tailscale; not yet with a phone, on Windows or with other programs |
+| Online rooms | Not offered yet |
+| Other ROM hacks, Japanese games | Not supported |
 
 ## Supported games
 
@@ -71,8 +99,8 @@ The exact ROM dumps are in [`lua/data/roms.lua`](lua/data/roms.lua) and explaine
 
 | Feature | Status |
 |---|---|
-| Two players through one story, with challenge rules and profiles | Beta |
-| Soul Link, leash (tether), solo games and save slots | Beta |
+| Two players through one story, with optional challenge rules and profiles | Beta |
+| Optional Soul Link and tether (leash); solo games and save slots | Beta |
 | Three players | Experimental |
 | Phone as a controller (from its browser) | Experimental |
 | One-window view | Experimental |
@@ -82,7 +110,11 @@ The exact ROM dumps are in [`lua/data/roms.lua`](lua/data/roms.lua) and explaine
 | Extreme+ difficulty | Experimental |
 | Randomizer, voice chat (PC only for now), speed x2-x4 | Experimental |
 | Android build | Experimental |
+| Windows build, from the release after 0.1.0-alpha.1 | Experimental |
 | Online rooms | Not offered yet |
+
+The Windows package of that release has only been started on Linux with Wine, not on a real Windows PC; 0.1.0-alpha.1 was tried on one.
+If something fails on yours, please [report it](https://github.com/tetherwalk/tetherwalk/issues).
 
 ## FAQ
 
@@ -99,9 +131,15 @@ No. The file on disk is only read. The mod writes its code into the in-memory co
 </details>
 
 <details>
+<summary><strong>Do we have to play a Nuzlocke or a Soul Link?</strong></summary>
+
+No. They are options, and they start off. With nothing changed you play the original story, together. You can also turn on one rule without the rest.
+</details>
+
+<details>
 <summary><strong>Can we play over the internet?</strong></summary>
 
-Not yet. Today the two devices connect over a local network: a phone's own hotspot or the same Wi-Fi. Online play is on the roadmap.
+Not yet. Today the two devices connect over a local network: a phone's own hotspot or the same Wi-Fi. From the release after 0.1.0-alpha.1, two homes can also play over a virtual network (a program such as Tailscale that joins your two devices, not a VPN that hides your address) that you set up: [the guide](docs/guide.md#playing-from-two-different-homes) explains it. It is experimental. Online rooms are on the roadmap.
 </details>
 
 <details>

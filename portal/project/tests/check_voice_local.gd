@@ -57,9 +57,37 @@ func _main() -> void:
 	_row("online_leave_tells_the_relay", sent == [{"t": "voice"}, {"t": "voice", "off": true}], str(sent))
 	_row("online_chat_is_off_again", o.state == Chat.State.OFF)
 	o.queue_free()
+	_rebind_rows()
 	_relay_rows()
 	print("VL DONE fails=%d" % fails)
 	quit(1 if fails > 0 else 0)
+
+
+# One lost hello answer on a long-running chat asks for a new token; the give-up time starts again there, not at the first join
+func _rebind_rows() -> void:
+	sent.clear()
+	var o := Chat.new()
+	o.send_line = _say
+	o.use_microphone = false
+	o.encrypt = false
+	o.host = "127.0.0.1"
+	root.add_child(o)
+	o.join()
+	o.on_line({"t": "voice", "token": "00112233445566778899aabbccddeeff", "port": 1, "seat": 0})
+	sent.clear()
+	var blocks: Array = []
+	o.udp_blocked.connect(func(): blocks.append(1))
+	var now := Time.get_ticks_msec() + 60000
+	o.udp_ok = true
+	o._hello_pending = now - Chat.ACK_TIMEOUT_MS - 1
+	o._net_tick(now)
+	o._net_tick(now + 16)
+	_row("lost_hello_asks_one_new_token", sent == [{"t": "voice"}], str(sent))
+	_row("lost_hello_does_not_give_up_at_once", blocks.is_empty() and not o.blocked, "blocked=%d" % blocks.size())
+	o._net_tick(now + Chat.GIVE_UP_MS + 1)
+	o._net_tick(now + Chat.GIVE_UP_MS + 17)
+	_row("no_answer_after_the_new_token_gives_up_once", blocks.size() == 1, "blocked=%d" % blocks.size())
+	o.queue_free()
 
 
 # ---- the in-app relay's forwarder ----------------------------------------------------------------------------------------------------
@@ -223,6 +251,29 @@ func _relay_rows() -> void:
 		b.udp.get_packet()
 		n += 1
 	_row("rate_cap", n > 0 and n < 80 and relay.voice_stats.drop_rate > 100, "%d forwarded, %d dropped" % [n, relay.voice_stats.drop_rate])
+
+	# who only listens keeps the voice while the partner talks or plays; with neither, both are released
+	relay.voice_idle_ms = 1500
+	for i in 24:
+		a.udp.put_packet(a.packet(1, 300 + i, payload))
+		_pump(all, 150)
+	_row("listener_keeps_the_voice", b.take("voice") == null and relay._v_by_client.size() == 2)
+	for i in 24:
+		b.say({"t": "pos", "x": i})
+		_pump(all, 150)
+	_row("playing_keeps_the_voice", a.take("voice") == null and relay._v_by_client.size() == 2)
+	_pump(all, 3200)
+	var idle = b.take("voice")
+	_row("silent_room_is_released", idle != null and idle.get("why") == "idle" and relay._v_by_client.is_empty(), str(idle))
+	relay.voice_idle_ms = Relay.V_IDLE_MS
+	for c: Conn in all: # back in the chat, for the rows below
+		c.take("voice")
+		_grab_token(c, all)
+		c.udp.put_packet(c.packet(2, 0, PackedByteArray()))
+	_pump(all)
+	while b.udp.get_available_packet_count() > 0:
+		b.udp.get_packet()
+	b.lines.clear()
 
 	# leaving the chat revokes the token and tells the partner
 	a.say({"t": "voice", "off": true})

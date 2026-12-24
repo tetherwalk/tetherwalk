@@ -14,6 +14,8 @@ const SlotScreen := preload("res://slot_screen.gd")
 const Settings := preload("res://settings.gd")
 const NameStep := preload("res://name_step.gd")
 
+const SHORT_VIEW := 480.0 # units of height under which the view is short: a phone lying down
+
 signal closed
 signal started(sha1: String, slot: int, kind: String) # the save file is made: play it (kind "alone" or "together")
 signal open_rules(slot: int) # Change: the rules page of the new save file
@@ -33,6 +35,7 @@ var message := ""
 var join_mode := false # A first join needs a free save file of one game: no questions, `started` (kind together, slot 0) comes as soon as there is one
 var _helper: SlotScreen
 var _box: VBoxContainer
+var _kinds: BoxContainer # the two ways to play
 var _snapshot := ""
 var _done := false
 var _names: NameStep # the naming step of a together game, over the wizard
@@ -49,6 +52,7 @@ func setup(p_store: SlotStore, p_cfg: ConfigFile, p_settings: Settings, p_games:
 	var p := UI.page(720, 8)
 	add_child(p[0])
 	_box = p[1]
+	resized.connect(_turn_kinds) # the phone turned over
 	visibility_changed.connect(func(): if visible: refresh()) # back from the rules page
 	if games.size() == 1:
 		_pick_game(str(games[0].sha1))
@@ -136,7 +140,8 @@ func _draw_games() -> void:
 	_box.add_child(head)
 	for i in games.size():
 		var g: Dictionary = games[i]
-		var row := UI.list_row(str(g.name), "", func(): _pick_game(str(g.sha1)))
+		var row := UI.button(str(g.name), func(): _pick_game(str(g.sha1)))
+		row.custom_minimum_size.y = 72.0
 		row.name = "ng_game_%d" % i
 		_box.add_child(row)
 
@@ -151,7 +156,7 @@ func _draw_full() -> void:
 		var n := int(r.slot)
 		var caption := Lang.t("Together with a partner") if str(r.kind) == SlotStore.KIND_TOGETHER else Lang.t("Alone")
 		var row := UI.list_row(SlotStore.display_name(str(r.name), game_name, n), caption, func(): _helper.replace_slot(n),
-			UI.label(Lang.t("Replace"), "CaptionLabel", false))
+			UI.label(Lang.t("Replace"), "ErrorLabel", false)) # the colour of what deletes
 		row.name = "ng_full_%d" % n
 		_box.add_child(row)
 
@@ -160,14 +165,19 @@ func _draw_how() -> void:
 	var head := UI.label(Lang.t("How will you play?"), "HeadingLabel")
 	head.name = "ng_heading"
 	_box.add_child(head)
+	_kinds = BoxContainer.new()
+	_kinds.name = "ng_kinds"
+	_kinds.add_theme_constant_override("separation", 12)
+	_box.add_child(_kinds)
 	var locked := slot > 0 # the save file exists (Change made it) and a save file's kind never changes
 	for k in [SlotStore.KIND_TOGETHER, SlotStore.KIND_ALONE]:
 		var b := UI.button(Lang.t("Together with a partner") if k == SlotStore.KIND_TOGETHER else Lang.t("Alone"), _choose.bind(k),
 			"chosen" if kind == k else "") # The chosen way is not a second primary: Create is the screen's one
 		b.name = "ng_kind_" + str(k)
-		b.custom_minimum_size.y = 96.0
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.disabled = locked and kind != k
-		_box.add_child(b)
+		_kinds.add_child(b)
+	_turn_kinds()
 	var rules := HBoxContainer.new()
 	rules.add_theme_constant_override("separation", 12)
 	var rl := UI.label(Lang.t("Rules: %s") % _rules_text(), "DimLabel")
@@ -179,7 +189,11 @@ func _draw_how() -> void:
 	change.disabled = kind == ""
 	rules.add_child(change)
 	_box.add_child(rules)
-	var hint_text := message if message != "" else (Lang.t("Choose how you will play first.") if kind == "" else "")
+	var hint_text := message
+	if hint_text == "" and kind == "":
+		hint_text = Lang.t("Choose how you will play first.")
+	elif hint_text == "" and kind == SlotStore.KIND_TOGETHER: # two copies that differ cannot play together: said before the other device is out
+		hint_text = Lang.t("Your partner needs this same game, in the same language.")
 	var hint := UI.label(hint_text, "DimLabel")
 	hint.name = "ng_hint"
 	hint.visible = hint_text != ""
@@ -188,6 +202,16 @@ func _draw_how() -> void:
 	create.name = "ng_create"
 	create.disabled = kind == ""
 	_box.add_child(create)
+
+
+# On a short view (a phone lying down) the two ways stand side by side: one under the other they pushed Create off the screen
+func _turn_kinds() -> void:
+	if not is_instance_valid(_kinds) or not is_inside_tree():
+		return
+	var tall := get_viewport_rect().size.y >= SHORT_VIEW
+	_kinds.vertical = tall
+	for b: Control in _kinds.get_children():
+		b.custom_minimum_size = Vector2(0.0, 96.0 if tall else 56.0)
 
 
 func _choose(k: String) -> void:

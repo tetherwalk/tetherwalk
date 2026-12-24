@@ -41,6 +41,8 @@ func _fill_cheats(box: VBoxContainer) -> void:
 		return
 	box.add_child(scr._rows._note(Lang.t("Cheats create resources or break rules, and they mark the save permanently. To turn them on, type exactly: %s") % Settings.cheat_phrase()))
 	var edit := UI.edit(Settings.cheat_phrase()) # the hint is the phrase to type, in the portal's language (the one the note above shows)
+	UI.speak(edit, Lang.t("Cheat mode phrase"))
+	edit.accessibility_description = Settings.cheat_phrase()
 	UI.placeholder_or_nothing(edit) # on a narrow field it would be cut: the note above says it
 	box.add_child(edit)
 	var go := UI.button(Lang.t("Enable cheat mode..."), func(): pass, "danger")
@@ -73,6 +75,7 @@ func _hack_card() -> Control:
 	var pick := OptionButton.new()
 	UI.scroll_popup(pick)
 	pick.name = "ctl_hack_config"
+	UI.speak_option(pick, Lang.t("Configuration"))
 	pick.set_meta("opt_id", "hack_config")
 	pick.custom_minimum_size.y = 56
 	pick.clip_text = true
@@ -244,6 +247,7 @@ func _profiles_card() -> Control:
 	var pick := OptionButton.new()
 	UI.scroll_popup(pick)
 	pick.name = "profile_pick"
+	UI.speak_option(pick, Lang.t("Profiles"))
 	pick.custom_minimum_size.y = 56
 	pick.clip_text = true
 	pick.fit_to_longest_item = false
@@ -270,7 +274,7 @@ func _profiles_card() -> Control:
 	help.name = "profiles_info"
 	var no_rnd = scr.settings.why("randomizer_profiles")
 	var help_text := func() -> String:
-		var parts: Array = [desc.text, Lang.t("A profile changes only the options it names, and asks first. Your partner's host decides the shared ones."), Lang.t(Profiles.NAMES_NOTE)]
+		var parts: Array = [desc.text, Lang.t("A profile changes only the options it names, and asks first. The room's host decides the shared ones."), Lang.t(Profiles.NAMES_NOTE)]
 		if no_rnd != "": # the randomizer profiles are not offered on a game with its own randomizer
 			parts.append(no_rnd)
 		return "\n\n".join(parts)
@@ -280,19 +284,19 @@ func _profiles_card() -> Control:
 	help.tooltip_text = ""
 	head_row.add_child(help)
 	card.add_child(head_row)
-	var strip := ScrollContainer.new()
+	# The cards wrap onto as many rows as they need: a sideways strip cut the last ones off on a phone, with nothing to say there were more
+	var strip := VBoxContainer.new()
 	strip.name = "profile_cards"
-	strip.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	strip.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	strip.custom_minimum_size.y = 84
-	var cards := HBoxContainer.new()
-	cards.add_theme_constant_override("separation", 8)
+	var cards := HFlowContainer.new()
+	cards.add_theme_constant_override("h_separation", 8)
+	cards.add_theme_constant_override("v_separation", 8)
 	strip.add_child(cards)
 	var buttons: Array = []
 	for i in list.size():
 		var b := Button.new()
 		b.name = "profile_card_%s" % list[i].id
 		b.custom_minimum_size = Vector2(150, 76)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.clip_text = false
 		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long translated name wraps inside the card
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -356,7 +360,7 @@ func _confirm(node_name: String, title_text: String, head: String, lines: Array,
 		content = UI.label("\n".join(lines))
 	return UI.choice(title_text, head, [
 		{"text": ok_text, "kind": "primary", "name": "ok", "on": on_ok},
-		{"text": Lang.t("No"), "cancel": true, "name": "cancel"},
+		{"text": Lang.t("Cancel"), "cancel": true, "name": "cancel"},
 	], {"name": node_name, "content": content, "owner": scr})
 
 

@@ -22,16 +22,20 @@ func _export_dialog() -> void:
 	var col := VBoxContainer.new()
 	var name_edit := UI.edit(Lang.t("Name"), Lang.t("My configuration"))
 	name_edit.name = "export_name"
+	UI.speak(name_edit, Lang.t("Name"))
 	name_edit.max_length = 40
 	col.add_child(name_edit)
 	var text := TextEdit.new()
 	text.name = "export_text"
+	UI.speak(text, Lang.t("Configuration"))
 	text.editable = false
 	text.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	text.custom_minimum_size = Vector2(0, 120)
 	col.add_child(text)
 	# Copy right under the text: in landscape the dialog scrolls and a button at the very end sat below the fold
-	col.add_child(UI.button(Lang.t("Copy"), func(): DisplayServer.clipboard_set(text.text)))
+	var copy := UI.button(Lang.t("Copy"), func(): DisplayServer.clipboard_set(text.text), "primary")
+	copy.name = "export_copy"
+	col.add_child(copy)
 	var qr := TextureRect.new()
 	qr.name = "export_qr"
 	qr.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
@@ -49,7 +53,7 @@ func _export_dialog() -> void:
 	name_edit.text_changed.connect(func(_t: String): fill.call())
 	fill.call()
 	UI.choice(Lang.t("Export configuration"), "", [
-		{"text": Lang.t("Close"), "kind": "primary", "cancel": true, "name": "ok"},
+		{"text": Lang.t("Close"), "cancel": true, "name": "ok"},
 	], {"name": "export_dialog", "content": col, "owner": scr})
 
 
@@ -96,6 +100,7 @@ func _import_dialog(kept := "", message := "") -> void:
 	var col := VBoxContainer.new()
 	var text := TextEdit.new()
 	text.name = "import_text"
+	UI.speak(text, Lang.t("Configuration"))
 	text.text = kept
 	text.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
 	text.custom_minimum_size = Vector2(0, 120)

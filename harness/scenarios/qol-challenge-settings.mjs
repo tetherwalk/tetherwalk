@@ -66,7 +66,10 @@ const hex = (v) => v.toString(16);
 // checksum goes up by it in the high byte
 async function give(e, species, slot, count, met) {
   await givePokemon(e, strong(species, [[GROWL, 40], [TACKLE, 35]], { slot, count }));
-  const a = PLAYER_PARTY + slot * PB;
+  const a = PLAYER_PARTY + slot * PB, pid = 24 * (slot + 1);
+  // the challenge rules know a Pokémon by its personality: one for each. The same id leaves the data in clear (key 0) and a multiple of 24 keeps its order (GAEM)
+  await e.w32(a, pid);
+  await e.w32(a + 4, pid);
   if (MON.flat) { await e.w8(a + 30, met); return; } // nothing encrypted, no checksum
   await e.w16(a + 28, ((await e.r16(a + 28)) + (met << 8)) & 0xffff);
   await e.w8(a + 69, met);
@@ -76,6 +79,18 @@ async function fallen(e, slot) {
   const a = (await e.r32(STORAGE_PTR)) + 4 + (LAST_BOX * 30 + slot) * BOXB;
   return `${await e.r16(a + BOX_SP)}/${hex((await e.r16(a + BOX_MARK)) & MARK_MASK)}`;
 }
+
+// a game whose PC the mod does not write (PLACE.pc, Radical Red): the fallen stay in the party, marked and at 0 HP. Per party slot
+// "species" or "species/fallen"; `down` waits until slot `slot` is
+const laid = async (e) => {
+  const out = [];
+  for (let i = 0; i < (await e.r8(PLAYER_PARTY_COUNT)); i++) {
+    const a = PLAYER_PARTY + i * PB, mark = (await e.r16(a + BOX_MARK)) & MARK_MASK;
+    out.push(`${await e.r16(a + BOX_SP)}${mark === FALLEN && (await e.r16(a + HPAT)) === 0 ? '/fallen' : ''}`);
+  }
+  return out.join(',');
+};
+const down = (d, e, slot, max) => d.until(async () => ((await laid(e)).split(',')[slot] ?? '').endsWith('/fallen'), { max });
 
 // (2) for one game: only `e` goes to the grass spot (PLACE.grass: Route 101, Route 1 on FireRed; the other stays in town: apart, the
 // game's 1v1); two wild battles there: the first marks the area, the second refuses the Ball
@@ -183,20 +198,24 @@ export default async function (t, states) {
       t.note('invented setup: A with Treecko (met in area 0x11) and Torchic (0x10); B with Mudkip (0x10), Torchic (0x11) and Treecko (0x12); level 50');
       await rule(d, 'permadeath', true);
       await d.B.w16(PLAYER_PARTY + 2 * PB + HPAT, 0);
-      const b1 = await d.until(async () => (await d.B.r8(PLAYER_PARTY_COUNT)) === 2, { max: 300 });
+      const b1 = PLACE.pc ? await down(d, d.B, 2, 300) : await d.until(async () => (await d.B.r8(PLAYER_PARTY_COUNT)) === 2, { max: 300 });
       await d.step(60);
-      const r1 = { b: await party(d.B), a: await party(d.A), box: await fallen(d.B, 0), boxA: await fallen(d.A, 0) };
-      t.check('(3) permadeath: B\'s Treecko at 0 HP goes to B\'s box of the fallen (the last box, marked); A\'s party is untouched',
+      const r1 = PLACE.pc ? { b: await laid(d.B), a: await laid(d.A) } : { b: await party(d.B), a: await party(d.A), box: await fallen(d.B, 0), boxA: await fallen(d.A, 0) };
+      if (PLACE.pc) t.check('(3) permadeath: B\'s Treecko at 0 HP stays in B\'s party, fallen; A\'s party is untouched',
+        b1 >= 0 && r1.b === `${MUDKIP},${TORCHIC},${TREECKO}/fallen` && r1.a === `${TREECKO},${TORCHIC}`, JSON.stringify(r1));
+      else t.check('(3) permadeath: B\'s Treecko at 0 HP goes to B\'s box of the fallen (the last box, marked); A\'s party is untouched',
         b1 >= 0 && r1.b === `${MUDKIP},${TORCHIC}` && r1.box === `${TREECKO}/${hex(FALLEN)}` && r1.a === `${TREECKO},${TORCHIC}` && r1.boxA === '0/0',
         JSON.stringify(r1));
       await rule(d, 'soul_link', true);
       await d.step(40);
       await d.A.w16(PLAYER_PARTY + PB + HPAT, 0);
-      const a2 = await d.until(async () => (await d.A.r8(PLAYER_PARTY_COUNT)) === 1, { max: 300 });
-      const b2 = await d.until(async () => (await d.B.r8(PLAYER_PARTY_COUNT)) === 1, { max: 1200 });
+      const a2 = PLACE.pc ? await down(d, d.A, 1, 300) : await d.until(async () => (await d.A.r8(PLAYER_PARTY_COUNT)) === 1, { max: 300 });
+      const b2 = PLACE.pc ? await down(d, d.B, 0, 1200) : await d.until(async () => (await d.B.r8(PLAYER_PARTY_COUNT)) === 1, { max: 1200 });
       await d.step(60);
-      const r2 = { a: await party(d.A), b: await party(d.B), boxA: await fallen(d.A, 0), boxB: await fallen(d.B, 1), a2, b2 };
-      t.check('(3) Soul Link: A\'s Torchic at 0 HP goes to A\'s box of the fallen; B\'s Mudkip, met in the same area, follows it into B\'s',
+      const r2 = PLACE.pc ? { a: await laid(d.A), b: await laid(d.B), a2, b2 } : { a: await party(d.A), b: await party(d.B), boxA: await fallen(d.A, 0), boxB: await fallen(d.B, 1), a2, b2 };
+      if (PLACE.pc) t.check('(3) Soul Link: A\'s Torchic at 0 HP falls in A\'s party; B\'s Mudkip, met in the same area, falls in B\'s',
+        a2 >= 0 && b2 >= 0 && r2.a === `${TREECKO},${TORCHIC}/fallen` && r2.b === `${MUDKIP}/fallen,${TORCHIC},${TREECKO}/fallen`, JSON.stringify(r2));
+      else t.check('(3) Soul Link: A\'s Torchic at 0 HP goes to A\'s box of the fallen; B\'s Mudkip, met in the same area, follows it into B\'s',
         a2 >= 0 && b2 >= 0 && r2.a === `${TREECKO}` && r2.boxA === `${TORCHIC}/${hex(FALLEN)}` && r2.b === `${TORCHIC}` && r2.boxB === `${MUDKIP}/${hex(FALLEN)}`,
         JSON.stringify(r2));
     } finally { await d.close(); }
@@ -215,9 +234,9 @@ export default async function (t, states) {
       await d.A.w16(PLAYER_PARTY + PB + HPAT, 0);
       const a1 = await d.until(async () => (await lives(d.A)) === '2/3', { max: 900 });
       await d.step(60);
-      const r = { l0, a1, a: await lives(d.A), b: await lives(d.B), party: await party(d.A), box: await fallen(d.A, 0) };
-      t.check('(4) lives: 3 in both games; A\'s Torchic at 0 HP costs one of A\'s (to the box of the fallen), B keeps its 3',
-        l0[0] >= 0 && l0[1] >= 0 && a1 >= 0 && r.b === '3/3' && r.party === `${TREECKO}` && r.box === `${TORCHIC}/${hex(FALLEN)}`, JSON.stringify(r));
+      const r = { l0, a1, a: await lives(d.A), b: await lives(d.B), party: PLACE.pc ? await laid(d.A) : await party(d.A), box: PLACE.pc ? null : await fallen(d.A, 0) };
+      t.check('(4) lives: 3 in both games; A\'s Torchic at 0 HP costs one of A\'s (to the box of the fallen, or fallen in the party), B keeps its 3',
+        l0[0] >= 0 && l0[1] >= 0 && a1 >= 0 && r.b === '3/3' && (PLACE.pc ? r.party === `${TREECKO},${TORCHIC}/fallen` : r.party === `${TREECKO}` && r.box === `${TORCHIC}/${hex(FALLEN)}`), JSON.stringify(r));
       // a new client object (what a reconnection or a reload builds) counts the same: the lives are never stored
       await d.A.lua('coop.client.challenge = require("lib.challenge").new(coop.client.challenge.mem, coop.client.save) return "ok"');
       const again = await d.until(async () => (await lives(d.A)) === '2/3', { max: 900 });

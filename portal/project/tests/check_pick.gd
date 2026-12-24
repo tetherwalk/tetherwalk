@@ -447,7 +447,7 @@ func card_rows() -> void:
 	card.free()
 	# every string in the five languages
 	p.apply({"t": "bj", "s": 0})
-	for code in ["es", "fr", "de", "it"]:
+	for code in Lang.CODES.slice(1):
 		Lang.set_code(code)
 		var c := PickCard.build(p, PickCard.hints("label", "sony"), func(): pass, func(): pass)
 		var t := texts(c, [])

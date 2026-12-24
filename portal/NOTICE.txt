@@ -71,6 +71,10 @@ Atkinson Hyperlegible Next (the portal's UI reading font: portal/project/fonts/A
   the Braille Institute. Licence: SIL Open Font License 1.1 (licenses/OFL-AtkinsonHyperlegibleNext.txt). Unmodified: the static Regular and Bold
   files of the project's release.
 
-The portal's look (theme, emblem, animated background, touch keys) is this project's own work, drawn in code; apart from the two fonts
+Noto Sans (draws the Cyrillic text Atkinson Hyperlegible Next lacks: portal/project/fonts/NotoSansCyrillic-Regular.ttf and -Bold.ttf)
+  Copyright 2015 Google LLC. Noto is a trademark of Google LLC. Licence: SIL Open Font License 1.1 (licenses/OFL-NotoSans.txt).
+  Modified: cut down to Cyrillic, ASCII and punctuation with tools/subset-font.py.
+
+The portal's look (theme, emblem, animated background, touch keys) is this project's own work, drawn in code; apart from the fonts
 above it contains no third-party art, font or trademark. The only game imagery the portal ever shows is a picture it captures at run
 time from the player's own ROM, on their device.

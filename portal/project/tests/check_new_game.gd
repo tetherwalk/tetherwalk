@@ -6,6 +6,7 @@ const BetaScope := preload("res://beta_scope.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const SlotStore := preload("res://slot_store.gd")
 const NewGame := preload("res://new_game.gd")
+const UITheme := preload("res://ui_theme.gd")
 const Settings := preload("res://settings.gd")
 const QR := preload("res://qr.gd")
 const LocalGame := preload("res://local_game.gd")
@@ -41,6 +42,24 @@ func _initialize() -> void:
 	var prep := func(sha1: String) -> Dictionary:
 		return {"name": "Emerald" if sha1 == SHA_A else "Radical Red", "hack_id": ""}
 
+	# The page sits at the top, with no gap over it. Must be the first page of the run: only that one is laid out tall before it settles.
+	var scale_mode := root.content_scale_mode
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	await process_frame
+	var host := Control.new()
+	host.theme = UITheme.build()
+	host.size = Vector2(400, 860)
+	root.add_child(host)
+	var top := NewGame.new()
+	top.setup(st, cfg, settings, [{"sha1": SHA_A, "name": "POKEMON EMER (BPEE)"}, {"sha1": SHA_B, "name": "POKEMON FIRE"}], prep)
+	host.add_child(top)
+	for i in 6:
+		await process_frame
+	var box: Control = top._box
+	ok("page_starts_at_the_top", box.position.y == 0.0 and box.get_parent().size.y == box.size.y, "y=%s page=%s box=%s" % [box.position.y, box.get_parent().size, box.size])
+	host.queue_free()
+	root.content_scale_mode = scale_mode
+
 	# pure rules: the first free place
 	var rows := st.list(SHA_A, cfg)
 	ok("first_free_empty", NewGame.first_free(rows) == 1 and not NewGame.is_full(rows))
@@ -62,6 +81,7 @@ func _initialize() -> void:
 	# the choice enables Create; the slot is the first free one, named after the game
 	ng.find_child("ng_kind_together", true, false).pressed.emit()
 	ok("kind_chosen", ng.kind == "together" and not (ng.find_child("ng_create", true, false) as Button).disabled)
+	ok("together_says_the_partner_needs_the_same_game", (ng.find_child("ng_hint", true, false) as Label).text.contains("same game") and (ng.find_child("ng_hint", true, false) as Label).visible)
 	ng._create()
 	# a co-op game is named before its first start: nothing starts until the game's name and the partner's are valid
 	var step: Node = ng._names
@@ -177,6 +197,7 @@ func _initialize() -> void:
 	var code_label: Label = lg.find_child("host_code", true, false)
 	ok("host_room_before_code", made == ["ROOM42"] and code_label != null and code_label.text == "ROOM42", str(made))
 	ok("host_waiting_text", (lg.find_child("host_waiting", true, false) as Label).text == "Waiting for your partner...")
+	ok("host_hotspot_steps_join_the_wifi_first", lg.host_box.find_children("*", "Label", true, false).any(func(l): return l.text.contains("They join this Wi-Fi first")))
 	ok("host_big_qr", lg.find_child("host_qr", true, false) != null)
 	ok("host_no_join_controls", lg.server_edit == null or not lg.server_edit.is_visible_in_tree())
 	var q := QR.join_parse(QR.join_text(lg.join_info("Net", "pw", "10.0.0.2:7777")))

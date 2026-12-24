@@ -22,10 +22,16 @@
     X(lvl_traded) X(ot_check) X(ball_emit) X(ball_anim) X(ball_anim_partner) X(ball_task) \
     X(link_send) X(link_recv) \
     X(gift_additem) X(gift_removeitem) X(gift_givemon) X(gift_giveegg) X(trade_talk) X(save_message) \
-    X(ff_first) X(ff_next) X(hm_knows) X(hm_surf) \
+    X(ff_first) X(ff_next) X(hm_knows) X(hm_surf) FR_EVO_ITEM_HOOK(X) \
     X(pre_init) X(start_multi) X(ctrl_link_opp) X(opp_exec_completed) X(opp_intro_wait) \
     FR_PIC_HOOKS(X) X(ai_setup) X(ai_switch) X(opp_choose_mon) \
     X(tr_bag_pc) FR_CFRU_HOOKS(X)
+/* trade items as stones (not a CFRU build: it keeps its own item effects and trade_evo is not offered there) */
+#ifdef GAME_CFRU_EXP_MAX_BL
+#define FR_EVO_ITEM_HOOK(X)
+#else
+#define FR_EVO_ITEM_HOOK(X) X(evo_item) X(evo_item_cb)
+#endif
 /* the link VS screen's outcome word after a wild pair battle (a flee or a catch is not a defeat). Every FireRed/LeafGreen build,
  * the CFRU one too: its DrawLinkBattleVsScreenOutcomeText is FireRed's, byte for byte */
 #define FR_ENDTEXT_HOOK(X) X(wild_end_text)

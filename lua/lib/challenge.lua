@@ -34,6 +34,14 @@ local M = {}
 -- pret labels and layouts, reference only
 M.STORAGE_PTR = N("gPokemonStoragePtr") -- gPokemonStoragePtr: currentBox u8 (+3 pad), boxes[14][30] of BoxPokemon (80 bytes)
 M.BOXES, M.SLOTS, M.BOX_MON = K.PC_BOXES or 14, K.PC_BOX_MONS or 30, mon.BOX_BYTES
+-- A packed PC (lib/mon.lua) is not touched: the fallen stay in the party, marked and at 0 HP (_lay)
+M.PACKED_PC = mon.packed_pc(K)
+
+-- The PC's storage pointer; 0 (not in EWRAM) when its boxes cannot be read
+local function storage(m)
+  if M.PACKED_PC then return 0 end
+  return m.read32(M.STORAGE_PTR)
+end
 -- marked fallen: BoxPokemon +30 (pret: the unused u16, value 0xFA11; 1.9.2: its unused bit 15), not in the checksum and copied
 -- with the Pokémon (lib/mon.lua marked / mark_at); M.FALLEN is the u16 of an unmarked 0 once marked
 M.FALLEN = mon.mark16(0)
@@ -60,6 +68,9 @@ for _, k in ipairs({ { "SB1_UNUSED", M.HOME }, { "SB2_DEX_OWNED", M.SB2_OWNED },
 end
 M.OFF = #missing > 0 and table.concat(missing, ", ") or nil
 M.TRAINER = 8              -- BATTLE_TYPE_TRAINER
+-- battles nobody can catch in, not the player's encounter: Wally's / the old man's catching lesson (bit 9), FireRed's
+-- unidentified ghost (bit 15) and Teachy TV (bit 16). On Emerald bits 15 and 16 only come with BATTLE_TYPE_TRAINER
+M.NO_ENCOUNTER = 0x200 | 0x8000 | 0x10000
 M.BALLS = 12               -- items 1-12 are the Poké Balls
 M.SCAN_EVERY = 120         -- frames between two looks at the boxes (Soul Link's own fallen areas)
 --- area -> flag: MAPSEC 0x00-0x57 (Hoenn) at 0x264-0x2BB, 0xC4-0xD4 (Emerald's own) at 0x493-0x4A3 (lua/data/flags.lua: unused)
@@ -107,6 +118,15 @@ function M.area_mark(save, sec)
   end
   local f = M.area_flag(sec)
   if f then save:write_flag(f, 1) end
+end
+local function area_unmark(save, sec)
+  if M.AREAS then
+    local a, bitv = area_addr(save, sec)
+    if a then save.mem.write8(a, save.mem.read8(a) & ~bitv) end
+    return
+  end
+  local f = M.area_flag(sec)
+  if f then save:write_flag(f, 0) end
 end
 -- The "modified" mark (rule-lock): SaveBlock1.unused + 0x20, u16 magic 0x4D44 then a u8 count of the Challenge rule
 -- changes both players accepted after the game started. The magic keeps an old save's leftovers from reading as a mark.
@@ -195,7 +215,7 @@ C.__index = C
 ---@return table
 function M.new(mem, save)
   return setmetatable({ mem = mem, save = save, own = {}, fell = {}, no_catch = false, battle = false, areas = nil,
-    peer_f = nil, peer_c = nil, peer_t = nil, sent = nil, center = nil, center_stat = nil, scan_at = 0, known = nil,
+    peer_f = nil, peer_c = nil, peer_t = nil, peers = {}, seen_lives = {}, sent = nil, center = nil, center_stat = nil, scan_at = 0, known = nil,
     lives = nil, lives_max = nil, zero_said = false }, C)
 end
 
@@ -229,7 +249,7 @@ end
 -- The first free box slot from the last box down, or nil
 function C:_free_slot()
   local m = self.mem
-  local base = m.read32(M.STORAGE_PTR)
+  local base = storage(m)
   if not ewram(base) then return nil end
   for b = M.BOXES - 1, 0, -1 do
     for s = 0, M.SLOTS - 1 do
@@ -260,6 +280,37 @@ function C:_said_kept()
   return strings.get("note.kept_party")
 end
 
+-- A game whose boxes the mod does not write (PACKED_PC): the fallen stay where they are, marked, and at 0 HP whatever healed them.
+-- The player may put them in the PC by hand; its records may not keep the mark (not measured), so this session also
+-- knows them by personality (self.laid), and Soul Link's area is kept in the save.
+function C:_lay(list, go, kept, soul, linked)
+  local m, new = self.mem, 0
+  if not self.laid then -- the first look at this game: the ones marked before are old news
+    self.laid = {}
+    for _, p in ipairs(list) do if p.marked and p.has and not p.egg then self.laid[p.pid] = true end end
+  end
+  local function lay(i)
+    local p = list[i + 1]
+    if not self.laid[p.pid] then
+      self.laid[p.pid] = true
+      if i ~= kept then new = new + 1 end
+      if soul then M.mark_failed(self.save, met(m.readRange(p.a, MON))) end
+    end
+  end
+  if kept then lay(kept) end
+  for _, i in ipairs(go) do
+    lay(i)
+    local a = list[i + 1].a
+    if not list[i + 1].marked then mon.mark_at(m, a) end
+    if m.read16(a + mon.HP) ~= 0 then m.write16(a + mon.HP, 0) end
+  end
+  self.own = {}
+  for _, p in ipairs(list) do if not p.egg then self.own[p.pid] = true end end
+  local said = kept and self:_said_kept() or nil
+  if new == 0 then return said end
+  return strings.get(linked and "note.soul_laid" or "note.laid")
+end
+
 -- with the player free: the fallen (and Soul Link's linked) to the box. Returns a notice or nil.
 function C:_bury(soul)
   local m, list = self.mem, self:_party()
@@ -267,7 +318,7 @@ function C:_bury(soul)
   local go, alive, linked = {}, 0, false
   for i, p in ipairs(list) do
     local is_mon = p.has and not p.egg
-    local dead = is_mon and (p.hp == 0 or self.fell[p.pid] or p.marked)
+    local dead = is_mon and (p.hp == 0 or self.fell[p.pid] or p.marked or M.PACKED_PC and self.laid and self.laid[p.pid])
     if is_mon and not dead and soul and self.peer_f and bit(self.peer_f, met(m.readRange(p.a, MON))) then dead, linked = true, true end
     if dead then go[#go + 1] = i - 1 elseif is_mon then alive = alive + 1 end
   end
@@ -277,10 +328,14 @@ function C:_bury(soul)
     kept = table.remove(go, 1)
     mon.mark_at(m, A.gPlayerParty + kept * MON)
   end
+  if M.PACKED_PC then return self:_lay(list, go, kept, soul, linked) end
   local boxed = 0
   for j = #go, 1, -1 do -- from the end: the slots before do not move
     local dst = self:_free_slot()
-    if not dst then break end
+    if not dst then -- every box is full: they stay in the party, marked (a healed one is still fallen), and go once there is room
+      for k = 1, j do mon.mark_at(m, A.gPlayerParty + go[k] * MON) end
+      break
+    end
     self:_to_box(go[j], dst)
     boxed = boxed + 1
   end
@@ -295,8 +350,8 @@ end
 -- the areas where this player's fallen were met (party and boxes) and, from the areas whose encounter failed: 32 bytes
 function C:_fallen_areas()
   local m = self.mem
-  local base = m.read32(M.STORAGE_PTR)
-  if not ewram(base) then return nil end
+  local base = storage(m)
+  if not ewram(base) and not M.PACKED_PC then return nil end
   local t = {}
   for i = 1, 32 do t[i] = 0 end
   local home = M.HOME and self.save:home()
@@ -306,7 +361,7 @@ function C:_fallen_areas()
   local function look(a, size)
     if mon.marked_at(m, a) and mon.has_at(m, a) then set_bit(t, met(m.readRange(a, size))) end
   end
-  for i = 0, M.BOXES * M.SLOTS - 1 do look(base + 4 + i * M.BOX_MON, M.BOX_MON) end
+  if not M.PACKED_PC then for i = 0, M.BOXES * M.SLOTS - 1 do look(base + 4 + i * M.BOX_MON, M.BOX_MON) end end
   for i = 0, math.min(m.read8(A.gPlayerPartyCount), 6) - 1 do look(A.gPlayerParty + i * MON, MON) end
   return string.char(table.unpack(t))
 end
@@ -334,7 +389,7 @@ end
 -- at the start of a wild battle: sets no_catch; returns a notice or nil
 function C:_encounter(r, p1)
   local m = self.mem
-  if m.read32(A.gBattleTypeFlags) & M.TRAINER ~= 0 then return nil end
+  if m.read32(A.gBattleTypeFlags) & (M.TRAINER | M.NO_ENCOUNTER) ~= 0 then return nil end
   local raw = m.readRange(A.gEnemyParty, MON)
   local species, shiny = mon.species(raw), mon.shiny(raw)
   if r.shiny_clause and shiny then return nil end
@@ -358,10 +413,16 @@ function C:_encounter(r, p1)
     if seen then why = "area"
     elseif seen == false then
       M.area_mark(self.save, sec)
-      if r.soul_link then self.enc = { sec = sec, pid = pid } end -- the pair's encounter of this area: caught or failed at the battle's end
+      self.marked = sec -- by this battle: undone if it turns out void
+      if r.soul_link then self.enc = { sec = sec, pid = string.unpack("<I4", raw) } end -- the pair's encounter of this area: caught or failed at the battle's end
     end
   end
   if not why then return nil end
+  -- a pair wild battle has a second wild Pokémon (slot 3) and one Ball switch for both: a shiny there must stay catchable
+  if r.shiny_clause then
+    local other = m.readRange(A.gEnemyParty + 3 * MON, MON)
+    if mon.has(other) and mon.valid(other) and mon.shiny(other) then return nil end
+  end
   self.no_catch = true
   return strings.get("note.nc_" .. why)
 end
@@ -370,7 +431,7 @@ end
 function C:_owns_pid(pid)
   local m = self.mem
   for _, p in ipairs(self:_party() or {}) do if p.has and p.pid == pid then return true end end
-  local base = m.read32(M.STORAGE_PTR)
+  local base = storage(m)
   if ewram(base) then
     for i = 0, M.BOXES * M.SLOTS - 1 do
       local a = base + 4 + i * M.BOX_MON
@@ -384,11 +445,47 @@ end
 function C:_enc_done()
   local e = self.enc
   self.enc = nil
+  -- a packed PC cannot be searched for a catch sent to it: the battle's own outcome says it
+  if M.PACKED_PC and A.gBattleOutcome and self.mem.read8(A.gBattleOutcome) == 7 then return false end -- B_OUTCOME_CAUGHT
   if not self:_owns_pid(e.pid) and M.mark_failed(self.save, e.sec) then
     self.scan_at = 0 -- the partner hears of it at the next look
     return true
   end
   return false
+end
+
+--- A pair wild battle ended in a capture, by either player: it is the pair's encounter and only one of the two can be
+--- caught, so nobody's area is failed (the caught one must not fall through the partner's empty hands)
+function C:caught() self.enc = nil end
+
+--- A game was loaded (or started): what this tracker held in memory belongs to the game before it, the partners' too
+--- (both games load together: each tells the other again, Coop:_on_hi)
+function C:reset()
+  self.own, self.fell, self.battle, self.no_catch, self.marked, self.enc = {}, {}, false, false, nil, nil
+  self.areas, self.sent, self.known, self.center, self.center_stat, self.scan_at = nil, nil, nil, nil, nil, 0
+  self.laid = nil -- the fallen known by personality: another game's may stand here
+  self.lives, self.lives_max, self.lives_at, self.zero_said, self.wait = nil, nil, nil, false, nil
+  self:forget()
+end
+
+--- The partner's "hi" named life `l` of its game (seat nil: a pair's only partner). A new one: it has not had this
+--- game's state yet, and what it told of an earlier game no longer holds
+---@param seat? integer
+---@param l string
+function C:peer_life(seat, l)
+  if self.seen_lives[seat or 0] == l then return end
+  self.seen_lives[seat or 0] = l
+  self.sent = nil
+  for s, p in pairs(self.peers) do
+    if (seat == nil or s == seat) and p.l and p.l ~= l then self.peers[s] = nil end
+  end
+  self:_combine()
+end
+
+--- The battle that just spent an area was cut by the connection (a pair wild battle): it spends and fails nothing
+function C:void()
+  if self.marked then area_unmark(self.save, self.marked) end
+  self.marked, self.enc = nil, nil
 end
 
 --- the primary types of the party as a bit mask (bit = the game's type number)
@@ -425,8 +522,9 @@ end
 --- the fallen of this game (marked in the boxes and the party, or at 0 HP in the party)
 ---@return integer
 function C:fallen_count()
+  -- in a pair battle the party also holds the partner's: their fainted ones are not this game's (by self.own)
   local m = self.mem
-  local base = m.read32(M.STORAGE_PTR)
+  local base = storage(m)
   local n = 0
   if ewram(base) then
     for i = 0, M.BOXES * M.SLOTS - 1 do
@@ -434,9 +532,12 @@ function C:fallen_count()
       if mon.marked_at(m, a) and mon.has_at(m, a) then n = n + 1 end
     end
   end
+  local here = {}
   for _, p in ipairs(self:_party() or {}) do
-    if p.has and not p.egg and (p.marked or p.hp == 0) then n = n + 1 end
+    here[p.pid] = true
+    if p.has and not p.egg and (p.marked or p.hp == 0 and (not self.battle or self.own[p.pid] and not self.friendly)) then n = n + 1 end
   end
+  for pid in pairs(M.PACKED_PC and self.laid or {}) do if not here[pid] then n = n + 1 end end -- put away by hand
   return n
 end
 
@@ -480,6 +581,16 @@ function C:_centers(none, city)
   return nil
 end
 
+--- Notes which of the player's own Pokémon lie fainted in the party now. Whoever is about to heal the party between two
+--- ticks (the end of a lost pair battle) calls it first, or the last faint would never have been seen.
+---@param r table the rules in force
+function C:faints(r)
+  if M.OFF or self.friendly or not (r.permadeath or r.soul_link or r.lives > 0) then return end -- friendly: a duel between the players, whose faints are not deaths
+  for _, p in ipairs(self:_party() or {}) do
+    if self.own[p.pid] and p.hp == 0 and p.has and not p.egg then self.fell[p.pid] = true end
+  end
+end
+
 --- Every 8 frames. r: the rules in force; free: in the overworld, outside a pair battle; p1: this player is Player 1; frame.
 --- Returns a notice for the player or nil. self.no_catch: the stub refuses Poké Balls.
 ---@param r table the rules in force
@@ -496,19 +607,20 @@ function C:tick(r, free, p1, frame)
   if inb and not self.battle and self:_enemy_pending() then -- the enemy is still being made: next tick
   elseif inb and not self.battle then
     self.wait = 0
-    self.battle = true
+    self.battle, self.marked = true, nil
     if r.first_encounter or r.dupes_clause or r.species_clause or r.unique_type or r.mono_p1 ~= "any" or r.mono_p2 ~= "any" then
       note = self:_encounter(r, p1)
     end
   elseif self.battle and self.save:overworld() then -- the bag and party screens of a battle are not BattleMainCB2: until home
     self.battle, self.no_catch = false, false
+  end
+  if not self.battle and not self.hold then -- hold: the cable may still call it void
+    self.marked = nil -- a finished battle's area is spent for good: a later void is another battle's
     if self.enc then self:_enc_done() end
   end
-  if pd and inb then
-    for _, p in ipairs(self:_party() or {}) do
-      if self.own[p.pid] and p.hp == 0 and not p.egg then self.fell[p.pid] = true end
-    end
-  elseif pd and free and m.read8(A.sGlobalScriptContextStatus) == 2 then
+  -- in and out of battle: a last Pokémon that faints of poison is healed by the whiteout before the player is free again
+  self:faints(r)
+  if pd and not inb and free and m.read8(A.sGlobalScriptContextStatus) == 2 then
     note = self:_bury(soul) or note
     if soul and frame >= self.scan_at then
       self.scan_at = frame + M.SCAN_EVERY
@@ -536,7 +648,8 @@ end
 --- the message for the partner when what it needs changed (nil otherwise)
 ---@param r table the rules in force
 ---@return table|nil
-function C:message(r)
+---@param life? string this game's life (the partner drops it once that life is over)
+function C:message(r, life)
   if M.OFF then return nil end
   if not (r.soul_link or r.species_clause or r.unique_type) then return nil end
   local f = r.soul_link and self.areas or nil
@@ -545,19 +658,46 @@ function C:message(r)
   local key = (f or "") .. "|" .. (c or "") .. "|" .. tostring(ty)
   if key == self.sent then return nil end
   self.sent = key
-  return { t = "cl", f = f and pair.hex(f) or nil, c = c and pair.hex(c) or nil, ty = ty }
+  return { t = "cl", f = f and pair.hex(f) or nil, c = c and pair.hex(c) or nil, ty = ty, l = life }
 end
 
 --- Forgets the last message sent, so the next one is sent again.
 function C:hello() self.sent = nil end
 
 local function hexok(h, n) return type(h) == "string" and #h == n * 2 and not h:find("[^%x]") end
+-- Bytewise OR of two bit maps of the same length (either may be nil)
+local function union(a, b)
+  if not (a and b) then return a or b end
+  return (a:gsub("()(.)", function(i, x) return string.char(x:byte() | b:byte(i)) end))
+end
 --- Stores the partner's rule state.
 ---@param msg table a "cl" message from the partner
 function C:on_message(msg)
-  self.peer_f = hexok(msg.f, 32) and pair.unhex(msg.f) or nil
-  self.peer_c = hexok(msg.c, M.DEX_BYTES) and pair.unhex(msg.c) or nil
-  self.peer_t = math.type(msg.ty) == "integer" and msg.ty >= 0 and msg.ty < (1 << 18) and msg.ty or nil
+  local from = math.type(msg.from) == "integer" and msg.from >= 0 and msg.from < 3 and msg.from or 0 -- the sender's seat
+  self.peers[from] = {
+    l = type(msg.l) == "string" and msg.l or nil,
+    f = hexok(msg.f, 32) and pair.unhex(msg.f) or nil,
+    c = hexok(msg.c, M.DEX_BYTES) and pair.unhex(msg.c) or nil,
+    t = math.type(msg.ty) == "integer" and msg.ty >= 0 and msg.ty < (1 << 18) and msg.ty or nil,
+  }
+  self:_combine()
+end
+
+--- A partner left for good: what they said stops counting (nil: everybody's, another room or the pair's only partner)
+---@param seat? integer
+function C:forget(seat)
+  if seat then self.peers[seat] = nil else self.peers = {} end
+  self:_combine()
+end
+
+function C:_combine()
+  -- a room of three has two partners: what either of them says counts
+  local f, c, t
+  for _, p in pairs(self.peers) do
+    f, c = union(f, p.f), union(c, p.c)
+    if p.t then t = (t or 0) | p.t end
+  end
+  self.peer_f, self.peer_c, self.peer_t = f, c, t
 end
 
 return M

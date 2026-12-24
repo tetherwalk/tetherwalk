@@ -60,8 +60,10 @@ static func base_sha1(game_id: String) -> String:
 ## The sentence for a game the joiner lacks: the exact game and version, and for a hack the original ROM it is made from
 static func missing_text(game_id: String) -> String:
 	var c := catalog(game_id)
+	if c.is_empty() and SlotStore.sha_ok(game_id): # a modified game the host plays: the same file or nothing
+		return Lang.t("This code belongs to a modified game. Both players need the same file: add yours here to join.")
 	if c.is_empty():
-		return Lang.t("The game this code belongs to is not one this version of the portal knows. Update the portal on both phones.")
+		return Lang.t("The game this code belongs to is not one this version of the portal knows. Update the portal on both devices.")
 	if c.hack:
 		var text := Lang.t("This game needs the ROM hack %s. Add its patch file here to join.") % c.name
 		if c.base != "":
@@ -256,7 +258,7 @@ static func scan_title(partner: String) -> String:
 
 static func scan_text(partner: String) -> String:
 	var who := partner if partner != "" else Lang.t("your partner")
-	return Lang.t("%s opens the game on their phone and shows its code. Scan it once and you are in. On the same home Wi-Fi no scan is needed: this screen finds them by itself.") % who
+	return Lang.t("%s opens the game on their device and shows its code. Scan it once and you are in. On the same home Wi-Fi no scan is needed: this screen finds them by itself.") % who
 
 
 ## The guest looked for the host for FIND_S seconds and nobody answered
@@ -266,7 +268,7 @@ static func not_found_title(partner: String) -> String:
 
 static func not_found_text(partner: String) -> String:
 	var who := partner if partner != "" else Lang.t("Your partner")
-	return Lang.t("%s has not opened this game yet, or is not on the same Wi-Fi as this phone. Ask them to tap Continue, check you are on the same Wi-Fi, then Try again.") % who
+	return Lang.t("%s has not opened this game yet, or is not on the same Wi-Fi as this device. Ask them to tap Continue, check you are on the same Wi-Fi, then Try again.") % who
 
 
 ## The partner's address after a successful Continue: kept for the next time

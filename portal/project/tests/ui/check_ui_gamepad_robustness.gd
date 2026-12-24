@@ -756,7 +756,7 @@ func gamepad_in_the_portal() -> void:
 	var page: Node = screen.tabs.get_child(4)
 	ok("pad_page_lists_the_controller", find_all(page, "Label", []).any(func(l): return l.text.begins_with("Connected: Test pad")))
 	var rows := find_all(page, "Button", []).filter(func(b): return String(b.name).begins_with("assign_"))
-	ok("pad_page_has_a_row_per_gba_key", rows.size() == 23, str(rows.size())) # ten GBA keys + Speed + Menu on the pad, ten keyboard keys, the keyboard's Speed key
+	ok("pad_page_has_a_row_per_gba_key", rows.size() == 29, str(rows.size())) # ten GBA keys + Speed + hold + two signals + Menu on the pad, ten keyboard keys, the keyboard's Speed, hold and signal keys
 	ok("pad_page_speed_rows", page.find_child("assign_Speed", true, false) != null and page.find_child("assign_speed_key", true, false) != null and page.find_child("reset_speed_key", true, false) != null)
 	ok("pad_page_option_rows", find_all(page, "CheckBox", []).filter(func(c): return not String(c.name).begins_with("listen_")).size() == 1 and find_all(page, "OptionButton", []).size() == 1 and find_all(page, "HSlider", []).size() == 5)
 	# remap from the page
@@ -778,6 +778,21 @@ func gamepad_in_the_portal() -> void:
 	await process_frame
 	ok("pad_page_reset", not g.maps.has("guid-one") and g.bindings_for("guid-one").A == "b:1")
 	ok("menus_back_to_the_default_after_reset", ui_button("ui_accept") == 1 and ui_button("ui_cancel") == 0)
+	# one button for two jobs is allowed, and both rows name the other one
+	page = screen.tabs.get_child(4)
+	ok("pad_page_no_note_without_a_shared_button", page.find_child("also_A", true, false) == null and page.find_child("also_Speed", true, false) == null)
+	page.find_child("assign_A", true, false).pressed.emit()
+	await process_frame
+	g._input(jb(0, JOY_BUTTON_RIGHT_STICK))
+	g._input(jb(0, JOY_BUTTON_RIGHT_STICK, false))
+	await process_frame
+	page = screen.tabs.get_child(4)
+	var on_a: Label = page.find_child("also_A", true, false)
+	var on_speed: Label = page.find_child("also_Speed", true, false)
+	ok("pad_page_row_names_the_other_job", on_a != null and on_a.text.ends_with(": Speed") and on_speed != null and on_speed.text.ends_with(": A"),
+		"%s / %s" % [on_a.text if on_a else "none", on_speed.text if on_speed else "none"])
+	page.find_child("reset_map", true, false).pressed.emit()
+	await process_frame
 	# the keyboard's Speed key from the page
 	page = screen.tabs.get_child(4)
 	page.find_child("assign_speed_key", true, false).pressed.emit()
@@ -983,6 +998,101 @@ func robustness() -> void:
 	ok("flush_on_pause_breadcrumb", sc.flushes == 1 and CrashLog._now.get("state") == "paused", str(CrashLog._now))
 	again._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
 	ok("resume_breadcrumb", CrashLog._now.get("state") == "running")
+	# an invitation link brings the open app back: the notification comes down the tree, and no node can be added until it is over
+	again.core = null
+	again.play_ctl.intent_of = func(): return load("res://invite_link.gd").make_far("100.101.1.2:7777", "AB23", "")
+	again.propagate_notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	await process_frame
+	ok("a_link_opens_the_join_page_in_the_open_app", is_instance_valid(again.join_screen) and again.join_screen.is_inside_tree()
+		and again.join_screen.room_edit.text == "AB23" and again.join_screen.far_edit.text == "100.101.1.2:7777")
+	again.play_ctl.intent_of = func(): return ""
+	if is_instance_valid(again.join_screen):
+		again.join_screen.closed.emit()
+	ok("the_lobby_is_back_after_the_link", again.lobby.visible)
+	# a link while a question is up: the code field asks for the focus and the question keeps it. Taken back at once, the field asked
+	# again without end and the app closed (a full stack)
+	var answers := []
+	var question = load("res://ui.gd").choice("T", "B", [{"text": "Yes", "kind": "primary", "on": func(): answers.append("yes")}, {"text": "No", "cancel": true}], {"owner": again})
+	await process_frame
+	await process_frame
+	again.play_ctl.intent_of = func(): return load("res://invite_link.gd").make_far("100.101.1.2:7777", "AB23", "")
+	again.propagate_notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	await process_frame
+	again.join_screen.room_edit.grab_focus()
+	await process_frame
+	await process_frame
+	ok("a_link_under_a_question_fills_the_join_page", again.join_screen.room_edit.text == "AB23")
+	ok("the_question_keeps_the_focus", question.is_ancestor_of(root.gui_get_focus_owner()), str(root.gui_get_focus_owner()))
+	question.cancel()
+	await process_frame
+	await process_frame
+	ok("the_question_closes_as_always", answers.is_empty() and not is_instance_valid(question))
+	again.join_screen.closed.emit()
+	await process_frame
+	# a link while a page is open over the lobby: the page waits, unseen, and is the one Back finds; the lobby never shows with it on top
+	again.play_ctl._open_settings()
+	await process_frame
+	var page: Control = again.screens.top().screen
+	again.propagate_notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	await process_frame
+	ok("a_link_covers_the_open_page", is_instance_valid(again.join_screen) and not page.visible and not again.lobby.visible)
+	again.join_screen.closed.emit()
+	await process_frame
+	ok("the_covered_page_is_back", page.visible and not again.lobby.visible and again.screens.top().screen == page)
+	# Join pressed there: the page is closed, never left over the game
+	again.propagate_notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	await process_frame
+	again.join_screen.play.emit("127.0.0.1:1", "AB23")
+	await process_frame
+	await process_frame
+	ok("joining_closes_the_covered_page", not is_instance_valid(page) and again.lobby.visible, str(again.screens.entries))
+	for d in root.find_children("*", "", true, false).filter(func(n): return n.has_method("cancel") and n.has_method("_is_current")):
+		d.cancel()
+	await process_frame
+	# this device is hosting: the link asks to leave first and the open room stays as it is
+	again.play_ctl._open_local(true)
+	await process_frame
+	var host_page: Control = again.screens.top().screen
+	again.propagate_notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	await process_frame
+	ok("a_link_while_hosting_asks_to_leave_first", not is_instance_valid(again.join_screen) and host_page.visible
+		and root.find_child("InviteRefused", true, false) != null)
+	if root.find_child("InviteRefused", true, false) != null:
+		root.find_child("InviteRefused", true, false).cancel()
+	host_page.closed.emit()
+	await process_frame
+	# the host page never got to host (the phone's Wi-Fi did not open): no game to leave, so the link opens under the question
+	for with_link in [true, false]:
+		var tag := "link" if with_link else "no_link"
+		again.play_ctl._open_local(true)
+		await process_frame
+		await process_frame
+		host_page = again.screens.top().screen
+		host_page._host._end_hosting()
+		host_page._on_hotspot_failed("permission denied")
+		await process_frame
+		if with_link:
+			again.propagate_notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+			await process_frame
+			ok("a_link_over_a_failed_host_page_is_taken", is_instance_valid(again.join_screen) and again.join_screen.room_edit.text == "AB23"
+				and root.find_child("InviteRefused", true, false) == null)
+		var failed := root.find_child("D23", true, false)
+		ok("the_failed_host_page_asks_" + tag, failed != null)
+		if failed != null:
+			failed.cancel()
+		await process_frame
+		await process_frame
+		if with_link and is_instance_valid(again.join_screen):
+			ok("cancel_leaves_the_join_page_alone", again.join_screen.visible and not again.lobby.visible)
+			again.join_screen.closed.emit()
+			await process_frame
+			await process_frame
+		ok("no_empty_host_page_stays_" + tag, not is_instance_valid(host_page) and again.lobby.visible and again.screens.entries.is_empty(), str(again.screens.entries))
+		if is_instance_valid(host_page):
+			host_page.closed.emit()
+			await process_frame
+	again.play_ctl.intent_of = func(): return ""
+	again.core = sc
 	root.remove_child(again)
 	ok("unload_on_exit_tree", sc.unloads == 1 and CrashLog._now.get("state") == "closed", str(CrashLog._now))
 	again.core = null
@@ -1103,6 +1213,7 @@ func waiting_gives_up() -> void:
 	s.wait_limit_s = 0.6
 	s.setup(func(): return "", func(_i): pass, "", fake)
 	s.join_port = 1 # nothing listens there
+	s.find_port = 0 # and no search on the network: another game on this machine would answer it
 	root.add_child(s)
 	await process_frame
 	fake.scanned.emit("WIFI:T:WPA;S:AndroidShare_4821;P:not-a-secret;;")
@@ -1111,7 +1222,7 @@ func waiting_gives_up() -> void:
 	ok("wait_gives_up_says_why", s.wait_note.text.contains("did not answer") and s.wait_note.text.contains("scan its new code") and s.look_again.visible
 		and not s.wait_dots.visible and not s.is_processing() and s.waiting, s.wait_note.text)
 	s.look_again.pressed.emit()
-	ok("look_again_starts_over", s.wait_title.text == "Waiting for player 1 to enter the game" and not s.look_again.visible and s.is_processing() and s.wait_note.text == "")
+	ok("look_again_starts_over", s.wait_title.text == "Waiting for your partner to enter the game" and not s.look_again.visible and s.is_processing() and s.wait_note.text == "")
 	ok("give_up_texts", LocalGame.give_up_text("waiting", false).contains("Start the game") and LocalGame.give_up_text("full", true).contains("two players")
 		and not LocalGame.give_up_text("unreachable", false).contains("new code"))
 	button(s.wait_box, "Cancel").pressed.emit()

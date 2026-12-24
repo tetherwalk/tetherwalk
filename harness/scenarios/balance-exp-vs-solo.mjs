@@ -42,7 +42,7 @@ async function expShareItem(e) {
   return 0;
 }
 // the opponents of the battle that has just started: { slot, species, level, yield } of every living one in gEnemyParty
-async function enemies(e) {
+export async function enemies(e) {
   const out = [];
   for (let s = 0; s < 6; s++) {
     const m = await partyMon(e, s, A.gEnemyParty);
@@ -53,7 +53,7 @@ async function enemies(e) {
 const sum = (mons, opts) => mons.reduce((s, m) => s + gain(m.yield, m.level, typeof opts === 'function' ? opts(m) : opts), 0);
 const expOf = async (e, slot = 0) => (await partyMon(e, slot)).exp;
 const show = (mons) => mons.map((m) => `${m.species}:L${m.level}:y${m.yield}`).join(' ');
-async function rule(d, k, v) {
+export async function rule(d, k, v) {
   const ok = await d.A.lua(`return tostring((coop.client:set_rule("${k}", ${v})))`);
   const got = await d.until(async () => (await d.B.lua(`return tostring(coop.client:_rules().${k})`)) === String(v).replace(/^"|"$/g, ''), { max: 300 }); // a string rule is passed quoted (Lua)
   if (ok !== 'true' || got < 0) throw new Error(`rule ${k} = ${v}: set ${ok}, reaches B ${got >= 0}`);
@@ -66,7 +66,7 @@ async function pairPct(e, n) {
 }
 
 // A alone (no room): A until it is back in the free world; the opponents with Growl and A's Tackle (slot 1) every round
-async function soloFight(d, max = 1500) {
+export async function soloFight(d, max = 1500) {
   const free = async () => (await inOverworld(d.A)) && (await d.A.r8(A.sGlobalScriptContextStatus)) === 2 && (await d.A.r8(A.sLockFieldControls)) === 0;
   await d.until(async () => !(await inOverworld(d.A)), { max: 600 });
   await d.step(240);
@@ -85,7 +85,7 @@ async function soloFight(d, max = 1500) {
   return { mons, n };
 }
 // a pair battle from its first turn: the opponents, then both until back in the world; the result of each and its EXP per slot
-async function pairFight(d, before) {
+export async function pairFight(d, before) {
   const mons = await enemies(d.A);
   if (before) await before(mons);
   await enemyMoves(d, GROWL);

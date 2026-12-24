@@ -615,6 +615,27 @@ function T.the_status_line_carries_unlocks_only_when_asked()
   assert(c:x_view() == nil, "asked off: the line is quiet again")
 end
 
+-- own_achievements off: the portal asks, and this player's game still records nothing
+function T.a_player_who_turned_them_off_gets_none()
+  local F = require("test.fake")
+  local Coop = require("lib.coop")
+  local K, A = require("data.symbols").const, require("data.symbols").addr
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  env.mem.write8(A.sGlobalScriptContextStatus, 2)
+  env.socket = F.relay().socket
+  local c = Coop.new(env)
+  local function frames(n) for _ = 1, n do c:on_frame(); F.stub_frame(env) end end
+  F.set_flag(env, K.FLAG_SYS_POKEMON_GET)
+  c.pair.rules = { own_achievements = false }
+  c:set_extras({ ac = true })
+  frames(200)
+  assert(c.x.ach == nil, "never looked")
+  c.pair.rules = {}
+  frames(200)
+  assert(c.x.ach and #c:x_view().ach.ev > 0, "on again: the starter counts")
+end
+
 -- ---- the clean/assisted bit between the two hosts ("ac", docs/protocol.md) --------------------------------------------
 
 function T.hold_keeps_the_pair_events_until_the_partner_s_bit_is_known()

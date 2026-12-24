@@ -23,7 +23,7 @@ import { msgRe, playerName } from '../lib/msg.mjs';
 
 export const title = 'story invitation: the partner is invited, guided by the indicator, and the scene starts in both';
 
-const partnerAvatarFollows = playerName(1), storyFlagsShared = playerName(2); // the partner's name in the ROM's language (note.player)
+const P1 = playerName(1), P2 = playerName(2); // the partner's name in the ROM's language (note.player)
 const SH = PLACE.sharedScene; // undefined on Emerald: Littleroot Town's trigger at (11,1)
 const SCENE = SH ? null : sym('LittlerootTown_EventScript_GoSaveBirchTrigger');
 const ZONE = SH?.zone ?? ZONE_LITTLEROOT, STEP = SH?.step ?? 'UP', BACK = SH ? SH.back : [11, 2], ARROW = SH?.arrow ?? 2;
@@ -68,8 +68,8 @@ export default async function (t, states) {
     const fromA = await blocked(d);
     const va = await view(d.A), vb = await view(d.B);
     t.check('A alone at the trigger: the scene is blocked as before and A waits for Player 2', (await pos(d.A)).x === BACK[0] && (await pos(d.A)).y === BACK[1]
-      && d.A.hasLog(msgRe('note.together_on'), fromA) && va.startsWith(`out:${story-flags-shared}`), `A ${posStr(await pos(d.A))}; A ${va}`);
-    t.check('B is invited to Littleroot Town, and in "invite" mode the indicator waits for Go', vb === `in:${partner-avatar-follows}:${ZONE}:false|-`, `B ${vb}`);
+      && d.A.hasLog(msgRe('note.together_on'), fromA) && va.startsWith(`out:${P2}`), `A ${posStr(await pos(d.A))}; A ${va}`);
+    t.check('B is invited to Littleroot Town, and in "invite" mode the indicator waits for Go', vb === `in:${P1}:${ZONE}:false|-`, `B ${vb}`);
     const fromA2 = d.A.logs.length;
     await d.walk(d.A, STEP, 1); // the same moment again: no second invitation
     await d.step(60);
@@ -77,12 +77,12 @@ export default async function (t, states) {
     await d.B.lua('coop.client:invite_answer(true)');
     await d.step(10);
     const go = await view(d.B);
-    t.check(`Go: B's indicator shows Player 1, the zone and the arrow (${ARROW}${ARROW === 2 ? ': up and to the right' : ''})`, go === `in:${partner-avatar-follows}:${ZONE}:true|${partner-avatar-follows}:${ZONE}:${ARROW}`, `B ${go}`);
+    t.check(`Go: B's indicator shows Player 1, the zone and the arrow (${ARROW}${ARROW === 2 ? ': up and to the right' : ''})`, go === `in:${P1}:${ZONE}:true|${P1}:${ZONE}:${ARROW}`, `B ${go}`);
     if (SH) { await warpVia(d.B, ...SH.warp, { adv: (n) => d.step(n) }); await route(d, d.B, SH.near); } // B a few tiles from A
     else await route(d, d.B, [['DOWN', 1], ['RIGHT', 7], ['UP', 5]]); // (11,5): A at (11,2) is on B's screen
     await d.step(10);
     const near = await view(d.B);
-    t.check('B walks near: A is on the screen and the indicator hides, the invitation stays', near === `in:${partner-avatar-follows}:${ZONE}:true|-`, `B ${posStr(await pos(d.B))} ${near}`);
+    t.check('B walks near: A is on the screen and the indicator hides, the invitation stays', near === `in:${P1}:${ZONE}:true|-`, `B ${posStr(await pos(d.B))} ${near}`);
     const fromB = d.B.logs.length;
     await tap(d, d.A, STEP, 18, 0);
     // the scene's pointer: Emerald's symbol, or (SH) whatever A's game started, which B's must match
@@ -103,7 +103,7 @@ export default async function (t, states) {
     await d.B.lua('coop.client:invite_answer(true)');
     await d.step(10);
     const never = await view(d.B);
-    t.check('"never": after Go there is no indicator, only the invitation', never === `in:${partner-avatar-follows}:${ZONE}:true|-`, `B ${never}`);
+    t.check('"never": after Go there is no indicator, only the invitation', never === `in:${P1}:${ZONE}:true|-`, `B ${never}`);
     if (SH) { // Route 101's grass stops A 5 tiles north of the scene, inside the default 6: a smaller together_tiles (host rule, set up for the test) keeps "away" reachable
       const ok = await d.A.lua('return tostring((coop.client:set_rule("together_tiles", 3)))');
       const got = await d.until(async () => (await d.B.lua('return tostring(coop.client:_rules().together_tiles)')) === '3', { max: 300 });
@@ -134,6 +134,6 @@ export default async function (t, states) {
     const house = await view(d.B);
     t.check('SaveBlock1 +0x24 is the escape warp: the tile in front of the door A went in by (0:9 (5,9))', esc.join(',') === '0,9,5,9', `A ${posStr(await pos(d.A))}; escape warp ${esc.join(',')}`);
     t.check('"always", A in the house: B sees Littleroot Town and an arrow to the door (B at (4,9), the door tile (5,9): to the right)',
-      anchor === '0:9 (5,9)' && house === `-|${partner-avatar-follows}:${ZONE_LITTLEROOT}:4`, `anchor ${anchor}; B ${posStr(await pos(d.B))} ${house}`);
+      anchor === '0:9 (5,9)' && house === `-|${P1}:${ZONE_LITTLEROOT}:4`, `anchor ${anchor}; B ${posStr(await pos(d.B))} ${house}`);
   } finally { await d.close(); }
 }

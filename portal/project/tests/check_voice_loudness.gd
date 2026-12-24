@@ -9,6 +9,7 @@ const GAME_RMS := 0.078 # the game's loudest measured stretch (the bar a normal 
 const TONE_HZ := 300.0
 const SECONDS := 0.9
 const SKIP_S := 0.3 # the limiter and the bus start up
+const TRIES := 6 # per level, see _measure
 const CREST_ENV_RMS := 0.2795 # RMS per unit amplitude of the speech-like envelope (full for 50 ms of every 500, a quarter otherwise)
 
 var fails := 0
@@ -34,8 +35,20 @@ func _sample(kind: String, rms: float, t: float, rng: RandomNumberGenerator) -> 
 	return 0.0
 
 
-# Plays the voice through a fresh remote seat and returns {rms, peak, corr, clipped} of what the mix bus carried
+# A measurement the machine cut is no measurement: on a busy one the generator runs dry or the capture fills up between two frames, and
+# Godot counts both. It is taken again; what the last try heard counts as it is, so a real defect still fails.
 func _measure(kind: String, rms: float, volume: float, gain_db: float) -> Dictionary:
+	var m := {}
+	for i in TRIES:
+		m = await _measure_once(kind, rms, volume, gain_db)
+		if m.cuts == 0:
+			break
+		print("VLD note: %s %.3f heard with %d cut(s), try %d of %d" % [kind, rms, m.cuts, i + 1, TRIES])
+	return m
+
+
+# Plays the voice through a fresh remote seat and returns {rms, peak, corr, clipped, cuts} of what the mix bus carried
+func _measure_once(kind: String, rms: float, volume: float, gain_db: float) -> Dictionary:
 	serial += 1
 	var c := Chat.new()
 	c.bus_prefix = "Ld%d" % serial
@@ -50,6 +63,8 @@ func _measure(kind: String, rms: float, volume: float, gain_db: float) -> Dictio
 	var total := int(Chat.RATE * SECONDS)
 	var got := PackedVector2Array()
 	var guard := 0
+	var skips0 := -1 # the generator's dry runs before the first push are not cuts
+	var skips := 0
 	while (played < total or c.mix_capture.get_frames_available() > 0) and guard < 400:
 		guard += 1
 		var room: int = r.playback.get_frames_available()
@@ -60,7 +75,11 @@ func _measure(kind: String, rms: float, volume: float, gain_db: float) -> Dictio
 			for i in n:
 				var v := _sample(kind, rms, float(played + i) / Chat.RATE, rng)
 				chunk[i] = Vector2(v, v)
+			if skips0 >= 0:
+				skips = r.playback.get_skips() - skips0
 			r.playback.push_buffer(chunk)
+			if skips0 < 0:
+				skips0 = r.playback.get_skips()
 			played += n
 		await create_timer(0.02).timeout
 		var k: int = c.mix_capture.get_frames_available()
@@ -68,6 +87,7 @@ func _measure(kind: String, rms: float, volume: float, gain_db: float) -> Dictio
 			got.append_array(c.mix_capture.get_buffer(k))
 		if played >= total and k == 0 and got.size() > 0:
 			break
+	var cuts: int = skips + c.mix_capture.get_discarded_frames() + (1 if played < total else 0)
 	c.queue_free()
 	await process_frame
 	var mix := AudioServer.get_mix_rate()
@@ -103,7 +123,7 @@ func _measure(kind: String, rms: float, volume: float, gain_db: float) -> Dictio
 	var b := (xc * ss - xs * sc) / det if det > 0.0 else 0.0
 	var explained := a * xs + b * xc
 	var corr := sqrt(clampf(explained / sumsq, 0.0, 1.0)) if sumsq > 1e-12 else 0.0
-	return {"rms": rms_out, "peak": peak, "corr": corr, "clipped": clipped, "n": n2}
+	return {"rms": rms_out, "peak": peak, "corr": corr, "clipped": clipped, "n": n2, "cuts": cuts}
 
 
 func _db(x: float) -> float:

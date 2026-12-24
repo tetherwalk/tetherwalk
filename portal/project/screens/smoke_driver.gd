@@ -9,6 +9,7 @@
 extends RefCounted
 
 const LocalGame := preload("res://local_game.gd")
+const Portal := preload("res://portal.gd")
 const Seats := preload("res://seats.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
 const Smoke := preload("res://smoke.gd")
@@ -179,6 +180,9 @@ func _smoke_entry() -> void:
 	for c in shell.get_children():
 		if c.get_script() == LocalGame:
 			c._host_here()
+			if shell.relay == null:
+				print("[smoke] local-host: port %d is taken" % Portal.LOCAL_PORT)
+				return
 			c._start_hosted()
 			print("[smoke] local-host: started")
 			_smoke_heartbeat()

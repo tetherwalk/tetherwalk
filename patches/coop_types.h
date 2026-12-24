@@ -182,6 +182,8 @@ void ff_next(void);
 #endif
 u8 hm_knows(void *mon, u16 move);
 u8 hm_surf(void *mon, u16 move);
+u8 evo_item(u8 slot, u16 item, u8 move);
+void evo_item_cb(u8 task, void *func);
 
 __attribute__((section(".header"), used))
 const struct Header coop_header = { STUB_MAGIC, STUB_VERSION, (u32)coop_cb1, COOP_GAME_CODE,

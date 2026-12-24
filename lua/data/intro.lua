@@ -4,7 +4,7 @@ return {
       stage = 1,
       cb2 = {
         [0x0816CEAD] = true,
-        [0x0816CC01] = true,
+        [0x0816CC01] = true, -- MainCB2_Intro
       },
     },
     {
@@ -17,14 +17,14 @@ return {
     {
       stage = 3,
       cb2 = {
-        [0x080AAB2D] = true,
+        [0x080AAB2D] = true, -- MainCB2#1
       },
       task = 0x080AAD65,
     },
     {
       stage = 2,
       cb2 = {
-        [0x080AAB2D] = true,
+        [0x080AAB2D] = true, -- MainCB2#1
       },
     },
     {

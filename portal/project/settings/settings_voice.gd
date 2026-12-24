@@ -58,6 +58,7 @@ func _fill_voice(box: VBoxContainer) -> void:
 	sec.add_child(test_row)
 	scr.voice_status = UI.label("", "DimLabel")
 	scr.voice_status.name = "VoiceTestStatus"
+	UI.live(scr.voice_status)
 	scr.voice_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	scr.voice_status.custom_minimum_size.x = 1.0 # lets the wrapped text shrink to the page instead of widening it
 	scr.voice_status.visible = false

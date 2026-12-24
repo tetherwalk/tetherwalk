@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { KEYS, KEEPALIVE_MS, dirMask, layout, Pad, Sender, encodeKeys, hello, credential, backoff, TEXT, text } from './project/phone/pad.js';
+import { CODES } from './lang.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const inside = (r, s) => r.x >= s.x - 0.01 && r.y >= s.y - 0.01 && r.x + r.w <= s.x + s.w + 0.01 && r.y + r.h <= s.y + s.h + 0.01;
@@ -128,11 +129,13 @@ test('backoff: quick, then capped at 3 s', () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5, 50].map(backoff), [400, 800, 1600, 3000, 3000, 3000, 3000]);
 });
 
-test('texts: five languages with the same keys; unknown falls back to English', () => {
+test('texts: every app language with the same keys; unknown falls back to English', () => {
   const keys = Object.keys(TEXT.en).sort();
-  for (const l of ['es', 'fr', 'de', 'it']) assert.deepEqual(Object.keys(TEXT[l]).sort(), keys, l);
+  for (const l of CODES) assert.deepEqual(Object.keys(TEXT[l]).sort(), keys, l);
   assert.equal(text('es-ES'), TEXT.es);
-  assert.equal(text('pt-BR'), TEXT.en);
+  assert.equal(text('pt-PT'), TEXT.pt);
+  assert.equal(text('in-ID'), TEXT.id); // old Android's code for Indonesian
+  assert.equal(text('ja-JP'), TEXT.en);
   assert.equal(text(undefined), TEXT.en);
 });
 

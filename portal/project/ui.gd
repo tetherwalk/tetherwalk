@@ -10,6 +10,10 @@ const TouchScroll := preload("res://touch_scroll.gd")
 const UIScale := preload("res://ui_scale.gd")
 
 
+const HEADING_LONG := 24 # characters
+const HEADING_STEP := 24 # font size, the smaller step of a long heading
+
+
 static func label(text: String, variation := "", wrap := true) -> Label:
 	var l := Label.new()
 	l.text = text
@@ -18,6 +22,8 @@ static func label(text: String, variation := "", wrap := true) -> Label:
 	if wrap:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if variation == "HeadingLabel" and text.length() > HEADING_LONG: # a sentence in the large pixel size took three or four lines on a phone
+		UITheme.sized(l, HEADING_STEP)
 	return l
 
 
@@ -25,6 +31,33 @@ static func label(text: String, variation := "", wrap := true) -> Label:
 static func fit_option(o: OptionButton) -> void:
 	o.fit_to_longest_item = false
 	o.clip_text = true
+
+
+# Screen reader (Godot's AccessKit): a control with words of its own is read as it is; the others get a name here.
+
+## The spoken name of a control that shows no words of its own (`what`, already translated). A SpinBox's focus goes to the field inside it,
+## which takes the same name.
+static func speak(c: Control, what: String) -> void:
+	c.accessibility_name = what
+	if c is SpinBox:
+		c.get_line_edit().accessibility_name = what
+
+
+## A drop-down's own text is its value: it is read as "what it chooses: value". The name follows the value however it is set (select()
+## has no signal, but every change of the shown text redraws).
+static func speak_option(o: OptionButton, what: String) -> void:
+	var say := func():
+		var now := what if o.text == "" else "%s: %s" % [what, o.text]
+		if o.accessibility_name != now:
+			o.accessibility_name = now
+	o.draw.connect(say)
+	o.item_selected.connect(func(_i: int): say.call())
+	say.call()
+
+
+## Text that appears or changes by itself (a notice, a connection state) is announced when the reader is free. Never for counters.
+static func live(c: Control) -> void:
+	c.accessibility_live = AccessibilityServer.LIVE_POLITE
 
 
 static func button(text: String, on_press: Callable, kind := "") -> Button:
@@ -71,10 +104,12 @@ static func _in_wrapping_page(b: Control) -> bool:
 ## so what the player typed or chose stays where it is.
 static func on_class(c: Control, fn: Callable) -> void:
 	var state := {"key": ""}
+	var id := c.get_instance_id() # not c itself: a deferred call that captured a control freed meanwhile is an error in the log
 	var run := func():
-		if not is_instance_valid(c) or not c.is_inside_tree():
+		var live := instance_from_id(id) as Control
+		if live == null or not live.is_inside_tree():
 			return
-		var cls := UIScale.size_class(c.get_viewport_rect().size)
+		var cls := UIScale.size_class(live.get_viewport_rect().size)
 		var key := "%s/%s" % [cls.width, cls.short]
 		if key != state.key:
 			state.key = key
@@ -111,49 +146,70 @@ static func is_bar(cls: Dictionary) -> bool:
 static func sub_header(back: Button, title: Label) -> Control:
 	var head := HBoxContainer.new()
 	head.add_child(back)
+	back.size_flags_vertical = Control.SIZE_SHRINK_CENTER # its own height beside a title in two lines
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.custom_minimum_size.x = 0.0
 	head.add_child(title)
 	var balance := Control.new() # keeps the title centred opposite the Back button
 	head.add_child(balance)
+	var last := {"for": "", "steps": 0}
+	var restyle := func(kind: String, px: int): # px 0 = the kind's own size
+		var want := kind if px == 0 else "%s%d" % [kind, px]
+		if title.theme_type_variation == want:
+			return
+		# A size may change the row it was picked for (a title in two lines brings a scroll bar, which narrows the page): the same view
+		# and title that keep changing it stay as they are: going round for ever fills the message queue and takes the app down
+		var now := "%s %s" % [head.get_viewport_rect().size, title.text]
+		last.steps = int(last.steps) + 1 if last["for"] == now else 0
+		last["for"] = now
+		if int(last.steps) > 12:
+			return
+		title.remove_meta("ui_size_base")
+		title.theme_type_variation = kind
+		if px != 0:
+			UITheme.sized(title, px)
 	var fit_balance := func():
 		if not is_instance_valid(head) or not head.is_inside_tree():
 			return
 		# The empty block opposite Back keeps the title centred; where the title (48 units, its longest word) would not fit with it, it
 		# goes (the title grew from 40 to 48 and a long word in German or Italian filled a 720-unit window)
-		var need := 0.0
-		var font: Font = title.get_theme_font("font")
-		var fs := title.get_theme_font_size("font_size")
-		for word in title.text.split(" ", false):
-			need = maxf(need, font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x)
 		var view := head.get_viewport_rect().size
 		var wide := not is_bar(UIScale.size_class(view))
-		var full := font.get_string_size(title.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-		var room := SafeFrame.rect(view).size.x - back.get_combined_minimum_size().x - 16.0
-		title.autowrap_mode = TextServer.AUTOWRAP_OFF if wide and full + 120.0 <= room else TextServer.AUTOWRAP_WORD_SMART
+		var row_w := minf(SafeFrame.rect(view).size.x, head.size.x) if head.size.x > 1.0 else SafeFrame.rect(view).size.x # the row as laid out: a page can be narrower than the safe frame
+		var room := row_w - back.get_combined_minimum_size().x - 24.0 # the separation twice: the empty balance block counts as a child
+		title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # never off: the title's own width would then widen the row it is measured against
+		var kind := "TitleLabel" if wide else "HeadingLabel"
+		var font: Font = title.get_theme_font("font", kind)
+		var full := 0.0
+		if wide: # a title that does not fit beside Back steps down (48, 40, 32) before it wraps
+			var base := title.get_theme_font_size("font_size", "TitleLabel")
+			var px := base
+			for step: int in [base, base * 5 / 6, base * 2 / 3]:
+				px = step
+				full = font.get_string_size(title.text, HORIZONTAL_ALIGNMENT_LEFT, -1, step).x
+				if full + 4.0 <= room:
+					break
+			restyle.call(kind, 0 if px == base else px)
 		if not wide: # On a bar the title takes what Back leaves; a word that does not fit steps down a size (24, then 20) instead of breaking mid-word
-			var row_w := minf(SafeFrame.rect(view).size.x, head.size.x) if head.size.x > 1.0 else SafeFrame.rect(view).size.x # the row as laid out: a page can be narrower than the safe frame
-			var avail := row_w - back.get_combined_minimum_size().x - 24.0 # the separation twice (the empty balance block counts as a child) and a little slack
-			var full_need := need * float(title.get_theme_font_size("font_size", "HeadingLabel")) / maxf(1.0, float(fs)) # the longest word at the bar's own size
-			var pick := 0
-			if full_need > avail:
-				pick = 20
-				for px in [24, 20]:
-					if full_need * float(px) / 32.0 <= avail:
-						pick = px
-						break
-			var want := "HeadingLabel" if pick == 0 else "HeadingLabel%d" % pick
-			if title.theme_type_variation != want:
-				title.theme_type_variation = "HeadingLabel"
-				if pick != 0:
-					UITheme.sized(title, pick)
-		balance.custom_minimum_size.x = 120.0 if wide and need + back.get_combined_minimum_size().x + 120.0 + 16.0 <= SafeFrame.rect(view).size.x else 0.0
+			# Each step is measured at the size it draws at, never scaled from the one in force: a font need not scale evenly, and a word that
+			# fits when measured small and does not when measured large would alternate between the two without end
+			var pick := 20
+			for px: int in [0, 24, 20]:
+				var fs: int = title.get_theme_font_size("font_size", kind) if px == 0 else UITheme.sized_px(kind, px)
+				var need := 0.0
+				for word in title.text.split(" ", false):
+					need = maxf(need, font.get_string_size(word, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x)
+				if need <= room:
+					pick = px
+					break
+			restyle.call(kind, pick)
+		balance.custom_minimum_size.x = 120.0 if wide and full + 120.0 <= room else 0.0 # else the title is centred in what Back leaves
 	on_class(head, func(cls: Dictionary):
 		var bar := is_bar(cls)
 		title.theme_type_variation = "HeadingLabel" if bar else "TitleLabel"
 		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if bar else HORIZONTAL_ALIGNMENT_CENTER
 		title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		head.add_theme_constant_override("separation", 12 if bar else 8)
+		head.add_theme_constant_override("separation", 12) # a long title keeps off Back and its focus ring
 		fit_balance.call())
 	head.resized.connect(fit_balance)
 	return head
@@ -202,6 +258,19 @@ static func edit(placeholder := "", text := "") -> LineEdit:
 	return e
 
 
+## What a scrolling list leaves free around its controls: a scroll cuts whatever is outside it, and the focus ring (at most 5 units, in
+## high contrast) is drawn outside its control
+const RING_ROOM := 6
+
+
+static func margin(c: Control, units: int) -> MarginContainer:
+	var m := MarginContainer.new()
+	for side in ["left", "top", "right", "bottom"]:
+		m.add_theme_constant_override("margin_" + side, units)
+	m.add_child(c)
+	return m
+
+
 ## A block of text (or any control) that never grows past max_width: it keeps the left edge and leaves the rest empty.
 static func capped(c: Control, max_width: float) -> Control:
 	var m := MarginContainer.new()
@@ -211,18 +280,48 @@ static func capped(c: Control, max_width: float) -> Control:
 	return m
 
 
+## A bar that never grows past max_width and stays in the middle of what holds it, over or under a page of that width.
+static func centred(c: Control, max_width: float) -> Control:
+	var m := MarginContainer.new()
+	m.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	m.add_child(c)
+	m.resized.connect(func():
+		var side := int(maxf(0.0, m.size.x - max_width) / 2.0)
+		m.add_theme_constant_override("margin_left", side)
+		m.add_theme_constant_override("margin_right", side))
+	return m
+
+
 ## A field whose placeholder only repeats what a label near it says (or whose example is not worth a line of its own): the placeholder
-## shows while the field is wide enough for all of it, and none shows when it would be cut.
-static func placeholder_or_nothing(e: LineEdit) -> void:
-	var full := e.placeholder_text
+## shows while the field is wide enough for all of it; when it would be cut, `short` takes its place if that one fits, else none shows.
+static func placeholder_or_nothing(e: LineEdit, short := "") -> void:
+	var texts := [e.placeholder_text, short]
 	e.resized.connect(func():
-		var w := e.get_theme_font("font").get_string_size(full, HORIZONTAL_ALIGNMENT_LEFT, -1, e.get_theme_font_size("font_size")).x
-		var fits := w <= e.size.x - e.get_theme_stylebox("normal").get_minimum_size().x
-		if e.placeholder_text != (full if fits else ""):
-			e.placeholder_text = full if fits else "")
+		var room := e.size.x - e.get_theme_stylebox("normal").get_minimum_size().x
+		var font := e.get_theme_font("font")
+		var px := e.get_theme_font_size("font_size")
+		var shown := ""
+		for t: String in texts:
+			if font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, px).x <= room:
+				shown = t
+				break
+		if e.placeholder_text != shown:
+			e.placeholder_text = shown)
 
 
 # Components. Every one reads tokens through its type variation in ui_theme.gd.
+
+## Makes `b` one pick of a group of toggles (give it a ButtonGroup): the chosen one has an accent border and a tick, so it does not rely
+## on colour alone. Returns b.
+static func choice_toggle(b: Button) -> Button:
+	b.toggle_mode = true
+	b.theme_type_variation = "ChoiceButton"
+	var mark := func(_x: Variant = null): b.icon = UITheme.tick(b.button_pressed)
+	b.toggled.connect(mark)
+	b.theme_changed.connect(mark) # another theme, another tick colour (not UITheme.bind: a caller may bind the button itself)
+	mark.call()
+	return b
+
 
 ## A switch: a 44x24 track and thumb. Pass the text for a labelled row (the row is the touch target), or "" for the bare control.
 static func switch(text := "", on := false, on_toggle := Callable()) -> CheckButton:
@@ -281,19 +380,36 @@ static func badge(text: String, tone := "") -> PanelContainer:
 
 ## A list row: one 56-unit tall touch target holding a title, an optional caption under it and an optional trailing control (a badge,
 ## a chevron). Returns the Button; its parts are named "title", "caption" and "trailing". Selecting calls on_press.
-static func list_row(title: String, caption := "", on_press := Callable(), trailing: Control = null) -> Button:
+static func list_row(title: String, caption := "", on_press := Callable(), trailing: Control = null, footer := "") -> Button:
 	var b := Button.new()
 	b.theme_type_variation = "ListRowButton"
 	b.custom_minimum_size.y = UITheme.MIN_BUTTON
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	speak(b, title) # the row's words are labels inside it
+	b.accessibility_description = "\n".join([caption, footer].filter(func(s): return s != ""))
 	if on_press.is_valid():
 		b.pressed.connect(on_press)
-	var hb := HBoxContainer.new()
+	var hb := BoxContainer.new() # a line; SavesScreen.stack_row turns it into a column where the buttons leave the words no room
 	hb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hb.add_theme_constant_override("separation", 12)
-	b.add_child(hb)
+	if footer == "":
+		b.add_child(hb)
+	else: # a line under the whole row, as wide as it: under the title it would share the width with the buttons
+		var stack := VBoxContainer.new()
+		stack.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		stack.alignment = BoxContainer.ALIGNMENT_CENTER
+		stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		stack.add_theme_constant_override("separation", 4)
+		b.add_child(stack)
+		stack.add_child(hb)
+		var line := label(footer, "CaptionLabel", false)
+		line.name = "footer"
+		line.clip_text = true
+		line.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		stack.add_child(line)
 	var col := VBoxContainer.new()
 	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -322,6 +438,9 @@ static func list_row(title: String, caption := "", on_press := Callable(), trail
 		# focus search does not look: the d-pad's right and left are chained by hand, row -> first button -> next, and back.
 		var chain: Array = [b]
 		chain.append_array([trailing] if trailing is BaseButton else trailing.get_children().filter(func(c): return c is BaseButton and c.focus_mode != Control.FOCUS_NONE))
+		for c in chain.slice(1): # "Load", "...": the same words on every row, so each one says whose it is
+			if c is Button:
+				speak(c, "%s: %s" % [c.tooltip_text if c.tooltip_text != "" else c.text, title])
 		for i in range(1, chain.size()):
 			chain[i - 1].focus_neighbor_right = chain[i - 1].get_path_to(chain[i])
 			chain[i].focus_neighbor_left = chain[i].get_path_to(chain[i - 1])
@@ -375,9 +494,12 @@ static func card(title: String, variation := "") -> Array:
 static func info_button(title: String, text: String) -> Button:
 	var b := button("i", func(): choice(title, text, [{"text": load("res://lang.gd").t("OK"), "kind": "primary", "cancel": true}], {"name": "info_dialog"}))
 	b.name = "info_button"
-	b.custom_minimum_size.x = UITheme.MIN_BUTTON
+	speak(b, load("res://lang.gd").t("About %s") % title)
+	b.accessibility_description = text
+	b.custom_minimum_size = Vector2(UITheme.MIN_BUTTON, UITheme.MIN_BUTTON)
 	b.tooltip_text = text
 	b.size_flags_horizontal = Control.SIZE_SHRINK_END
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER # square in a tall row too
 	return b
 
 
@@ -418,6 +540,19 @@ static func touch_scroll(scroll: ScrollContainer) -> void:
 	scroll.add_child(TouchScroll.new())
 
 
+## The page scrolls to the control that takes the focus, from its first layout on. Before it the scroll is 0 high: a focus given while
+## a screen opens (gamepad.gd focus) scrolled a control at the very top out of view, and the page opened with its title and Back cut.
+static func follow_focus(scroll: ScrollContainer) -> void:
+	scroll.resized.connect(func():
+		await scroll.get_tree().process_frame # the page's own controls take their places in this frame
+		if not is_instance_valid(scroll) or not scroll.is_inside_tree():
+			return
+		scroll.follow_focus = true
+		var f := scroll.get_viewport().gui_get_focus_owner()
+		if f != null and scroll.is_ancestor_of(f):
+			scroll.ensure_control_visible(f), CONNECT_ONE_SHOT)
+
+
 ## A screen: the safe frame around a scrolling page of a limited width, centred. Returns [frame, page]; the page is a VBox. The page
 ## is the scroll's width less `inset` (24 units; compact_inset on a compact width, where every unit counts) and at most max_width: a
 ## screen that changes its cap per size class calls set_page_width.
@@ -425,13 +560,16 @@ static func page(max_width := 1040, compact_inset := 24) -> Array:
 	var frame := SafeFrame.new()
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.follow_focus = true # a controller moves the focus: the page scrolls to it
+	follow_focus(scroll) # a controller moves the focus: the page scrolls to it
 	frame.add_child(scroll)
 	var center := CenterContainer.new()
 	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	scroll.add_child(center)
 	var box := VBoxContainer.new()
 	center.add_child(box)
+	# A page first laid out narrow is tall (its texts wrap); once it widens, the scroll may keep that height and the page would sit in
+	# the middle of it, with a gap on top. So the scroll sorts again whenever the page's own minimum changes.
+	center.minimum_size_changed.connect(func(): scroll.queue_sort.call_deferred())
 	box.set_meta("max_width", max_width)
 	box.set_meta("compact_inset", compact_inset)
 	scroll.resized.connect(func(): fit_page(box))
@@ -467,6 +605,20 @@ static func set_page_width(box: VBoxContainer, max_width: float) -> void:
 
 static func choice(title: String, body: String, actions: Array, opts := {}) -> Control:
 	return load("res://choice_dialog.gd").open(title, body, actions, opts)
+
+
+## The system's "open a file" dialog (on Android, the document picker), added under `parent`. `filter_text` is "*.ext ; Name"; a
+## cancelled dialog calls nothing.
+static func native_open(parent: Node, filter_text: String, on_path: Callable) -> void:
+	var d := FileDialog.new()
+	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	if not OS.has_feature("android"): # Android's picker filters by MIME type, and these files have none
+		d.filters = PackedStringArray([filter_text])
+	d.use_native_dialog = true
+	d.file_selected.connect(on_path)
+	parent.add_child(d)
+	d.popup_centered_ratio(0.7)
 
 
 ## Back, Esc, B or the Android back button: the cancel action of the dialog showing (a notice's only button). True when there was one.

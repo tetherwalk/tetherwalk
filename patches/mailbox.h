@@ -141,6 +141,8 @@
 /* joint save. Never cleared on reinstall. */
 #define MB_OFF_SV_PAIRED     0x5C5 /* u8   Lua: 1 = paired: the start menu's save waits for the partner's game (save_message) */
 #define MB_OFF_SV_STATE      0x5C6 /* u8   SV_*: the code asks (1); Lua answers go (2) or cancel (3); the code sets 0 when done */
+/* MB_CODE_*: a byte only the code uses. Lua never reads it, so it is not a field of the layout (MB_OFF_*, lib/mailbox.lua) */
+#define MB_CODE_EXP_SET      0x5C7 /* u8   party slots (bits) that share the fainted opponent's EXP (exp_share "party") */
 #define MB_OFF_TR_TEXT       0x5C8 /* TR_TEXT_BYTES: message, or the menu labels one after another (game charset, EOS) */
 /* Shared one-time scenes ("Shared scenes start in both games"). Never cleared on reinstall. */
 #define MB_OFF_SCENE_PTR     0x648 /* u32  the code: start address of the last one-time story script that started here */
@@ -306,6 +308,6 @@
  * the hook entries in this order (STUB_HOOKS in lua/lib/mailbox.lua). */
 #define STUB_MAGIC   0x54535043u /* "CPST" */
 #define STUB_VERSION 30u
-#define STUB_HOOK_COUNT 56u
+#define STUB_HOOK_COUNT 57u
 
 #endif

@@ -38,12 +38,14 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 			var row := HBoxContainer.new()
 			var url := TextEdit.new() # selectable, read-only: a streamer can also copy by hand
 			url.text = prefs.url(v)
+			UI.speak(url, L["view_" + v])
 			url.editable = false
 			url.custom_minimum_size = Vector2(0, 56)
 			url.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(url)
 			var copy := UI.button(L.copy, func(): DisplayServer.clipboard_set(prefs.url(v)))
 			copy.name = "Copy_" + v
+			UI.speak(copy, "%s: %s" % [L.copy, L["view_" + v]])
 			row.add_child(copy)
 			box.add_child(row)
 			if v == "scene":
@@ -52,12 +54,14 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 				var vurl := TextEdit.new()
 				vurl.name = "ObsVerticalUrl"
 				vurl.text = prefs.url_vertical()
+				UI.speak(vurl, L.obs_vertical_view % ObsPrefs.VERTICAL_SIZE)
 				vurl.editable = false
 				vurl.custom_minimum_size = Vector2(0, 56)
 				vurl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				vrow.add_child(vurl)
 				var vcopy := UI.button(L.copy, func(): DisplayServer.clipboard_set(prefs.url_vertical()))
 				vcopy.name = "Copy_scene_vertical"
+				UI.speak(vcopy, "%s: %s" % [L.copy, L.obs_vertical_view % ObsPrefs.VERTICAL_SIZE])
 				vrow.add_child(vcopy)
 				box.add_child(vrow)
 				box.add_child(UI.label(L.obs_vertical_note, "DimLabel"))
@@ -72,6 +76,7 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 	port.max_value = ObsPrefs.PORT_MAX
 	port.step = 1
 	port.value = prefs.port
+	UI.speak(port, L.port)
 	port.value_changed.connect(func(v: float):
 		c.set_port(int(v))
 		redraw.call_deferred())
@@ -100,6 +105,7 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 			"choice":
 				box.add_child(UI.label(Lang.t(e.label), "DimLabel"))
 				var opt := OptionButton.new()
+				UI.speak_option(opt, Lang.t(e.label))
 				opt.custom_minimum_size.y = 56
 				opt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long choice wraps instead of widening the page past the screen
 				opt.clip_text = true
@@ -123,6 +129,7 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 					names.append(prefs.value("skin")) # a skin whose folder is gone stays visible instead of silently changing
 				var sk := OptionButton.new()
 				sk.name = "ObsSkin"
+				UI.speak_option(sk, Lang.t(e.label))
 				sk.custom_minimum_size.y = 56
 				sk.clip_text = true
 				sk.fit_to_longest_item = false
@@ -164,6 +171,7 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 				box.add_child(UI.label(Lang.t(e.label), "DimLabel"))
 				var te := LineEdit.new()
 				te.name = "Text_" + e.id
+				UI.speak(te, Lang.t(e.label))
 				te.max_length = ObsPrefs.TEXT_MAX if e.kind == "text" else 7
 				if e.kind == "colour":
 					te.placeholder_text = "RRGGBB"
@@ -186,6 +194,7 @@ static func fill(box: VBoxContainer, redraw: Callable) -> void:
 				box.add_child(UI.label(t[1], "DimLabel"))
 				var le := LineEdit.new()
 				le.max_length = 20
+				UI.speak(le, t[1])
 				le.text = t[2]
 				le.text_submitted.connect(func(s: String): c.set_text(t[0], s))
 				le.focus_exited.connect(func(): c.set_text(t[0], le.text))
@@ -208,6 +217,7 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	box.add_child(UI.label(L.auto_port, "DimLabel"))
 	var wsp := SpinBox.new()
 	wsp.name = "ObsWsPort"
+	UI.speak(wsp, L.auto_port)
 	wsp.min_value = 1
 	wsp.max_value = 65535
 	wsp.step = 1
@@ -218,6 +228,7 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	box.add_child(UI.label(L.auto_password, "DimLabel"))
 	var pw := LineEdit.new()
 	pw.name = "ObsWsPassword"
+	UI.speak(pw, L.auto_password)
 	pw.secret = true
 	pw.text = c.ws_password
 	pw.max_length = 200
@@ -228,6 +239,7 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	var crow := HBoxContainer.new()
 	var cam := OptionButton.new()
 	cam.name = "ObsCamera"
+	UI.speak_option(cam, L.auto_camera)
 	cam.set_meta("opt_id", "obs/cam")
 	cam.custom_minimum_size.y = 56
 	cam.clip_text = true
@@ -257,6 +269,7 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	box.add_child(UI.label(L.auto_position, "DimLabel"))
 	var pos := OptionButton.new()
 	pos.name = "ObsCamPosition"
+	UI.speak_option(pos, L.auto_position)
 	pos.custom_minimum_size.y = 56
 	pos.clip_text = true
 	pos.fit_to_longest_item = false
@@ -279,6 +292,7 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	box.add_child(UI.label(L.auto_format, "DimLabel"))
 	var fmt := OptionButton.new()
 	fmt.name = "ObsCanvas"
+	UI.speak_option(fmt, L.auto_format)
 	fmt.custom_minimum_size.y = 56
 	fmt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fmt.add_item(L.auto_format_landscape, 0)
@@ -290,6 +304,7 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 	box.add_child(UI.label(L.auto_theme, "DimLabel"))
 	var th := LineEdit.new()
 	th.name = "ObsThemeUrl"
+	UI.speak(th, L.auto_theme)
 	th.max_length = ObsPrefs.THEME_URL_MAX
 	th.text = prefs.theme_url
 	th.placeholder_text = "https://"
@@ -305,11 +320,11 @@ static func _prepare_section(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Di
 
 ## The small (i) button: opens the explanation in a notice (the page itself carries no explanation text)
 static func info_button(box: Node, title: String, body: String, button_name: String) -> Button:
-	var b := UI.button("\u24d8", func(): Notices.open("D45", box, {"title": title, "body": body}, {}))
+	var b := UI.info_button(title, body)
+	for c in b.pressed.get_connections():
+		b.pressed.disconnect(c.callable)
+	b.pressed.connect(func(): Notices.open("D45", box, {"title": title, "body": body}, {}))
 	b.name = button_name
-	b.flat = true
-	b.focus_mode = Control.FOCUS_ALL
-	b.tooltip_text = title
 	return b
 
 
@@ -401,6 +416,7 @@ static func _pokelink(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Dictionar
 		var row := HBoxContainer.new()
 		var url := TextEdit.new() # selectable, read-only, like the view addresses
 		url.name = "PokelinkUrl_" + r[0]
+		UI.speak(url, r[1])
 		url.text = r[2]
 		url.editable = false
 		url.custom_minimum_size = Vector2(0, 56)
@@ -408,6 +424,7 @@ static func _pokelink(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Dictionar
 		row.add_child(url)
 		var copy := UI.button(L.copy, func(): DisplayServer.clipboard_set(r[2]))
 		copy.name = "PokelinkCopy_" + r[0]
+		UI.speak(copy, "%s: %s" % [L.copy, r[1]])
 		row.add_child(copy)
 		box.add_child(row)
 	box.add_child(UI.label(L.pokelink_names_note, "DimLabel"))

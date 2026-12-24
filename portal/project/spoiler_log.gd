@@ -68,6 +68,7 @@ func _confirm() -> void:
 	box.add_child(copy)
 	log_view = TextEdit.new() # read-only but selectable
 	log_view.name = "spoiler_text"
+	UI.speak(log_view, Lang.t("Spoiler log"))
 	log_view.editable = false
 	log_view.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY # a table of twelve species is one long line
 	log_view.custom_minimum_size.y = 520

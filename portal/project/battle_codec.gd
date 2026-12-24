@@ -29,7 +29,7 @@ static func decode(msg: Dictionary) -> Image:
 	var w = msg.get("w")
 	var h = msg.get("h")
 	var d = msg.get("d")
-	if not (w is float or w is int) or not (h is float or h is int) or not d is String or msg.get("z") != Z:
+	if not (w is float or w is int) or not (h is float or h is int) or not d is String or str(msg.get("z")) != Z:
 		return null
 	var wi := int(w)
 	var hi := int(h)

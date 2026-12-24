@@ -51,6 +51,7 @@ lua/lib/romselect.lua|0x080000bc|GBA ROM header: software version byte (hardware
 lua/lib/rom.lua|0x08000000|ROM base (GBA hardware, identical on every ROM): the start of the cartridge range; its end and the mod-owned top block come from the image size (expected.romSize)
 lua/lib/save.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
 lua/lib/save.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
+harness/scenarios/save-blocks-moving.mjs|0x02000000|EWRAM base, where every ROM has gHeap (GBA hardware / the engine's fixed heap address)
 lua/lib/screen.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
 lua/lib/screen.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
 harness/scenarios/rr41-basics.mjs|0x0203f780|rr41 mailbox address the scenario proves (patches/coop.c layout, Q3 bounds)

@@ -12,6 +12,8 @@ local loader = require("lib.loader")
 local gifts = require("lib.gifts")
 local rules = require("lib.rules")
 local duel = require("lib.duel")
+local follow = require("lib.follow")
+local peers = require("lib.peers")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local QUIET_CMD, say, M, Coop = C.QUIET_CMD, C.say, C.M, C.Coop
@@ -32,6 +34,20 @@ function Coop:_coord_script(ptr)
     if m.read32(base + i * 16 + 12) == ptr then return true end
   end
   return false
+end
+
+local HELD_KEYS = 0x2C -- struct Main's heldKeys
+local WAY_BACK = { { 0, -1, 0x40 }, { 0, 1, 0x80 }, { 1, 0, 0x10 }, { -1, 0, 0x20 } } -- facing 1 south .. 4 east: dx, dy, D-pad key
+
+--- Stopped on the first tile of a map entered on foot (the step back would leave the map): the player is not sent back, or the two
+--- would have to cross within the same few frames. The game takes the stopped step again on every frame, so the player waits on
+--- the tile and the scene starts when the partner crosses too; holding the way they came goes back.
+---@param pos table the player's position this frame
+---@return boolean
+function Coop:_waits_at_the_edge(pos)
+  local w, m = WAY_BACK[pos.dir], self.env.mem
+  return w ~= nil and follow.map_size(m, A.gMapHeader) ~= nil and not follow.in_map(m, A.gMapHeader, pos.x + w[1], pos.y + w[2])
+    and m.read16(A.gMain + HELD_KEYS) & w[3] == 0
 end
 
 --- Completes the command the stub just finished: reads its result and updates the mod's bookkeeping (ghost object ids, queues,
@@ -97,9 +113,11 @@ function Coop:_stub_collect_result()
     elseif p.cmd == mailbox.CMD.TRADE_OPEN then
       self.trade:opened(box:u8("CMD_RESULT") == 0)
     elseif p.cmd == mailbox.CMD.SCENE and p.back then
-      if box:u8("CMD_RESULT") ~= 0 then self.back = p.back end -- busy for an instant: tried again while still on the tile
+      if box:u8("CMD_RESULT") ~= 0 then self.back = p.back -- busy for an instant: tried again while still on the tile
+      elseif p.back.ls then self.scene_seq = box:u32("SCENE_SEQ") end -- ours: no story scene started
     elseif p.cmd == mailbox.CMD.SCENE and p.follow then
-      if box:u8("CMD_RESULT") ~= 0 then self.follow_in, self.follow = p.follow, nil end -- busy for an instant: again
+      -- busy for an instant: again, unless the partner who made the crossing left their game meanwhile
+      if box:u8("CMD_RESULT") ~= 0 then self.follow_in, self.follow = not p.follow.gone and p.follow or nil, nil end
     elseif p.cmd == mailbox.CMD.SCENE and p.ls then
       self:_ls_started(p)
     elseif p.cmd == mailbox.CMD.SCENE and p.move then -- the walk to the asker's tile
@@ -167,8 +185,11 @@ function Coop:_stub_blocked(pos)
     elseif kind == 2 then
       -- a story trigger under the player's feet was stopped: the player stands still (runningState NOT_MOVING, or the field
       -- takes the stopped step again on every frame and the trigger fires again) and steps back the way they came
-      self.env.mem.write8(A.gPlayerAvatar + 2, 0)
-      if self:_coord_script(box:u32("BLOCKED_ARG")) then self.back = { dir = pos.dir, x = pos.x, y = pos.y } end
+      local coord = self:_coord_script(box:u32("BLOCKED_ARG"))
+      if not (coord and self:_waits_at_the_edge(pos)) then
+        self.env.mem.write8(A.gPlayerAvatar + 2, 0)
+        if coord then self.back = { dir = pos.dir, x = pos.x, y = pos.y } end
+      end
       if not (self.follow or self.wait) then self:_invite_send(pos, box:u32("BLOCKED_ARG")) end
     end
     -- a crossing both make (this game following, or waiting on the far side): the partner is on the way, nothing to tell
@@ -180,15 +201,41 @@ function Coop:_stub_blocked(pos)
   end
 end
 
+--- May a refused player step back off the trigger tile now? A scripted step ignores collisions, so the tile is looked at first.
+---@param pos table the player's position this frame
+---@param b table the step back (Coop:_on_ls, "zn")
+---@return boolean? true: go; false: someone stands there, wait; nil: no way back (a wall, a ledge, the map's edge)
+function Coop:_back_clear(pos, b)
+  local w, m = WAY_BACK[b.dir], self.env.mem
+  local x, y = pos.x + w[1], pos.y + w[2]
+  if not (follow.in_map(m, A.gMapHeader, x, y) and follow.walkable(m, x, y)) then return nil end
+  for _, o in ipairs(self:_objects()) do if o.x == x and o.y == y then return false end end
+  local others = { self:_partner_ok() and self.remote or nil }
+  if self.trio then
+    others = {}
+    for _, s in ipairs(peers.present(self.peers, self.seat, true)) do others[#others + 1] = self.peers[s].remote end
+  end
+  for _, r in ipairs(others) do
+    if r.group == pos.group and r.map == pos.map and r.x == x and r.y == y then return false end
+  end
+  return true
+end
+
 --- Sends the step back off a stopped trigger tile.
 ---@param pos table the player's position this frame
 ---@return boolean sent true when it was sent and the frame ends
 function Coop:_stub_step_back(pos)
   local box = self.box
   local b = self.back
-  if b and (b.x ~= pos.x or b.y ~= pos.y or not loader.BACK[b.dir]) then
+  if b and (b.x ~= pos.x or b.y ~= pos.y or not loader.BACK[b.dir] or b.ls and (b.g ~= pos.group or b.m ~= pos.map)) then
     self.back = nil
   elseif b then
+    if b.ls then
+      local clear = self:_back_clear(pos, b)
+      if clear == false and self.frame - b.at < M.BACK_WAIT then return false end -- held (`_hold_controls`) until they move away
+      if not clear then self.back = nil; return false end
+      self:_hold_controls(true) -- the script takes the controls itself and gives them back
+    end
     self.back = nil
     local c = { cmd = mailbox.CMD.SCENE, go = loader.BACK[b.dir], back = b }
     box:send(c)
@@ -410,10 +457,12 @@ function Coop:_stub_ghost_plan(pos, gh)
   -- a game that is not on screen draws no ghosts (the plan below then removes any it holds); self.ghosts_shown is nil = shown
   local hide = self.ghosts_shown == false
   local shown1 = not hide and self:_shown_remote(pos, r1, 1) or nil
+  self:_ghost_pass(pos, obj, shown1, r1)
   local cmd = (extra or not self.replaying) and partner.plan(pos, shown1, obj, v1 or viewer, extra) or nil -- a replayed step goes on
   if cmd and cmd.cmd == mailbox.CMD.SPAWN then self:_ghost_style(cmd.gfx, shown1 and shown1.var, v1 or viewer) end
   if not cmd then
     local shown2 = not hide and self:_shown_remote(pos, r2, 2) or nil
+    self:_ghost_pass(pos, obj2, shown2, r2)
     cmd = (extra2 or not self.replaying2) and partner.plan(pos, shown2, obj2, v2 or viewer, extra2) or nil
     if cmd and cmd.cmd == mailbox.CMD.SPAWN then cmd.lid = mailbox.GHOST2_LOCAL_ID end
   end

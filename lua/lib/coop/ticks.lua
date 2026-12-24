@@ -18,13 +18,19 @@ local Coop = C.Coop
 --- speech: a new game's intro instead (Birch's speech, shared while the partner is in theirs too).
 ---@param speech? boolean true for a new game's intro
 function Coop:_scene_tick(speech)
-  local together = self:_partner_ok() and (speech or self.real_gate == 0 and not self.trade.s and not self.pair:busy()
-    and not self.native_save)
-  local r = not self.is_host and self.host_rules or self.pair.rules -- the dialogue mode in force (the host's in a room)
+  local ok = self:_partner_ok()
+  -- In a shared scene of a duo the distance rule does not apply: both games run the script, and a warp inside it puts one game
+  -- on the new map before the other (a trio counts its seats by it: coop_trio.lua). A session of ours that still waits for the
+  -- game to be free to open its script (the pause after a dropped partner) shows nothing and holds nothing.
+  local scene = not self.trio and self.scene ~= nil and self.scene.state == "shared"
+  local s = self.trade.s
+  local together = ok and not self.split and (speech or (self.real_gate == 0 or scene) and not (s and not (s.y and s.y.open))
+    and (not self.pair:busy() or self.pair:settled()) and not self.native_save)
+  local r = self:_rules() -- the rules in force (the host's in a room), defaults filled in: both games must read the same mode
   local sc = self.screen
-  sc.mode, sc.host = r and r.dialogue == "both" and "both" or "either", self.is_host
-  sc.conflict = r and r.answer_conflict == "host" and "host" or "agree" -- what two different menu answers do
-  sc.mixed = r ~= nil and r.siblings == "mixed" and screen.mixed_ok() -- each keeps the gender they chose (FireRed, LeafGreen)
+  sc.mode, sc.host = r.dialogue == "both" and "both" or "either", self.is_host
+  sc.conflict = r.answer_conflict == "host" and "host" or "agree" -- what two different menu answers do
+  sc.mixed = r.siblings == "mixed" and screen.mixed_ok() -- each keeps the gender they chose (FireRed, LeafGreen)
   sc.who = self:_partner_name() -- for the join's wait text (story.wait_partner)
   -- the "both" rounds wait for every seat here (none in a duo, also after a trio room)
   if self.trio then sc.need, sc.seat = self:_trio_present(), self.seat else sc.need, sc.seat = nil, nil end
@@ -33,9 +39,15 @@ function Coop:_scene_tick(speech)
   else
     sc.shared = self.scene ~= nil and self.scene.state == "shared" -- the script that runs is a shared scene
   end
+  local shared, last = sc.ran_shared, sc.last
   local out, note = sc:scene_tick(self.frame, together)
   if out then self:send(out) end
   if sc.ended and self:_partner_ok() then self:send({ t = "te" }) end -- our shared scene ended (screen.lua on_te)
+  -- A shared box left behind while the partner was away: its press never reaches them, so sharing is over for the rest of this
+  -- script. They hear it once they are back ("te"), else each game would wait at a different box for the other's press.
+  if shared and not ok and last and not (last.own or last.private) and sc.passed[last.key] then self.split, self.split_te = true, true end
+  if self.split_te and ok then self:send({ t = "te" }); self.split_te = nil end
+  if self.split and not sc.was_running then self.split = nil end
   if note then self:notify(note) end
   local th = sc:speed_msg()
   if th and self:_partner_ok() then self:send(th) end
@@ -69,7 +81,7 @@ local SOLO = {} -- the knob tick's per-battle key for a solo battle (a pair batt
 
 --- Extreme+ in a solo single trainer battle: the same search, profile and fallbacks as the pair's team, on the AI battler
 --- (battler 1) of a plain single battle that this game fights alone (no pair battle running). Runs once a frame, right after the
---- pair tick. Only a game with the oracle (English Emerald and FireRed) does anything; any other returns at once without reading.
+--- pair tick. Only a game with the oracle does anything; any other returns at once without reading.
 --- The gate (aiplus_play.wanted_solo: the rules say Extreme+, the battle type flags are TRAINER, plus the IS_MASTER bit the game
 --- sets) is decided once per battle, on the first frame the game says a battle is running. A failure turns the search off for that
 --- battle and never reaches the game. While aiplus_play.SOLO is off (Extreme+ ships in pair battles only) the gate says no, so a
@@ -117,7 +129,9 @@ function Coop:_tune_knobs_tick()
   if not k then return end
   if not k:in_battle() then
     if k.live then k:frame(nil) end
+    -- the driver (single or pair, the trainer's q) and the answer to "does the hook run here" belong to the battle that ended
     if self.knobs_play then self.knobs_play:frame(false) end
+    self.knobs_play, self.knobs_o = nil, nil
     return
   end
   local pr = self.pair
@@ -130,6 +144,13 @@ function Coop:_tune_knobs_tick()
     -- Custom's categories take their own level (tweaks.level_of), read by the runner at the battle's first frame
     ctx = { level = level, slave = pair_battle and (pr.o.id ~= 0 or not not (pr.o.wild or pr.o.duel)), owned = owned,
       level_of = function(id) return tweaks.level_of(r, level, id) end }
+    local o = pair_battle and pr.o
+    if o and o.a then
+      -- Trainer A and B (a lone trainer is both) and the opponent each one fights as (patches: Emerald A = battler 1, FireRed
+      -- and LeafGreen A = battler 3). gTrainerBattleOpponent_A does not name both, and in Emerald names neither
+      local a = K.BT_TWO_OPPONENTS and 1 or 3
+      ctx.lead, ctx.foes = o.a, { [a] = o.a, [4 - a] = o.lone and o.a or o.b }
+    end
   end
   local ok, err = pcall(k.frame, k, ctx)
   if not ok then

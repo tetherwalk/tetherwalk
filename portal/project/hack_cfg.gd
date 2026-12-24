@@ -60,13 +60,6 @@ static func modes(id: String) -> Array:
 	return RECORDS.get(id, {}).get("modes", [])
 
 
-static func mode_name(id: String, mode: String) -> String:
-	for m in modes(id):
-		if m[0] == mode:
-			return m[1]
-	return ""
-
-
 ## The hack's own randomizer switch names, in bit order
 static func rnd_names(id: String) -> Array:
 	return RECORDS.get(id, {}).get("rnd", [])

@@ -75,6 +75,18 @@ function T.each_tweak_and_back()
   assert(same(env, before), "back after a reload")
 end
 
+function T.exp_share_party_and_back()
+  local env = rom()
+  local m = env.mem
+  local before = snapshot(env)
+  local t = tweaks.new(env)
+  t:apply(rules.merge({ exp_share = "party" }))
+  for _, a in ipairs({ 0x0804A480, 0x0804A586, 0x0804A66A }) do assert(m.read16(a) == 0x42A4, "cmp r4, r4") end
+  assert(rules.merge({ exp_share = "party" }).exp_share == "party")
+  t:apply(rules.merge({ exp_share = "held" }))
+  assert(same(env, before), "held: the original bytes")
+end
+
 function T.an_unknown_rom_is_not_patched()
   local env = rom()
   env.mem.write16(0x080B5154, 0x1234)

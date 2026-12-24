@@ -343,6 +343,7 @@ async function section6(t, states) {
     await lockedRule(d, 'lives_badge', 2);
     await reads('7/7');
     await givePokemon(d.A, strong(TREECKO, mv, { slot: 1, count: 2 }));
+    for (const at of [0, 4]) await d.A.w32(PLAYER_PARTY + MON.bytes + at, 24); // not the first one's personality (qol-challenge-settings)
     await d.A.w16(PLAYER_PARTY + MON.bytes + MON.hp, 0);
     const fell = await reads('6/7');
     t.check('(6) a fallen Pokémon costs one of the 7 lives', fell === '6/7', fell);

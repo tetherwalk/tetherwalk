@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The hardened relay. Driven by relay.sh, which passes the env file (see relay.env.example).
+#
+# Host networking on purpose: a published port can reach the relay through Docker's userland proxy, which shows every player as the
+# address of the bridge gateway, and the per-address limits would then count all of them together. On the host's network the relay
+# sees each player's own address, and the host firewall applies to its ports.
+name: ${PROJECT:?}
+services:
+  relay:
+    image: ${RELAY_IMAGE:?}:current
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 10s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1
+    pids_limit: 100
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    logging:
+      driver: local
+      options: { max-size: 10m, max-file: '3' }
+    environment:
+      HOST: ${BIND:?}
+      PORT: ${PLAIN_PORT:?}
+      # the port without TLS answers this machine only, whatever the firewall says
+      PLAIN_HOST: ${PLAIN_BIND:-127.0.0.1}
+      TLS_PORT: ${TLS_PORT:?}
+      TLS_CERT: /tls/${CERT_FILE:?}
+      TLS_KEY: /tls/${KEY_FILE:?}
+      VOICE_PORT: ${VOICE_PORT:?}
+      HEALTH_PORT: ${HEALTH_PORT:?}
+      HEALTH_HOST: 127.0.0.1
+      STATE_FILE: /state/rooms.json
+      MAX_ROOMS: ${MAX_ROOMS:?}
+      # Empty means the relay's own default. MAX_CONNS etc. are listed in server/README.md.
+      MAX_CONNS: ${MAX_CONNS:-}
+      MAX_CONNS_PER_IP: ${MAX_CONNS_PER_IP:-}
+      MAX_ROOMS_PER_IP: ${MAX_ROOMS_PER_IP:-}
+      MAX_SLOTS_PER_IP: ${MAX_SLOTS_PER_IP:-}
+      # 0 only behind a proxy on this same machine: with no proxy, a loopback peer is a process of the server itself.
+      EXEMPT_LOOPBACK: ${EXEMPT_LOOPBACK:-1}
+    volumes:
+      - state:/state
+      - ${CERT_DIR:?}:/tls:ro
+      - ./probe.cjs:/probe.cjs:ro
+    healthcheck:
+      test: [CMD, node, /probe.cjs, health]
+      interval: 10s
+      timeout: 6s
+      retries: 3
+      start_period: 20s
+      start_interval: 1s
+volumes:
+  state:

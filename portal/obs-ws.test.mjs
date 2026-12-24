@@ -8,13 +8,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import http from 'node:http';
 import { findGodot } from '../harness/lib/platform.mjs';
+import { startChromium, NO_CHROMIUM } from '../harness/lib/chromium.mjs';
 import { FakeObs, DEFAULT_DEVICES, b64sha256 } from './obs-fake.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -371,16 +371,9 @@ T('the camera list per system, and the error when OBS has no camera input kind',
 });
 
 // ---- the overlay's real rectangles, measured in Chromium ----
-async function startBrowser() {
-  const require = createRequire(import.meta.url);
-  for (const dir of [process.env.PLAYWRIGHT_DIR, null].filter((d) => d !== undefined)) {
-    try { return await (dir ? createRequire(join(dir, 'package.json')) : require)('playwright').chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] }); } catch { /* next */ }
-  }
-  return null;
-}
-const browser = SKIP_GODOT ? null : await startBrowser();
+const browser = SKIP_GODOT ? null : (await startChromium({ ignoreDefaultArgs: ['--hide-scrollbars'] }))?.browser ?? null;
 if (browser) test.after(() => browser.close());
-test('the plan\'s rectangles equal the overlay\'s real Game frame and webcam hole in Chromium, for every layout, screen, mirror and position', { skip: browser ? false : 'no headless Chromium (set PLAYWRIGHT_DIR to a folder with playwright installed)' }, async () => {
+test('the plan\'s rectangles equal the overlay\'s real Game frame and webcam hole in Chromium, for every layout, screen, mirror and position', { skip: browser ? false : NO_CHROMIUM }, async () => {
   const obsDir = join(PROJECT, 'obs');
   const side = (label, area) => ({ label, badges: 3, badge_mask: 7, minutes: 125, area, deaths: 1, lives: 3, lives_max: 5, party: [] });
   const feed = { v: 1, live: true, challenge: { soul_link: true, permadeath: true }, room: 'ROOM-1', labels: { waiting: 'Waiting', nothing: 'Nothing yet', deaths: 'Deaths', badges: 'Badges', time: 'Time', area: 'Area', you: 'You', partner: 'Partner' },

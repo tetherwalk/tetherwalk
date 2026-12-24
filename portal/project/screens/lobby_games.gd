@@ -17,6 +17,7 @@ const NameStep := preload("res://name_step.gd")
 const SoloPlay := preload("res://screens/solo_play.gd")
 const NewGame := preload("res://new_game.gd")
 const Notices := preload("res://notices.gd")
+const DiaryPage := preload("res://diary_page.gd")
 const SavesScreen := preload("res://saves_screen.gd")
 const Settings := preload("res://settings.gd")
 const SlotScreen := preload("res://slot_screen.gd")
@@ -40,6 +41,8 @@ func _game_list() -> Array:
 		out.append({"sha1": r.sha1, "name": shell.roms_ctl._rom_name(r)})
 	for h in shell.hacks.list():
 		out.append({"sha1": h.sha1, "name": h.name})
+	for e in shell.roms_ctl.modified.lib.together(): # the modified games the check accepts
+		out.append({"sha1": e.sha1, "name": e.name})
 	return out
 
 # One card per save slot that holds a game, newest played first; with none, the one line that tells what the two buttons below do
@@ -51,21 +54,22 @@ func _fill_games() -> void:
 		c.queue_free()
 	var entries = MyGames.collect(shell.roms_ctl._slot_store(), _game_list(), shell.cfg, shell.friends.list)
 	_set_primary(shell.new_game_btn, entries.is_empty())
+	if is_instance_valid(shell.lobby_cards) and shell.lobby_cards.is_inside_tree():
+		shell.lobby_cards.set_mine_last(entries.is_empty())
 	if entries.is_empty():
 		var none := UI.label(Lang.t("No games yet. New game starts one, alone or with a partner. Join with a code enters a game your partner started."), "DimLabel")
 		none.name = "GamesEmpty"
 		shell.games_box.add_child(none)
-		_add_slots_button()
 		return
 	for i in entries.size():
 		shell.games_box.add_child(_game_card(entries[i], i == 0)) # only the newest card's Continue is the screen's primary action
 	_add_slots_button()
 
-# "Save slots" under the list: the six-slot screen of the selected game, also reachable from Library, the "..." menu, Saved games
+# "Save files" under the list: the six-slot screen of the selected game, also reachable from Library, the "..." menu, Saved games
 func _add_slots_button() -> void:
 	if shell.selected_rom == "":
 		return
-	var b := UI.button(Lang.t("Save slots"), shell.play_ctl._open_slots)
+	var b := UI.button(Lang.t("Save files"), shell.play_ctl._open_slots)
 	b.name = "SaveSlots"
 	shell.games_box.add_child(b)
 
@@ -79,6 +83,9 @@ func _set_primary(b: Button, on: bool) -> void:
 # about half the height, so three cards fit at 844x390).
 func _game_card(e: Dictionary, primary := false) -> Control:
 	var when := Lang.t("Last played %s") % SavesScreen.date_text(int(e.last)) if int(e.last) > 0 else Lang.t("Last played: unknown")
+	var gave := DiaryPage.last_session(shell.library.diary_path(str(e.sha1), int(e.slot)), shell.library.save_path(str(e.sha1), int(e.slot)), int(e.last))
+	if gave != "":
+		when += " · " + gave
 	var c := UI.card("", "CardPanel")
 	c[0].name = "Game_%s_%d" % [str(e.sha1).left(8), int(e.slot)]
 	c[0].set_meta("sha1", e.sha1)
@@ -119,6 +126,8 @@ func _game_card(e: Dictionary, primary := false) -> Control:
 		alone.name = "PlayAlone"
 		buttons.add_child(alone)
 	buttons.add_child(shell.play_ctl._overflow_button(Lang.t("More"), func(): _games_menu(e)))
+	for b: Button in buttons.get_children(): # every card has these: each one says which game it is for
+		UI.speak(b, "%s: %s" % [b.tooltip_text if b.tooltip_text != "" else b.text, e.title])
 	row.add_child(buttons)
 	UI.on_class(row, func(cls: Dictionary):
 		var side: bool = cls.width != UIScale.COMPACT or cls.short # a row (text left, buttons right) unless a phone is held upright
@@ -248,6 +257,7 @@ func _join_with_code() -> void:
 # `plan`: a Continue's (JoinGame.continue_plan with the game), whose search finds the host by the pair id instead of a typed code.
 func _open_join(resume := {}, plan := {}) -> void:
 	CrashLog.note("continue" if not plan.is_empty() else "join with a code")
+	var under: Array = shell.play_ctl.cover_pages() # none unless a link opened this
 	shell.lobby.hide()
 	var s := LocalGame.new()
 	s.join_only = true
@@ -258,27 +268,28 @@ func _open_join(resume := {}, plan := {}) -> void:
 	shell.join_screen = s
 	s.my_name = shell.play_ctl._host_name()
 	s.cannot_play = shell.play_ctl._cannot_play
+	shell.play_ctl._wire_invite(s)
 	s.prepare_join = _prepare_join
 	var pair: Variant = shell.cfg.get_value("portal", "local_pair", {})
 	s.setup(shell.play_ctl.start_relay, func(info: Dictionary): shell.local_info = info, str(shell.cfg.get_value("portal", "local_server", Settings.server(shell.cfg))), null, Callable(),
 		pair if pair is Dictionary else {}, shell.play_ctl._remember_pairing)
 	s.closed.connect(func():
 		s.queue_free()
-		shell.lobby.show())
+		shell.play_ctl.uncover_pages(under))
 	s.play.connect(func(server: String, room: String):
 		var info: Dictionary = s.join_target
 		s.queue_free()
+		shell.play_ctl.close_pages(under)
 		shell.lobby.show()
 		var wifi := s.game_wifi()
 		var made := {"slot": card_slot, "reused": true} if (not plan.is_empty() and str(info.get("game", "")) == "") else _join_slot(info, server)
 		if made.is_empty():
 			return
 		var go := func():
-			shell.play_ctl._play(room, server, true, false, "")
-			shell.first_join_run = str(info.get("game", "")) != "" and shell.playing_slot > 0 and not bool(made.get("reused", false))
-			if shell.core != null:
+			shell.play_ctl._play(room, server, true, false, "", func():
+				shell.first_join_run = str(info.get("game", "")) != "" and shell.playing_slot > 0 and not bool(made.get("reused", false))
 				shell.game_wifi = wifi
-				shell.game_hotspot = false
+				shell.game_hotspot = false)
 		if str(info.get("game", "")) != "" and not bool(made.get("reused", false)): # a pair this device has no save file for: its partner is named first
 			_name_guest(shell.selected_rom, int(made.slot), go)
 		else:
@@ -343,7 +354,7 @@ func _sha1_of_game(game: String) -> String:
 	for h in shell.hacks.list():
 		if str(h.sha1) == game or str(h.get("id", "")) == game:
 			return str(h.sha1)
-	return ""
+	return game if shell.roms_ctl.modified.lib.full_coop(game) else ""
 
 func _name_of_game(sha1: String) -> String:
 	for g: Dictionary in _game_list():

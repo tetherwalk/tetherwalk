@@ -296,6 +296,20 @@ end
 M.GRID_MARGIN = K.MAP_OFFSET or 7
 M.KEEP_X0, M.KEEP_X1, M.KEEP_Y0, M.KEEP_Y1 = -9, 10, -7, 9
 
+--- Whether the two players can see each other: r is inside the engine's window around me, on me's map or across a connection (rel:
+--- Geo:rel). The window leans one tile to a side; it is taken at its wider reach both ways, so both games answer the same.
+---@param me table?
+---@param r table?
+---@param rel function?
+---@return boolean
+function M.in_sight(me, r, rel)
+  if not (me and r) then return false end
+  local dx, dy
+  if r.group == me.group and r.map == me.map then dx, dy = r.x - me.x, r.y - me.y
+  elseif rel then dx, dy = rel(me, r) end
+  return dx ~= nil and math.abs(dx) <= math.max(-M.KEEP_X0, M.KEEP_X1) and math.abs(dy) <= math.max(-M.KEEP_Y0, M.KEEP_Y1)
+end
+
 --- The partner's position r as the ghost shows it on this player's grid: on a map connected to me's (rel: Geo:rel, the maps laid
 --- side by side as the game lays them), inside the grid's margin and the engine's window around the player, a copy on me's map
 --- with the tile there; otherwise r itself (on me's map already, or elsewhere: no ghost). dims: me's map { w, h } (Geo:map).

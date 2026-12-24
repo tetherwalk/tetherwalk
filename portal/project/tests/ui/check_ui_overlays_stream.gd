@@ -224,6 +224,13 @@ func overlay_in_the_game() -> void:
 	main.invite_box.gui_input.emit(tap_box)
 	main._update_partner(false)
 	ok("invitation_tapped_away_waits_for_the_menu", not main.invite_box.visible)
+	# "Ask first": the partner's game stands still until the answer, so a stray tap beside the buttons does not hide the question
+	st["invite"] = {"out": false, "who": "Player 1", "zone": "Route 104", "go": false, "text": "Player 1 wants to go on with the story at Route 104. Go on?"}
+	main._on_status(st)
+	main._update_partner(false)
+	main.invite_box.gui_input.emit(tap_box)
+	main._update_partner(false)
+	ok("a_question_that_holds_the_partner_survives_a_tap", main.invite_box.visible)
 	st.erase("invite")
 	main._on_status(st)
 	main._update_partner(false)
@@ -905,7 +912,7 @@ func overlay_settings_and_editor() -> void:
 	var cbs := find_all(page, "CheckBox", [])
 	var sliders := find_all(page, "HSlider", [])
 	ok("overlays_page", page.name == "Overlays" and opts.size() == 8 and cbs.size() == 5 and sliders.size() == 4 and button(page, "Place the overlays") != null
-		and button(page, "Reset to defaults") != null, "%d %d %d" % [opts.size(), cbs.size(), sliders.size()])
+		and button(page, "Reset the overlay look and places") != null, "%d %d %d" % [opts.size(), cbs.size(), sliders.size()])
 	ok("overlays_page_has_a_preview_in_the_current_look", main.game_settings.sample.panel.get_theme_stylebox("panel") is StyleBoxTexture)
 	var texts: Array = find_all(page, "Label", []).map(func(l): return l.text)
 	ok("overlays_page_explains_a_zero", texts.any(func(t): return t.contains("stays while your partner")), str(texts))
@@ -920,7 +927,10 @@ func overlay_settings_and_editor() -> void:
 	ok("overlay_slider_applies", main.overlay_prefs.value("opacity") == 55 and is_equal_approx(main.invite_box.modulate.a, 0.55))
 	cbs[0].toggled.emit(true) # the status band
 	ok("overlay_toggle_applies", main.overlay_prefs.value("show_band") == true)
-	button(page, "Reset to defaults").pressed.emit()
+	button(page, "Reset the overlay look and places").pressed.emit()
+	var ask := dlg_named("reset_overlays_dialog")
+	ok("overlay_reset_asks_first", ask != null and main.overlay_prefs.value("style") == "modern")
+	button(ask, "Reset").pressed.emit()
 	saved = ConfigFile.new()
 	saved.load(main.config_path)
 	ok("overlay_reset_button", main.overlay_prefs.values == OverlayPrefs.new().values and saved.get_value("overlay", "style", "") == "pixel"
@@ -960,6 +970,99 @@ func overlay_settings_and_editor() -> void:
 	await process_frame
 
 
+# The boxes are laid out again when something that feeds the layout changes, and only then
+func boxes_layout_checks() -> void:
+	var made := await ms1_game(Vector2(1080, 1920), 480.0)
+	var main = made[1]
+	main.obs_ctl.set_panel(false)
+	main.stream_prefs.set_value("on", false)
+	main.extras_prefs.set_value("party_hp", true)
+	main.overlay_prefs.set_value("show_band", true)
+	var st := ms1_status()
+	st["x"]["peer"] = {"hp": [12, 22, 20, 20]}
+	st["invite"] = {"out": true, "text": "Waiting for Player 2..."}
+	st["hint"] = {"who": "Player 2", "zone": "Route 103", "dir": 4}
+	main._on_status(st)
+	main._notice("Your partner connected.")
+	var ctl = main.boxes_ctl
+	var rest := func() -> int: # frames until the boxes settle, then how many layouts ten idle frames take
+		for f in 6:
+			main._update_boxes(false)
+			await process_frame
+		var n: int = ctl.layouts
+		for f in 10:
+			main._update_boxes(false)
+			await process_frame
+		return ctl.layouts - n
+	var idle: int = await rest.call()
+	ok("boxes_idle_frames_lay_out_nothing", idle == 0 and main.notice.visible and main.invite_box.visible and main.partner_hint.visible and main.extras_box.visible,
+		"%d layouts, %s" % [idle, [main.notice.visible, main.invite_box.visible, main.partner_hint.visible, main.extras_box.visible]])
+	var key: Control = main.pad.controls.values()[0]
+	var changes := {
+		"notice_text": func(): main._notice("Your partner left the room. You can go on alone."),
+		"notice_hidden": func(): main.notice.hide(),
+		"invite_text": func(): st["invite"] = {"out": true, "text": "Waiting for Ashley to answer..."}; main._on_status(st),
+		"invite_gone": func(): st.erase("invite"); main._on_status(st),
+		"hint_text": func(): st["hint"] = {"who": "Player 2", "zone": "Petalburg Woods", "dir": 4}; main._on_status(st),
+		"hint_off": func(): main.overlay_prefs.set_value("show_hint", false),
+		"hint_on": func(): main.overlay_prefs.set_value("show_hint", true),
+		"extras_content": func(): st["x"]["peer"] = {"hp": [1, 22]}; main._on_status(st),
+		"band_text": func(): main.hud.text = "Connecting to the room, one moment...\nsecond line",
+		"menu_badge": func(): main.menu_badge.visible = not main.menu_badge.visible,
+		"screen_rect": func(): main.screen.position += Vector2(0, 6),
+		"view_size": func(): made[0].size = made[0].size + Vector2i(0, 40),
+		"safe_area": func(): SafeFrame.probe = [40, 60, 40, 60],
+		"key_rect": func(): key.position += Vector2(0, -12),
+		"pad_hidden": func(): main.pad.hide(),
+		"preference": func(): main.overlay_prefs.set_value("pos_notice", "bottom"),
+		"ui_scale": func(): main.overlay_prefs.set_value("size", "large"); main._restyle_overlays(),
+		"custom_spot": func(): main.overlay_prefs.set_custom("notice", 0.2, 0.7),
+		"menu_handle": func(): main.touch_prefs.set_value("menu_handle", "off"),
+		"language": func(): Lang.set_code("es"),
+		"box_moved_by_another": func(): main.extras_box.position += Vector2(30, 30),
+	}
+	for name: String in changes:
+		var n: int = ctl.layouts
+		changes[name].call()
+		main._update_boxes(false)
+		var again: bool = ctl.layouts > n
+		var after: int = await rest.call()
+		ok("boxes_lay_out_again_%s" % name, again and after == 0, "laid out %s, then %d in ten idle frames" % [again, after])
+	# the menu, within one frame: from the next one on the shell covers the boxes itself
+	main.overlay_prefs.set_value("show_band", true) # the band shows either way, so only the menu changes
+	await rest.call()
+	var laid: int = ctl.layouts
+	main.menu.show()
+	main._update_boxes(false)
+	ok("boxes_lay_out_again_menu_opened", ctl.layouts > laid)
+	main.menu.hide()
+	Lang.set_code("en")
+	SafeFrame.probe = []
+	await ms1_drop(made)
+
+class CountingCore extends FakeCore:
+	var grabs := 0
+	var picture := Image.create(240, 160, false, Image.FORMAT_RGBA8)
+	func get_image() -> Image:
+		grabs += 1
+		return picture
+
+# A displayed frame copies the picture out of the core once, shares it, and the receivers leave it as it was
+func one_picture_per_frame() -> void:
+	var made := await overlay_game(Vector2.ZERO)
+	var main = made[1]
+	var core := CountingCore.new()
+	core.picture.fill(Color(0.4, 0.2, 0.8))
+	var sent := core.picture.get_data()
+	main.core = core
+	main.battle_link.role = "fight"
+	core.grabs = 0
+	main._process(0.05)
+	ok("one_picture_copy_per_frame", core.frames > 0 and core.grabs == 1, "%d frames, %d copies" % [core.frames, core.grabs])
+	ok("shared_picture_is_left_as_it_was", core.picture.get_format() == Image.FORMAT_RGBA8 and core.picture.get_data() == sent)
+	main.battle_link.role = ""
+	await ms1_drop(made)
+
 func _initialize() -> void:
 	if not start_run():
 		return
@@ -972,5 +1075,7 @@ func _initialize() -> void:
 	await game_menu_sections()
 	await overlay_settings_and_editor()
 	await stream_panel_checks()
+	await boxes_layout_checks()
+	await one_picture_per_frame()
 	await w0_overlaps()
 	finish_run()

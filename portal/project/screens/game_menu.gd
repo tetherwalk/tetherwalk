@@ -7,10 +7,12 @@
 
 extends RefCounted
 
+const SavesScreen := preload("res://saves_screen.gd")
 const CommandCard := preload("res://command_card.gd")
 const ExtrasPrefs := preload("res://extras_prefs.gd")
 const Gamepad := preload("res://gamepad.gd")
 const Lang := preload("res://lang.gd")
+const VideoPrefs := preload("res://video_prefs.gd")
 const LayoutEditor := preload("res://touch_layout_editor.gd")
 const PickCard := preload("res://pick_card.gd")
 const Portal := preload("res://portal.gd")
@@ -26,9 +28,16 @@ const VoiceChat := preload("res://voice_chat.gd")
 const VoiceFallback := preload("res://voice_fallback.gd")
 const VoicePerm := preload("res://voice_perm.gd")
 const VoicePrefs := preload("res://voice_prefs.gd")
+const VoiceTalk := preload("res://voice_talk.gd")
 const WatchPanel := preload("res://watch_panel.gd")
+const InviteLink := preload("res://invite_link.gd")
+const WatchState := preload("res://watch_state.gd")
+const TouchPad := preload("res://touch_pad.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
+
+
+var _watch_end: SceneTreeTimer = null # the running count before the card of an ended battle closes
 
 
 func _init(main) -> void:
@@ -48,16 +57,19 @@ func _open_layout_editor() -> void:
 func _toggle_menu() -> void:
 	if shell.game_settings != null: # Esc or Back inside the settings: back to the game
 		shell.panels_ctl._close_game_settings()
+		shell.panels_ctl._back_to_menu()
 	elif shell.ach_screen != null:
 		shell.panels_ctl._close_achievements()
+		shell.panels_ctl._back_to_menu()
 	elif shell.saves_screen != null:
 		shell.panels_ctl._close_saves()
+		shell.panels_ctl._back_to_menu()
 	elif shell.route_guide != null:
 		shell.panels_ctl._close_guide()
+		shell.panels_ctl._back_to_menu()
 	elif shell.menu.visible:
 		if shell.menu_page != "menu": # Esc or Back inside the room's sheet: back to the menu
-			shell.menu_page = "menu"
-			_fill_menu()
+			_open_menu_page()
 		else:
 			shell.menu.hide()
 	else:
@@ -116,6 +128,17 @@ func _fill_main_page() -> void:
 	_tile(Lang.t("Achievements"), shell.panels_ctl._open_achievements)
 	_tile(Lang.t(RouteGuideData.LABELS.menu), shell.panels_ctl._open_guide)
 	_tile(Lang.t("Settings"), shell.panels_ctl._open_game_settings)
+	_tile(Lang.t("Save a picture"), func():
+		shell.menu.hide() # the notice that says where it went is under the sheet
+		shell.save_picture())
+	if VideoPrefs.clip_seconds() > 0:
+		_tile(Lang.t("Save a clip"), func():
+			shell.menu.hide()
+			shell.save_clip())
+	if shell.watch_state.active: # WB: with a controller the small card has no key of its own
+		_tile(Lang.t("Stop watching"), func():
+			shell.menu.hide()
+			_watch_close())
 	var leash: Variant = shell.status.get("leash") # the leash stretched for a while, a warp to the partner's tile
 	if leash is Dictionary and leash.get("far", false) == true:
 		_tile(Lang.t("Go to my partner"), func():
@@ -135,9 +158,17 @@ func _open_requests_page() -> void:
 	shell.menu_page = "requests"
 	_fill_menu()
 
+# Back from a sheet of its own: the focus is on what opened it again (for a keyboard or a pad in use)
 func _open_menu_page() -> void:
+	var from: String = shell.menu_page
 	shell.menu_page = "menu"
 	_fill_menu()
+	if not (shell._by_keys or shell.gamepad.in_use):
+		return
+	var room := Lang.t("Room")
+	for b in shell.menu_box.find_children("*", "Button", true, false):
+		if (from == "requests" and b.name == "requests_row") or (from == "room" and b.text == room):
+			b.grab_focus()
 
 # One tile of the Menu's grid: a plain button (the checks and a controller find it by its text)
 func _tile(text: String, on_press: Callable) -> Button:
@@ -172,7 +203,7 @@ func _fill_requests_page() -> void:
 		row.add_child(shell.roms_ctl._button(Lang.t("Reject"), func(): _answer_request(q, false)))
 		box.add_child(row)
 	if save_asked:
-		box.add_child(UI.label(Lang.t("Your partner asks to load %s") % str(sq.get("label", Lang.t("a save")))))
+		box.add_child(UI.label(Lang.t("Your partner asks to load %s") % SavesScreen.source_text(sq.get("label"))))
 		var row := HBoxContainer.new()
 		row.add_child(shell.roms_ctl._button(Lang.t("Accept"), func(): shell.panels_ctl._answer_save(true), "primary"))
 		row.add_child(shell.roms_ctl._button(Lang.t("Reject"), func(): shell.panels_ctl._answer_save(false)))
@@ -227,7 +258,7 @@ func _pick_changed() -> void:
 	if not off.is_empty():
 		shell.trio_pick_revealed.emit(off)
 
-# WB: the watch panel, rebuilt only when what it shows changed
+# WB: the watch card, rebuilt when what it shows changed or the room it has did (_watch_relayout)
 func _watch_changed() -> void:
 	if shell.watch_overlay == null or not is_instance_valid(shell.watch_overlay):
 		return
@@ -235,8 +266,53 @@ func _watch_changed() -> void:
 		shell.watch_overlay.remove_child(c)
 		c.queue_free()
 	shell.watch_overlay.visible = shell.watch_state.active
+	var took := Rect2()
 	if shell.watch_state.active:
-		shell.watch_overlay.add_child(WatchPanel.build(shell.watch_state, _watch_close))
+		took = WatchPanel.place(shell.watch_overlay, shell.watch_state, _watch_room(), _watch_close, _watch_toggle)
+	if shell.pad != null:
+		shell.pad.card_rect = took # a tap on the card is not a tap on the picture
+	_watch_timer()
+
+func _watch_relayout() -> void:
+	if shell.watch_state.active:
+		shell._as_seat()
+		_watch_changed()
+
+# the picture, the safe frame, and what the card must not cover (the touch controls) or had better not (lines and boxes)
+func _watch_room() -> Dictionary:
+	var blocks: Array = []
+	var soft: Array = []
+	var origin: Vector2 = shell.watch_overlay.global_position
+	if shell.pad != null and shell.pad.visible:
+		for c: Control in shell.pad.controls.values():
+			if c.visible:
+				blocks.append(Rect2(c.global_position - origin, c.size).grow(TouchPad.GROW))
+		if shell.pad.prefs.value("menu_handle") != "never":
+			var safe: Rect2 = shell.pad.safe_rect()
+			blocks.append(Rect2(Vector2(safe.get_center().x - TouchPad.HANDLE.x / 2.0, safe.position.y), TouchPad.HANDLE))
+	for c: Control in [shell.hud, shell.notice, shell.invite_box, shell.partner_hint, shell.extras_box, shell.menu_badge]:
+		if c != null and is_instance_valid(c) and c.visible and c.size.x > 0.0 and c.size.y > 0.0 and not (c is Label and c.text == ""):
+			soft.append(Rect2(c.global_position - origin, c.size))
+	return {"view": shell.watch_overlay.size, "safe": shell.game_ctl._safe(), "picture": Rect2(shell.screen.position, shell.screen.size),
+		"blocks": blocks, "soft": soft}
+
+func _watch_toggle() -> void:
+	shell.watch_state.full = not shell.watch_state.full
+	_watch_changed.call_deferred() # the card that was tapped is still handling the tap
+
+# at the end the result stays a few seconds, then the card closes by itself
+func _watch_timer() -> void:
+	if not (shell.watch_state.active and shell.watch_state.state == WatchState.ENDED):
+		_watch_end = null
+		return
+	if _watch_end != null:
+		return
+	var t: SceneTreeTimer = shell.get_tree().create_timer(WatchPanel.result_seconds)
+	_watch_end = t
+	t.timeout.connect(func():
+		if _watch_end == t:
+			shell._as_seat()
+			_watch_close())
 
 func _watch_close() -> void:
 	if shell.core != null:
@@ -338,11 +414,40 @@ func _trio_split(on: bool) -> void:
 	shell.roms_ctl._save_cfg()
 	shell.panels_ctl._apply_change("free_mode", on)
 
+# The invitation to this online room: copy the link, or let the partner scan it (invite_link.gd)
+func _fill_invite() -> void:
+	if not shell.online_rooms or shell.playing_local:
+		return
+	var link := InviteLink.make({"room": str(shell.status.room), "relay": shell.server_text, "game": shell.play_ctl._game_identity(shell.selected_rom),
+		"players": 3 if shell.trio_room.active or shell.room_seats == 3 else 2})
+	if link == "":
+		return
+	var copy = shell.roms_ctl._button(Lang.t("Copy invite link"), func(): DisplayServer.clipboard_set(link))
+	copy.name = "CopyInvite"
+	shell.menu_box.add_child(copy)
+	var qr := TextureRect.new()
+	qr.name = "InviteQr"
+	qr.texture = ImageTexture.create_from_image(QR.image(link, 3))
+	qr.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	shell.menu_box.add_child(qr)
+	shell.menu_box.add_child(UI.label(Lang.t("Your partner can scan this or open the link."), "DimLabel"))
+
+const SIGNAL_EVERY_MS := 1000
+var _signal_ms := -SIGNAL_EVERY_MS
+
+# Quick signal n (1-based, ExtrasPrefs.SIGNALS), from the Room page's buttons or a bound key or button: only with a partner and
+# the option on, at most one a second. The game client says it was sent (or why not).
+func send_signal(n: int) -> void:
+	if shell.core == null or shell.status.get("partner", false) != true or not shell.extras_prefs.value("signals"):
+		return
+	if Time.get_ticks_msec() - _signal_ms < SIGNAL_EVERY_MS:
+		return
+	_signal_ms = Time.get_ticks_msec()
+	shell.core.run_lua("coop.signal(%d)" % n)
+
 # The room's own sheet: its status and code, joining or creating another room, the quick signals and the pair statistics
 func _fill_room_page() -> void:
-	shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Back"), func():
-		shell.menu_page = "menu"
-		_fill_menu()))
+	shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Back"), _open_menu_page))
 	shell.menu_box.add_child(UI.label(Lang.t("Room"), "HeadingLabel"))
 	shell.menu_box.add_child(UI.label(shell.flow_ctl._status_text()))
 	if shell.trio_room.active: # a trio room: its card of three players (a duo room keeps the partner line above and nothing more)
@@ -353,6 +458,7 @@ func _fill_room_page() -> void:
 		shell.menu_box.add_child(code)
 		shell.menu_box.add_child(UI.label(Lang.t("Share this code with your partner."), "DimLabel"))
 		shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Copy code"), func(): DisplayServer.clipboard_set(str(shell.status.room))))
+		_fill_invite()
 		shell.menu_box.add_child(shell.roms_ctl._button(Lang.t("Leave room"), shell.flow_ctl._ask_leave))
 		if VoicePerm.available(): # a build that cannot record shows nothing about voice
 			_fill_voice_room()
@@ -368,6 +474,7 @@ func _fill_room_page() -> void:
 	elif shell.online_rooms: # the online room entry is hidden in this alpha (BetaScope.ONLINE_ROOMS_OFFERED)
 		var join := HBoxContainer.new()
 		var edit := UI.edit(Lang.t("Room code"))
+		UI.speak(edit, Lang.t("Room code"))
 		edit.max_length = 8
 		edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		join.add_child(edit)
@@ -379,7 +486,7 @@ func _fill_room_page() -> void:
 		var sigs := HFlowContainer.new()
 		for si in ExtrasPrefs.SIGNALS.size():
 			sigs.add_child(shell.roms_ctl._button(Lang.t(ExtrasPrefs.SIGNALS[si]), func():
-				shell.core.run_lua("coop.signal(%d)" % (si + 1))
+				send_signal(si + 1)
 				shell.menu.hide()))
 		shell.menu_box.add_child(sigs)
 	if shell.extras_prefs.value("stats") and shell.status.get("in_room", false): # the pair statistics (the client keeps them next to the checkpoints)
@@ -390,12 +497,16 @@ func _fill_room_page() -> void:
 
 # the voice chat on the room page: where it stands, the Talk button of push to talk, and (voice off or failed) the outside apps
 func _fill_voice_room() -> void:
-	if not shell.online_rooms or shell.playing_local:
+	# the same rooms as the Voice section of the settings: an online one, or a Local game across two devices
+	var local: bool = shell.playing_local and shell.flow_ctl._voice_remote(str(shell.status.get("room", "")))
+	if not (local or (shell.online_rooms and not shell.playing_local)):
 		return
 	shell.menu_box.add_child(UI.label(Lang.t("Voice chat"), "HeadingLabel"))
 	var on: bool = shell.voice != null and shell.voice.state == VoiceChat.State.ON
 	var line := ""
-	if shell.voice_failed != "":
+	if shell.voice_failed in ["idle", "input_idle"]:
+		line = Lang.t("Voice chat stopped.")
+	elif shell.voice_failed != "":
 		line = Lang.t("Voice chat could not connect.")
 	elif on:
 		line = Lang.t("Voice chat is on.")
@@ -406,6 +517,14 @@ func _fill_voice_room() -> void:
 	var status_label := UI.label(line, "DimLabel")
 	status_label.name = "VoiceStatus"
 	shell.menu_box.add_child(status_label)
+	if shell.voice_failed != "":
+		var why := UI.label(_voice_why(shell.voice_failed), "DimLabel")
+		why.name = "VoiceWhy"
+		why.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		shell.menu_box.add_child(why)
+	if on:
+		for s: int in shell.flow_ctl._voice_others():
+			shell.menu_box.add_child(VoiceTalk.Line.new(shell.voice, s, shell.flow_ctl._voice_name(s)))
 	if on and not VoicePrefs.open_mic():
 		var talk = shell.roms_ctl._button(Lang.t("Stop talking") if shell.voice_ptt else Lang.t("Talk"), func():
 			shell.voice_ptt = not shell.voice_ptt
@@ -417,6 +536,16 @@ func _fill_voice_room() -> void:
 		var outside = shell.roms_ctl._button(Lang.t("Talk on Discord / WhatsApp"), _voice_outside)
 		outside.name = "VoiceOutside"
 		shell.menu_box.add_child(outside)
+
+# Why the chat is not running, and what to do about it (`why`: the codes of game_flow._voice_fail)
+static func _voice_why(why: String) -> String:
+	match why:
+		"blocked": return Lang.t("This network blocks voice. Try another Wi-Fi or mobile data, then turn voice chat off and on in Settings, under Network")
+		"no_voice": return Lang.t("This server has no voice chat. You can talk on another app with the button below")
+		"same_device": return Lang.t("Voice chat is only for players on different devices")
+		"idle": return Lang.t("Nobody spoke for a long time. To talk again, turn voice chat off and on in Settings, under Network")
+		"input_idle": return Lang.t("Nobody played for a long time. To talk again, turn voice chat off and on in Settings, under Network")
+	return Lang.t("To try again, turn voice chat off and on in Settings, under Network")
 
 func _voice_outside() -> void:
 	var code = str(shell.status.get("room", ""))
@@ -435,7 +564,7 @@ func _place_menu() -> void:
 	var frame: Vector2 = shell.menu.get_theme_stylebox("panel").get_minimum_size()
 	if shell.menu_grid != null and is_instance_valid(shell.menu_grid):
 		shell.menu_grid.columns = 1 if (cls.width == UIScale.COMPACT and not cls.short) else 2
-	var content = shell.menu_box.get_combined_minimum_size().y
+	var content = shell.menu_box.get_combined_minimum_size().y + 2 * UI.RING_ROOM
 	shell.menu.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	shell.menu.grow_vertical = Control.GROW_DIRECTION_BOTH
 	if cls.width == UIScale.COMPACT and not cls.short:
@@ -481,7 +610,8 @@ func _show_badge(now: int) -> void:
 	var t = ("%d" % shell.badge_n) if shell.touch else (Lang.t("Menu: %d request") % shell.badge_n if shell.badge_n == 1 else Lang.t("Menu: %d requests") % shell.badge_n)
 	if shell.menu_badge.text != t:
 		shell.menu_badge.text = t
-	shell.menu_badge.visible = shell.badge_n > 0 and (not shell.touch or now < shell.badge_until or (shell.pad != null and shell.pad.handle_shown()))
+	shell.menu_badge.visible = shell.badge_n > 0 and not (shell.touch and shell.menu.visible) and ( # over the open menu it would sit on its first button, and the menu counts them itself
+		not shell.touch or now < shell.badge_until or (shell.pad != null and shell.pad.handle_shown()))
 
 # Accept: the setting is applied in both games and kept in this player's own settings; Reject: nothing changes. The guest is told.
 func _answer_request(q: Dictionary, accept: bool) -> void:

@@ -11,6 +11,7 @@ local searcher
 ---@param env table { checksum() -> 4 bytes big endian, game_code() -> "AGB-XXXX", mem = { read8 } }
 ---@param list table[]? ROM records (defaults to data.roms)
 ---@return table? record nil when the ROM is unknown
+---@return boolean? modified true when the image is not the dump itself but a modified copy the app accepted (`COOP_ROM_BASE`)
 function M.find(env, list)
   list = list or require("data.roms")
   local crc = env.checksum()
@@ -19,6 +20,14 @@ function M.find(env, list)
   local code, rev = tostring(env.game_code()), env.mem.read8(0x080000BC)
   for _, r in ipairs(list) do
     if r.crc32 == crc and code:find(r.gameCode, 1, true) and r.revision == rev then return r end
+  end
+  -- A modified copy of a supported game: the app compared the image with that game (portal/project/mod_check.gd) and, only when
+  -- everything co-op touches is untouched, names the record in the global COOP_ROM_BASE before the entry point loads. The game code
+  -- and the revision still have to match, and the loader still checks every patched site and that its free space is free.
+  local base = rawget(_G, "COOP_ROM_BASE")
+  if type(base) ~= "string" then return nil end
+  for _, r in ipairs(list) do
+    if r.id == base and code:find(r.gameCode, 1, true) and r.revision == rev then return r, true end
   end
 end
 
@@ -81,8 +90,9 @@ end
 ---@param list table[]? ROM records (defaults to data.roms)
 ---@return table? record nil for an unknown ROM (nothing is routed; the loader refuses it)
 function M.select_and_route(env, list)
-  local rec = M.find(env, list)
+  local rec, modified = M.find(env, list)
   M.route(rec)
+  M.modified = modified == true
   return rec
 end
 

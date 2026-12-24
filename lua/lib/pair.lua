@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
 local mailbox = require("lib.mailbox")
+local loader = require("lib.loader")
 local strings = require("lib.strings")
 local syms = require("data.symbols")
 local expected = require("data.expected")
@@ -11,6 +12,7 @@ local sprites = require("data.sprites")
 local art = require("lib.art")
 local mon = require("lib.mon")
 local mon_lib = mon
+local again = require("lib.again")
 local A, K = syms.addr, syms.const
 
 local M = {}
@@ -20,7 +22,14 @@ M.LINK_PLAYER_BYTES = 0x1C         -- sizeof(struct LinkPlayer); trainerId at +4
 M.SB2_TRAINER_ID = 0x0A            -- SaveBlock2.playerTrainerId[4]
 M.KIND = { LEADER = 1, PAIR = 2, ALONE = 3, LEADER_ALONE = 4, RIVAL = 5 } -- lua/data/pairs.lua
 M.PM_TIMEOUT = 600                 -- frames to wait for the partner's party after the battle
+M.FINISH_WAIT = 600                -- frames a battle whose partner already finished it, and then went, has to end by itself
 M.LEND_WAIT = 600                  -- frames a fighter waits for the reserve's Pokémon (`rm`) before it battles without it
+-- The game's wireless task on a Pokemon Center's ground floor (Task_InitUnionRoom): where its heap block keeps the state, the state
+-- in which it listens and the one that closes the radio, frees everything and ends the task
+M.UNION_ROOM = { STATE = 0x14, LISTENING = 3, CLOSE = 4 }
+-- frames a battle waits for the game's wireless task to end (some 80 at most, normally): then it is cancelled. The partner, already in
+-- its battle start, gets the game's link error screen some 455 frames after the request: the cancel has to reach it before that.
+M.ROOM_WAIT = 300
 M.STUCK_FRAMES = 600               -- frames with the battle unable to continue: stuck
 M.OUTCOME = { WON = 1, LOST = 2, DREW = 3, RAN = 4, CAUGHT = 7 }
 M.MON_LEVEL = mon.LEVEL + 1        -- struct Pokemon: level at +84 (position 85 of the string), unencrypted; +60 on a rebuilt game
@@ -190,6 +199,22 @@ function M.pick(mine, theirs)
   return mine, false
 end
 
+--- The party slot (1-6) a Pokémon is in now, or nil. Once the battle ends the player can reorder the party or leave one in the PC,
+--- so what comes after it (the partner's copy, an evolution) goes to the Pokémon and never to the slot it had.
+---@param party string
+---@param id string its bytes (the first 8 are enough: personality and trainer id)
+---@param was integer the slot it had: two can be alike, and that one counts first
+---@param used? table<integer, boolean> slots of others already found
+---@return integer? slot
+function M.slot_of(party, id, was, used)
+  local function here(s) return not (used and used[s]) and same_mon(party:sub((s - 1) * M.MON_BYTES + 1, s * M.MON_BYTES), id) end
+  if here(was) then return was end
+  for s = 1, K.PARTY_SIZE do
+    if here(s) then return s end
+  end
+  return nil
+end
+
 --- Slots that can battle (1-6): with a species, not an egg, with HP and not marked fallen (marked, not yet buried).
 ---@param party string
 ---@param count integer
@@ -285,6 +310,15 @@ end
 ---@return boolean
 function Pair:busy() return self.state ~= nil end
 
+--- The battle is over: this game is back on the field (end_battle) and only the party's return, the heal and the look at who evolves
+--- are left, while the script that goes on after the battle already shows its boxes: they are shared as before the battle. Only the
+--- evolution itself is this game's.
+---@return boolean
+function Pair:settled()
+  local s = self.state
+  return s == "merge" or s == "heal" or s == "give" or s == "done" or s == "evolve" and not self.evolving
+end
+
 --- "pk" heartbeat: in battle it carries this player's bits of gBattleControllerExecFlags (the controllers it is running)
 ---@return table
 function Pair:keepalive()
@@ -379,21 +413,54 @@ function Pair:begin(o)
   self.money0 = self.save:money()
   self.bag0 = self.save:bag_raw()
   self.locked = o.role == 1 -- the player's control is locked by the battle (trainer script, choice or start)
-  self.aborting, self.pk_stuck, self.pk_cable, self.pk_away = nil, 0, nil, 0
+  -- Whoever was asked is free in the field until the two games have told each other their Pokemon (a round trip). A script of theirs
+  -- started in that time (a talk with the same trainer) went on under the battle's start, and its own trainer battle took the pair
+  -- battle's place: that player fought alone and the other one got the game's link error. So the controls are held from here on.
+  self.held = false
+  self:_hold()
+  self.aborting, self.finishing, self.pk_stuck, self.pk_cable, self.pk_away = nil, nil, 0, nil, 0
+  self.room_wait = 0
   self.state = "select"
 end
 
 -- ---- cancelled battle ----
+-- The states that come after the battle's end in this game: its result stands, whatever happens to the partner
+local AFTER_BATTLE = { closing = true, merge = true, heal = true, give = true, evolve = true, done = true }
+
+--- Whether the battle goes on here without the partner: their game already ended it and sent its party, so it ended for both and
+--- this one only has its last messages left. A Final Duel never does.
+---@return boolean
+function Pair:goes_on()
+  return self.state == "battle" and self.partner_pm ~= nil and not self.aborting and not (self.o and self.o.duel)
+end
+
+--- Whether this player already caught a wild Pokémon in the battle under way ("cs" arrived; on the master, its own code). Only the
+--- thrower's game keeps it, and the partner's may have ended the battle already: undone here, the Pokémon would be nobody's.
+---@return boolean
+function Pair:caught_mine()
+  local o = self.o
+  return self.state == "battle" and o ~= nil and o.wild == true and not o.duel and self.box:u8("CATCH_WHO") == o.id + 1
+end
+
 --- The partner left or does not respond: nobody is left blocked. Before the battle the preparation is undone; during the
 --- battle the Thumb code cuts it (PB_ABORT) and returns to the overworld; in both cases the party, the bag and the money return to how they were
 --- before the battle and the trainer stays undefeated. If the battle had already ended in this game, its result stays (the
---- trainer's script already went on: badge, item) and the partner is simply no longer waited for. Returns true if it cancels anything.
+--- trainer's script already went on: badge, item) and the partner is simply no longer waited for. Returns true if it cancels anything:
+--- false once the battle ended here (nothing is undone, so the player is not told that it was cancelled).
+--- The partner's party ("pm") is in: the battle ended in their game and what it gave them stays. Everything their game had to say
+--- on the cable came before it, so this one ends by itself too: undone here only, this player alone would lose what it won.
+--- M.FINISH_WAIT frames at most. A battle where this player already caught the wild Pokémon is cut as any other, but counts as the
+--- catch it was (caught_mine): nothing is undone and they keep it.
 ---@param why string?
 ---@return boolean
 function Pair:abort(why)
   if not self.state or self.aborting then return false end
+  if self:goes_on() then
+    self.finishing = self.finishing or { from = self.frame, why = why or "cancelled" }
+    return false
+  end
   self.aborting = why or "cancelled"
-  return true
+  return not AFTER_BATTLE[self.state] and not self:caught_mine()
 end
 
 -- The partner's gLinkPlayers entry (its version at +0): the other multiplayer id.
@@ -414,19 +481,39 @@ function Pair:_pump_abort(overworld, stub_free)
     self.state = "cancel"
   elseif st == "starting" or st == "battle" then
     local ab = box:u8("PB_ABORT")
-    if ab == 0 then box:set_u8("PB_ABORT", 1); return nil end
+    if ab == 0 then
+      -- The code ends the battle by putting gPreBattleCallback1 back into callback1, and the game writes it only when the battle
+      -- takes callback1 over (after the two games met). Cut before that, it holds nothing (zero after a boot): callback1 would stay
+      -- empty and the game without the mod. What callback1 holds now is what it must get back.
+      local cb1 = m.read32(A.gMain)
+      -- The game's link error screen empties callback1 (the partner's game took too long): it gets the mod's back.
+      if cb1 == 0 then cb1 = loader.entry() or (A.CB1_Overworld | 1) end
+      if cb1 == (A.CB1_Overworld | 1) or cb1 == loader.entry() then m.write32(A.gPreBattleCallback1, cb1) end
+      box:set_u8("PB_ABORT", 1)
+      return nil
+    end
     if ab == 1 then
       if st == "starting" and not overworld then self.state = "battle"
       elseif st == "battle" and overworld then -- it ended by itself before the cut arrived: normal ending, without waiting for the other
         box:set_u8("PB_ABORT", 0)
-        self:end_battle()
-        self:merge()
+        if self.o.duel then -- the Final Duel's own ending: no prize, loss, experience or statistics
+          self:end_duel()
+        else
+          self:end_battle()
+          self:merge()
+        end
         return "go"
       end
       return nil
     end
     if not overworld then return nil end -- cut: still returning to the overworld
     box:set_u8("PB_ABORT", 0)
+    if self:caught_mine() then -- the cut left its own outcome (ran)
+      m.write8(A.gBattleOutcome, M.OUTCOME.CAUGHT)
+      self:end_battle()
+      self:merge()
+      return "go"
+    end
     self.state = "cancel"
   elseif st == "merge" then
     self:merge()
@@ -449,6 +536,8 @@ function Pair:_pump_abort(overworld, stub_free)
     self.state = "release"
   end
   if self.state == "release" then
+    if self.held and not self.locked then m.write8(A.sLockFieldControls, 0) end -- nothing but our hold: no menu, no battle start
+    self.held = false
     if not self.locked and box:idle() then return self:close() end
     if stub_free then
       if self.release_cmd then self:_write_mon("WILD_A", unhex(self.o.own_wa or self.o.wa)) end
@@ -878,6 +967,43 @@ local function species_of(party, sel)
 end
 M.species_of = species_of
 
+--- Holds the controls of whoever was asked until the battle starts, every frame: a map that has just loaded gives them back.
+--- A script that is already running keeps its own lock.
+function Pair:_hold()
+  local m = self.mem
+  if self.o.role == 1 or m.read8(A.sLockFieldControls) ~= 0 or m.read8(A.sGlobalScriptContextStatus) == 0 then return end
+  m.write8(A.sLockFieldControls, 1)
+  self.held = true
+end
+
+--- The wireless task of a Pokemon Center's ground floor must be gone before a battle starts: the battle starts the heap again with
+--- the task still alive, the task reads its lost state as "just begun" and opens the radio over the battle's cable ("Communication
+--- error" in both games). It is ended the game's own way; the map creates it again on the way back from the battle.
+--- It is only asked to close once it listens (some 40 frames after the floor appears): before that its state is still being built.
+---@return boolean gone
+function Pair:end_union_room()
+  local m, task, alive = self.mem, A.Task_InitUnionRoom, false
+  if not task then return true end
+  for i = 0, 15 do
+    local t = A.gTasks + i * 0x28 -- func +0, isActive +4
+    if m.read8(t + 4) ~= 0 and m.read32(t) == (task | 1) then alive = true; break end
+  end
+  if not alive then return true end
+  self.room_wait = (self.room_wait or 0) + 1
+  local room = m.read32(A.sWirelessLinkMain)
+  if room == 0 then return false end -- no memory of its own: nothing to ask it through
+  if m.read8(room + M.UNION_ROOM.STATE) == M.UNION_ROOM.LISTENING then m.write8(room + M.UNION_ROOM.STATE, M.UNION_ROOM.CLOSE) end
+  return false
+end
+
+--- The battle has waited M.ROOM_WAIT frames for the wireless task and it is still there. The battle must not start over it, and
+--- nothing else would end the wait: whoever asks cancels it (Coop:_pump_pair). Until then the partner, whose task ended or who
+--- had none, may already be in its battle start; the cancel brings it back too (PB_ABORT, also from the game's link error screen).
+---@return boolean
+function Pair:room_stuck()
+  return self.state == "queued" and not self.aborting and (self.room_wait or 0) >= M.ROOM_WAIT
+end
+
 --- Once per frame, also in battle. stub_free: the mailbox accepts a command right now. Returns the result when finished.
 ---@param overworld boolean true when the game is back in the overworld
 ---@param stub_free boolean
@@ -885,6 +1011,11 @@ M.species_of = species_of
 function Pair:pump(overworld, stub_free)
   if not self.state then return nil end
   self.frame = self.frame + 1
+  local fin = self.finishing
+  if fin and self.state == "battle" and not self.aborting and self.frame - fin.from > M.FINISH_WAIT then
+    self.aborting = fin.why -- it does not end: cut, as any other
+    if self.env.notify and not self:caught_mine() then self.env.notify(strings.get("note.pair_cancelled")) end
+  end
   if self.aborting then
     local r = self:_pump_abort(overworld, stub_free)
     if r ~= "go" then return r end
@@ -940,7 +1071,8 @@ function Pair:pump(overworld, stub_free)
     self.state = "queued"
   end
 
-  if self.state == "queued" and overworld and stub_free then
+  if overworld and (self.state == "select" or self.state == "ready" or self.state == "queued") then self:_hold() end
+  if self.state == "queued" and overworld and stub_free and self:end_union_room() then
     local o = self.o
     box:vl_reset()
     -- Task_WaitForLinkPlayerConnection requires the connected players to be the "saved" ones (DoesLinkPlayerCountMatchSaved)
@@ -1007,6 +1139,7 @@ function Pair:pump(overworld, stub_free)
     self:merge()
   end
   if self.state == "battle" and not overworld then self:watch_scripts_stack() end -- also the duel
+  self:_idle_tick()
   if self.state == "heal" and stub_free then
     box:send({ cmd = mailbox.CMD.HEAL_PARTY, arg = 0 })
     self.state = "give"
@@ -1018,6 +1151,23 @@ function Pair:pump(overworld, stub_free)
     return self:close() -- with the mailbox free: the last command (heal) already ran and nobody overwrites it
   end
   return nil
+end
+
+--- The partner's controllers run and this game's none: they are choosing (a move, the bag, a new Pokemon) and this game shows
+--- only the game's "Link standby...". After a minute of it, and every minute, say whom it waits for. Nothing forces their move;
+--- the side that is choosing never reads it (its own controllers run).
+function Pair:_idle_tick()
+  local mine, theirs = 0, 0
+  if self.state == "battle" and not self.aborting then
+    local flags = self.mem.read32(A.gBattleControllerExecFlags)
+    mine, theirs = (flags >> 4 * self.o.id) & 0xF, (flags >> 4 * (1 - self.o.id)) & 0xF
+  end
+  if mine ~= 0 or theirs == 0 then self.idle = nil return end
+  if not self.idle then self.idle = again.new(self.frame, again.IDLE, again.IDLE)
+  elseif again.due(self.idle, self.frame) and self.env.notify then
+    local who = self.partner_name and self.partner_name() or strings.get("note.your_partner")
+    self.env.notify(string.format(strings.get("note.wait_partner"), who))
+  end
 end
 
 -- The caught Pokémon, to the thrower: party or, if full, box (GiveMonToPlayer, like givecaughtmon).
@@ -1047,6 +1197,20 @@ function Pair:_pump_give(overworld, stub_free)
   end
 end
 
+--- Takes the next Pokémon off a list of evolutions to come ({ slot, id }) and says which slot it is in now, counted from 0; nil when
+--- the list is over. One that is not in the party any more (left in the PC, given in a trade) is passed over.
+---@param m table memory
+---@param evo table[]
+---@return integer? slot
+function M.next_evo(m, evo)
+  while evo[1] do
+    local e = table.remove(evo, 1)
+    local slot = M.slot_of(party_bytes(m), e.id, e.slot)
+    if slot then return slot - 1 end
+  end
+  return nil
+end
+
 -- Evolution after the battle (wild and trainer): like the original, only on a win and for those that levelled up.
 -- Each one in their game, one after another, with the native scene (B cancels it); it waits for the player to be free (the trainer's
 -- script already ended).
@@ -1068,8 +1232,11 @@ function Pair:_pump_evolve(overworld, stub_free)
     and m.read8(A.gPlayerAvatar + 2) == 0 and m.read8(A.gPlayerAvatar + 3) == 0 then
     -- still: neither turning (runningState 1, the frames a held key turns the player before the walk), walking nor mid-step
     -- (tileTransitionState); the turn reads tileTransitionState 0, so a walk that starts with a turn released the scene
-    box:send({ cmd = mailbox.CMD.EVOLVE, arg = table.remove(self.evo, 1) })
-    self.evolving = "sent"
+    local slot = M.next_evo(m, self.evo)
+    if slot then
+      box:send({ cmd = mailbox.CMD.EVOLVE, arg = slot })
+      self.evolving = "sent"
+    end
   end
 end
 
@@ -1171,19 +1338,33 @@ function Pair:finish_duel()
   self.state = "done"
 end
 
---- With the partner's copy (or without it if it did not arrive): each own Pokémon keeps the one with more experience.
+--- With the partner's copy (or without it if it did not arrive): each own Pokémon keeps the one with more experience. The own copy
+--- has been in the party since end_battle and the player may have opened the menu since: the partner's copy goes where that Pokémon
+--- is now, with the item it holds now, and only that slot is written.
 function Pair:merge()
   local m = self.mem
-  local now = party_bytes(m)
-  local party, taken = M.restore(now, self.battle, self.sel, self.base, self.partner_pm)
-  -- restore() starts from `now`, which already has the own copy in each chosen slot: only what is taken from the partner changes
-  if taken > 0 then write_party(m, party) end
-  self.r.taken, self.r.pm = taken, self.partner_pm ~= nil
-  local exp = {}
+  local now, used, taken, kept, exp = party_bytes(m), {}, 0, {}, {}
+  local function nth(party, i) return party:sub((i - 1) * M.MON_BYTES + 1, i * M.MON_BYTES) end
   for i, s in ipairs(self.sel) do
-    exp[i] = M.mon_exp(party:sub((s - 1) * M.MON_BYTES + 1, s * M.MON_BYTES)) - M.mon_exp(self.backup:sub((s - 1) * M.MON_BYTES + 1, s * M.MON_BYTES))
+    local own = nth(self.battle, self.base + i)
+    local slot = M.slot_of(now, own, s, used)
+    local mine = slot and nth(now, slot) or own
+    local got, theirs = M.pick(mine, self.partner_pm and nth(self.partner_pm, self.base + i))
+    if theirs and mon.species(mine) ~= mon.species(own) then got, theirs = mine, false end -- evolved in the menu meanwhile
+    if slot then
+      used[slot] = true
+      if theirs then
+        if mon.item(mine) ~= mon.item(own) then
+          local pid, otid = string.unpack("<I4I4", got)
+          got = M.mon_pack(got, pid, otid, mon.with_item(M.mon_subs(got), mon.item(mine)))
+        end
+        write_party_at(m, A.gPlayerParty + (slot - 1) * M.MON_BYTES, got)
+        taken = taken + 1
+      end
+    end
+    kept[i], exp[i] = got, M.mon_exp(got) - M.mon_exp(nth(self.backup, s))
   end
-  self.r.exp = exp
+  self.r.taken, self.r.pm, self.r.exp = taken, self.partner_pm ~= nil, exp
   if self.r.outcome == M.OUTCOME.WON then
     -- Pay Day (the original gives it on a win): split as the prize (prize_split), with each one's Amulet Coin; and Pickup in each game
     local pd = (self.o.id == 0 and self.pd or self.partner_pd) or 0
@@ -1192,15 +1373,17 @@ function Pair:merge()
     if self.r.payday > 0 then self.save:set_money(self.save:money() + self.r.payday) end
     self.pickup = true
   end
-  -- evolution: the own ones that levelled up, if won (slots 0-5 of the own party)
+  -- evolution: the own ones that levelled up, if won. Each with its slot of before: next_evo finds it when its turn comes
   self.evo = {}
   if self.r.outcome == M.OUTCOME.WON then
-    for _, s in ipairs(self.sel) do
-      local at = (s - 1) * M.MON_BYTES + M.MON_LEVEL
-      if party:byte(at) > self.backup:byte(at) then self.evo[#self.evo + 1] = s - 1 end
+    for i, s in ipairs(self.sel) do
+      if kept[i]:byte(M.MON_LEVEL) > nth(self.backup, s):byte(M.MON_LEVEL) then
+        self.evo[#self.evo + 1] = { slot = s, id = kept[i]:sub(1, 8) }
+      end
     end
   end
   if self:trio3() and self.o.id == 0 then self:_lend_back() end
+  if self.party_back then self.party_back() end -- the rules look at who fell before the heal
   self.state = self.r.lost and "heal" or "give"
 end
 
@@ -1234,13 +1417,27 @@ function Pair:_lend_back()
   self.lend_back = { mons = mons, share = share, lost = r.lost == true, ml = ar.money_loss or 50, won = r.outcome == M.OUTCOME.WON }
 end
 
+--- The game was started again under a session: it ends with no result and without a write into the game (party, money and
+--- bag are the loaded save's). Only the ROM's patched addresses, which outlive a reset, go back.
+function Pair:forget()
+  if not self.state then return end
+  self:patch_literals(false)
+  self.r, self.locked, self.held, self.release_cmd = nil, false, false, nil
+  self:close()
+end
+
 --- Ends the session and returns its result.
 ---@return table result
 function Pair:close()
   local r = self.r
   self.state, self.backup, self.battle, self.inbox, self.partner_pm, self.r = nil, nil, nil, {}, nil, nil
-  self.bag0, self.aborting, self.catch, self.evo = nil, nil, nil, {}
-  self.results[#self.results + 1] = r
+  self.bag0, self.aborting, self.finishing, self.catch, self.evo = nil, nil, nil, nil, {}
+  -- only the newest result is read (the others are counted), and each holds its battle's records: an evening would pile them up
+  if r then
+    local n = #self.results
+    if n > 0 then self.results[n] = false end
+    self.results[n + 1] = r
+  end
   return r
 end
 

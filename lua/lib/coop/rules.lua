@@ -12,6 +12,8 @@ local solo = require("lib.solo")
 local challenge = require("lib.challenge")
 local rnd = require("lib.randomizer")
 local json = require("lib.json")
+local tune = require("lib.tune")
+local mon = require("lib.mon")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int, q_items, q_has = C.say, C.M, C.Coop, C.int, C.q_items, C.q_has
@@ -37,6 +39,8 @@ end
 -- hook is not gMain's callback1 and _tune does not run. XFLAGS bits 2 (XF_NO_CATCH) and 8 (XF_SHARE_B) are written here for the
 -- same reason.
 function Coop:_challenge_tick()
+  self.challenge.hold = self.pair:busy()
+  self.challenge.friendly = self.pair:busy() and self.pair.o ~= nil and self.pair.o.duel ~= nil
   local note = self.challenge:tick(self:_rules(), self.save:overworld() and not self.pair:busy(), self.is_host or not self.in_room,
     self.frame)
   if note then self:notify(note) end
@@ -87,6 +91,59 @@ function Coop:_tune()
   end
 end
 
+-- The level cap cuts EXP in the stub (patches/coop_ball_exp.h exp_tune) without a word of its own.
+local CAP_NOTE = { [0] = "note.cap_half", [1] = "note.cap_quarter", [2] = "note.cap_hard" } -- by CAP_FX
+
+local function party_at(m, addr) -- the six of a party: id (personality and trainer id), level, EXP and HP
+  local out, raw = {}, m.readRange(addr, K.PARTY_SIZE * mon.BYTES)
+  for i = 1, K.PARTY_SIZE do
+    local p = raw:sub((i - 1) * mon.BYTES + 1, i * mon.BYTES)
+    if mon.has(p) then out[i] = { id = p:sub(1, 8), level = p:byte(mon.LEVEL + 1), exp = mon.exp(p), hp = mon.hp(p) } end
+  end
+  return out
+end
+
+-- The first time in a session that the cap costs a Pokemon of this player EXP, say which cap and what it does. Two signs, in
+-- a battle: one at or over the cap gains EXP ("hard": it reaches the cap, where the gain was clipped), or a rival faints while
+-- one at or over it is out (it gets less, or with "hard" nothing at all).
+function Coop:_cap_tick()
+  if self.cap_said then return end
+  local m, p = self.env.mem, self.pair
+  local cap, pair_on = self.box:u8("CAP"), p:busy()
+  if cap == 0 or cap >= 100 or m.read8(A.gMain + tune.GMAIN_INBATTLE) & tune.INBATTLE_BIT == 0
+    or pair_on and (p.state ~= "battle" or p.o.duel) then
+    self.cap_seen = nil
+    return
+  end
+  local base, count = 0, K.PARTY_SIZE -- this player's slots of the battle party
+  if pair_on then base, count = p.base, K.MULTI_PARTY_SIZE end
+  local fx = self.box:u8("CAP_FX")
+  local own, foes, was = party_at(m, A.gPlayerParty), party_at(m, A.gEnemyParty), self.cap_seen
+  self.cap_seen = { own = own, foes = foes }
+  if not was then return end
+  local hit = false
+  for i = base + 1, base + count do
+    local now, old = own[i], was.own[i]
+    if now and old and now.id == old.id and now.exp > old.exp and (fx == 2 and now.level or old.level) >= cap then hit = true end
+  end
+  local fainted = false
+  for i = 1, K.PARTY_SIZE do
+    local now, old = foes[i], was.foes[i]
+    if now and old and now.id == old.id and old.hp > 0 and now.hp == 0 then fainted = true end
+  end
+  if fainted then
+    for b = 0, math.min(m.read8(A.gBattlersCount), 4) - 1 do
+      local slot = m.read16(A.gBattlerPartyIndexes + 2 * b)
+      local me = m.read8(A.gBattlerPositions + b) & 1 == 0 and slot >= base and slot < base + count and own[slot + 1]
+      if me and me.hp > 0 and me.level >= cap then hit = true end
+    end
+  end
+  if hit then
+    self.cap_said = true
+    self:notify(say(CAP_NOTE[fx] or CAP_NOTE[0], cap))
+  end
+end
+
 function Coop:_send_rules()
   local r = self:_rules() -- with a started game's randomizer
   self.sent_ru = r
@@ -117,6 +174,7 @@ end
 
 local function differs(a, b)
   if not b then return true end
+  if a == b then return false end -- _rules gives the same table while nothing changes
   for _, k in ipairs(rules.SHARED) do
     if a[k] ~= b[k] then return true end
   end
@@ -139,15 +197,17 @@ function Coop:_rules_tick()
   end
   self.pair.host_rules = not self.is_host and self.host_rules or nil -- a pair battle's rules start from the host's too
   if differs(r, self.shown) then
-    self.shown = r
     self.rules_rev = self.rules_rev + 1
   end
+  self.shown = r -- also when it says the same: the next comparison is then with this very table
   if not self.is_host then return end
   for i = #self.reqs, 1, -1 do -- the host already has the value that was asked: nothing left to decide
     local q = self.reqs[i]
     if r[q.k] == q.v then self:_close_request(i, true) end
   end
-  if self:_partner_ok() and differs(r, self.sent_ru) then self:_send_rules() end
+  if self:_partner_ok() then
+    if differs(r, self.sent_ru) then self:_send_rules() else self.sent_ru = r end
+  end
 end
 
 -- ---- who decides the shared settings (docs/settings.md; messages "rq" and "ra" in docs/protocol.md) -----------------------

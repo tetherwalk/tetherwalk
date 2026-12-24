@@ -8,7 +8,7 @@ func notices_dialogs() -> void:
 	var host := Control.new()
 	root.add_child(host)
 	var ids: Array = Notices.IDS
-	ok("notices_cover_the_audit", ids.size() == 53 and ids.has("D50") and ids.has("D45") and ids.has("D46") and ids.has("D49") and not ids.has("D44") and ids.has("D41") and ids.has("D42") and ids.has("D43") and ids.has("D1") and ids.has("D39") and ids.has("D40") and ids.has("N3"), str(ids.size()))
+	ok("notices_cover_the_audit", ids.size() == 57 and ids.has("D55") and ids.has("D54") and ids.has("D53") and ids.has("D52") and ids.has("D50") and ids.has("D45") and ids.has("D46") and ids.has("D49") and not ids.has("D44") and ids.has("D41") and ids.has("D42") and ids.has("D43") and ids.has("D1") and ids.has("D39") and ids.has("D40") and ids.has("N3"), str(ids.size()))
 	for id: String in ids:
 		var sp := Notices.spec(id, {})
 		var strong: int = sp.actions.filter(func(a): return a.kind == "primary" or a.kind == "danger").size()
@@ -58,6 +58,7 @@ func notices_dialogs() -> void:
 	var withd := Notices.open("D2", host, {"details": "log line"}, {})
 	await process_frame
 	ok("notice_details_copy_button", button(withd, "Copy the details") != null)
+	ok("notice_details_button_as_wide_as_a_stack", withd == null or (button(withd, "Copy the details").size_flags_horizontal == Control.SIZE_EXPAND_FILL) == withd._stacked)
 	clear_dialogs()
 	await process_frame
 	var without := Notices.open("D2", host, {}, {})
@@ -93,6 +94,15 @@ func notices_contract() -> void:
 		var ev := Portal.parse_event("@@coop-event " + JSON.stringify(merge({"code": code}, samples.get(code, {}))))
 		var m := Notices.from_event(ev)
 		ok("event_%s_maps" % code, ev.get("code", "") == code and (m.has("id") or m.has("note")) and (not m.has("id") or Notices.spec(m.id, m.p).title != ""), str(m))
+	var said := {}
+	for reason in ["too_many_attempts", "too_many_connections", "too_many_rooms", "queue_full", "room_idle", "rate_limited", "a_new_one"]:
+		said[str(Notices.from_event({"code": "server_refused", "reason": reason}).get("note", ""))] = true
+	ok("event_refusals_have_their_own_text", said.size() == 7 and not said.has(""), str(said.keys()))
+	ok("leaving_does_not_say_the_partner_waits", not Notices.spec("D34", {}).body.contains("waits") and Notices.spec("D34", {"menu": true}).body.contains("waits"))
+	for id: String in ["D17", "D33"]: # both offer to quit with one press, and quitting saves nothing in the game
+		var drop: String = Notices.spec(id, {"code": "other"}).body
+		ok("a_lost_connection_never_promises_saved_progress_" + id, drop.contains("START > SAVE") and not drop.contains("is saved"), drop)
+	ok("event_full_room_does_not_count_players", not Notices.spec("D15", {"room": "AB12"}).title.contains("two"))
 	ok("event_samples_cover_every_code", samples.size() == Portal.EVENT_CODES.size())
 	ok("event_refused_texts", Notices.refused_text("host_only", "Capture") == "Only the host can change Capture." and Notices.refused_text("rnd_fixed", "x") != ""
 		and Notices.refused_text("reunite_first", "x") != "" and Notices.refused_text("a code from the future", "x") == "")
@@ -109,6 +119,17 @@ func merge(a: Dictionary, b: Dictionary) -> Dictionary:
 	var out := a.duplicate()
 	out.merge(b)
 	return out
+
+# A controller's A: pressed and let go through the real input path
+func press_accept(g: Node) -> void:
+	var a := (g.bindings_for(g.active_guid())["A"] as String).split(":") # the button that is A in the game is "yes" in the menus
+	for down in [true, false]:
+		var e := InputEventJoypadButton.new()
+		e.button_index = int(a[1])
+		e.pressed = down
+		Input.parse_input_event(e)
+		Input.flush_buffered_events()
+		await process_frame
 
 func notices_in_the_app() -> void:
 	var main = load("res://main.tscn").instantiate()
@@ -152,12 +173,48 @@ func notices_in_the_app() -> void:
 	main._on_event({"code": "load_asked", "who": "Ana", "label": "Slot 2"})
 	await process_frame
 	ok("load_asked_opens_d22", dlg_named("D22") != null and dlg_text(dlg_named("D22")).contains("Slot 2"), dlg_text(dlg_named("D22")))
+	# the player was pressing A for the game: neither that press nor the ones right after it may load the partner's save
+	ok("load_asked_starts_on_not_now", root.gui_get_focus_owner() == button(dlg_named("D22"), "Not now"), str(root.gui_get_focus_owner()))
+	var saves_before := core.lua.size()
+	for i in 4:
+		await press_accept(main.gamepad)
+	ok("load_asked_ignores_the_game_s_presses", dlg_named("D22") != null and core.lua.size() == saves_before, str(core.lua))
+	main.gamepad.mask = 1 # A held on the controller
+	await process_frame
+	await process_frame
+	ok("a_question_keeps_the_buttons_from_the_game", core.frames > 0 and core.keys == 0, "frames %d keys %d" % [core.frames, core.keys])
+	main.gamepad.mask = 0
+	await create_timer(1.2).timeout
+	button(dlg_named("D22"), "Load it").grab_focus()
+	await press_accept(main.gamepad)
+	ok("load_asked_answers_after_a_moment", dlg_named("D22") == null and core.lua.has("coop.cp_answer(true)"), "%s focus %s %s" % [dlg_named("D22"), root.gui_get_focus_owner(), core.lua])
+	main._on_event({"code": "load_asked", "who": "Ana", "label": "Slot 2"})
+	await process_frame
+	main.gamepad.mask = 1 # the press that answers is still down when the question has gone
+	await process_frame
+	button(dlg_named("D22"), "Load it").pressed.emit()
+	await process_frame
+	await process_frame
+	ok("the_answering_press_is_not_for_the_game", core.keys == 0, str(core.keys))
+	main.gamepad.mask = 0
+	await process_frame
+	await process_frame
+	main.gamepad.mask = 1
+	await process_frame
+	await process_frame
+	ok("the_next_press_is_for_the_game", core.keys == 1, str(core.keys))
+	main.gamepad.mask = 0
+	main._on_event({"code": "load_asked", "who": "Ana", "label": "Slot 2"})
+	await process_frame
 	ChoiceDialog.back()
 	await process_frame
 	ok("load_asked_back_is_not_now", open_dialogs().is_empty())
 	main._on_event({"code": "no_room", "room": "ZZ99"})
 	await process_frame
 	ok("event_no_room_opens_d14", dlg_named("D14") != null and dlg_text(dlg_named("D14")).contains("ZZ99"))
+	main._on_event({"code": "no_room", "room": "YY88"}) # asked again: the newer one takes its place, nothing piles up
+	await process_frame
+	ok("event_refusal_replaces_never_stacks", ChoiceDialog.pending().size() == 1 and dlg_text(ChoiceDialog.current()).contains("YY88"), str(ChoiceDialog.pending().size()))
 	clear_dialogs()
 	main.queue_free()
 	await process_frame
@@ -375,8 +432,8 @@ func report_checks() -> void:
 	sc.setup(Settings.new(), ConfigFile.new(), cfg_path, {}, false)
 	await process_frame
 	var about: Node = sc.about_box
-	ok("about_shows_the_version", about != null and about.find_child("about_version", true, false) != null and about.find_child("about_version", true, false).text.ends_with(" · " + BuildInfo.text()))
-	ok("about_credits_pokelink", about != null and about.find_child("about_version", true, false) != null and about.find_child("about_version", true, false).text.contains("Pokélink themes: pokelink.app. Not affiliated. · "))
+	ok("about_shows_the_version", about != null and about.find_child("about_version", true, false) != null and about.find_child("about_version", true, false).text == BuildInfo.text())
+	ok("about_credits_pokelink", about != null and about.find_child("about_who", true, false) != null and about.find_child("about_who", true, false).text.ends_with("Pokélink themes: pokelink.app. Not affiliated."))
 	ok("about_shows_the_radical_red_credit", about != null and about.find_child("about_radical_red_credit", true, false) != null and about.find_child("about_radical_red_credit", true, false).text == Tutorial.DISCLAIMER_AFFILIATION + " Radical Red is made by Soupercell and the Radical Red team. They are not affiliated with Tetherwalk; they only gave permission for Tetherwalk to support the hack. Tetherwalk does not include, host or link to Radical Red or its patch.")
 	ok("about_offers_the_report_buttons", about.find_child("report_send", true, false) != null and about.find_child("report_restore", true, false) != null and about.find_child("sav_import", true, false) != null
 		and about.find_child("restore_undo", true, false) == null)
@@ -510,6 +567,27 @@ func report_checks() -> void:
 	ok("sav_new_alone_undo_takes_save_and_record_away", not FileAccess.file_exists(lib.save_path(sha, 3)) and slots_here.get_slot(sha, 3).is_empty())
 	clear_dialogs()
 	clear_dialogs()
+	# a restore that stops partway offers the Undo in its own dialog, and the page is drawn again
+	var cfg_blocker: String = cfg_path + preload("res://seats.gd").tmp_suffix()
+	put(lib.save_path(sha), fourth_sav)
+	var before_half := FileAccess.get_file_as_bytes(cfg_path)
+	DirAccess.make_dir_recursive_absolute(cfg_blocker)
+	clock_t[0] += 60
+	restored_flags.clear()
+	picks[0] = built.path
+	sc.about_box.find_child("report_restore", true, false).pressed.emit()
+	await process_frame
+	dlg_named("restore_plan_dialog").confirm()
+	await process_frame
+	var failed_dialog := dlg_named("restore_error_dialog")
+	ok("restore_stopped_partway_offers_the_undo", failed_dialog != null and button(failed_dialog, Lang.t("Undo")) != null and restored_flags == [false]
+		and FileAccess.get_file_as_bytes(lib.save_path(sha)) == snapshot.sav and sc.about_box.find_child("restore_undo", true, false) != null, str(restored_flags))
+	DirAccess.remove_absolute(cfg_blocker)
+	if failed_dialog != null and button(failed_dialog, Lang.t("Undo")) != null:
+		button(failed_dialog, Lang.t("Undo")).pressed.emit()
+		await process_frame
+	ok("restore_stopped_partway_undone", FileAccess.get_file_as_bytes(lib.save_path(sha)) == fourth_sav and FileAccess.get_file_as_bytes(cfg_path) == before_half and dlg_named("restore_undone_dialog") != null)
+	clear_dialogs()
 	# in a game the restore and import are not offered
 	var in_game_sc := SettingsScreen.new()
 	root.add_child(in_game_sc)
@@ -574,6 +652,34 @@ func report_checks() -> void:
 	wipe_tree(root_dir)
 
 
+# A portal.cfg that cannot be read is kept as portal.cfg.bad and the lobby says so, once
+func damaged_cfg_checks() -> void:
+	var path := OS.get_environment("COOP_PORTAL_CFG")
+	if path == "":
+		ok("damaged_cfg_needs_a_scratch_cfg", false, "COOP_PORTAL_CFG is not set")
+		return
+	var had := FileAccess.get_file_as_bytes(path) if FileAccess.file_exists(path) else PackedByteArray()
+	var bad := path + ".bad"
+	var damaged := "[portal]\nlanguage=\"en\"\na={\n".to_utf8_buffer()
+	Portal.write_atomic(path, damaged)
+	DirAccess.remove_absolute(bad)
+	var seen: Array = []
+	for run in 2:
+		var main = load("res://main.tscn").instantiate()
+		root.add_child(main)
+		await process_frame
+		var banner: Node = main.lobby.find_child("cfg_damaged_banner", true, false)
+		seen.append(banner != null and banner.visible)
+		Portal.save_cfg(main.cfg, main.config_path)
+		main.queue_free()
+		await process_frame
+	ok("damaged_cfg_is_kept_aside", FileAccess.get_file_as_bytes(bad) == damaged)
+	ok("damaged_cfg_is_told_once", seen == [true, false], str(seen))
+	DirAccess.remove_absolute(bad)
+	DirAccess.remove_absolute(path)
+	if not had.is_empty():
+		Portal.write_atomic(path, had)
+
 func _initialize() -> void:
 	if not start_run():
 		return
@@ -582,4 +688,5 @@ func _initialize() -> void:
 	notices_contract()
 	await notices_in_the_app()
 	await report_checks()
+	await damaged_cfg_checks()
 	finish_run()

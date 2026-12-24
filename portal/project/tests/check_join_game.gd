@@ -76,8 +76,12 @@ func screen(plugin: Object = null) -> LocalGame:
 func _run() -> void:
 	logic()
 	await keyboard()
+	await code_focus()
 	await qr_join()
 	await code_search()
+	await code_auto()
+	await straight_in()
+	await wide_and_words()
 	await missing_game()
 	await slots()
 	slot_reuse()
@@ -112,7 +116,7 @@ func keyboard() -> void:
 	await process_frame
 	var field: Control = lg.code_row
 	var scan := _button_named(lg, "Scan the QR")
-	ok("code_field_on_top", lg.main_box.get_child(0) == lg.code_box and (lg.code_box.get_child(1) == field or lg.code_box.get_child(1).is_ancestor_of(field)) and not lg.cards.visible)
+	ok("code_field_on_top", lg.main_box.get_child(0) == lg.code_box and (lg.code_box.get_child(0) == field or lg.code_box.get_child(0).is_ancestor_of(field)) and not lg.cards.visible)
 	ok("scan_right_under_the_field", scan != null and scan.get_global_rect().position.y >= field.get_global_rect().end.y - 0.5 and scan.get_global_rect().position.y - field.get_global_rect().end.y < 80,
 		str(scan.get_global_rect() if scan != null else null))
 	var view_h := lg.get_viewport_rect().size.y
@@ -163,6 +167,31 @@ func qr_join() -> void:
 	lg._on_scanned("not a qr")
 	ok("bad_qr_does_not_join", not lg.waiting and prepared.is_empty())
 	lg.queue_free()
+
+
+# The page opens with the code field ready to type, unless a controller is in use
+class PadHolder extends Control:
+	var gamepad := {"in_use": true}
+
+
+func code_focus() -> void:
+	var lg := screen()
+	await process_frame
+	await process_frame
+	ok("code_field_has_the_keyboard_on_open", lg.room_edit.has_focus() and lg.room_edit.is_editing())
+	lg.queue_free()
+	await process_frame
+	var holder := PadHolder.new()
+	root.add_child(holder)
+	lg = LocalGame.new()
+	lg.join_only = true
+	lg.margins_override = [0, 0, 0, 0]
+	lg.setup(func() -> String: return "", func(_i): pass, "", null)
+	holder.add_child(lg)
+	await process_frame
+	await process_frame
+	ok("a_controller_in_use_keeps_the_focus_off_the_field", not lg.room_edit.has_focus())
+	holder.queue_free()
 
 
 # A typed code: the device that holds it answers over the Wi-Fi (a fake beacon here); a wrong one is said, after a bounded search
@@ -219,6 +248,99 @@ func code_search() -> void:
 	ok("no_discovery_says_not_found", not lg.searching and lg.wait_title.text.begins_with("No game"), lg.wait_title.text)
 	lg.queue_free()
 	beacon.stop()
+
+
+# A whole code starts the search by itself, once per code; not with the address of another home open
+func code_auto() -> void:
+	var lg := screen()
+	lg.find_port = 0 # nothing answers: a search fails at once
+	var type := func(text: String):
+		lg.room_edit.text = text
+		lg.room_edit.text_changed.emit(text)
+	type.call("abc")
+	ok("a_short_code_waits", not lg.searching and not lg.wait_box.visible)
+	type.call("abcd")
+	ok("a_whole_code_searches_by_itself", lg.wait_box.visible and lg._code == "ABCD", lg._code)
+	for i in 4:
+		await process_frame
+	lg.request_back()
+	type.call("abcd")
+	ok("the_same_code_is_not_retried_by_itself", lg.main_box.visible and not lg.wait_box.visible)
+	lg._join_typed()
+	ok("join_still_retries_it", lg.wait_box.visible)
+	for i in 4:
+		await process_frame
+	lg.request_back()
+	type.call("abc")
+	type.call("abce")
+	ok("an_edited_code_searches_again", lg.wait_box.visible and lg._code == "ABCE", lg._code)
+	for i in 4:
+		await process_frame
+	lg.request_back()
+	(lg.code_box.find_child("far_box", true, false) as Control).show()
+	type.call("wxyz")
+	ok("with_the_address_open_nothing_starts", not lg.wait_box.visible and not lg.searching)
+	var made: String = load("res://relay.gd").new()._new_code()
+	ok("local_codes_have_the_length_looked_for", made.length() == 4, made)
+	lg.queue_free()
+
+
+# The host is ready: a code typed or scanned here goes in with no Join game tap; every other way in keeps the button
+func straight_in() -> void:
+	for how in ["typed", "scanned", "resumed", "no_game", "plain_wifi"]:
+		var plugin := FakePlugin.new()
+		var lg := screen(plugin)
+		lg.find_port = 0
+		lg.prepare_join = func(_info: Dictionary, then: Callable): then.call()
+		var played: Array = []
+		lg.play.connect(func(server: String, room: String): played.append([server, room]))
+		var info := {"server": "10.0.0.5:7777", "room": "ABCD", "game": SHA_A, "name": "Ana", "ssid": ""}
+		match how:
+			"typed":
+				lg._search_code("ABCD")
+				lg.searching = false
+				lg._proceed(info)
+			"scanned":
+				lg._on_scanned(QR.join_text(info))
+			"resumed":
+				lg.resume(info)
+				await process_frame
+			"no_game":
+				lg._on_scanned(QR.join_text({"server": "10.0.0.5:7777", "room": "ABCD", "name": "Ana"}))
+			"plain_wifi":
+				lg._on_scanned("WIFI:S:Plain;T:WPA;P:secret;;")
+				plugin.wifi_joined.emit("192.168.49.1")
+		var waiting := lg.waiting
+		lg._on_look({"state": "ready"})
+		await process_frame
+		await process_frame
+		if how == "typed" or how == "scanned":
+			ok(how + "_code_goes_in_with_no_tap", waiting and played.size() == 1 and not lg.join_game.visible, str([waiting, played]))
+		else:
+			ok(how + "_keeps_the_button", waiting and played.is_empty() and lg.join_game.visible, str([waiting, played]))
+		lg.queue_free()
+
+
+# On a wide view the column sits in the middle; the wait speaks of the partner, not of a seat number
+func wide_and_words() -> void:
+	var before := root.size
+	root.size = Vector2i(1920, 1080)
+	var lg := screen()
+	lg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for i in 8:
+		await process_frame
+	var middle := lg.get_global_rect().get_center().x
+	for c: Control in [lg.code_row, _button_named(lg, "Scan the QR") if _button_named(lg, "Scan the QR") != null else lg.code_row, _button_named(lg, "Playing from another home?")]:
+		var r := c.get_global_rect()
+		ok("column_centred_" + str(c.name if c.name != "" else "row").validate_node_name(), absf(r.get_center().x - middle) < 24.0 and r.size.x <= LocalGame.TEXT_MAX + 1.0, "%s middle %f" % [r, middle])
+	lg.find_port = 0
+	lg._join("10.0.0.5:7777", "ABCD")
+	var said := lg.wait_title.text
+	lg._on_look({"state": "ready"})
+	said += " / " + lg.wait_title.text + " / " + LocalGame.give_up_text("waiting", false)
+	ok("the_wait_speaks_of_your_partner", said.count("our partner") == 3 and not said.to_lower().contains("player 1"), said)
+	lg.queue_free()
+	root.size = before
 
 
 # The missing game: main.gd's prepare_join holds the join (then never runs) and the screen stays put; resume goes on from the top

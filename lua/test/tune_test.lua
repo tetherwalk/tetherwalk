@@ -56,35 +56,32 @@ function T.values_reads_a_row_and_clamps()
   assert(tune.is_zero(nil) and tune.is_zero({ s = 0, h = 0, q = 1 }) and not tune.is_zero({ s = 0.1, h = 0, q = 0 }))
 end
 
+local function rec_of(id) return id == "bpee" and { id = "bpee" } or { id = id, dir = id } end
+
 function T.load_gives_a_rom_its_own_table_and_never_a_fallback()
-  local asked = {}
-  local function search(name) asked[#asked + 1] = name; return nil end
   assert(tune.load(nil) == nil)
-  -- a language ROM or a hack: its own folder only. The root file (English Emerald's) must never answer for it (a translated dump
-  -- ships its own copy of its family's rows; a search that finds no folder file finds no table)
-  for _, id in ipairs({ "bpes", "bprs", "bpge", "rr41" }) do
-    assert(tune.load({ id = id, dir = id }, search) == nil, id .. " has no table of its own")
-  end
-  assert(asked[1] == "data.bpes.tune" and #asked == 4, "the folder's own file is the only lookup")
+  -- a language ROM or a hack: its own folder only. The root file (English Emerald's) must never answer for it, even with the ROM routed
+  -- (the router's fallback is for require("data.X") alone)
+  local romselect = require("lib.romselect")
+  local was = romselect.current
+  romselect.route(rec_of("rr41"))
+  local none, folder = tune.load(rec_of("rr41")), tune.load({ id = "nosuch", dir = "nosuch" })
+  romselect.route(was)
+  assert(none == nil and folder == nil, "no table of its own is no table")
   assert(tune.load({ id = "someother", dir = nil }) == nil, "a ROM with no folder is bpee only")
   local t = tune.load({ id = "bpee", dir = nil })
   assert(type(t) == "table" and t.version, "English Emerald's table (lua/data/tune.lua)")
 end
 
 function T.load_reads_a_folder_file()
-  local f = assert(io.open(os.tmpname(), "w"))
-  local path = os.tmpname()
-  f:close()
-  local h = assert(io.open(path, "w"))
-  h:write("return { version = 7, singles = {}, doubles = {} }")
-  h:close()
-  local t = tune.load({ id = "x", dir = "x" }, function() return path end)
-  os.remove(path)
+  package.preload["data.x.tune"] = function() return { version = 7, singles = {}, doubles = {} } end
+  local t = tune.load({ id = "x", dir = "x" })
+  package.preload["data.x.tune"], package.loaded["data.x.tune"] = nil, nil
   assert(t and t.version == 7)
-  local bad = os.tmpname()
-  h = assert(io.open(bad, "w")); h:write("return 5"); h:close()
-  assert(tune.load({ id = "x", dir = "x" }, function() return bad end) == nil, "a file that is no table is no table")
-  os.remove(bad)
+  package.preload["data.x.tune"] = function() return 5 end
+  t = tune.load({ id = "x", dir = "x" })
+  package.preload["data.x.tune"], package.loaded["data.x.tune"] = nil, nil
+  assert(t == nil, "a file that is no table is no table")
 end
 
 -- A table without the `tuned` marker is the neutral placeholder (nothing changes); a tuned one carries calibrated values in range
@@ -93,7 +90,6 @@ end
 local COPIES = { bpes = "bpee", bpef = "bpee", bped = "bpee", bpei = "bpee",
   bpre1 = "bpre", bprs = "bpre", bprf = "bpre", bprd = "bpre", bpri = "bpre",
   bpge = "bpre", bpge1 = "bpre", bpgs = "bpre", bpgf = "bpre", bpgd = "bpre", bpgi = "bpre" }
-local function rec_of(id) return id == "bpee" and { id = "bpee" } or { id = id, dir = id } end
 
 function T.shipped_tables_are_neutral_or_tuned()
   local rec = { bpee = { id = "bpee" }, bpre = { id = "bpre", dir = "bpre" } }
@@ -154,7 +150,8 @@ end
 -- ---- the legality of a move, over a fake battle
 local AD = { mons = 0x02024084, moves = 0x08300000, disable = 0x020242BC, bstruct = 0x0202449C, lastMoves = 0x02024248,
   statuses3 = 0x020242AC, absent = 0x02024210, bufA = 0x02023064, bufB = 0x02023364 + 0x1000, comm = 0x02024332, exec = 0x020239FC,
-  mainFunc = 0x03005D04, turnSel = 0x0803BE75, outcome = 0x0202433A, partyIdx = 0x0202406E, trainers = 0x08310030, rng = 0x03005D80 }
+  mainFunc = 0x03005D04, turnSel = 0x0803BE75, outcome = 0x0202433A, partyIdx = 0x0202406E, trainers = 0x08310030, rng = 0x03005D80,
+  typeFlags = 0x02022FEC, link = 2 }
 local BM, DIS = tune.BM, tune.DISABLE
 
 local function battle()
@@ -325,6 +322,31 @@ function T.tuner_waits_for_the_controllers_answer()
   assert(t.stats.forced == 1 and mem.read8(AD.bufB + 0x200 + 2) == 2, "weakest of 40 / 90 / 0 / 60 is the status move, slot 2")
 end
 
+-- the pair battle is a link battle: the game leaves CONTROLLER_TERMINATOR_NOP (0x38) where the command was, and the command is over when
+-- it has arrived (bit 28 + b) and both players' games have said so (bits b and b + 4)
+function T.tuner_rewrites_the_answer_of_a_link_battle_once_both_games_are_done()
+  local t, mem = tuner({ [1] = { s = 2, h = 0 } })
+  mem.write32(AD.typeFlags, 0x6F)
+  open_turn(mem); t:frame()
+  answer(mem, 1, 3)
+  t:frame()
+  assert(t.stats.forced == 0, "the command is still there: its controller has not finished")
+  mem.write8(AD.bufA + 0x200, 0x38)
+  for _, pending in ipairs({ 1 << 1, 1 << 5, 1 << 29 }) do
+    mem.write32(AD.exec, pending)
+    t:frame()
+    assert(t.stats.forced == 0 and mem.read8(AD.bufB + 0x200 + 2) == 3, string.format("bit 0x%x still pending: no rewrite", pending))
+  end
+  mem.write32(AD.exec, 1 << 3) -- the other opponent's command does not hold this one
+  t:frame()
+  assert(t.stats.forced == 1 and mem.read8(AD.bufB + 0x200 + 2) == 2, "the weakest move, slot 2")
+end
+
+function T.the_link_flag_reaches_the_tuner_of_a_real_game()
+  local AD2 = tune.addresses(require("data.symbols"))
+  assert(AD2.typeFlags and AD2.link == 2, "BT_LINK")
+end
+
 function T.tuner_blunder_never_forces_a_move_the_game_refuses()
   local t, mem, m = tuner({ [1] = { s = 1, h = 0 } })
   mem.write16(AD.disable + 1 * DIS.bytes + DIS.disabledMove, 11)
@@ -475,6 +497,19 @@ function T.runner_mixes_the_flags_in_a_trainer_battle_and_puts_them_back()
   r:frame({ level = "hard" })
   assert(mem.read32(A.trainers + 245 * tune.TR.bytes + tune.TR.ai) == 0x101, "the trainer's own word is back")
   assert(r.t == nil)
+end
+
+function T.runner_writes_nothing_for_a_trainer_past_the_table()
+  for _, c in ipairs({ { 1024, false }, { 855, false }, { 854, true } }) do
+    local writes = {}
+    local r, mem, A = runner_env({ version = 1, singles = { hard = { h = 0.5 } }, doubles = {} }, writes)
+    r.env.trainers = 855
+    start_battle(mem, A, sym.const.BT_TRAINER, 0x101)
+    mem.write16(A.opponentA, c[1])
+    mem.write32(A.trainers + c[1] * tune.TR.bytes + tune.TR.ai, 0x101)
+    turns(r, mem, A, 60, { level = "hard" })
+    assert((#writes > 0) == c[2], c[1] .. ": " .. #writes .. " writes")
+  end
 end
 
 function T.runner_is_idle_when_it_has_nothing_to_do()

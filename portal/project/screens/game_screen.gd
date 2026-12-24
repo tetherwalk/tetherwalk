@@ -9,22 +9,27 @@ extends RefCounted
 
 const AudioPrefs := preload("res://audio_prefs.gd")
 const BattleLink := preload("res://battle_link.gd")
+const BorderView := preload("res://border_view.gd")
 const ExtrasOverlay := preload("res://extras_overlay.gd")
 const GameLayout := preload("res://game_layout.gd")
 const Gamepad := preload("res://gamepad.gd")
 const Lang := preload("res://lang.gd")
 const OverlayNotice := preload("res://overlay_notice.gd")
 const PartnerHint := preload("res://partner_hint.gd")
+const PictureFilter := preload("res://picture_filter.gd")
 const Portal := preload("res://portal.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const Seats := preload("res://seats.gd")
 const StreamPanel := preload("res://stream_panel.gd")
 const TouchPad := preload("res://touch_pad.gd")
+const UiPrefs := preload("res://ui_prefs.gd")
 const UI := preload("res://ui.gd")
 const UITheme := preload("res://ui_theme.gd")
 const VideoPrefs := preload("res://video_prefs.gd")
+const NoticeFilter := preload("res://notice_filter.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
+var border: Control = null # the library's border, behind the picture (border_view.gd)
 
 
 func _init(main) -> void:
@@ -38,6 +43,8 @@ func _game_screen() -> void:
 	shell.game = Control.new()
 	shell.game.set_anchors_preset(Control.PRESET_FULL_RECT)
 	shell.add_child(shell.game)
+	border = BorderView.new() # first: everything else is drawn over it
+	shell.game.add_child(border)
 	shell.screen = TextureRect.new() # placed by _place_screen: a touch screen anchors it to the top safe edge (upright) or keeps the bands clear
 	shell.screen.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	shell.screen.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -46,6 +53,9 @@ func _game_screen() -> void:
 	shell.game.add_child(shell.screen)
 	_apply_video()
 	shell.battle_link = BattleLink.new()
+	shell.battle_link.view.on_refused = func(code: String):
+		if code == "view_denied":
+			shell.panels_ctl._notice(Lang.t("Your partner's screen cannot be shown. Leave the room and join it again."))
 	shell.game.add_child(shell.battle_link)
 	shell.game.add_child(shell.battle_link.pic)
 	shell.game.resized.connect(_place_screen)
@@ -77,6 +87,7 @@ func _game_screen() -> void:
 			shell.invite_tapped = true)
 	var inv := VBoxContainer.new()
 	shell.invite_label = Label.new()
+	shell.invite_label.accessibility_live = AccessibilityServer.LIVE_POLITE
 	shell.invite_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	inv.add_child(shell.invite_label)
 	shell.invite_buttons = BoxContainer.new()
@@ -107,7 +118,9 @@ func _game_screen() -> void:
 	shell.menu.add_child(shell.menu_scroll)
 	shell.menu_box = VBoxContainer.new()
 	shell.menu_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	shell.menu_scroll.add_child(shell.menu_box)
+	var ring := UI.margin(shell.menu_box, UI.RING_ROOM) # the scroll cuts what is outside it, and the focus ring is drawn outside its control
+	ring.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	shell.menu_scroll.add_child(ring)
 	UI.touch_scroll(shell.menu_scroll)
 	shell.game.add_child(shell.menu)
 	shell.pick_overlay = Control.new() # the pick card; over the keys, under the menu
@@ -118,10 +131,13 @@ func _game_screen() -> void:
 	shell.watch_overlay = Control.new() # WB: the read-only panel of the partner's battle; over the game, under the menu
 	shell.watch_overlay.name = "watch_overlay"
 	shell.watch_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shell.watch_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE # only the card takes the pointer: the rest reaches the game
+	shell.watch_overlay.resized.connect(shell.menu_ctl._watch_relayout, CONNECT_DEFERRED)
 	shell.watch_overlay.hide()
 	shell.game.add_child(shell.watch_overlay)
 	shell.cmd_notice = Label.new() # a line along the top while the battle waits for a reserve
 	shell.cmd_notice.name = "cmd_notice"
+	shell.cmd_notice.accessibility_live = AccessibilityServer.LIVE_POLITE
 	shell.cmd_notice.theme_type_variation = "TagLabel"
 	shell.cmd_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	shell.cmd_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -139,11 +155,15 @@ func _game_screen() -> void:
 		shell.game.move_child(shell.pick_overlay, -1)
 		shell.game.move_child(shell.watch_overlay, -1)
 		shell.game.move_child(shell.menu, -1) # the menu is drawn over the keys, never under them
-		shell.hud.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		shell.hud.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 		shell.hud.grow_vertical = Control.GROW_DIRECTION_END
 		shell.hud.autowrap_mode = TextServer.AUTOWRAP_WORD
 		shell.pad.laid_out.connect(_place_hud)
 		_place_hud()
+		shell.pad.laid_out.connect(shell.menu_ctl._watch_relayout, CONNECT_DEFERRED)
+		shell.pad.visibility_changed.connect(shell.menu_ctl._watch_relayout, CONNECT_DEFERRED) # a controller took over: the keys left
+	for c: Control in [shell.notice, shell.invite_box]:
+		c.visibility_changed.connect(shell.menu_ctl._watch_relayout, CONNECT_DEFERRED)
 
 	shell.speed_badge = Label.new() # "xN" in a corner of the picture while fast-forward runs (dimmed: asked for, but a shared scene holds it at x1)
 	shell.speed_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -161,6 +181,7 @@ func _game_screen() -> void:
 	shell.boxes_ctl._restyle_overlays()
 	shell.menu_ctl._update_badge()
 	_place_screen()
+	_apply_border()
 
 	shell.audio_rate = shell.core.get_audio_rate()
 	var gen := AudioStreamGenerator.new()
@@ -187,6 +208,11 @@ func _game_screen() -> void:
 	shell.flow_ctl._refresh_hud()
 
 func _pad_screen() -> Control:
+	if shell.core != null: # in a game: only a panel over it (the game's own picture takes no focus)
+		for c in [shell.shortcuts_page, shell.help_screen, shell.layout_editor, shell.overlay_editor, shell.game_settings, shell.ach_screen, shell.saves_screen, shell.route_guide, shell.menu]:
+			if c != null and is_instance_valid(c) and c.is_visible_in_tree():
+				return c
+		return null
 	var kids = shell.get_children()
 	kids.reverse()
 	for c in kids: # the last child is the topmost: a dialog or a screen opened over the lobby
@@ -225,13 +251,25 @@ func _px_per_unit() -> float:
 func _sync_keep_on() -> void:
 	shell._as_seat()
 	DisplayServer.screen_set_keep_on(VideoPrefs.set_wanted(_game_running()))
+	VideoPrefs.sync_power(_game_running(), shell._window_in_background)
 
 # puts the [video] choices on the engine (the picture is placed again, its edges and the screen lock follow)
 func _apply_video() -> void:
 	if shell.screen != null:
-		shell.screen.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if VideoPrefs.value("filter") == "smooth" else CanvasItem.TEXTURE_FILTER_NEAREST
+		PictureFilter.apply(shell.screen, VideoPrefs.value("screen_filter"), VideoPrefs.value("filter_strength"), VideoPrefs.value("filter") == "smooth")
 		_place_screen()
+	_apply_border()
+	if shell.core != null and shell.core.has_method("set_clip_seconds"):
+		shell.core.set_clip_seconds(VideoPrefs.clip_seconds()) # "Save a clip": off keeps nothing
 	_sync_keep_on()
+
+# the library's border for this game; a chosen one that cannot be shown is said once and the game goes on without it
+func _apply_border() -> void:
+	if not is_instance_valid(border) or border.is_queued_for_deletion():
+		return
+	var said: String = border.broken
+	if not border.refresh(str(UiPrefs.read_in("portal", "rom_sha1", ""))) and border.broken != said and is_instance_valid(shell.notice):
+		shell.panels_ctl._notice(Lang.t("The border \"%s\" cannot be shown: its file is missing or damaged.") % NoticeFilter.name_for(border.broken))
 
 # the game's player goes quiet while the window is behind (a window that plays only its own pads while unfocused stays on) or fast-forwarding, as the
 # [audio] choices say. It gates the player's own volume, under the Master bus and the seat bus: there is one volume (sound_prefs.gd).
@@ -252,6 +290,8 @@ func _place_screen() -> void:
 	var pic = GameLayout.placed(view, _safe(), shell.touch, shell._strip_was, _px_per_unit())
 	shell.screen.position = pic.position
 	shell.screen.size = pic.size
+	if is_instance_valid(border):
+		border.set_picture(pic)
 	if shell.battle_link != null:
 		shell.battle_link.pic.position = pic.position
 		shell.battle_link.pic.size = pic.size
@@ -261,6 +301,7 @@ func _place_screen() -> void:
 	shell.panels_ctl._place_perf()
 	if shell.pad != null:
 		_place_hud()
+	shell.menu_ctl._watch_relayout.call_deferred()
 
 # The count of waiting requests beside the menu handle (at the top of the safe frame; with a keyboard, centred)
 func _place_badge() -> void:

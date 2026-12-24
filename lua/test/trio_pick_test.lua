@@ -6,6 +6,7 @@
 local F = require("test.fake")
 local Coop = require("lib.coop")
 local pair = require("lib.pair")
+local mailbox = require("lib.mailbox")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
 local N = require("lib.names")
@@ -313,12 +314,94 @@ function T.the_reserve_lends_its_first_two()
   assert(c:battle_view() == nil, "no watch once its Pokemon are back")
 end
 
+-- The second fighter's game ended the battle, sent its party and dropped while the first one still reads the last messages: the
+-- battle is over for both, so the first one's ends by itself and the pick stays until it does (the reserve gets its result).
+function T.a_fighter_who_finished_first_and_dropped_cancels_nothing()
+  local function last_messages()
+    local w = lend_trio()
+    local a = w.c[1]
+    assert(a.bp and a.bp.began and a.bp.q[1] == 0, "the first fighter's battle is under way")
+    w.env[1].mem.write32(A.gMain + 4, 1) -- the battle is still on the screen
+    a.pair.state, a.pair.partner_pm = "battle", string.rep("\0", 600)
+    return w, a
+  end
+  for _, how in ipairs({ "drop", "bx" }) do
+    local w, a = last_messages()
+    local said = {}
+    local event = a.event
+    function a.event(s, kind, d, key) said[#said + 1] = kind; return event(s, kind, d, key) end
+    if how == "drop" then a:_trio_left(1) else a:_bpk_clear("aborted", false, true) end
+    w.frames(5)
+    assert(a.bp and not a.pair.aborting and a.box:u8("PB_ABORT") == 0, how .. ": the pick and the battle go on")
+    assert(not table.concat(said, ","):find("bx"), how .. ": nothing is announced as cancelled")
+    local n = 0
+    a:_bpk_finished({ outcome = pair.OUTCOME.WON })
+    w.frames(3)
+    for _, e in ipairs(w.relay.log) do if e.msg.t == "br" and e.msg.won == true then n = n + 1 end end
+    assert(n == 1 and not a.bp, how .. ": the result goes to the others")
+  end
+  -- one that never ends is cut after the wait, and the pick closes with it
+  local w, a = last_messages()
+  a:_trio_left(1)
+  a.pair.finishing.from = a.pair.finishing.from - pair.FINISH_WAIT
+  w.frames(5)
+  assert(a.pair.aborting and a.box:u8("PB_ABORT") == 1 and a.bp, "cut after the wait")
+  a.box:set_u8("PB_ABORT", 2) -- the stub answers: back on the map
+  w.env[1].mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+  w.frames(10)
+  assert(not a.pair:busy() and not a.bp, "nothing is left open")
+end
+
+-- A fighter's game was reset while the other one's battle goes on to its end: that one cancels nothing, so the reset game closes the
+-- pick for itself and for the reserve (a card left open would hold the trainer's script and let nobody open another)
+function T.a_fighter_who_was_reset_after_the_other_finished_leaves_no_card()
+  for who = 0, 1 do
+    local w = lend_trio()
+    local me, other, c = w.c[who + 1], w.c[2 - who], w.c[3]
+    for s = 0, 1 do
+      w.env[s + 1].mem.write32(A.gMain + 4, 1)
+      w.c[s + 1].pair.state = "battle"
+    end
+    other.pair.partner_pm = string.rep("\0", 600)
+    w.env[who + 1].mem.write32(mailbox.ADDR + mailbox.OFF.MAGIC, 0)
+    w.frames(10)
+    assert(not me.bp and not me.pair:busy(), "fighter " .. who .. ": nothing of the battle is left in the reset game")
+    assert(not c.bp, "fighter " .. who .. ": the reserve's card is closed")
+    assert(other.bp and other.pair.finishing and not other.pair.aborting, "fighter " .. who .. ": the other one's battle goes on")
+    other:_bpk_finished({ outcome = pair.OUTCOME.WON })
+    assert(not other.bp, "fighter " .. who .. ": and closes with its end")
+  end
+end
+
+-- The reserve moved its party around while it was waiting to evolve: the evolution goes to the one that levelled up
+function T.the_reserves_evolution_follows_its_pokemon()
+  local w = lend_trio()
+  local a, c = w.c[1], w.c[3]
+  local C1b = mon(21, 9, 252, 900, 11)
+  a.pair.lend_back = { mons = { hex(C1b), hex(C2) }, share = 0, lost = false, ml = 50, won = true }
+  c._free_for_pair = function() return false end -- busy: the evolution waits
+  w.frames(5)
+  assert(c.lend and c.lend.state == "evolve" and #c.lend.evo == 1 and slot(w, 2, 1) == C1b)
+  set_party(w, 2, { C3, C2, C1b })
+  c._free_for_pair = function() return true end
+  c.bp = nil -- the first fighter's result came
+  local cmd = c:_lend_cmd()
+  assert(cmd and cmd.arg == 2, "the slot it is in now")
+  -- not in the party any more: nothing to ask, and the lend ends
+  c.lend.ev, c.lend.evo = nil, { { slot = 1, id = C1b } }
+  set_party(w, 2, { C3, C2 })
+  for k = 0, 99 do w.env[3].mem.write8(A.gPlayerParty + 200 + k, 0) end
+  assert(c:_lend_cmd() == nil and #c.lend.evo == 0)
+  w.frames(2)
+  assert(not c.lend, "nothing is waited for")
+end
+
 -- A loss: the reserve's game whites out with the native routine and pays as the fighters do (a quarter of its money by default)
 function T.a_loss_whites_the_reserve_out()
   local w = lend_trio()
   local a, c = w.c[1], w.c[3]
   local m = w.env[3].mem
-  c.save:set_money(1200) -- what it had at the battle's start counts (1000)
+  c.save:set_money(1200) -- what it has when its game whites out counts, not what it had when it lent (1000)
   a.pair.lend_back = { mons = { hex(C1), hex(C2) }, share = 0, lost = true, ml = 50, won = false }
   w.frames(5)
   assert(c.lend and c.lend.state == "white", "lost: the whiteout is due")
@@ -331,8 +414,21 @@ function T.a_loss_whites_the_reserve_out()
   assert(c.lend and c.save:money() == 1200, "it pays once the routine is done")
   m.write32(A.gMain + 4, A.CB2_Overworld | 1) -- the routine warped to the last heal spot and the field runs again
   w.frames(3)
-  assert(not c.lend and c.save:money() == pair.loss_money(1000, 50), "the trio's loss from the money at the start")
+  assert(not c.lend and c.save:money() == pair.loss_money(1200, 50), "the trio's loss, once")
   assert(m.read16(0x04000054) == 0, "the fade is cleared")
+end
+
+-- The first fighter leaves after it returned the lent Pokémon and before its result closes the order: nothing more is owed, the
+-- order goes and the whiteout still runs (the lend names no fighters by then: this was an error on every frame)
+function T.the_first_fighter_leaving_after_the_return_closes_the_order()
+  local w = lend_trio()
+  local a, c = w.c[1], w.c[3]
+  a.pair.lend_back = { mons = { hex(C1), hex(C2) }, share = 0, lost = true, ml = 50, won = false }
+  w.frames(5)
+  assert(c.lend and c.lend.state == "white" and c.bp, "returned, the order still open")
+  w.relay.drop(a.sock); a:disconnect(); w.frames(5)
+  assert(not c.bp and not c.holding, "the order goes and the hold with it")
+  assert(c.lend and c.lend.state == "whiting", "and the reserve still whites out")
 end
 
 -- a hold taken before the battle is forgotten once the game leaves the
@@ -380,6 +476,48 @@ function T.a_late_rb_is_still_taken()
   for _, e in ipairs(w.relay.log) do if e.msg.t == "gf" and e.msg.k == "rb" then again = e.msg end end
   c:_lend_on_rb(again)
   assert(c.save:money() == 1010, "once per key")
+end
+
+-- The reserve's connection drops and it plays on alone; the battle's result reaches it later
+local function played_on(w)
+  local c = w.c[3]
+  local k = c.lend.k
+  w.relay.drop(c.sock, true)
+  c:disconnect()
+  w.frames(5)
+  return c, k
+end
+
+function T.a_late_rb_leaves_what_the_reserve_trained_alone()
+  for _, forgot in ipairs({ false, true }) do -- with the record of the loan, and without it
+    local w = lend_trio()
+    local c, k = played_on(w)
+    local trained = mon(21, 9, 252, 5000, 20)
+    set_party(w, 2, { trained, C2, C3 })
+    if forgot then c.lent_out = nil end
+    local fought = mon(22, 9, 255, 900, 11)
+    c:_lend_on_rb({ s = k, mons = { hex(mon(21, 9, 252, 900, 11)), hex(fought) }, won = true, share = 0 })
+    assert(slot(w, 2, 1) == trained, "what it trained alone stays")
+    assert(slot(w, 2, 2) == fought, "the other comes back as the battle left it")
+  end
+end
+
+function T.a_late_loss_is_paid_from_the_money_of_that_moment()
+  for _, now in ipairs({ 400, 3000 }) do
+    local w = lend_trio()
+    local c, k = played_on(w)
+    c.save:set_money(now) -- spent or won alone since the loan (1000 then)
+    c:_lend_on_rb({ s = k, mons = { hex(C1), hex(C2) }, lost = true, ml = 50, share = 0 })
+    c.bp, c.pending = nil, nil
+    w.frames(5)
+    local m = w.env[3].mem
+    assert(c.lend and c.lend.state == "whiting", "the routine runs")
+    c.save:set_money(now // 2) -- the native routine takes half
+    w.frames(c.WHITEOUT_FRAMES + 2)
+    m.write32(A.gMain + 4, A.CB2_Overworld | 1)
+    w.frames(3)
+    assert(c.save:money() == pair.loss_money(now, 50), now .. " -> " .. c.save:money())
+  end
 end
 
 -- A duo room never opens the card

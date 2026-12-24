@@ -17,6 +17,7 @@ const BetaScope := preload("res://beta_scope.gd")
 const Portal := preload("res://portal.gd")
 const Settings := preload("res://settings.gd")
 const SlotStore := preload("res://slot_store.gd")
+const InviteLink := preload("res://invite_link.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const COUNT_LUA := "fe5_frames = 0; fe5_cb = callbacks:add('frame', function() fe5_frames = fe5_frames + 1 end)"
 const KEY_A := 1
@@ -254,6 +255,66 @@ func newest(dir: String) -> int:
 	return t
 
 
+# An invitation link (invite_link.gd) opened on seat 2: the join step filled in and nothing joined. Left as it was found.
+func invitation(h: Node, g: Node) -> void:
+	g._as_seat()
+	var link := InviteLink.make({"room": "AB23CD", "game": g.play_ctl._game_identity(sha), "players": 2})
+	var opened: bool = g.play_ctl.open_invite(link)
+	Seats.current = 0
+	await process_frame
+	var note := g.find_child("InviteNote", true, false) as Label
+	ok("invite_fills_the_join_step", opened and g.room_edit.text == "AB23CD" and not g.join_button.disabled and g.selected_rom == sha, "%s | %s" % [link, g.room_edit.text])
+	ok("invite_says_room_and_players", note != null and note.visible and note.text.contains("AB23CD") and note.text.contains("2"), note.text if note != null else "no label")
+	ok("invite_joins_nothing", g.core == null)
+	ok("invite_without_a_server_means_the_default_one", g.play_ctl._invite_server(g.link_invite) == Portal.DEFAULT_SERVER)
+	g._as_seat()
+	g.room_edit.text = link + "&s=relay.example.org" # pasted in the code field
+	g._room_edited()
+	Seats.current = 0
+	ok("pasted_link_names_its_server", g.room_edit.text == "AB23CD" and note.text.contains("relay.example.org"), note.text)
+	g._as_seat()
+	g.room_edit.text = "ZZZZ"
+	g._room_edited()
+	Seats.current = 0
+	ok("another_code_drops_the_invitation", g.link_invite.is_empty() and not note.visible)
+	g._as_seat()
+	g.play_ctl.open_invite(InviteLink.make({"room": "AB23CD", "game": "0".repeat(40), "players": 2}))
+	Seats.current = 0
+	await process_frame
+	ok("invite_to_a_game_not_here_says_so", dialog(g, "JoinMissing") != null)
+	ChoiceDialog.reset()
+	g._as_seat()
+	g.room_edit.text = ""
+	g._room_edited()
+	g.games_ctl._join_with_code()
+	Seats.current = 0
+	await process_frame
+	g._as_seat()
+	g.join_screen._on_scanned(link)
+	Seats.current = 0
+	await process_frame
+	await process_frame
+	ok("scanned_link_reaches_the_join_step", g.room_edit.text == "AB23CD" and not is_instance_valid(g.join_screen) and g.lobby.visible, g.room_edit.text)
+	h._as_seat()
+	h.online_rooms = false
+	ok("invite_ignored_with_the_flag_off", not h.play_ctl.open_invite(link) and h.link_invite.is_empty())
+	var far := InviteLink.make_far("100.101.1.2:7777", "AB23", "")
+	var far_open: bool = h.play_ctl.open_invite(far)
+	Seats.current = 0
+	await process_frame
+	ok("far_link_opens_the_join_page_filled", far_open and is_instance_valid(h.join_screen) and h.join_screen.room_edit.text == "AB23"
+		and h.join_screen.far_edit.text == "100.101.1.2:7777" and not h.lobby.visible, far)
+	ok("far_link_connects_to_nothing", h.core == null and not h.join_screen.waiting)
+	h._as_seat()
+	h.join_screen.closed.emit()
+	h.online_rooms = true
+	g._as_seat()
+	g.room_edit.text = ""
+	g._room_edited()
+	Seats.current = 0
+	await process_frame
+
+
 func st(m: Node) -> String:
 	return str(m.status).substr(0, 140)
 
@@ -319,6 +380,8 @@ func run() -> void:
 	create = h.find_child("CreateRoom", true, false) as Button
 	ok("entry_shown_with_the_flag", create != null and create.is_visible_in_tree() and not create.disabled)
 	ok("join_waits_for_a_code", g.join_button != null and g.join_button.disabled)
+
+	await invitation(h, g)
 
 	# ---- seat 1 creates the room ----
 	press(h, create)

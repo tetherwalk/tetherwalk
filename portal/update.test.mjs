@@ -12,6 +12,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { signManifest, publicKeyHex } from '../tools/sign-manifest.mjs';
 import { findGodot, scratchEnv, freePort } from '../harness/lib/platform.mjs';
+import { CODES } from './lang.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
@@ -39,7 +40,19 @@ test('self-update: the portal code, headless, against a local server', { skip },
     if (u === '/tampered/manifest.json') return send(manifest(99999, sha).replace(sha, 'e'.repeat(64)));
     if (u === '/same/manifest.json') return send(manifest(99999, sha));
     if (u === '/junk/manifest.json') return send('<html>nope</html>', 'text/html');
-    if (u.endsWith('.apk') && u.includes('99999')) return send(apk, 'application/octet-stream');
+    if (u.endsWith('.apk') && u.includes('99999') && !u.startsWith('/slow/')) return send(apk, 'application/octet-stream');
+    // a slow line sends one byte at a time; a stalled one sends a few and falls silent
+    if (u === '/slow/manifest.json') return send(manifest(99999, sha));
+    if (u.startsWith('/slow/') || u.startsWith('/stall/')) {
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': apk.length });
+      let i = 0;
+      const tick = setInterval(() => {
+        if (i >= (u.startsWith('/stall/') ? 5 : apk.length)) { clearInterval(tick); if (i >= apk.length) res.end(); return; }
+        res.write(apk.subarray(i, ++i));
+      }, 100);
+      res.on('close', () => clearInterval(tick));
+      return;
+    }
     res.writeHead(404); res.end('no');
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -66,7 +79,7 @@ test('self-update: the portal code, headless, against a local server', { skip },
 });
 
 test('self-update: every new string is in the four tables', () => {
-  for (const code of ['en', 'es', 'fr', 'de', 'it']) {
+  for (const code of ['en', ...CODES]) {
     const t = JSON.parse(readFileSync(join(PROJECT, 'lang', `${code}.json`), 'utf8'));
     for (const k of ['A new version is available', 'Check for updates', 'You have the latest version.', 'Version %s is available. Your saves and settings are kept.']) assert.ok(k in t, `${code} lacks "${k}"`);
   }

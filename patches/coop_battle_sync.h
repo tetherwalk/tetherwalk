@@ -105,6 +105,52 @@ __attribute__((naked)) static void orig_box(void)
 #undef COOP_PART
 #endif
 
+#if !defined(COOP_EXPANSION) && !defined(GAME_CFRU_EXP_MAX_BL) && !defined(GAME_NO_EXP_SETTINGS)
+/* ---- exp_share "party" (vanilla Emerald, FireRed, LeafGreen) ----
+ * Lua turns Cmd_getexp's three "holds an Exp. Share" compares into cmp r4, r4 (lib/tweaks.lua), so the engine treats every
+ * Pokemon as a holder. It would count and pay Eggs, and count level 100 Pokemon that gain nothing: state 2 corrects both. */
+#define COOP_EXP_PARTY     1
+#define EXP_PARTY_SITE     0x154  /* the first compare, the same offset on every revision and language */
+#define EXP_PARTY_CMP      0x42A4 /* cmp r4, r4 */
+#define EXP_MON_FLAGS      19     /* struct BoxPokemon: isBadEgg, hasSpecies, isEgg */
+#define EXP_MON_LEVEL      84     /* struct Pokemon: level, then HP at +2 */
+#define EXP_MON_HP         86
+
+static u8 exp_party_on(void)
+{
+    return *(volatile u16 *)((ADDR_Cmd_getexp & ~1u) + EXP_PARTY_SITE) == EXP_PARTY_CMP;
+}
+
+/* Whether party member i is paid as a holder: living, not an Egg, below level 100 */
+static u8 exp_party_gets(u8 i)
+{
+    return pool_alive(i) && ((volatile u8 *)(ADDR_gPlayerParty + i * POKEMON_SIZE))[EXP_MON_LEVEL] < 100;
+}
+
+/* The holders' half of the fainted opponent, split among those who can gain (state 1 counted Eggs and level 100 too). Only for
+ * the first receiver of the faint: the set is noted then (MB_CODE_EXP_SET), since one of them may reach level 100 before the
+ * ones after it are paid */
+static void exp_party_share(void)
+{
+    volatile u8 *bm = (volatile u8 *)(ADDR_gBattleMons + *(volatile u8 *)ADDR_gBattlerFainted * BATTLE_MON_SIZE);
+    u32 calc, s, h = 0;
+    u8 i, set = 0;
+
+    for (i = 0; i < PARTY_SIZE; i++)
+        if (exp_party_gets(i)) {
+            set |= (u8)(1 << i);
+            h++;
+        }
+    MB8(MB_CODE_EXP_SET) = set;
+    if (!h || !*(volatile u16 *)ADDR_gExpShareExp)
+        return;
+    calc = ((volatile u8 *)ADDR_gSpeciesInfo)[*(volatile u16 *)bm * 0x1C + 9] * bm[0x2A]; /* expYield * level */
+    calc = (((u32 (*)(u32, u32))ADDR___udivsi3)(calc, 7) & 0xFFFF) >> 1;
+    s = ((u32 (*)(u32, u32))ADDR___udivsi3)(calc, h);
+    *(volatile u16 *)ADDR_gExpShareExp = s ? s : 1;
+}
+#endif
+
 /* Hook of Cmd_getexp. It also counts which player faints each opponent: the one in the attacker's slot (0 = A, 2 = B) or,
  * in a turn of the alternating ones, the one who chose. With end-of-turn damage it counts the last one who attacked. */
 void lvl_getexp(void)
@@ -120,7 +166,39 @@ void lvl_getexp(void)
             BSTRUCT8(0x12) = !battler_hp_zero(f ^ 2); /* gBattleStruct->wildVictorySong */
     }
 #endif
+#ifdef COOP_EXP_PARTY
+    volatile u16 *egg = 0;
+    u16 egg_hp = 0;
+    volatile u32 *exec = (volatile u32 *)ADDR_gBattleControllerExecFlags;
+    u32 exec_was = *exec;
+    u8 held = st == 1 && exp_party_on();
+
+    /* state 1 counts the holders and falls through into state 2, which pays the first member with the engine's own count:
+     * a busy flag for this one call stops it there, so the first one too is paid by the state 2 below */
+    if (held)
+        *exec = exec_was | 0x80000000u;
+
+    /* state 2 (the next receiver). An Egg is sent down the engine's own fainted path: HP 0 for this one call */
+    if (st == 2 && exp_party_on()) {
+        u8 i = BSTRUCT8(BS_EXP_MON);
+        volatile u8 *mon = (volatile u8 *)(ADDR_gPlayerParty + i * POKEMON_SIZE);
+
+        if (i == 0)
+            exp_party_share();
+        if (i < PARTY_SIZE && (mon[EXP_MON_FLAGS] & 4)) {
+            egg = (volatile u16 *)(mon + EXP_MON_HP);
+            egg_hp = *egg;
+            *egg = 0;
+        }
+    }
+#endif
     orig_getexp();
+#ifdef COOP_EXP_PARTY
+    if (egg)
+        *egg = egg_hp;
+    if (held)
+        *exec = exec_was;
+#endif
     if (!is_master())
         return;
     if (st == 0 && BSCR_GETEXP_STATE != 0 && (*(volatile u8 *)ADDR_gBattlerFainted & 1) && !(att & 1)) {
@@ -461,7 +539,7 @@ static void reserve_ctrl(void)
     if (cmd == CTRL_CHOOSEPOKEMON) {
         /* the party order the native screen returns: the trio's, with the chosen one swapped into display 0 (TrySwitchInPokemon) */
         d[0] = CTRL_CHOSENMONRETURNVALUE;
-        trio_order(b, ids);
+        own_order(b, ids);
         for (i = 1; i < PARTY_SIZE; i++)
             if (ids[i] == d[1]) {
                 ids[i] = ids[0];
@@ -513,6 +591,44 @@ static void ball_controllers(void);
 static void apply_strings(void);
 #endif
 
+#ifndef GAME_NO_SHARED_PARTY
+#define ACTION_SWITCH       2
+#define TURN_CASE_CHOSEN    (GAME_STATE_WAIT_ACTION_CONFIRMED_STANDBY - 1) /* STATE_WAIT_ACTION_CASE_CHOSEN: the party screen's answer */
+#define TURN_STATE(b)       (((volatile u8 *)ADDR_gBattleCommunication)[b])
+#define TURN_ACTION(b)      (((volatile u8 *)ADDR_gChosenActionByBattler)[b])
+#define TURN_MON_TO(b)      (((volatile u8 *)(*(volatile u32 *)ADDR_gBattleStruct + BS_MON_TO_SWITCH_INTO))[b])
+/* Battler b's party screen has answered and the turn selection reads it in this frame */
+static u8 switch_answered(u8 b)
+{
+    return TURN_ACTION(b) == ACTION_SWITCH && TURN_STATE(b) == TURN_CASE_CHOSEN
+        && !(*(volatile u32 *)ADDR_gBattleControllerExecFlags & (0xF0000000u | (0x1111u << b)));
+}
+
+/* Master, before the turn selection runs: the six are shared, so the two players could switch to the same Pokémon in one turn
+ * (it came out twice). The game only refuses it to battler 2, and only if battler 0 had already chosen. Here the second answer
+ * is read as a cancelled party screen (PARTY_SIZE: that player chooses again), and battler 0's screen gets the partner's choice
+ * too ("already selected"). */
+static void same_switch(void)
+{
+    volatile u8 *ask = BATTLE_BUFFER_A(0);
+    u8 b, o, id;
+
+    if (!PAIR_ON || *(volatile u32 *)ADDR_gBattleMainFunc != ADDR_HandleTurnActionSelectionState)
+        return;
+    if (ask[0] == CTRL_CHOOSEPOKEMON && ask[2] == PARTY_SIZE && TURN_STATE(0) == TURN_CASE_CHOSEN
+        && TURN_ACTION(2) == ACTION_SWITCH && TURN_STATE(2) > TURN_CASE_CHOSEN)
+        ask[2] = TURN_MON_TO(2);
+    for (b = 0; b < 4; b += 2) {
+        o = b ^ 2;
+        id = BATTLE_BUFFER_B(b)[1];
+        if (id >= PARTY_SIZE || !switch_answered(b) || TURN_ACTION(o) != ACTION_SWITCH)
+            continue;
+        if (TURN_STATE(o) > TURN_CASE_CHOSEN ? TURN_MON_TO(o) == id : b == 2 && switch_answered(0) && BATTLE_BUFFER_B(0)[1] == id)
+            BATTLE_BUFFER_B(b)[1] = PARTY_SIZE;
+    }
+}
+#endif
+
 /* From vlink_main1 with the cable active */
 static void battle_frame(u8 me)
 {
@@ -526,6 +642,10 @@ static void battle_frame(u8 me)
     turn_controllers(me);
 #if !defined(GAME_NO_WILD_PAIR) && !defined(GAME_NO_WILD_BALL)
     ball_controllers();
+#endif
+#ifndef GAME_NO_SHARED_PARTY
+    if (me == 0)
+        same_switch();
 #endif
     if (me == 1) {
 #if !defined(GAME_NO_WILD_PAIR) && !defined(GAME_NO_WILD_BALL)

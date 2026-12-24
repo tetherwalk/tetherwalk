@@ -5,6 +5,7 @@
 extends RefCounted
 
 const CrashLog := preload("res://crash_log.gd")
+const InviteLink := preload("res://invite_link.gd")
 const JoinGame := preload("res://join_game.gd")
 const Lang := preload("res://lang.gd")
 const Portal := preload("res://portal.gd")
@@ -27,13 +28,16 @@ func _build_waiting(parent: VBoxContainer) -> void:
 	var inner: VBoxContainer = card[1]
 	inner.add_theme_constant_override("separation", 16)
 	scr.wait_title = scr._label("", "HeadingLabel")
+	UITheme.sized(scr.wait_title, UI.HEADING_STEP) # it names a player or a game: always long
 	scr.wait_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	scr.wait_title.accessibility_live = AccessibilityServer.LIVE_POLITE
 	inner.add_child(scr.wait_title)
 	scr.wait_dots = UI.label(".", "TitleLabel", false)
 	scr.wait_dots.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	inner.add_child(scr.wait_dots)
 	scr.wait_note = scr._label("", "DimLabel")
 	scr.wait_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	scr.wait_note.accessibility_live = AccessibilityServer.LIVE_POLITE
 	inner.add_child(scr.wait_note)
 	scr.join_game = UI.button(Lang.t("Join game"), scr._enter, "primary")
 	scr.join_game.custom_minimum_size.y = 88
@@ -56,6 +60,7 @@ func _build_waiting(parent: VBoxContainer) -> void:
 	inner.add_child(cancel)
 	scr.wait_host = scr._label("", "DimLabel")
 	scr.wait_host.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	scr.wait_host.accessibility_live = AccessibilityServer.LIVE_POLITE
 	inner.add_child(scr.wait_host)
 
 
@@ -80,11 +85,11 @@ func _build_join_only() -> void:
 	scr.code_box.add_theme_constant_override("separation", 12)
 	scr.main_box.add_child(scr.code_box)
 	scr.main_box.move_child(scr.code_box, 0)
-	scr.code_box.add_child(UI.capped(UI.label(Lang.t("The game's code"), "HeadingLabel"), scr.TEXT_MAX))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 12)
 	scr.room_edit = UI.edit(Lang.t("Code"))
-	scr.room_edit.max_length = 8
+	UI.speak(scr.room_edit, Lang.t("The game's code"))
+	scr.room_edit.max_length = InviteLink.MAX_LEN + 2 # room for a pasted link; a code is cut to 8
 	scr.room_edit.text_changed.connect(func(_t): scr._room_edited())
 	scr.room_edit.text_submitted.connect(func(_t): scr._join_typed())
 	scr.room_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -94,13 +99,39 @@ func _build_join_only() -> void:
 	join.custom_minimum_size.x = scr.JOIN_MIN
 	row.add_child(join)
 	scr.code_row = row
-	scr.code_box.add_child(UI.capped(row, scr.TEXT_MAX))
+	scr.code_box.add_child(UI.centred(row, scr.TEXT_MAX))
 	if scr.hotspot:
-		scr.code_box.add_child(UI.capped(UI.button(Lang.t("Scan the QR"), scr._scan), scr.TEXT_MAX))
-	scr.code_box.add_child(UI.capped(UI.label(Lang.t("On the same home Wi-Fi, the code is enough. If the other phone made a hotspot, scan its QR: the code alone cannot find it."), "DimLabel"), scr.TEXT_MAX))
+		scr.code_box.add_child(UI.centred(UI.button(Lang.t("Scan the QR"), scr._scan), scr.TEXT_MAX))
+	scr.code_box.add_child(UI.centred(UI.label(Lang.t("On the same home Wi-Fi, the code is enough. If the other phone made a hotspot, scan its QR: the code alone cannot find it."), "DimLabel"), scr.TEXT_MAX))
+	_build_far()
 	scr.join_status = scr._label("", "DimLabel")
-	scr.code_box.add_child(scr.join_status)
+	scr.code_box.add_child(UI.centred(scr.join_status, scr.TEXT_MAX))
 	scr.kb_spacer = Control.new()
 	scr.page_box.add_child(scr.kb_spacer)
 	scr.follow_focus = true
 	scr.set_process(true)
+	if not scr.continue_guest:
+		scr._focus_code.call_deferred() # once the screen is in the tree
+
+
+# The host is in another home, on the same virtual network: its address, typed once. A code alone cannot cross such a network,
+# so this asks that one device. The last game's address is filled in when it was a virtual one.
+func _build_far() -> void:
+	var box := VBoxContainer.new()
+	box.name = "far_box"
+	box.add_theme_constant_override("separation", 12)
+	box.add_child(UI.centred(UI.label(Lang.t("Both devices must be on the same virtual network. Type the address the host's screen shows, and the code above, then Join."), "DimLabel"), scr.TEXT_MAX))
+	scr.far_edit = UI.edit(Lang.t("Host's address"))
+	scr.far_edit.name = "far_edit"
+	UI.speak(scr.far_edit, Lang.t("Host's address"))
+	scr.far_edit.text_submitted.connect(func(_t): scr._join_typed())
+	scr.far_edit.text_changed.connect(func(t: String): scr._take_pasted(t)) # the whole link, pasted where the address goes
+	box.add_child(UI.centred(scr.far_edit, scr.TEXT_MAX))
+	var last := Portal.parse_server(scr.server_edit.text)
+	box.visible = not last.has("error") and Portal.is_virtual_ipv4(str(last.host))
+	if box.visible:
+		scr.far_edit.text = scr.server_edit.text
+	var fold := UI.button(Lang.t("Playing from another home?"), func(): box.visible = not box.visible)
+	fold.name = "far_fold"
+	scr.code_box.add_child(UI.centred(fold, scr.TEXT_MAX))
+	scr.code_box.add_child(box)

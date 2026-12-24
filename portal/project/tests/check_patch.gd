@@ -313,7 +313,7 @@ func _init() -> void:
 	var id := HackLibrary.identify(rom, bps.patch, [rec], [base])
 	ok("flow_identifies_a_known_hack", id.has("record") and id.record.id == "testhack" and id.sha1 == out_sha and id.base == base.sha1 and id.format == "bps", str(id.get("error", "")))
 	var unk := HackLibrary.identify(rom, ups.patch, [rec], [base])
-	ok("flow_refuses_an_unknown_result", code_of(unk) == "unknown_hack" and "not supported yet" in unk.error, str(unk))
+	ok("flow_refuses_an_unknown_result", code_of(unk) == "unknown_hack" and "is not supported" in unk.error, str(unk))
 	ok("flow_refuses_when_no_hacks_exist", code_of(HackLibrary.identify(rom, bps.patch, [], [base])) == "unknown_hack")
 	var shipped_ok := true
 	for h in preload("res://rom_hacks.gd").HACKS: # every shipped record is complete and patches a supported original
@@ -375,7 +375,7 @@ func _init() -> void:
 	var bad_file := hl.add_patch(lib, tree.path_join("missing.bps"))
 	ok("disk_missing_patch_file_refused", bad_file.has("error"))
 	var unknown_add := hl.add_patch(lib, unk_file)
-	ok("disk_unknown_hack_refused_and_nothing_stored", unknown_add.has("error") and "not supported yet" in unknown_add.error
+	ok("disk_unknown_hack_refused_and_nothing_stored", unknown_add.has("error") and "is not supported" in unknown_add.error
 		and not DirAccess.dir_exists_absolute(hl.patches_dir) and not DirAccess.dir_exists_absolute(hl.index_dir), str(unknown_add))
 	var t1 := Time.get_ticks_msec()
 	var added := hl.add_patch(lib, patch_file)

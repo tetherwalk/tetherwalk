@@ -951,6 +951,16 @@
       },
       "rules_call": "coop.client.pair.rules = { exp_share = \"none\" }",
       "value": "none"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "exp_share": "party"
+      },
+      "rules_call": "coop.client.pair.rules = { exp_share = \"party\" }",
+      "value": "party"
      }
     ],
     "default": "held",
@@ -3610,6 +3620,16 @@
       },
       "rules_call": "coop.client.pair.rules = { exp_share = \"none\" }",
       "value": "none"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "exp_share": "party"
+      },
+      "rules_call": "coop.client.pair.rules = { exp_share = \"party\" }",
+      "value": "party"
      }
     ],
     "default": "held",
@@ -6311,6 +6331,16 @@
       },
       "rules_call": "coop.client.pair.rules = { exp_share = \"none\" }",
       "value": "none"
+     },
+     {
+      "cheats": {},
+      "convenience": {},
+      "options_call": "coop.client.options = { convenience = {  }, cheats = {  }, free_mode = false }",
+      "rules": {
+       "exp_share": "party"
+      },
+      "rules_call": "coop.client.pair.rules = { exp_share = \"party\" }",
+      "value": "party"
      }
     ],
     "default": "held",

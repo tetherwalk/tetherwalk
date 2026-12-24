@@ -5,6 +5,7 @@
 local syms = require("data.symbols")
 local mailbox = require("lib.mailbox")
 local loader = require("lib.loader")
+local peers = require("lib.peers")
 local trade = require("lib.trade")
 local policy = require("lib.flagpolicy")
 local build = require("lib.build")
@@ -35,29 +36,91 @@ function Coop:_applied(g)
   if id then self.save:write_var(M.QIN_VAR, id) end
 end
 
---- A joint save: its number goes into the game
+--- A joint save: its number goes into the game, and into the list of saves (it outlives a checkpoint that takes the game back)
 ---@param n integer
-function Coop:_set_n(n) self.save:write_var(M.SAVE_VAR, n) end
+function Coop:_set_n(n)
+  self.save:write_var(M.SAVE_VAR, n)
+  if self.cp and self.cp_pair then self.cp:set_top(self.cp_pair, n) end
+end
+
+--- The highest joint save number this device has made with this pair (lib/checkpoint.lua Store:top); nil with none
+---@return integer?
+function Coop:_top_n()
+  local n = self.cp and self.cp_pair and self.cp:top(self.cp_pair) or 0
+  return n > 0 and n or nil
+end
+
+--- The number of the next joint save: past both games' and past every one either device ever made. A checkpoint takes both games
+--- back, and one of them may hold a save the other never made (a link cut between the two): its number given again to another save
+--- would pass for the same one, and each game would keep its own (Coop:_cp_hold_keeps).
+---@return integer
+function Coop:_next_n()
+  local n = math.max(self:_n(), self.peer_n or 0, self:_top_n() or 0)
+  if self.trio then
+    for _, s in ipairs(self:_trio_present()) do n = math.max(n, self.peers[s].hi and int(self.peers[s].hi.m) or 0) end
+  else
+    n = math.max(n, self.peer_hi and int(self.peer_hi.m) or 0)
+  end
+  return n + 1
+end
 
 --- A joint save with number n was made: tells the partner and takes a checkpoint.
 ---@param n integer
 function Coop:_saved(n)
   self.env.log("joint save " .. n)
+  self.trade:saved(n)
   self:send({ t = "sd", n = n, q = self:_qin() })
+  if self.cp_fresh then self.cp_fresh_saved = true end -- the new game is in the battery save now
+  if self.cp and self.cp_pair then self.cp:set_back(self.cp_pair, nil) end -- the battery save is this game again
   self:_cp_due("save")
+end
+
+--- What the client still owed or had heard for the game that was left (a reset; a checkpoint load forgot it already): a story
+-- request or crossing never runs in the loaded game, the partner is told, and the stubs' counters restart with the mailbox.
+---@param first boolean? no game was played before this one in this run: a "Save now" already waiting is for it
+function Coop:_lost_game(first)
+  local o, i, d = self.ls_out, self.ls_in, self.follow_in
+  if o then self:send({ t = "zx", s = o.s }) end
+  if i and (i.state or (i.ask and i.go)) then
+    self:send({ t = "zn", s = i.s, why = "reset", to = i.from })
+    self.ls_in = nil
+  end
+  if d and not d.go then self:send({ t = "sf_no", g = d.g, m = d.m, why = "reset", to = self.trio and d.from or nil }) end
+  self.ls_out, self.ls_again, self.ls_pend, self.follow_in = nil, nil, nil, nil
+  self:_invite_clear("reset")
+  -- where the lost game stood: the loaded one standing elsewhere is no crossing of this player's (the leash would pull the partner)
+  self.follow, self.lead, self.wait, self.back, self.cont, self.crossed = nil, nil, nil, nil, nil, nil
+  self.at_map, self.calm, self.loaded_at, self.sb_gave = nil, nil, nil, nil
+  self.leash_seen, self.leash_anchor, self.leash_near, self.leash_at = {}, {}, {}, nil
+  self.blocked_seen, self.sight_told = self.box:u32("BLOCKED_COUNT"), nil
+  local want = first and self.cp_solo_want or nil
+  self:_cp_forget_load()
+  if want then self.cp_solo_want = want end
+  self.run_saw_fresh = nil -- the save loaded next may already have its starter: that run was not seen to begin
 end
 
 --- A game was loaded (or started): a new life. Whatever this game had in memory from its previous life never happened.
 function Coop:_new_life()
+  local first = not self.life
+  if self.life then self.extras.heal_at = nil end -- the loaded game has not used the heal
+  self.state_due = true -- the story of the game loaded: a partner at its title let go of the one this player told before the reset
   self.life = string.format("%08x", math.random(0, 0x7FFFFFFF))
-  self.ingame = true
+  self.ingame, self.life_due = true, nil
   self.clean, self.must_reload, self.fresh_hi, self.hi_key = true, false, true, nil
   self.gift_q, self.fx_q, self.gift_last, self.native_save, self.sv_held = {}, {}, self:_qin(), nil, nil
-  self.lend = nil -- a reserve's lend of the previous life (its `rb` comes again if it is after this save)
+  self:_lost_game(first)
+  self.lend, self.lent_out = nil, nil -- a reserve's lend of the previous life (its `rb` comes again if it is after this save)
+  self:_bpk_loaded() -- the trio's card of who fights: its script is not running in this game
+  self.ko, self.ko_since = nil, nil -- a fainted party of the previous life: its money and its heal are not this game's
+  self.flags_held = {} -- held during a scene of the previous life (a reset): not this game's
+  self.challenge:reset() -- the fallen, the areas and the partner's lists of the previous life
   self.trade:prune(self:_n())
-  self.snap, self.rb_told = nil, nil -- a scene of another game
+  self.snap, self.rb_told, self.rb_sent = nil, nil, nil -- a scene of another game
+  self.claims_check = true -- on the field: claims on picks this game has not made are let go (Coop:_claims_recheck)
   self.npcs:healed() -- a load: copies saved with our movement types get their own back
+  if self.x then self.x.base, self.x.faint_prev = {}, {} end -- the pair's counters start from the loaded game: nothing twice
   self:_trio_new_life()
+  self:_ob_loaded()
 end
 
 --- The partner's "hi" (its game life, joint-save number and flags) arrived: notes it and, when the partner reloaded an older save, marks this game to go back too.
@@ -65,22 +128,72 @@ end
 function Coop:_on_hi(h)
   local l = type(h.l) == "string" and h.l
   if not l then return end
+  -- its story still waiting here (this game at the title, or in a battle) was of the game it left: the one it loads tells its own
+  if not self.cp_expect and self:_hi_left(self.peer_hi, h, self.seen) then self.pending_state = nil; self:_partner_game_left() end
   self.cp_peer_life = l
+  self.challenge:peer_life(nil, l)
   local x = self.cp_expect -- both games are loading a checkpoint: the partner's new game is not a return to a joint save
   if x and x.armed and h.f == true then x.peer = true end
   -- the partner's game was loaded again while this one went on from the same joint save: this one goes back too
   if not x and self.seen and self.seen ~= l and not self.clean and self.ingame and self:_n() > 0 then
     if not self.must_reload then self:notify(say("note.cp_peer_back")) end
     self.must_reload = true
+    self.trade:lost() -- an exchange under way was with the game that is gone
   end
+  if not x and self.seen and self.seen ~= l then self:_drop_held() end
+  if h.x == true then self.pending_state = nil end -- the partner has to load: what waits is of the game it throws away
   self.seen, self.peer_hi = l, h
   self.peer_n = int(h.n) or self.peer_n
   if h.f == true then -- what they sent after the save they loaded never happened
     local n, keep = int(h.n) or 0, {}
     for _, g in ipairs(self.gift_q) do
-      if not (g.msg and int(g.msg.b) and g.msg.b >= n) then keep[#keep + 1] = g end
+      -- one already written for the game stays: it is being given, and its result is still to be read
+      if (g.c and g.c == self.pending) or not (g.msg and int(g.msg.b) and g.msg.b >= n) then keep[#keep + 1] = g end
     end
     self.gift_q = keep
+  end
+end
+
+--- Whether the hello h says that the game the hello `was` came from is gone (a reset to the title, another load)
+---@param was table? the seat's previous hello
+---@param h table its new one
+---@param seen string? the life last seen of that seat: a dropped connection (either one's) forgets the hello but not this, so a
+--- game left while they were apart is still noticed at the rejoin
+---@return boolean
+function Coop:_hi_left(was, h, seen)
+  if was == nil then return seen ~= nil and (h.g == false or seen ~= h.l) end
+  return was ~= nil and was.g == true and (h.g == false or was.l ~= h.l)
+end
+
+--- The partner's game (a trio: seat f's) was left while this one goes on: what this one waits for from it, or was about to do
+--- after it, goes. What that player's own client had offered or asked is withdrawn by it (Coop:_lost_game).
+---@param f integer? the seat in a trio
+function Coop:_partner_game_left(f)
+  local s = self.scene
+  if s then -- its copy of the shared scene is gone: no per-player step waits for it, now or later in this scene
+    s.gone = s.gone or {}
+    s.gone[f or "p"] = true
+    -- a reset sends no "te" (the screen forgets its waits): a box waiting for both (screen.lua, "both") goes on without it
+    if s.state == "shared" then self.screen:on_te(self.frame, f) end
+  end
+  local i = self.ls_in -- its request for a shared scene: the "go" never comes, and a request held for it has no cancel
+  if i and (not f or i.from == f) then self.ls_in = nil end
+  local d = self.follow_in -- its crossing never happened (go: this player's own way back)
+  if d and not d.go and (not f or d.from == f) then self.follow_in = nil end
+  local p = self.pending -- or it is with the game right now: refused as busy, it is not tried again (lib/coop/frame.lua)
+  if p and p.follow and not p.follow.go and (not f or p.follow.from == f) then p.follow.gone = true end
+  -- its battle: a reset says no `bz` until a game is loaded, so the bubble and the watch panel would show it meanwhile
+  local seat = f or (self.is_host and 1 or peers.HOST_SEAT)
+  self:_drop_held(f) -- its story writes still held here
+  if self.bz_peer then self.bz_peer[seat] = nil end
+  if self.bs_peer then self.bs_peer[seat] = nil end
+  if self.watching == seat then self:watch_stop() end
+  local l, w = self.lead, self.wait
+  if f then
+    if l and l.seats then l.seats[f] = nil; if next(l.seats) == nil then self.lead = nil end end
+    if w and w.seats then w.seats[f] = nil; if next(w.seats) == nil then self.wait = nil end end
+  else
+    self.lead, self.wait = nil, nil
   end
 end
 
@@ -90,14 +203,58 @@ function Coop:_synced()
   if self.trio then return self:_trio_synced() end -- with every present seat
   local h = self.peer_hi
   if not (h and self.in_room and self.partner_present and self.ingame and h.g == true) then return false end
-  if self.must_reload or h.x == true then return false end
+  if self.must_reload or h.x == true or self.cp_hold then return false end -- cp_hold: a load of both games is about to come
   -- they have not seen this life yet and will go back themselves
   return not (h.s ~= nil and h.s ~= self.life and h.c ~= true and (int(h.n) or 0) > 0)
 end
 
+--- The joint save number in the last hello of the partner (a trio: of seat f), 0 when it has none
+---@param f integer? the seat in a trio
+---@return integer
+function Coop:_peer_n_of(f)
+  local h = f and self.peers[f] and self.peers[f].hi or not f and self.peer_hi
+  return h and int(h.n) or 0
+end
+
+--- The partner's game (a trio: seat f's) was loaded again: its story writes still held here since its last joint save never
+--- happened (with no joint save at all, both keep theirs).
+---@param f integer? the seat in a trio
+function Coop:_drop_held(f)
+  local n, keep = self:_peer_n_of(f), {}
+  for _, e in ipairs(self.ql_held) do if e.from ~= f or n == 0 or e.n ~= n then keep[#keep + 1] = e end end
+  self.ql_held = keep
+end
+
+--- Whether the partner's game (a trio: seat f's) is one it throws away: it was sent back to the joint save, or will be as soon
+--- as it sees this game's new life (the rule of Coop:_synced). What it writes until then is not this game's story.
+---@param f integer? the seat in a trio
+---@return boolean
+function Coop:_peer_goes_back(f)
+  local h = f and self.peers[f] and self.peers[f].hi or not f and self.peer_hi
+  if not h then return false end
+  if h.x == true then return true end
+  local n, s = self:_peer_n_of(f), h.s
+  if f then
+    s = type(h.ss) == "table" and h.ss[self.seat + 1] or nil
+    if s == "" or n > self:_n() then s = nil end -- it saved again since (with the third player): it keeps its game (lib/peers.lua)
+  end
+  return s ~= nil and s ~= self.life and h.c ~= true and n > 0
+end
+
 --- Per-frame bookkeeping of the link: whether this game is in, whether the pair is in sync and how long the two joint-save numbers differ.
 function Coop:_link_frame()
-  self.ingame = self.box:u32("MAGIC") == mailbox.MAGIC
+  -- The Quest Log recap (FireRed/LeafGreen CONTINUE) is still the way in: its vars are an old scene's, the joint save number and
+  -- the deliveries included, so this game is not in (and its new life waits) until the recap has loaded the real save back.
+  local was_in = self.ingame
+  self.ingame = self.box:u32("MAGIC") == mailbox.MAGIC and not self:_ql_replaying()
+  -- The game was left (a reset): a story snapshot still waiting (a battle) was for it, and goes. One that arrives from here on, with
+  -- this game at the title, is for the game loaded next (Coop:_apply_state) and is not sent twice.
+  if was_in and not self.ingame then
+    self.pending_state = nil
+    for _, p in pairs(self.peers or {}) do p.state = nil end -- a trio keeps one per seat (lib/coop_trio.lua)
+  end
+  if self.ingame and self.life_due then self:_new_life() end
+  if not self.ingame then self:_ms_tick(false, false) end -- a reset in a battle: the title has none on
   if self.trio then self:_trio_frame() end -- the single partner, and the joint numbers per seat
   if self.ingame and self.screen.saved == false and (self.last_n or 0) > 0 then self.screen.saved = true end -- a joint save made since
   local synced = self:_synced()
@@ -124,14 +281,17 @@ function Coop:_link_frame()
     local ss = self.trio and self:_trio_ss() or nil
     local seen = ss and table.concat(ss, ",") or tostring(self.seen)
     local nm = self:_my_nm() -- this player's name, once it is chosen: the siblings' pages name the partner
+    local top = self:_top_n()
     local key = table.concat({ self.life, seen, self:_n(), tostring(self.clean), tostring(self.ingame),
-      tostring(self.must_reload), dg and dg.value or "-", tostring(dg and dg.late), nm or "-" }, " ")
+      tostring(self.must_reload), dg and dg.value or "-", tostring(dg and dg.late), nm or "-", top or "-" }, " ")
     if key ~= self.hi_key then
       self.hi_key = key
       self:send(self:_with_ident({ t = "hi", l = self.life, s = (not ss) and self.seen or nil, ss = ss, n = self:_n(), c = self.clean,
         g = self.ingame, x = self.must_reload, f = self.fresh_hi or nil, q = self.gift_last, dg = dg and dg.value or nil,
-        dl = dg and dg.late or nil, nm = nm }))
+        dl = dg and dg.late or nil, nm = nm, m = top }))
       self.fresh_hi = false
+      -- after the "hi" of a return (or of a partner who came back): what still waits for its `ga`, before anything new
+      if self.ob.await_hi or self.ob.hold then self:_ob_flush() end
     end
   end
   if not self.ingame or not loader.installed(self.env) then return end
@@ -177,7 +337,7 @@ function Coop:_save_join(msg, why, from)
   local old = self.native_save
   -- this game gave its own ask up; its gather goes too, so a late answer to it is dropped instead of cancelling for all
   if old and self.sv_lead and self.sv_lead.s == old.sid then self.sv_lead = nil end
-  self.native_save = { sid = msg.s, n = int(msg.n) or math.max(self:_n(), self.peer_n) + 1, state = "follow", lead = from,
+  self.native_save = { sid = msg.s, n = int(msg.n) or self:_next_n(), state = "follow", lead = from,
     until_ = self.frame + trade.REPLY_TIMEOUT }
   self:send({ t = "sr", s = msg.s })
 end
@@ -228,6 +388,7 @@ function Coop:_save_tick(synced)
         if self.frame - self.sv_stale >= SV_READ then self.env.mem.write16(A.gSaveAttemptStatus, 0) end
       elseif not self.sv_alone then
         self.sv_alone = true
+        self.trade:saved(self:_n(), true)
         if self.cp then
           self.cp:mark_alone()
           self.env.log("native save made alone")
@@ -236,7 +397,7 @@ function Coop:_save_tick(synced)
     end
     if st ~= SV.ASK then return end
     if synced and not self.peer_silent and not self.trade:busy() then
-      ns = { sid = math.random(1, 0x7FFFFFFF), n = math.max(self:_n(), self.peer_n) + 1, state = "ask",
+      ns = { sid = math.random(1, 0x7FFFFFFF), n = self:_next_n(), state = "ask",
         until_ = self.frame + trade.OPEN_TIMEOUT + trade.REPLY_TIMEOUT }
       self.native_save = ns
       self:send({ t = "sv", s = ns.sid, n = ns.n })
@@ -260,9 +421,21 @@ function Coop:_save_tick(synced)
     elseif a or self.frame >= ns.until_ or not synced then
       box:set_u8("SV_STATE", SV.CANCEL)
       self.native_save = nil
-      if not a then self:send({ t = "sx", s = ns.sid, why = "timeout" }) end
+      if not a then
+        self:send({ t = "sx", s = ns.sid, why = "timeout" })
+        if not lead then self.trade.owed = ns.n end -- the "sg" may be what got lost: the partner has saved then (Trade:tick)
+      end
       self:dbg("joint save not possible: " .. (a and "the partner said " .. tostring(a.why) or synced and "no answer" or "not synced"))
-      self:event("not_possible", { op = "save", why = "busy" }, "note.save_partner_cant")
+      -- why nothing was saved, as far as this game knows it ("busy": no more than that)
+      local reason, note = "busy", "note.save_partner_cant"
+      if a then
+        if a.why == "busy" then reason, note = "partner_busy", "note.save_partner_busy" end
+      elseif self.seen and not self.partner_present then
+        reason, note = "lost", "note.save_lost"
+      elseif self.peer_silent or self.frame >= ns.until_ then
+        reason, note = "no_answer", "note.save_no_answer"
+      end
+      self:event("not_possible", { op = "save", why = reason }, note)
     end
   elseif st ~= SV.GO then -- the native save ran
     self.native_save = nil

@@ -31,7 +31,7 @@ local M = {
     "catch_give", "catch_count",
     "lvl_traded", "ot_check", "ball_emit", "ball_anim", "ball_anim_partner", "ball_task", "link_send", "link_recv",
     "gift_additem", "gift_removeitem", "gift_givemon", "gift_giveegg", "trade_talk", "save_message",
-    "ff_first", "ff_next", "hm_knows", "hm_surf", "ai_setup",
+    "ff_first", "ff_next", "hm_knows", "hm_surf", "evo_item", "ai_setup",
     "pic_draw_opp", "pic_draw_link" },
   OFF = {
     MAGIC = 0x00, HEARTBEAT = 0x04, SAVED_CB1 = 0x08, TABLE_ADDR = 0x0C, TABLE_COUNT = 0x10,

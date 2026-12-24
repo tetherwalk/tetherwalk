@@ -9,6 +9,7 @@
 extends Node
 
 signal menu_requested # the Guide button, or Select + Start held
+signal signal_requested(n: int) # a quick signal's key or button (1-based index of ExtrasPrefs.SIGNALS)
 signal speed_requested
 signal changed        # a controller came or went, a button was assigned or reset, the assignment mode started or ended (the settings page redraws)
 signal last_input_changed # the "Last input" line (what the last button, axis or key was): a Label is updated, the page is not redrawn
@@ -26,13 +27,18 @@ const SECTION := "gamepad"
 const KEY_SECTION := "keyboard" # [keyboard] map: GBA key -> "k:<physical keycode>"
 const GBA := ["A", "B", "L", "R", "Select", "Start", "Up", "Down", "Left", "Right"]
 # mGBA's key mask: A 1, B 2, Select 4, Start 8, Right 16, Left 32, Up 64, Down 128, R 256, L 512
-# The pad's assignable actions: the ten GBA keys, the Speed button and the portal's Menu button. The last two are not GBA
+# The pad's assignable actions: the ten GBA keys, the Speed button, the two quick signals and the portal's Menu button. Those are not GBA
 # keys and never reach the core: a press of one is a one-off order (a step of the speed cycle, the menu), see PULSES.
 const SPEED := "Speed"
 const MENU := "Menu"
-const ACTIONS := ["A", "B", "L", "R", "Select", "Start", "Up", "Down", "Left", "Right", "Speed", "Menu"]
-const PULSES := ["Speed", "Menu"]
+const HOLD := "HoldSpeed" # fast-forward while held: not a GBA key and not a pulse (hold_speed reads it)
+const SIGNAL_ACTIONS := ["SignalCome", "SignalWait",] # in the order of ExtrasPrefs.SIGNALS: "Come here" is 1, "Wait" is 2 (the trailing comma keeps lang.mjs from reading a [key, label] pair)
+const ACTIONS := ["A", "B", "L", "R", "Select", "Start", "Up", "Down", "Left", "Right", "Speed", "HoldSpeed", "SignalCome", "SignalWait", "Menu"]
+const PULSES := ["Speed", "SignalCome", "SignalWait", "Menu"]
+const SIGNAL_KEY_DEFAULTS := ["1", "2"] # "" when the player already put another job on the key
+const SIGNAL_CFG := ["signal_come_key", "signal_wait_key",]
 const SPEED_KEY_DEFAULT := "Tab"
+const HOLD_KEY_DEFAULT := "Space" # "" when the player already put another job on it
 # The keyboard's game keys when the player has not chosen (main.gd KEYS is the same table the other way round): physical keys
 const KEY_DEFAULTS := {"A": KEY_X, "B": KEY_Z, "Select": KEY_BACKSPACE, "Start": KEY_ENTER, "Right": KEY_RIGHT, "Left": KEY_LEFT, "Up": KEY_UP,
 	"Down": KEY_DOWN, "R": KEY_S, "L": KEY_A}
@@ -64,7 +70,7 @@ const CATALOG: Array[Dictionary] = [
 
 # What every GBA key is bound to by default. "b:N" is joypad button N, "a:N:+" / "a:N:-" is axis N pushed that way.
 # The face buttons depend on the layout option; the rest is the same (Godot's JOY_BUTTON_*: 4 Back, 6 Start, 9 and 10 the shoulders, 11-14 the D-pad).
-const BASE := {"L": "b:9", "R": "b:10", "Select": "b:4", "Start": "b:6", "Up": "b:11", "Down": "b:12", "Left": "b:13", "Right": "b:14", "Speed": "b:8", "Menu": "b:5"}
+const BASE := {"L": "b:9", "R": "b:10", "Select": "b:4", "Start": "b:6", "Up": "b:11", "Down": "b:12", "Left": "b:13", "Right": "b:14", "Speed": "b:8", "HoldSpeed": "a:5:+", "SignalCome": "", "SignalWait": "", "Menu": "b:5"}
 const BUTTON_NAMES := {
 	0: "A / Cross (bottom)", 1: "B / Circle (right)", 2: "X / Square (left)", 3: "Y / Triangle (top)", 4: "Back / View / Share", 5: "Guide / Home",
 	6: "Start / Menu / Options", 7: "Left stick click", 8: "Right stick click", 9: "LB / L1", 10: "RB / R1",
@@ -85,6 +91,8 @@ var mask: int:       # mGBA key mask held on the controllers, and on this seat's
 		_pads_mask = v
 var listening := ""  # the action (a GBA key or "Speed") the next press is assigned to ("" when not assigning)
 var speed_key := SPEED_KEY_DEFAULT # the keyboard key of the Speed button (a name OS.get_keycode_string gives)
+var hold_key := HOLD_KEY_DEFAULT # the keyboard key held to fast-forward, "" for none
+var signal_keys: Array = SIGNAL_KEY_DEFAULTS.duplicate() # the keyboard key of each quick signal, "" for none
 var keys := {}       # the keyboard map the player changed: GBA key -> physical keycode (only what differs from KEY_DEFAULTS; [keyboard] map in the cfg)
 var key_target := "" # the action the next key pressed is assigned to (a GBA key or "Speed"; "" when not listening for a key)
 var key_listening: bool: # the next key pressed is assigned (to the Speed key or to a game key)
@@ -352,6 +360,7 @@ func load_from(c: ConfigFile) -> void:
 		for a in kraw:
 			if a is String and a in GBA and valid_key_token(kraw[a]) and key_of_token(kraw[a]) != KEY_DEFAULTS[a]:
 				keys[a] = key_of_token(kraw[a])
+	hold_key = "" # decided below, once the keys that come first are known
 	speed_key = SPEED_KEY_DEFAULT # a cfg without the key (from an older build) or with a bad one keeps the default
 	var sk: Variant = c.get_value(SECTION, "speed_key", SPEED_KEY_DEFAULT)
 	if sk is String and speed_key_ok(keycode_of(sk)):
@@ -359,6 +368,13 @@ func load_from(c: ConfigFile) -> void:
 	for a in keys.keys(): # a game key the Speed key sits on (a hand-edited cfg) goes back to its default
 		if keys[a] == speed_keycode():
 			keys.erase(a)
+	var hk: Variant = c.get_value(SECTION, "hold_key", HOLD_KEY_DEFAULT)
+	hold_key = hk if hk is String and hk != "" and hold_key_ok(keycode_of(hk)) else "" # the default never takes a key already in use
+	signal_keys = ["", ""] # decided last: every other job comes first
+	for i in SIGNAL_ACTIONS.size():
+		var gk: Variant = c.get_value(SECTION, SIGNAL_CFG[i], SIGNAL_KEY_DEFAULTS[i])
+		if gk is String and gk != "" and signal_key_ok(i, keycode_of(gk)):
+			signal_keys[i] = gk
 	_recompute()
 	sync_ui_buttons()
 
@@ -368,6 +384,9 @@ func save_to(c: ConfigFile) -> void:
 		c.set_value(SECTION, id, values[id])
 	c.set_value(SECTION, "maps", maps)
 	c.set_value(SECTION, "speed_key", speed_key)
+	c.set_value(SECTION, "hold_key", hold_key)
+	for i in SIGNAL_ACTIONS.size():
+		c.set_value(SECTION, SIGNAL_CFG[i], signal_keys[i])
 	var tokens := {}
 	for a in keys:
 		tokens[a] = "k:%d" % keys[a]
@@ -375,6 +394,7 @@ func save_to(c: ConfigFile) -> void:
 
 
 func persist() -> void:
+	_yield_signal_keys()
 	if cfg != null:
 		save_to(cfg)
 		preload("res://portal.gd").save_cfg(cfg, config_path) # atomic: a crash never leaves it half-written
@@ -386,7 +406,7 @@ func _clean(e: Dictionary, v: Variant) -> Variant:
 			return v if v is bool else e.default
 		"choice":
 			for pair in e.values:
-				if pair[0] == v:
+				if is_same(pair[0], v): # a hand-edited or damaged cfg may hold any type
 					return v
 			return e.default
 		_:
@@ -478,6 +498,8 @@ static func _family_button(family: String, index: int) -> String:
 
 
 static func token_text(token: String, family := "") -> String:
+	if token == "":
+		return Lang.t("Not assigned")
 	var p := token.split(":")
 	if p[0] == "b":
 		var idx := int(p[1])
@@ -507,7 +529,12 @@ static func guid_key(guid: String) -> String:
 ## Every GBA key's token for this controller: the default of the layout, with what the player reassigned on top
 func bindings_for(guid: String) -> Dictionary:
 	var m := default_map(values.layout)
-	m.merge(maps.get(guid_key(guid), {}), true)
+	var own: Dictionary = maps.get(guid_key(guid), {})
+	m.merge(own, true)
+	if not own.has(HOLD): # the default never takes a button the player gave to something else
+		for k in own:
+			if own[k] == m[HOLD]:
+				m[HOLD] = ""
 	return m
 
 
@@ -522,11 +549,39 @@ static func key_ok(code: int) -> bool:
 
 ## A key the Speed button may take: a valid key that no game key sits on
 func speed_key_ok(code: int) -> bool:
-	return key_ok(code) and not is_game_key(code)
+	return key_ok(code) and not is_game_key(code) and (hold_key == "" or code != hold_keycode())
+
+
+## A key the hold action may take: no game key and not the Speed key
+func hold_key_ok(code: int) -> bool:
+	return key_ok(code) and not is_game_key(code) and code != speed_keycode()
+
+
+func hold_keycode() -> int:
+	return keycode_of(hold_key) if hold_key != "" else KEY_NONE
+
+
+## True for any event of the hold key (main.gd keeps it from the focused control while the game is up)
+func is_hold_key(event: InputEvent) -> bool:
+	return hold_key != "" and event is InputEventKey and not key_listening and event.keycode == hold_keycode()
+
+
+## Whether the hold-to-fast-forward key or button is down right now (read every frame: letting go is all it takes)
+func hold_speed() -> bool:
+	if listening != "" or key_listening or _typing():
+		return false
+	if keyboard_owner and hold_key != "" and Input.is_key_pressed(hold_keycode()):
+		return true
+	for dev in devices:
+		if listens_to(dev) and _held(dev, bindings_for(devices[dev].guid)[HOLD]):
+			return true
+	return false
 
 
 ## A key a game key may take: a valid key that is not the Speed key
 func game_key_ok(code: int) -> bool:
+	if hold_key != "" and (code == hold_keycode() or logical_of(code) == hold_keycode()):
+		return false
 	return key_ok(code) and code != speed_keycode() and logical_of(code) != speed_keycode()
 
 
@@ -539,8 +594,17 @@ func is_speed_key(event: InputEvent) -> bool:
 	return event is InputEventKey and event.pressed and not event.echo and not key_listening and event.keycode == speed_keycode()
 
 
+func reset_hold_key() -> void:
+	hold_key = HOLD_KEY_DEFAULT if hold_key_ok(keycode_of(HOLD_KEY_DEFAULT)) else ""
+	key_target = ""
+	persist()
+	changed.emit()
+
+
 func reset_speed_key() -> void:
 	speed_key = SPEED_KEY_DEFAULT
+	if speed_keycode() == hold_keycode():
+		hold_key = ""
 	key_target = ""
 	persist()
 	changed.emit()
@@ -592,6 +656,12 @@ func is_game_key(code: int) -> bool:
 		if c == code or logical_of(c) == code:
 			return true
 	return false
+
+
+## False while a key is being assigned, or when the player put a job of the game on this one: the app's own F keys leave it alone then
+func is_free_key(code: int) -> bool:
+	return not (key_listening or is_game_key(code) or speed_keycode() == code or (hold_key != "" and hold_keycode() == code) \
+		or signal_keycode(0) == code or signal_keycode(1) == code)
 
 
 ## The keyboard's mask now: every game key held (main.gd ORs it with the touch keys' and the pads')
@@ -917,10 +987,23 @@ func _use(dev: int) -> void:
 		sync_ui_buttons()
 
 
-# Speed and Menu are one-off orders, not held keys
+## The name of an action that is not a GBA key, translated (the GBA keys keep their own)
+static func action_name(k: String) -> String:
+	match k:
+		HOLD: return Lang.t("Fast-forward (hold)")
+		SPEED: return Lang.t("Speed")
+		"SignalCome": return "%s: %s" % [Lang.t("Quick signals"), Lang.t("Come here")]
+		"SignalWait": return "%s: %s" % [Lang.t("Quick signals"), Lang.t("Wait")]
+		MENU: return Lang.t("Menu")
+	return k
+
+
+# Speed, the quick signals and Menu are one-off orders, not held keys
 func _pulse(action: String) -> void:
 	if action == SPEED:
 		speed_requested.emit()
+	elif action in SIGNAL_ACTIONS:
+		signal_requested.emit(SIGNAL_ACTIONS.find(action) + 1)
 	else:
 		menu_requested.emit()
 
@@ -931,6 +1014,41 @@ func _note_input(text: String, device := -1) -> void:
 		last_input = text
 		last_input_device = device
 		last_input_changed.emit()
+
+
+func signal_keycode(i: int) -> int:
+	return keycode_of(signal_keys[i]) if signal_keys[i] != "" else KEY_NONE
+
+
+## A key a quick signal may take: no game key, not the Speed or the hold key, not the other signal's
+func signal_key_ok(i: int, code: int) -> bool:
+	return key_ok(code) and not is_game_key(code) and code != speed_keycode() and code != hold_keycode() and code != signal_keycode(1 - i)
+
+
+## The quick signal (1-based) this key press sends, 0 for none
+func signal_of_key(event: InputEvent) -> int:
+	if not (event is InputEventKey and event.pressed and not event.echo) or key_listening or listening != "":
+		return 0
+	for i in SIGNAL_ACTIONS.size():
+		if signal_keys[i] != "" and event.keycode == signal_keycode(i):
+			return i + 1
+	return 0
+
+
+func reset_signal_key(i: int) -> void:
+	var code := keycode_of(SIGNAL_KEY_DEFAULTS[i])
+	signal_keys[i] = SIGNAL_KEY_DEFAULTS[i] if signal_key_ok(i, code) else ""
+	key_target = ""
+	persist()
+	changed.emit()
+
+
+# A signal's key gives way to any other job put on it
+func _yield_signal_keys() -> void:
+	for i in SIGNAL_ACTIONS.size():
+		var code := signal_keycode(i)
+		if code != KEY_NONE and (is_game_key(code) or code == speed_keycode() or code == hold_keycode()):
+			signal_keys[i] = ""
 
 
 # A key event: the assignment mode takes it; else a game key pressed on a hardware keyboard counts as use, like a pad press
@@ -960,6 +1078,8 @@ func _seen(device: int) -> void:
 
 
 func _held(device: int, token: String) -> bool:
+	if token == "":
+		return false
 	var p := token.split(":")
 	if p[0] == "b":
 		return _down.get(device, {}).has(int(p[1]))
@@ -1001,7 +1121,7 @@ func listen(key: String) -> void:
 ## The next key pressed becomes the Speed key (Esc cancels; a key a game key already uses is refused and the old one stays)
 func listen_key(action := SPEED) -> void:
 	listening = ""
-	key_target = action if action == SPEED or action in GBA else ""
+	key_target = action if action == SPEED or action == HOLD or action in SIGNAL_ACTIONS or action in GBA else ""
 	_listen_left = float(values.listen_s)
 	changed.emit()
 
@@ -1034,6 +1154,19 @@ func _assign_key(target: String, event: InputEventKey) -> void:
 	if target == SPEED:
 		if speed_key_ok(event.keycode):
 			speed_key = OS.get_keycode_string(event.keycode)
+			persist()
+		else:
+			_say(Lang.t("That key already has a job in the game. Pick another one."))
+	elif target == HOLD:
+		if hold_key_ok(event.keycode):
+			hold_key = OS.get_keycode_string(event.keycode)
+			persist()
+		else:
+			_say(Lang.t("That key already has a job in the game. Pick another one."))
+	elif target in SIGNAL_ACTIONS:
+		var i := SIGNAL_ACTIONS.find(target)
+		if signal_key_ok(i, event.keycode):
+			signal_keys[i] = OS.get_keycode_string(event.keycode)
 			persist()
 		else:
 			_say(Lang.t("That key already has a job in the game. Pick another one."))

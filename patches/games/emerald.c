@@ -18,7 +18,7 @@
     X(lvl_traded) X(ot_check) X(ball_emit) X(ball_anim) X(ball_anim_partner) X(ball_task) \
     X(link_send) X(link_recv) \
     X(gift_additem) X(gift_removeitem) X(gift_givemon) X(gift_giveegg) X(trade_talk) X(save_message) \
-    X(ff_first) X(ff_next) X(hm_knows) X(hm_surf) X(ai_setup) \
+    X(ff_first) X(ff_next) X(hm_knows) X(hm_surf) X(evo_item) X(ai_setup) \
     X(pic_draw_opp) X(pic_draw_link)
 #define GAME_DUEL_TRANSITION    16 /* B_TRANSITION_CHAMPION, pret include/battle_transition.h */
 #define GAME_DUEL_PREPARE()     ((void)0) /* nothing more: Emerald's battle takes link data from any link type */

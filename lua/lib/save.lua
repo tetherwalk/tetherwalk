@@ -6,6 +6,7 @@ local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
 
 local M = {
+  HEAP = 0x02000000,     -- gHeap: the base of EWRAM in every one of these games
   SB1_POS = 0x00,        -- s16 x, s16 y (map coordinates, without MAP_OFFSET)
   SB1_LOCATION = 0x04,   -- s8 mapGroup, s8 mapNum
   SB1_FLAGS = K.SB1_FLAGS, -- flags_count / 8 bytes (Emerald 300, FireRed 288)
@@ -53,6 +54,17 @@ Save.__index = Save
 ---@return table
 function M.new(mem)
   return setmetatable({ mem = mem }, Save)
+end
+
+--- True while the engine is moving the save blocks (pret: MoveSaveBlocks_ResetHeap, at every map load and battle start). It copies some 50 KB
+--- to the heap and back with the interrupts off, which takes longer than a frame, so a frame can end half way through: the pointers then
+--- lead to blocks not written yet, and what is written into them (or was, after the copy to the heap) is lost. Told by the heap, which
+--- opens with a block header (pret: struct MemBlock, magic 0xA3A3) at any other moment and with the player's name during the move.
+---@return boolean
+function Save:moving()
+  if not ewram(self.mem.read32(A.gSaveBlock1Ptr)) then return false end
+  local w = self.mem.read32(M.HEAP)
+  return w ~= 0 and not (w >> 16 == 0xA3A3 and w & 0xFFFF <= 1)
 end
 
 --- The address of SaveBlock1, or nil when no game is loaded (the pointer is not in EWRAM).
@@ -103,18 +115,20 @@ function Save:player_object_id() return self.mem.read8(A.gPlayerAvatar + 5) end
 ---@return table? object { active, moving (held movement in progress), finished (that movement has ended), act (movementActionId: the action running or last run), local_id, gfx, x, y, dir, elev }; nil if the index is out of range
 function Save:object(i)
   if i < 0 or i >= M.OBJ_COUNT then return nil end
-  local a, m = self:object_addr(i), self.mem
+  -- one read of the whole struct: every emulator read is a script call that allocates, and this runs several times a frame
+  local s = self.mem.readRange(self:object_addr(i), M.OBJ_SIZE)
+  local flags = s:byte(1)
   return {
-    active = m.read8(a) & 1 == 1,
-    moving = m.read8(a) & 0x40 ~= 0, -- held movement in progress
-    finished = m.read8(a) & 0x80 ~= 0, -- that movement has ended (the game clears both on the next one)
-    act = m.read8(a + 0x1C), -- movementActionId: the action running or last run (the partner's steps)
-    local_id = m.read8(a + 8),
-    gfx = GFX_AT and ((GFX_BYTES == 2 and m.read16(a + GFX_AT)) or m.read8(a + GFX_AT)) or nil,
-    x = s16(m.read16(a + 0x10)) - M.MAP_OFFSET,
-    y = s16(m.read16(a + 0x10 + 2)) - M.MAP_OFFSET,
-    dir = m.read8(a + 0x18) & 0xF,
-    elev = m.read8(a + 0x0B) & 0xF,
+    active = flags & 1 == 1,
+    moving = flags & 0x40 ~= 0, -- held movement in progress
+    finished = flags & 0x80 ~= 0, -- that movement has ended (the game clears both on the next one)
+    act = s:byte(0x1C + 1), -- movementActionId: the action running or last run (the partner's steps)
+    local_id = s:byte(8 + 1),
+    gfx = GFX_AT and ((GFX_BYTES == 2 and (string.unpack("<I2", s, GFX_AT + 1))) or s:byte(GFX_AT + 1)) or nil,
+    x = string.unpack("<i2", s, 0x10 + 1) - M.MAP_OFFSET,
+    y = string.unpack("<i2", s, 0x10 + 2 + 1) - M.MAP_OFFSET,
+    dir = s:byte(0x18 + 1) & 0xF,
+    elev = s:byte(0x0B + 1) & 0xF,
   }
 end
 
@@ -122,10 +136,11 @@ end
 ---@param local_id integer
 ---@return integer[]
 function Save:objects_with(local_id)
-  local ids, m = {}, self.mem
+  local ids, size = {}, M.OBJ_SIZE
+  local all = self.mem.readRange(self:object_addr(0), M.OBJ_COUNT * size) -- one read of the table, as in Save:object
   for i = 0, M.OBJ_COUNT - 1 do
-    local a = self:object_addr(i)
-    if m.read8(a) & 1 == 1 and m.read8(a + 8) == local_id then ids[#ids + 1] = i end
+    local at = i * size + 1
+    if all:byte(at) & 1 == 1 and all:byte(at + 8) == local_id then ids[#ids + 1] = i end
   end
   return ids
 end
@@ -351,6 +366,23 @@ function Save:remove_item(id)
     end
   end
   return false
+end
+
+--- Puts back one item that remove_item took: on its own slot, or on the first free one of the items pocket.
+---@param id integer item id (one of the items pocket)
+---@return boolean ok false when there is no room
+function Save:return_item(id)
+  local b = self:bag_raw()
+  if not b then return false end
+  local free
+  for i = 1, math.min(#b, 4 * (K.BAG_ITEMS_N or 0)), 4 do
+    local item, q = string.unpack("<I2I2", b, i)
+    if item == id and q > 0 and q ~= 99 then free = i break end -- 99: a full slot of Ruby, Sapphire and Emerald
+    if item == 0 and not free then free = i end
+  end
+  if not free then return false end
+  local item, q = string.unpack("<I2I2", b, free)
+  return self:set_bag_raw(b:sub(1, free - 1) .. string.pack("<I2I2", id, item == id and q + 1 or 1) .. b:sub(free + 4))
 end
 
 --- Play time in minutes (SaveBlock2: hours u16 at +0x0E, minutes u8 at +0x10).

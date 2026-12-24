@@ -23,6 +23,7 @@
 -- value is 0, when Extreme+ owns the battler, on the slave of a pair, and for a ROM with no table of its own.
 -- A ROM with no own tune file gets no table and no family fallback at run time: it plays the default flag words.
 local search = require("lib.aiplus_search")
+local romselect = require("lib.romselect")
 local M = {}
 
 -- pret structs (the same on Emerald and FireRed); the hook (lib/aiplus_hook.lua) holds the same numbers for its legality check, which
@@ -34,7 +35,7 @@ M.DISABLE = { bytes = 0x1C, disabledMove = 4, encoredMove = 6, tauntTimer = 0x13
 M.BS = { choicedMove = 0xC8 }
 M.STATUS2_TORMENT = 1 << 31
 M.STATUS3_IMPRISONED_OTHERS = 1 << 13
-M.CMD = { CHOOSEMOVE = 20, TWORETURNVALUES = 33 }
+M.CMD = { CHOOSEMOVE = 20, TWORETURNVALUES = 33, NOP = 0x38 }
 M.BUFFER = 0x200
 -- include/constants/battle_move_effects.h MOVE_TARGET_*: a move that needs the controller's target byte
 M.TARGET_SELECTED, M.TARGET_DEPENDS, M.TARGET_USER_OR_SELECTED = 0, 1, 2
@@ -93,24 +94,18 @@ function M.is_tuned(tbl) return type(tbl) == "table" and tbl.tuned == true end
 
 --- The table of the loaded ROM, or nil. Only the ROM's own file: bpee's lives in lua/data/tune.lua (its data is the root folder), any
 --- other ROM's in lua/data/<dir>/tune.lua. require("data.tune") would hand bpee's table to every ROM with a data folder, because the
---- ROM router falls back to the root file (romselect.lua), so the file is looked up by its folder name and never by fallback.
---- rec = the ROM record (romselect.current); `search` = package.searchpath (tests pass their own)
+--- ROM router falls back to the root file (romselect.lua), so the file is asked for by its folder name and never by fallback. Through
+--- require, never a search of package.path: in mGBA that path holds the mod's folder only inside require, and a search in play finds nothing.
 ---@param rec table ROM record (romselect.current)
----@param search (fun(name:string,path:string):string?)? package.searchpath by default
 ---@return table? tune table
-function M.load(rec, search)
+function M.load(rec)
   if type(rec) ~= "table" then return nil end
-  search = search or package.searchpath
   local ok, tbl
   if rec.dir == nil then
     if rec.id ~= "bpee" then return nil end
     ok, tbl = pcall(require, "data.tune")
   else
-    local path = search("data." .. rec.dir .. ".tune", package.path)
-    if not path then return nil end
-    local f = loadfile(path)
-    if not f then return nil end
-    ok, tbl = pcall(f)
+    ok, tbl = pcall(require, "data." .. rec.dir .. ".tune")
   end
   if not ok or type(tbl) ~= "table" or type(tbl.version) ~= "number" then return nil end
   return tbl
@@ -311,12 +306,26 @@ function M.run_seed(mem, AD)
   return 0
 end
 
---- the aiFlags word put back, once, when the tuner goes idle or the battle ends
-function T:restore()
-  if self.base and self.opts.flags then
-    if self.opts.flags.get() ~= self.base then self.opts.flags.set(self.base) end
+--- The flag words of the battle, each with the battlers that play it: opts.words = { { battlers, get, set } } (a pair battle: one per
+--- trainer), else the one opts.flags for every battler.
+---@return table[] words
+function T:words()
+  if not self.list then
+    local fl = self.opts.flags
+    self.list = self.opts.words or (fl and { { battlers = self.battlers, get = fl.get, set = fl.set } }) or {}
   end
-  self.base, self.flags_on = nil, false
+  return self.list
+end
+
+local function put_back(w)
+  if w.base and w.get() ~= w.base then w.set(w.base) end
+  w.base = nil
+end
+
+--- the aiFlags words put back, once, when the tuner goes idle or the battle ends
+function T:restore()
+  for _, w in ipairs(self:words()) do put_back(w) end
+  self.flags_on = false
 end
 
 --- The edge: a new turn selection begins. The values for the turn, the flag draw, and the landing check of the last forced moves.
@@ -340,24 +349,26 @@ function T:edge()
   end
   self.decided = {}
   self.vals = self.opts.values and self.opts.values(self) or nil
-  -- path (a): the flag word for this turn
-  local fl = self.opts.flags
-  local h, orf = 0, 0
-  if self.vals then
-    for _, b in ipairs(self.battlers) do
-      local v = self.vals[b]
+  -- path (a): the flag words for this turn, one draw for all of them
+  local u, on, mixed
+  for _, w in ipairs(self:words()) do
+    local h, orf = 0, 0
+    for _, b in ipairs(w.battlers) do
+      local v = self.vals and self.vals[b]
       if v then h = math.max(h, v.h or 0); orf = orf | (v.orf or 0) end
     end
+    if orf ~= 0 or h > 0 then
+      if not w.base then w.base = w.get() end
+      u = u or M.u01(self.opts.trainer(), self.turn, 1, M.SALT.flags, self:seed())
+      local want = orf ~= 0 and (w.base | orf) or M.mix_flags(w.base, h, u)
+      if w.get() ~= want then w.set(want) end
+      on, mixed = true, mixed or want ~= w.base
+    else
+      put_back(w)
+    end
   end
-  if fl and (orf ~= 0 or h > 0) then
-    if not self.base then self.base = fl.get() end
-    local want = orf ~= 0 and (self.base | orf) or M.mix_flags(self.base, h, M.u01(self.opts.trainer(), self.turn, 1, M.SALT.flags, self:seed()))
-    if fl.get() ~= want then fl.set(want) end
-    self.flags_on = true
-    self.stats[want ~= self.base and "mixed" or "own"] = self.stats[want ~= self.base and "mixed" or "own"] + 1
-  elseif self.flags_on then
-    self:restore()
-  end
+  self.flags_on = on == true
+  if on then self.stats[mixed and "mixed" or "own"] = self.stats[mixed and "mixed" or "own"] + 1 end
 end
 
 --- Path (b): battler b's move answer is in its buffer and the engine has not read it. Rewrites the slot (and the target byte where
@@ -430,11 +441,15 @@ function T:frame()
   if inTurn and not self.inTurn then self:edge() end
   self.inTurn = inTurn
   if not inTurn or not self.vals or self.opts.manual then return end
+  -- A link battle (the pair battle): the command is over when it has arrived (bits 28-31) and both games have said so (a bit per player),
+  -- and the game's ExecCompleted has left CONTROLLER_TERMINATOR_NOP where the command was. The state below says which answer it is
+  local link = AD.typeFlags and AD.link and mem.read32(AD.typeFlags) & AD.link ~= 0
+  local cmd, bits = link and M.CMD.NOP or M.CMD.CHOOSEMOVE, link and 0x10000011 or 1
   local exec = mem.read32(AD.exec)
   for _, b in ipairs(self.battlers) do
     local v = self.vals[b]
-    if v and v.s > 0 and self.decided[b] ~= self.turn and exec & (1 << b) == 0
-       and mem.read8(bufA(self, b)) == M.CMD.CHOOSEMOVE and mem.read8(bufB(self, b)) == M.CMD.TWORETURNVALUES
+    if v and v.s > 0 and self.decided[b] ~= self.turn and exec & (bits << b) == 0
+       and mem.read8(bufA(self, b)) == cmd and mem.read8(bufB(self, b)) == M.CMD.TWORETURNVALUES
        and mem.read8(AD.comm + b) == self.standby - 1 then
       self.decided[b] = self.turn
       self:answer_edit(b)
@@ -480,8 +495,9 @@ function M.wants_search(v) return v ~= nil and v.hook == true end
 -- One per game, ticked every frame by Coop:_tune_knobs_tick. env = { mem, sym (data.symbols), tbl (M.load), rom_write32(addr, value) }.
 -- env.ext_flags = the flag bits Extreme+ plays on a tuned table (tweaks.EXT_FLAGS).
 -- ctx (per frame, from the caller) = nil | { level = "easy" | ..., level_of = function(trainer id) -> level (Custom: the trainer's
--- category), slave = bool (the other game of a pair runs the engine), owned = bool (Extreme+ owns the battlers), hook = bool (the search
--- hook can run in this battle) }. Idle (one memory read a frame) outside a battle; for a battle that is not a trainer battle, when every
+-- category), lead = trainer A's id and foes = { [1], [3] } = the trainer id each opponent fights as (a pair battle only), slave = bool
+-- (the other game of a pair runs the engine), owned = bool (Extreme+ owns the battlers), hook = bool (the search hook can run in this
+-- battle) }. Idle (one memory read a frame) outside a battle; for a battle that is not a trainer battle, when every
 -- value is 0, on the slave of a pair, for a game with no table, and (untuned table) when Extreme+ owns the battlers. On a tuned table the
 -- runner owns the flag word of every tuned level.
 M.GMAIN_INBATTLE, M.INBATTLE_BIT = 0x439, 2 -- pret struct Main: the byte after callback state; bit 1 of it is gMain.inBattle
@@ -523,24 +539,41 @@ function R:frame(ctx)
     local tflags = mem.read32(AD.typeFlags)
     if tflags & K.BT_TRAINER == 0 then return end
     local double = tflags & K.BT_DOUBLE ~= 0
-    local id = mem.read16(AD.opponentA)
-    -- the level of this trainer: the global one, or (Custom) the one its category is set to
-    local level = ctx.level_of and ctx.level_of(id) or ctx.level
-    local v
-    if ctx.owned then -- Extreme+ (tuned table): the search plays; the native fallback keeps the native Extreme flags
-      v = { s = 0, h = 0, q = 1, orf = env.ext_flags or 0x107, hook = false, level = "extreme" }
-    else
-      v = M.resolve(env.tbl, double and "doubles" or "singles", level, ctx.hook == true)
+    -- a pair battle names the trainer of each opponent (ctx.foes: the game's own opponent id there is not either of them);
+    -- else the game's opponent A plays for both
+    local id = ctx.lead or mem.read16(AD.opponentA)
+    local foes = ctx.foes or { [1] = id, [3] = id }
+    -- the values of one trainer: the global level, or (Custom) the one its category is set to
+    local function values_of(t)
+      local level = ctx.level_of and ctx.level_of(t) or ctx.level
+      if ctx.owned then -- Extreme+ (tuned table): the search plays; the native fallback keeps the native Extreme flags
+        return { s = 0, h = 0, q = 1, orf = env.ext_flags or 0x107, hook = false, level = "extreme" }, level
+      end
+      return M.resolve(env.tbl, double and "doubles" or "singles", level, ctx.hook == true), level
     end
+    local v, level = values_of(id) -- trainer A's: what the search hook goes by
     self.v, self.level = v, level
-    if not v or M.is_zero(v) then return end -- idle for the whole battle (q alone is the hook's, not this tuner's)
-    local rec = AD.trainers + id * M.TR.bytes + M.TR.ai
+    local vals = { [1] = values_of(foes[1]), [3] = values_of(foes[3]) }
+    -- idle for the whole battle (q alone is the hook's, not this tuner's)
+    if M.is_zero(vals[1]) and M.is_zero(vals[3]) then return end
+    local words, by = {}, {}
+    for _, b in ipairs({ 1, 3 }) do
+      local t = foes[b]
+      if not by[t] then
+        local rec = AD.trainers + t * M.TR.bytes + M.TR.ai
+        local known = t < (env.trainers or math.huge)
+        by[t] = { battlers = {}, get = function() return known and mem.read32(rec) or 0 end,
+          set = function(w) if known then env.rom_write32(rec, w) end end }
+        words[#words + 1] = by[t]
+      end
+      table.insert(by[t].battlers, b)
+    end
     self.t = M.for_game(self.sym, {
       mem = env.mem, battlers = { 1, 3 },
-      values = function() return { [1] = v, [3] = v } end,
+      values = function() return vals end,
       trainer = function() return id end,
       double = function() return double end,
-      flags = { get = function() return mem.read32(rec) end, set = function(w) env.rom_write32(rec, w) end },
+      words = words,
       probe = env.probe == true, -- bench only (the shipping arm): count where each forced move landed
     })
   end
@@ -559,6 +592,7 @@ function M.addresses(sym)
     disable = "gDisableStructs", bstruct = "gBattleStruct", lastMoves = "gLastMoves", statuses3 = "gStatuses3",
     trainers = "gTrainers", rng = "gRngValue", typeChart = "gTypeEffectiveness", typeFlags = "gBattleTypeFlags", opponentA = "gTrainerBattleOpponent_A" }
   for k, n in pairs(names) do ad[k] = A[n] end
+  ad.link = sym.const.BT_LINK
   return ad
 end
 
@@ -572,5 +606,9 @@ function M.for_game(sym, opts)
   t.standby = sym.const.STATE_WAIT_ACTION_CONFIRMED_STANDBY
   return t
 end
+
+-- The routed ROM's table is read with the mod, so that the first battle needs no file (mGBA cannot read one from a coroutine, and once
+-- another script has run its require looks in that script's folder).
+M.load(romselect.current)
 
 return M

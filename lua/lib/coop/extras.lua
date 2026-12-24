@@ -15,6 +15,7 @@ local obs = require("lib.obs")
 local achieve = require("lib.achieve")
 local runrec = require("lib.runrec")
 local peers = require("lib.peers")
+local partner = require("lib.partner")
 local json = require("lib.json")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
@@ -24,10 +25,12 @@ local say, SIGNAL_NOTE, M, Coop, int = C.say, C.SIGNAL_NOTE, C.M, C.Coop, C.int
 -- Everything here is off until the portal asks (set_extras): nothing is sent, counted for the
 -- portal or shown by default. The messages: "xw" (what a player wants of the other: h = party HP, g = progress, s = counters),
 -- "px" (the data, only what the partner wants, only when it changed, at most M.X_EVERY frames apart) and "qs" (a quick signal).
+-- The one message that goes without being asked for is "ff": each game's chosen fast-forward factor, 1 included.
 M.X_EVERY = 15      -- frames between two looks at the counters and at what the partner wants (4 a second)
 M.SIGNAL_GAP = 120  -- a player sends a quick signal this often at most (and a received one is shown 60 frames apart)
 M.STAT_STEPS = 5    -- GAME_STAT_STEPS (pret constants/game_stat.h)
 M.FF_CALM = 20      -- frames of calm before the fast-forward is allowed
+M.FF_SIGHT_CALM = 60 -- frames a player out of view still holds the other's fast-forward down, so the edge does not flicker
 M.X_FLUSH = 1800    -- frames between two writes of the pair's counters to the checkpoint index
 
 -- The extras state (self.x). Short keys, kept short because they also name fields of the "xw" and "px" messages:
@@ -40,10 +43,12 @@ M.X_FLUSH = 1800    -- frames between two writes of the pair's counters to the c
 --   rg, rg_view, rg_key, rg_at   the route guide, its last view, its cache key, and {group, map} it was computed for
 --   ach, ach_err, ac_sent, ac_told, ac_q_at   the achievements tracker, its failure, and the clean/assisted bit exchange
 --   pc, pc_at            the pair's counters and the frame they were last stored in the checkpoint index
+--   ff_sent, peer_ff, sight, fm   the factor this game last told, a duo partner's (a trio keeps it on its peer record), the frame
+--        each partner was last in view, and the factor in force while it is below the player's own choice (else nil)
 --   calm_at, ff, faint_prev, base, mem, dirty, flush_at, was_ok, sec_acc, trade_seen   fast-forward, faint and counter bookkeeping
 function M.x_new()
   return { o = { hp = false, pr = false, st = false, ob = false, rg = false, ac = false, ff = 1 }, pw = {}, me_ob = nil, ob_key = nil, ob_n = 0, obs = nil, peer = {}, rev = 0, sig = nil, sig_at = -1000,
-    sig_in_at = -1000, want_sent = "", px_sent = nil, faint_prev = {}, base = {}, calm_at = 0, ff = false, me_g = nil,
+    sig_in_at = -1000, want_sent = "", px_sent = nil, faint_prev = {}, base = {}, calm_at = 0, ff = false, ff_sent = nil, peer_ff = nil, sight = {}, fm = nil, me_g = nil,
     me_m = nil, dirty = false, flush_at = 0, was_ok = false, sec_acc = 0, mem = nil, rg = nil, rg_view = nil, rg_key = nil,
     rg_at = nil, ach = nil, ach_err = nil, pc = nil, pc_at = nil, ac_sent = nil, ac_told = false, ac_q_at = -1000, trade_seen = nil }
 end
@@ -58,7 +63,7 @@ function Coop:set_extras(o)
     ff = ff and ff >= 1 and ff <= 4 and ff or 1 }
   if not x.o.rg then x.rg_view, x.rg_key = nil, nil end
   if not x.o.pr then x.me_g, x.me_m = nil, nil end
-  if x.o.ff == 1 then x.ff = false end
+  if x.o.ff == 1 then x.ff, x.fm = false, nil end
   if not x.o.ob and not x.pw.o then x.me_ob, x.ob_key, x.obs = nil, nil, nil end
   x.rev = x.rev + 1
 end
@@ -91,7 +96,10 @@ function Coop:x_view()
   if o.st then v.st = self:_x_rec() end
   if o.ob then v.ob = { me = x.me_ob, peer = p.o, ic = x.ob_ic, as = x.ob_as } end
   if o.rg and x.rg_view then v.rg = x.rg_view end
-  if o.ff > 1 then v.ff = x.ff end
+  if o.ff > 1 then
+    v.ff = x.ff
+    if x.fm and x.fm < o.ff then v.fm = x.fm end -- the players in view hold this one's choice down
+  end
   v.sig = x.sig
   if o.ac and x.ach then v.ach = x.ach:view() end -- the achievements unlocked this session (lib/achieve.lua)
   if x.run then v.run = x.run end -- the run record's badge (lib/runrec.lua)
@@ -112,6 +120,43 @@ end
 function Coop:ff_ok()
   if self:_ff_busy() then self.x.calm_at = self.frame; return false end
   return self.frame - self.x.calm_at >= M.FF_CALM
+end
+
+-- ---- one speed while the players see each other ------------------------------------------------------------------------------
+-- A ghost replayed at another speed than its player's jerks and jumps. So while two players are in view of each other both run at
+-- the lower of their two choices; apart, each runs its own. A partner that never told its choice (an older build) puts no limit.
+
+function Coop:_x_on_ff(msg, from)
+  local n = int(msg.k)
+  if not n or n < 1 or n > 4 then return end
+  if not self.trio then self.x.peer_ff = n
+  elseif from and self.peers and self.peers[from] then self.peers[from].ff = n end
+end
+
+-- Tells this game's choice when it changed (and again after every hello), and works out the factor the players in view impose.
+function Coop:_x_speed()
+  local x = self.x
+  local ok = self:_partner_ok()
+  if not ok then x.sight = {} -- away: no limit, at once
+  elseif x.ff_sent ~= x.o.ff and self:send({ t = "ff", k = x.o.ff }) then x.ff_sent = x.o.ff end
+  local low
+  if ok and x.o.ff > 1 then
+    local me = self.save:position() -- nil out of the overworld: a battle or a menu shows nobody
+    local function weigh(seat, theirs, r)
+      if not theirs then return end
+      if partner.in_sight(me, r, self.geo_rel) then x.sight[seat] = self.frame end
+      if x.sight[seat] and self.frame - x.sight[seat] < M.FF_SIGHT_CALM then low = math.min(low or theirs, theirs) end
+    end
+    if self.trio then
+      for _, s in ipairs(self.peers and self.seat and peers.present(self.peers, self.seat, true) or {}) do
+        weigh(s, self.peers[s].ff, self.peers[s].remote)
+      end
+    elseif not peers.refused({ bad = self.peer_bad }) then
+      weigh(0, x.peer_ff, self.remote)
+    end
+    if low and low >= x.o.ff then low = nil end
+  end
+  if low ~= x.fm then x.fm, x.rev = low, x.rev + 1 end
 end
 
 function Coop:_x_count(ok)
@@ -259,8 +304,8 @@ end
 -- end after it (the first rival battle follows the starter in every game, so in practice that is it). Sticky for the session; the portal
 -- keeps it on the slot's record. `bt` says a battle is on now (the portal holds its "join" notice until it ends).
 function Coop:_ms_tick(starter, inb)
-  if not starter then self.ms_battle = nil return end
-  if inb then self.ms_battle = true
+  if not starter then self.ms_battle, inb = nil, false -- a reset in a battle ends it: the portal offers no room while one is on
+  elseif inb then self.ms_battle = true
   elseif self.ms_battle and not self.ms_done then
     self.ms_done = true
     self.rules_rev = self.rules_rev + 1 -- the status line carries it
@@ -335,7 +380,9 @@ function Coop:_x_tick()
     local f = self:ff_ok()
     if f ~= x.ff then x.ff, x.rev = f, x.rev + 1 end
   end
-  if self.frame % M.X_EVERY ~= 0 then return end
+  self:_x_speed()
+  -- in the Quest Log recap the save's flags and vars are an old scene's: nothing is counted, unlocked or told from them
+  if self.frame % M.X_EVERY ~= 0 or self:_ql_replaying() then return end
   local ok = self:_partner_ok()
   if self.save:sb1() and self.save:flag(K.FLAG_SYS_POKEMON_GET) == 1 then self:_x_count(ok) end
   self:_x_ac_sync(ok)

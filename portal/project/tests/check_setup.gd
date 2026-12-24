@@ -15,6 +15,7 @@ func _initialize() -> void:
 	await guest_checks_u1c()
 	wipe_tree("user://check_setup_roms") # the guest check left a dummy game in the library
 	await picker_checks()
+	await skip_width_checks()
 	await help_checks()
 	await migrate_checks()
 	SetupAssistant.force_headless = false
@@ -49,7 +50,7 @@ func leave(main: Node, how: String) -> void:
 
 
 func matrix_checks() -> void:
-	for step in 4:
+	for step in 3:
 		for how in ["skip", "esc", "android", "pad"]:
 			var tag := "u1c_step%d_%s" % [step + 1, how]
 			var main = await boot()
@@ -61,7 +62,7 @@ func matrix_checks() -> void:
 			if closes:
 				var saved := saved_cfg(main)
 				ok(tag + "_closes_as_a_skip", main.setup_screen == null and main.lobby.visible and saved.get_value("portal", "setup", "") == "skipped", str(saved.get_value("portal", "setup", "")))
-				ok(tag + "_applies_the_defaults", saved.get_value("portal", "default_profile", "x") == "")
+				ok(tag + "_writes_no_starting_settings", not saved.has_section_key("portal", "default_profile"))
 				ok(tag + "_banner_shown_once", main.setup_banner.visible and saved.get_value("portal", "setup_banner", "") == "seen")
 				await drop(main)
 				var next = await boot(FileAccess.get_file_as_string(OS.get_environment("COOP_PORTAL_CFG")))
@@ -70,6 +71,27 @@ func matrix_checks() -> void:
 			else:
 				ok(tag + "_steps_back", main.setup_screen == a and a.index == step - 1 and SetupAssistant.state(main.cfg) == "", str(a.index))
 				await drop(main)
+
+
+# "Einrichtung überspringen": one line where the window is wide, two rather than a wider page on a phone
+func skip_width_checks() -> void:
+	var was := root.size
+	for c in [[Vector2i(1280, 800), false], [Vector2i(360, 800), true]]:
+		root.size = c[0]
+		var main = await boot()
+		if c[1]: # the scratch config starts at the size of a computer: ask for a phone's units
+			root.content_scale_size = c[0]
+			root.content_scale_factor = 1.0
+		Lang.set_code("de")
+		var b: Button = main.setup_screen.skip_button
+		b.text = Lang.t("Skip setup")
+		await settle_layout()
+		await settle_layout()
+		var one_line: float = b.get_theme_font("font").get_string_size(b.text, HORIZONTAL_ALIGNMENT_LEFT, -1, b.get_theme_font_size("font_size")).x + b.get_theme_stylebox("normal").get_minimum_size().x
+		ok("skip_setup_lines_%dx%d" % [c[0].x, c[0].y], (UIScale.size_class(b.get_viewport_rect().size).width == UIScale.COMPACT) == c[1] and (b.size.x < one_line - 0.5) == c[1], "%s of %s, view %s" % [b.size, one_line, b.get_viewport_rect().size])
+		Lang.set_code("en")
+		await drop(main)
+	root.size = was
 
 
 func banner_checks() -> void:
@@ -85,7 +107,7 @@ func banner_checks() -> void:
 	await press(main, "setup_banner_now")
 	ok("u1c_banner_finish_setup_reopens_it", main.setup_screen != null and main.setup_screen.index == 0)
 	main.setup_screen.next_button.pressed.emit()
-	await to_step(main.setup_screen, 2)
+	await to_step(main.setup_screen, 1)
 	main.setup_screen.next_button.pressed.emit() # Done
 	await settle_layout()
 	ok("u1c_banner_gone_after_done", main.setup_screen == null and SetupAssistant.state(main.cfg) == "done" and not main.setup_banner.visible)
@@ -135,9 +157,24 @@ func picker_checks() -> void:
 	a.browse_requested.connect(func(): asked[0] += 1)
 	add.pressed.emit()
 	ok("u1c_add_game_asks_for_the_file_picker", asked[0] == 1)
+	a.set("advance_s", 0.2)
 	a.set_rom("My game")
-	ok("u1c_rom_name_shows", rom_label.text == "My game")
-	await to_step(a, 1)
+	ok("u1c_rom_name_shows", rom_label.text == "My game" and a.index == 1)
+	await create_timer(0.5).timeout
+	await settle_layout()
+	ok("u1c_first_rom_moves_on_by_itself", a.index == 2, str(a.index))
+	a.back_button.pressed.emit()
+	await settle_layout()
+	a.set_rom("Other game") # a second ROM, and the step come back to: nothing jumps
+	await create_timer(0.5).timeout
+	ok("u1c_back_does_not_jump_again", a.index == 1, str(a.index))
+	a.set("rom_name", "") # a first ROM again, but the player leaves the step before the time is up
+	a.set_rom("My game")
+	a.back_button.pressed.emit()
+	await create_timer(0.5).timeout
+	await settle_layout()
+	ok("u1c_leaving_the_step_drops_the_move", a.index == 0, str(a.index))
+	await to_step(a, 2)
 	var size_pick: OptionButton = a.find_child("setup_ui_size", true, false)
 	ok("u1c_controls_step_has_the_ui_size", size_pick != null and a.find_child("setup_ui_size", true, false) != null)
 	var changed := [0]

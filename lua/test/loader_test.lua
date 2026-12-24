@@ -215,7 +215,7 @@ function T.bpes_installs_its_own_stub_and_refuses_the_bpee_one()
         assert(env.mem.readRange(site, 4) == " KG", h[1])
       end
     end
-    assert(#exp.hooks == 56 and nbl == 17)
+    assert(#exp.hooks == 57 and nbl == 17)
   end)
   as_rom("bpes", bpee_stub, function(F, ld, exp)
     local env = F.rom_env()

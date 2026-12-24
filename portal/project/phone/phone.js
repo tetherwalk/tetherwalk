@@ -96,13 +96,18 @@ function wake() {
 
 // ---- the socket ----
 function status(msg) { $('status').hidden = !msg; $('status').textContent = msg || ''; }
+function whyNot() {
+  fetch('/seat', { cache: 'no-store' }).then((r) => r.text()).then((t) => { if (!live) status(t === 'busy' ? T.full : T.lost); }, () => { if (!live) status(T.lost); });
+}
 function connect() {
   clearTimeout(timer);
   if (ws || !started || !credential(cred)) return;
   const s = new WebSocket(`ws://${location.host}/ws`);
   ws = s;
   s.binaryType = 'arraybuffer';
+  let opened = false;
   s.onopen = () => {
+    opened = true;
     // one credential per try: the link's token, else the remembered key, else the typed code
     const use = credential(cred);
     s.send(hello({ token: use === 'token' ? cred.token : '', key: use === 'key' ? cred.key : '', code: use === 'code' ? cred.code : '', ua: navigator.userAgent }));
@@ -112,7 +117,8 @@ function connect() {
     ws = null; live = false;
     release();
     if (!credential(cred)) return;
-    status(T.lost);
+    // A socket that never opened may be the host saying this seat already has a phone; the browser hides its 503, so ask
+    if (opened) status(T.lost); else whyNot();
     fails++;
     timer = setTimeout(() => { if (document.visibilityState === 'visible') connect(); }, backoff(fails));
   };
@@ -134,7 +140,7 @@ function connect() {
       const was = credential(cred);
       if (was === 'token') { cred.token = ''; sessionStorage.removeItem('pad.token'); } else if (was === 'key') { cred.key = ''; localStorage.removeItem(KEY_STORE); } else cred.code = '';
       ws = null; s.onclose = null; s.close();
-      if (credential(cred)) connect(); else askCode(T.bad);
+      if (credential(cred)) connect(); else askCode(m.wait > 0 ? T.wait.replace('%d', m.wait) : T.bad);
     }
   };
 }

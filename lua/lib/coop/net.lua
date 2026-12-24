@@ -2,6 +2,7 @@
 
 -- The connection of the coop client: socket, framing, reconnects, the relay's room (host / join / leave), the hello and the
 -- position broadcast. The Coop class is created in coop/common.lua; this module adds the methods.
+local flagsync = require("lib.flagsync")
 local framing = require("lib.framing")
 local mailbox = require("lib.mailbox")
 local loader = require("lib.loader")
@@ -32,11 +33,38 @@ end
 
 -- ---- network --------------------------------------------------------------------------------------------------
 
+M.RETRY_MAX = 3600 -- the longest wait between two tries to come back: 60 s
+
+--- Frames to wait before the next try: 5, 10, 20, 40, then 60 s, up to a fifth less by chance, so that a restarted server
+--- does not get everybody back in the same second. `slow` (the server said "not now") starts at 40 s. The dice are this
+--- client's own: math.random draws the game's seeds (battles, randomizer) and is not touched.
+---@param slow? boolean
+---@return integer
+function Coop:_retry_delay(slow)
+  local n = math.min(math.max(self.retries, slow and 3 or 0), 4)
+  local d = math.min(M.RECONNECT_EVERY << n, M.RETRY_MAX)
+  self.dice = (self.dice * 1103515245 + 12345) & 0x7FFFFFFF
+  return d - (self.dice >> 8) % (d // 5 + 1)
+end
+
+--- True the first time each kind of trouble comes up: a return that is refused, or keeps failing, is asked again and
+--- again and the player is told once. A "joined" or something the player does (join, create, leave) starts over.
+---@param kind string
+---@return boolean
+function Coop:first_time(kind)
+  if self.told[kind] then return false end
+  self.told[kind] = true
+  return true
+end
+
 --- kind: "lost" (the connection dropped) or "left" (this player left the room) for the notice, detail for the log
 ---@param kind? string "lost" or "left"
 ---@param detail? any
 function Coop:disconnect(kind, detail)
-  if self.sock then
+  -- a room asked for and not answered yet may exist on the server: taken back first, so that asking again leaves one, not two
+  if self.sock and self.joining and self.joining.create and self.outq == "" then self.sock:send(framing.encode({ t = "leave" })) end
+  local had = self.sock ~= nil
+  if had then
     local s = self.sock
     self.sock = nil
     close_socket(s)
@@ -45,23 +73,26 @@ function Coop:disconnect(kind, detail)
   self.outq = ""
   self.ping_at = nil
   self.in_room, self.partner_present, self.remote, self.room = false, false, nil, nil
+  self.aways, self.partner_away, self.away_sent = nil, false, nil
   self.peer_hi, self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil, nil
+  self.pending_state = nil -- the partner's story still waiting: its game may be another one by the rejoin, where it tells it again
   if self.trio then self:_trio_lost() end -- what each seat was is kept for the rejoin
   if self.link then
-    self.reconnect_at = self.frame + M.RECONNECT_EVERY -- back to the room by itself
+    if had or not self.reconnect_at then self.reconnect_at = self.frame + self:_retry_delay() end -- back by itself
   else
     self.host_rules, self.reqs, self.mine, self.lock_batch = nil, {}, {}, nil -- out of the room for good: this player's own settings apply again
     self.trio, self.peers, self.seat = false, nil, nil
     -- a join still on its way (no "joined" yet) that lost its socket tries again by itself, like a dropped room (the
     -- fresh socket of a rejoin reported a network error before the server answered and the player stayed out, told nothing)
-    if self.joining then self.reconnect_at = self.frame + M.RECONNECT_EVERY end
+    if self.joining and (had or not self.reconnect_at) then self.reconnect_at = self.frame + self:_retry_delay() end
   end
+  if not (self.link or self.joining) then self.reconnect_at = nil end -- nothing to go back to
   self.framer = framing.new()
   if kind then self:dbg("disconnected (" .. kind .. "): " .. tostring(detail)) end
   if kind and was then
     if kind == "left" then self:notify(say("note.left_room")) else self:event("lost_server", nil, "note.lost_server") end
-  elseif kind and self.joining then self:notify(say("note.join_retry")) end
-  self:_pair_lost("lost the connection to the server")
+  elseif kind and self.joining and self:first_time("join_retry") then self:notify(say("note.join_retry")) end
+  self:_pair_lost("lost the connection to the server", nil, nil, kind and kind ~= "left" and "note.pair_cancelled_lost" or nil)
 end
 
 --- Lines go to an output queue: a non-blocking send can take only part of it (or nothing, AGAIN); the rest goes on the
@@ -69,8 +100,10 @@ end
 ---@param msg table the message; its type goes in msg.t
 ---@return boolean false when there is no connection or the send failed
 function Coop:send(msg)
-  if not self.sock then return false end
+  -- a delivery is kept until the relay answers, connection or not (coop/outbox.lua)
+  if not (self.sock or msg.t == "gf") then return false end
   if self.trio then msg = self:_trio_out(msg) end -- who it goes to (lib/peers.lua M.CLASSES)
+  if msg.t == "gf" then return self:_ob_give(msg) end
   self.outq = self.outq .. framing.encode(msg)
   return self:_flush()
 end
@@ -111,6 +144,7 @@ function Coop:connect(addr, port)
   end
   self.sock = s
   self.eof_calls = 0
+  self.heard, self.asked = self.frame, nil
   self.target = { addr, port }
   return true
 end
@@ -146,7 +180,13 @@ function Coop:_try_install()
   local ok, err = loader.install(self.env)
   if ok then
     self.install_err, self.was_installed = nil, true
-    if fresh or not self.life then self:_new_life() end
+    -- a game started again (a reset, an older save): the flag scan's snapshot is of the game before it, and what the loaded save
+    -- lacks is not a write to send the partner
+    if fresh and self.life then self.sync = flagsync.new() end
+    if fresh or not self.life then
+      -- in the Quest Log recap what the save holds is not the player's yet: Coop:_link_frame starts the life after it
+      if self:_ql_replaying() then self.life_due = true; self:_lost_game(not self.life) else self:_new_life() end
+    end
     if not self.patch_noted then -- once per game session: a reinstall (map change, battle, loaded state) does not repeat it
       self.patch_noted = true
       self:notify(say("note.patch_ok"))
@@ -181,24 +221,48 @@ end
 ---@return boolean ok
 ---@return string? err
 function Coop:host(addr, port, n)
+  self.retries, self.told = 0, {} -- a try by hand: the waits and the notices start again
+  if self.link then self.link = nil; self:_unpair() end -- a new room: the old one is not gone back to
+  self:_ob_forget()
+  self.joining, self.reconnect_at = nil, nil
+  local asked = { addr = addr, port = port, create = true, n = n == 3 and 3 or nil } -- until the server answers
   local ok, err = self:connect(addr, port)
-  if not ok then self:dbg("connect failed: " .. tostring(err)); self:notify(say("note.join_retry")); return false, err end
+  self.joining = asked
+  if not ok then return self:_first_try_failed(err) end
   self:install()
-  return self:send({ t = "create", n = n == 3 and 3 or nil })
+  return self:send({ t = "create", n = asked.n, v = M.PROTO, ga = true })
+end
+
+--- A join or a create whose server could not even be reached: tried again like a dropped one (what was asked for is in
+--- self.joining).
+---@return false ok
+---@return string? err
+function Coop:_first_try_failed(err)
+  self:dbg("connect failed: " .. tostring(err))
+  self.reconnect_at = self.frame + self:_retry_delay()
+  self:install() -- the frame loop is what tries again
+  if self:first_time("join_retry") then self:notify(say("note.join_retry")) end
+  return false, err
 end
 
 --- Joins the room with the given code.
 ---@param code string|integer room code
 ---@param addr? string
 ---@param port? integer
+---@param was? integer the seat this app had in that trio room before it was closed (the portal remembers it)
 ---@return boolean ok
 ---@return string? err
-function Coop:join(code, addr, port)
+function Coop:join(code, addr, port, was)
+  local prev = self.link
+  self.retries, self.told = 0, {} -- a try by hand: the waits and the notices start again
+  self.joining, self.reconnect_at = nil, nil
   local ok, err = self:connect(addr, port)
-  if not ok then self:dbg("connect failed: " .. tostring(err)); self:notify(say("note.join_retry")); return false, err end
-  self.joining = { addr = addr, port = port, room = tostring(code) } -- until the server answers (see disconnect)
+  -- the seat secret of this very room, if this game is still in it (leaving on purpose drops the link and with it the secret)
+  local k = prev and prev.room == tostring(code) and prev.addr == addr and prev.port == port and prev.k or nil
+  self.joining = { addr = addr, port = port, room = tostring(code), was = was, k = k } -- until the server answers (see disconnect)
+  if not ok then return self:_first_try_failed(err) end
   self:install()
-  return self:send({ t = "join", room = tostring(code) })
+  return self:send({ t = "join", room = tostring(code), was = was, k = k, v = M.PROTO, ga = true })
 end
 
 --- Moves this running game into another room, live (the guest that played alone on this device's relay goes into its host's room): the
@@ -213,6 +277,7 @@ function Coop:switch(code, addr, port)
   if self.sock then self:send({ t = "leave" }) end
   self.link, self.joining = nil, nil
   self:_unpair()
+  self:_ob_forget()
   self:disconnect() -- no kind: no "you left" notice for a move the player asked for
   self.quiet_room = false -- the room it goes to is a pair's
   return self:join(code, addr, port)
@@ -226,8 +291,9 @@ end
 --- Leaves the room and closes the connection.
 function Coop:leave()
   if self.sock then self:send({ t = "leave" }) end
-  self.link, self.joining = nil, nil
+  self.link, self.joining, self.told = nil, nil, {}
   self:_unpair()
+  self:_ob_forget()
   self:disconnect("left")
 end
 
@@ -263,7 +329,9 @@ end
 -- answers "again" from a stale errno. So "again" on the FIRST read of a call, with no data
 -- before it, is an end of stream; it is confirmed by a second such call (the next frame: select stays readable at EOF) so one odd
 -- wake-up never drops the connection. "again" after data in the same call is the ordinary end of the pending bytes.
+-- While the save blocks are on the move nothing is read: the data stays in the socket, which is still readable at the next frame.
 function Coop:_on_received()
+  if self:_blocks_moving() then return end
   local got = false
   while self.sock do
     local data, err = self.sock:receive(4096)
@@ -277,7 +345,24 @@ function Coop:_on_received()
     end
     got = true
     self.eof_calls = 0
+    self.heard, self.asked = self.frame, nil
     for _, msg in ipairs(self.framer:push(data)) do self:_handle(msg) end
+  end
+end
+
+--- A path that goes dead tells nobody (a router that restarts, a phone between two networks): the system may take a quarter of an hour to
+--- report it. So a server that says nothing for a while is asked (it always answers a ping), and one that does not answer is a lost
+--- connection, with its notice and its reconnect. Both the frames and the clock have to pass: a paused game is not a silent server, nor is
+--- fast-forward.
+function Coop:_quiet_tick()
+  local quiet = self.frame - self.heard
+  if not self.asked then
+    if quiet >= M.QUIET_FRAMES then
+      self.asked = { frame = self.frame, t = (self.env.time or os.time)() }
+      self:send({ t = "ping" })
+    end
+  elseif self.frame - self.asked.frame >= M.QUIET_FRAMES and (self.env.time or os.time)() - self.asked.t >= M.QUIET_SECONDS then
+    self:disconnect("lost", "the server does not answer")
   end
 end
 
@@ -287,9 +372,11 @@ end
 function Coop:_hello()
   self.hi_key = nil -- our "hi" again
   self.sent_ru = nil -- the host's shared rules are sent again
+  self.own_tid_sent, self.own_rnd_sent = nil, nil -- and its hack's own randomizer and mode ("rt", "ro"): a third player has none
   self.dex_sent = nil -- and our Pokédex "seen" (rule seen "shared")
   self.challenge:hello() -- and what the challenge rules tell the partner ("cl")
   if self.is_host then self:_send_rules() end
+  self.x.ff_sent = nil -- and our fast-forward factor
   self.sent_sc = nil -- our starters again on the next frame in the overworld
   self:_send_ck() -- and the cheat flag
   local pos = self.save:position()
@@ -312,6 +399,7 @@ end
 --- Known limit: Spinda's and Unown's first-seen personality is not carried (their Pokédex page shows the default pattern/letter).
 function Coop:_dex_tick()
   if not (self.partner_present and self:_rules().seen == "shared") then return end
+  if self:_ql_replaying() then return end -- the recap's end reloads the save: what arrived waits for it
   if self.dex_in then
     local n = self.save:add_dex_seen(self.dex_in)
     self.dex_in = nil
@@ -327,6 +415,8 @@ end
 --- Broadcasts this player's position.
 ---@param pos table position record from save:position()
 function Coop:_send_pos(pos)
+  -- the Quest Log recap walks old places: nobody is sent after them, and the real place goes out once it is over
+  if self:_ql_replaying() then self.last_sent = nil return end
   local a = self.geo:anchor(pos, self.save:sb1()) -- indoors or in a cave: the outdoor place it belongs to (the indicator)
   self:send({ t = "pos", g = pos.group, m = pos.map, x = pos.x, y = pos.y, d = pos.dir, e = pos.elev, s = pos.gender,
     a = a and { a.group, a.map, a.x, a.y } or nil, v = pos.v, ma = pos.ma, f = pos.f })

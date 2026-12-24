@@ -2,6 +2,11 @@
 
 This document lists every setting of the pairs mode and of the portal: its key, its values, its default and what it does.
 
+Nothing here has to be set up. The game is the original story, played together, and every rule and challenge is an option:
+challenges such as Nuzlocke or Soul Link start off, and so do the harder difficulty levels, the cheats and the conveniences. The
+few defaults that differ from a solo game are what co-op needs (how pair battles work, extra pair EXP, the Final Duel
+invitation between two champions), and each can be changed.
+
 There are two kinds of settings:
 
 - **Game rules** change how the game plays. They live in one Lua table, `lua/lib/rules.lua` (each key has a default and a list of
@@ -165,7 +170,7 @@ LeafGreen as opposed to their hacks), `alone` or `android`.
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
 | Experience | `exp` | `"original"` | `"original"`: split among participants as in the game, switch trick included. `"half"`: the total is split 50/50 per player, then among each one's participants |
-| Exp. Share | `exp_share` | `"held"` | `"none"`: the held Exp. Share does nothing. As a pair, a holder splits only its own player's share; the partner's fighters keep theirs |
+| Exp. Share | `exp_share` | `"held"` | `"none"`: the held Exp. Share does nothing. `"party"`: every Pokémon in the battle gains EXP (and EVs) as if it held an Exp. Share, with nothing to hold; Eggs, fainted and level 100 Pokémon gain nothing. Those who fought share half of the EXP, the whole party shares the other half, so the total is the game's own. As a pair, only the Pokémon each player brought to the battle. As a pair, a holder splits only its own player's share; the partner's fighters keep theirs |
 | EXP multiplier | `exp_mult` | `100` | `25` to `200` % in steps of 25, applied where the game computes each Pokémon's EXP, alone and as a pair |
 | Pair EXP | `exp_pair` | `175` | `100` to `200` % in steps of 25, only in pair battles. At `100` a pair player gets about half of a solo player's EXP per battle; `175` keeps the pair within about one level of a solo player at every leader |
 | EXP per player | `exp_p1`, `exp_p2` | `100` | `50` to `200` % in steps of 25: each player's EXP in every battle, on top of the multiplier |
@@ -219,14 +224,14 @@ Items on the ground and gift Pokémon always go to whoever picks them up or is g
 | Battle clauses | `clause_ohko`, `clause_evasion` | `false` | One-hit KO moves always fail; Double Team and Minimize do nothing. Both sides |
 | Opponent level | `ai_level` | `"original"` | `very_easy`, `easy`, `original`, `hard`, `extreme`, `custom`. Writes each trainer's AI flags from the level and the trainer's category (`lua/data/**/trainer_cats.lua`). On Radical Red a branch of the game's trainer-AI lookup is removed while the level is not Original. See "Opponent levels" below |
 | Opponent level by category | `ai_cat_route`, `ai_cat_gym`, `ai_cat_leader`, `ai_cat_rival`, `ai_cat_evil`, `ai_cat_elite`, `ai_cat_post` | `"original"` | The values of `ai_level` except `custom`; read only when `ai_level` is `custom` |
-| Extreme+ in pair battles | `ai_plus` | `true` | When the level is Extreme, pair (2v2) battles use the improved AI; `false` plays Extreme in every battle. Experimental. Offered on English Emerald (`bpee`), English FireRed (`bpre`) and Radical Red 4.1 (`rr41`); hidden and sent as `false` elsewhere, and not listed in an alone slot because it acts in pair battles only |
+| Extreme+ in pair battles | `ai_plus` | `true` | When the level is Extreme, pair (2v2) battles use the improved AI; `false` plays Extreme in every battle. Experimental. Offered on every Emerald, FireRed and LeafGreen dump the mod supports, in every language, and on Radical Red 4.1; not listed in an alone slot because it acts in pair battles only |
 
 **Opponent levels.** The levels each game really has:
 
 | Game | Real levels | Levels the game limits (and what it plays) |
 |---|---|---|
-| Emerald | Very Easy, Easy, Original, Hard. English Emerald also has Extreme, and Extreme+ in pair battles | Extreme on another language plays Hard |
-| FireRed and LeafGreen | Very Easy, Original, Hard. English FireRed also has Extreme | Easy plays Original. Extreme on LeafGreen or another language plays Hard |
+| Emerald | Very Easy, Easy, Original, Hard, Extreme, and Extreme+ in pair battles | None |
+| FireRed and LeafGreen | Very Easy, Original, Hard, Extreme, and Extreme+ in pair battles | Easy plays Original |
 | Radical Red 4.1 | Very Easy, Easy, Original, and Extreme+ in pair battles | Hard plays Original. Extreme plays the game's own AI in single battles and Extreme+ in pair battles (the Custom categories on Extreme play Original) |
 
 A level a game does not have stays on the row, can be picked and opens a notice with the reason; the Custom categories follow the same
@@ -273,7 +278,7 @@ Challenge settings are decided at creation: they can change freely until the gam
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Permadeath | `permadeath` | `false` | A fallen Pokémon goes to the box of the fallen |
+| Permadeath | `permadeath` | `false` | A fallen Pokémon goes to the box of the fallen; on Radical Red it stays in the party at 0 HP, and you may leave it in the PC |
 | One encounter per area | `first_encounter` | `false` | Per player, from the first Poké Ball. Flees and static encounters spend the area at the battle start. With Soul Link, an area where a wild battle ended without a catch is failed for the pair, kept in the save and sent to the partner, whose Pokémon met there is buried as linked |
 | Gifts count as encounters | `gifts_count` | `false` | A Pokémon that joins the party outside a battle spends its met area (never before the first Poké Ball) |
 | Duplicates clause | `dupes_clause` | `false` | A species the player already has cannot be caught again |
@@ -334,7 +339,7 @@ key item, an HM or a free item). `ai_pair` (`level`, or one level for all pair b
 
 The randomizer's **spoiler log** (`randomizer.lua` `M.log`) is a plain text built from the rules in force, the plan and the original
 tables: the starters, in-game trades, wild Pokémon of each encounter table, each trainer's party, changed types and evolutions. Two
-players with the same rules read the same bytes. The portal shows it from Settings > Common > "Spoiler log..." (only while the client
+players with the same rules read the same bytes. The portal shows it from Settings > Common settings > "Spoiler log..." (only while the client
 reports a non-empty `rnd_log`), behind a warning the player must confirm.
 
 ## Convenience
@@ -442,11 +447,12 @@ never flag the save. A window on seat 2 or 3 keeps its own `portal.cfg` (see "Pl
 
 | Setting | Values | Default |
 |---|---|---|
-| Language (`[portal] language`) | Automatic, English, Spanish, French, German, Italian | Automatic |
+| Language (`[portal] language`) | Automatic, English, Spanish, French, German, Italian, Russian, Portuguese (Brazil), Polish, Turkish, Indonesian | Automatic |
 
-Automatic follows the system language (`OS.get_locale_language()`) when it is one of the five and uses English otherwise. Each
+Automatic follows the system language (`OS.get_locale_language()`) when the app has it and uses English otherwise (any Portuguese
+gets the Brazilian table; old Android's `in` counts as Indonesian). Each
 player picks their own; two players may read the portal in different languages in the same room. A change applies without a restart.
-French, German and Italian are machine translations: the picker shows "Machine translation" after their names, the language row shows
+Every language but English and Spanish is a machine translation: the picker shows "Machine translation" after their names, the language row shows
 a tag when one is active, and About repeats it. About has a "Report a translation" button in every language but English, which
 opens the issue form (`.github/ISSUE_TEMPLATE/translation.yml`) in the browser with `language` and `screen` filled in; the
 portal sends nothing itself.
@@ -456,8 +462,29 @@ crash report body, the OBS server's HTTP replies, the relay protocol and its rea
 on-screen key labels. A missing translation shows English. `node portal/lang.mjs check` and `node portal/check.mjs ui` fail on a
 missing or extra key, a placeholder mismatch, an untranslated string not in `portal/project/lang/same.json`, a character the pixel
 font cannot draw, or a label that does not fit at the smallest windows (720x480 and 720x1600 logical). Tests pin the language with
-`COOP_PORTAL_LANG=<code>`. To add a language: copy `lang/en.json` to `lang/<code>.json`, translate the values, add the code to
-`Lang.CODES`, `Lang.NAMES` and `CODES` in `lang.mjs`, add its accents to `pixel_font.gd`, and run the two checks.
+`COOP_PORTAL_LANG=<code>`.
+
+The in-game messages (`lua/data/text/`) follow the ROM's language, not this setting: an app in Russian with an English ROM shows
+English messages inside the game.
+
+**Fonts.** The reading face, Atkinson Hyperlegible Next, covers Latin; Cyrillic comes from Noto Sans cut down to what Atkinson lacks
+(`fonts/NotoSansCyrillic-*.ttf`, made by `tools/subset-font.py`). The pixel face (`pixel_font.gd`) is drawn by hand.
+
+**Adding a language**, in this order:
+
+1. `node portal/lang.mjs extract`, then copy `project/lang/en.json` to `project/lang/<code>.json` and translate the values. Keep
+   `%s` and `%d` in their order, leading and trailing spaces and line breaks; there are no plural forms, so word around counts. A
+   word that is the same as in English goes into `project/lang/same.json`.
+2. Add the code to `CODES`, `MACHINE` (until a native speaker has read it) and `NAMES` in `project/lang.gd`, to `CODES` in
+   `lang.mjs`, to `LANGUAGE_NAMES` in `project/report_link.gd`, and its texts to `TEXT` in `project/phone/pad.js`.
+3. Draw the characters `node portal/lang.mjs check` reports as missing in `project/pixel_font.gd`. If the reading face lacks the
+   script too, add a fallback font in `ui_theme.gd`, with its licence in `licenses/`, `NOTICE.txt` and `export.sh`.
+4. Run `node portal/lang.mjs check`, `node --test portal/lang.test.mjs` and `node portal/check.mjs ui`; shorten any label that does
+   not fit.
+
+**Corrections from a native reader** come through "Report a translation" (Settings > About) or an issue: the screen, the text shown
+and the text it should be. The fix is the value in `project/lang/<code>.json` (the key is the English text); run the checks of step
+4. Once a native speaker has read a whole table, take its code out of `MACHINE`.
 
 ### UI size, theme and look
 
@@ -500,8 +527,11 @@ Each has a row at the level shown (Basic or Advanced) with an info button.
 | Starting settings of a new game | `[portal] default_profile` | none or a profile without cheats | none | Rules head, Advanced |
 | Picture size | `[video] scale` | `fit`, `integer` | `integer` on a PC, `fit` on a handheld | Sound and window, Basic |
 | Picture edges | `[video] filter` | `sharp`, `smooth` | `sharp` | Sound and window, Advanced |
+| Screen filter (from the release after 0.1.0-alpha.1) | `[video] screen_filter` | `none`, `lcd` (LCD grid), `scanlines`, `soft` (softer pixels), `gba` (GBA screen colors), `warm` (warmer light) | `none` | Sound and window, Basic |
+| Screen filter strength (from the release after 0.1.0-alpha.1) | `[video] filter_strength` | 20-100 %, step 10 | 60 | Sound and window, Advanced |
 | Picture position on a tall screen | `[video] position` | `top`, `centre` | `top` | Sound and window, Advanced |
 | Keep the screen on | `[video] keep_screen_on` | on/off | on | Sound and window, Advanced |
+| Clips of the last moments, without sound | `[video] clips` | `off`, `15`, `30` (seconds "Save a clip" keeps in memory; 0 MB, 23 MB, 46 MB) | `15` on a PC, `off` on a phone | Sound and window, Advanced |
 | Mute in the background | `[audio] mute_background` | on/off (a seat that listens in all windows keeps its sound) | on | Sound and window, Advanced |
 | Mute while fast-forwarding | `[audio] mute_fast` | on/off | off | Sound and window, Advanced |
 | Haptic length | `[touch] haptic_ms` | 5-60 ms, step 5 | 20 | Touch controls, Advanced |
@@ -527,6 +557,18 @@ window on seat 2 or 3 keeps its own under `user://seat<N>/`. It is not part of a
 
 The three volumes are buses (`GameVol`, `UiVol`, `VoiceVol`) that send to Master, so Volume and Mute apply to all three; the
 microphone test is outside them. The in-game Menu has a **Mute this window** / **Unmute this window** button that flips `mute`.
+
+### Screen filters and borders
+
+From the release after 0.1.0-alpha.1. Both change only how this device shows the game: the game, the save and your partner are not touched, and saved pictures and clips stay clean.
+
+- **Screen filter** is drawn over the game picture only (not over menus, notices or the keys). With `none` the picture is exactly the game's. The grid and the scanlines are at full strength from two screen pixels per game pixel and fade out below that.
+- **Borders** (the button under the picture settings) is your own library of pictures drawn around the game. It is kept in `user://library/` (`library.json` and one folder per border), for every seat of the device. Deleted borders are moved to `user://library/removed/` (the last 5). An unreadable `library.json` is renamed and the list is made again from the files.
+
+| Limit | Value |
+|---|---|
+| Picture file | PNG, JPG or WebP, up to 16 MB, 16 to 4096 pixels on each side |
+| `.zip` | up to 40 MB, 100 entries, 64 MB unpacked, no password; a libretro overlay `.cfg` with `overlay0_overlay`, not marked `overlay0_full_screen = false` |
 
 ### Controller
 
@@ -588,9 +630,9 @@ at the defaults the game, the portal and the messages are unchanged.
 | Story progress bar | `progress` | off; story percent; next milestone; both | An overlay (placed with the partner indicator): the story percent of each player (`5 x first Pokémon + 10 x badges + 15 x Champion`, 0-100) and the text of the next milestone |
 | Partner's party HP | `party_hp` | on/off | One small bar per Pokémon of the partner's party (green over half, amber, red under a fifth) |
 | Pair statistics | `stats` | on/off | A "Together" section in the in-game Menu: steps together, pair battles won, Pokémon caught by each, time together, faints of each. Counted by the client from the first Pokémon on and kept per pair next to the checkpoints; the option only shows or hides them |
-| Quick signals | `signals` | on/off | A row of five buttons in the Menu ("Come here", "Wait", "Let's go", "Look!", "Thanks") and the partner's signal shown as a notice (message `qs`) |
+| Quick signals | `signals` | on/off | A row of five buttons in the Menu ("Come here", "Wait", "Let's go", "Look!", "Thanks") and the partner's signal shown as a notice (message `qs`). "Come here" and "Wait" can also be sent with a key (1 and 2) or a controller button (none by default), from the game, at most one a second |
 | Alerts | `alerts` | off; sound; vibration; both | The partner arrives at a story moment or invites this player, disconnects or reconnects, has a Pokémon faint, or sends a quick signal. The sound is a 0.16 s tone generated in the portal; the vibration is Android's `Input.vibrate_handheld` and needs the `VIBRATE` permission (the touch pad's haptic option needs it too) |
-| Fast-forward | `fast_forward` | off; x2; x3; x4 | This player's game runs faster by itself and slows back to normal in shared scenes, lock-step, pair battles, trades, saves, while the partner waits and while a panel covers the game |
+| Fast-forward | `fast_forward` | off; x2; x3; x4 | This player's game runs faster by itself and slows back to normal in shared scenes, lock-step, pair battles, trades, saves, while the partner waits and while a panel covers the game. While the players can see each other, both run at the lower of their two choices |
 
 ### OBS, privacy and security
 
@@ -609,6 +651,7 @@ protocol and codec are in `docs/protocol.md` ("Voice").
 |---|---|---|---|
 | Voice chat | `[voice] on` | on/off | off |
 | Microphone mode | `[voice] mode` | `open` (sends when you speak), `ptt` (only while the V key or the room page's Talk button is held) | `open` |
+| Show who is talking | `[voice] show_talking` | on/off (the box over the game that names who is talking and says when the own microphone is being sent) | on |
 | Player 1, 2, 3 volume | `[voice] vol_1`, `vol_2`, `vol_3` | 0-200 %, step 5 (0 = muted) | 100 |
 | Test microphone | not stored | A button and a level bar | |
 
@@ -616,7 +659,9 @@ protocol and codec are in `docs/protocol.md` ("Voice").
 - The privacy text is shown once, on the first enable (`[voice] privacy_seen`); the encryption has no key verification between players.
 - The Android app does not declare `RECORD_AUDIO`. The code asks for it the first time voice is enabled (or the microphone test is
   pressed) only in a build that declares it; a refusal keeps voice off and shows why.
-- The room page has a Voice chat block: the state, a Talk button in push-to-talk mode, and "Talk on Discord / WhatsApp" whenever the
+- While the chat is on, a small box over the game shows one line per player who is talking and one while the own microphone is being
+  sent; with neither, it is not there. It takes no click and keeps off the touch keys.
+- The room page has a Voice chat block: the state, one line per other player (talking or silent), a Talk button in push-to-talk mode, and "Talk on Discord / WhatsApp" whenever the
   chat is not on. It opens WhatsApp's share screen or copies the invitation and opens Discord; nothing is sent from the portal.
 
 ### Phone as controller
@@ -633,6 +678,13 @@ player** makes the phone a second player on this PC.
 - A lost connection holds the seat still and the same page rejoins by itself.
 - The phone shows the game picture (240x160) with sound. D-pad is the arrows, A accepts, B cancels; Start and Select held for
   about a second open the in-game Menu. A button on the phone page switches between 60 fps (default) and 30 fps for a weak Wi-Fi.
+
+### Modified games
+
+From the release after 0.1.0-alpha.1. A modified version of a supported game is played alone with none of the game's settings,
+challenges or cheats: the app loads nothing into it. These preferences still apply: touch controls, controller and keyboard
+bindings, picture filter, size, position and keep-screen-on, game volume and mute choices, and fast forward. One flag is stored
+(`[portal] modified_notice`): the explanation shown the first time was seen.
 
 ## Limits of the engine
 

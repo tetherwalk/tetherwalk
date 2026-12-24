@@ -9,7 +9,8 @@
 #      portal/src (a GDREGISTER_CLASS(X) whose name X is not inside the .so, e.g. VoiceCrypto after a merge) -> sh portal/build.sh --linux
 #      (incremental: the libraries live in ~/.cache/coop-portal, shared by all worktrees). Also rebuilt when it is not the .so gate-prep
 #      last built here from the current native sources (.local/gate-prep-extension.stamp: the hash of portal/src, CMakeLists.txt and
-#      build.sh, and the hash of the .so), so a .so copied from another checkout is rebuilt once.
+#      build.sh, and the hash of the .so), so a .so copied from another checkout is rebuilt once. A build is kept in
+#      ~/.cache/coop-portal/by-source (the last 8), so a new worktree with the same native sources and compiler takes it from there.
 #   2. .local/bin/coophost: missing -> sh harness/build.sh (libraries cached in ~/.cache/coop-build).
 #   3. portal/project/.godot: missing, incomplete, or a `class_name X` in portal/project/**/*.gd (not under android/, the generated
 #      Gradle template) that is absent from
@@ -78,9 +79,29 @@ gp_one_cpu() { # gp_one_cpu <cmd...>: run on one allowed CPU (no taskset or no /
   if [ -n "$gp_cpu" ] && command -v taskset >/dev/null 2>&1; then taskset -c "$gp_cpu" "$@"; else "$@"; fi
 }
 
-gp_ext_stamp() { # two lines: the hash of the native sources, the hash of the built .so
+gp_ext_src() { # the hash of the native sources
   (cd "$gp_root/portal" && find src CMakeLists.txt build.sh -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)
+}
+gp_ext_stamp() { # two lines: the hash of the native sources, the hash of the built .so
+  gp_ext_src
   sha256sum < "$gp_so" 2>/dev/null | cut -c1-64
+}
+
+gp_ext_kept() { # the kept build for the current native sources and compiler: <cache>/by-source/<hash>.so, with its own hash beside it
+  gp_key=$( { gp_ext_src; g++ --version 2>/dev/null | head -n 1; } | sha256sum | cut -c1-64)
+  echo "${COOP_PORTAL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/coop-portal}/by-source/$gp_key.so"
+}
+gp_ext_take() { # 0 when the kept build is whole and now in place (moved in at once: a running test never sees half a file)
+  gp_kept=$(gp_ext_kept)
+  [ -f "$gp_kept" ] && [ "$(sha256sum < "$gp_kept" | cut -c1-64)" = "$(cat "$gp_kept.sha256" 2>/dev/null)" ] || return 1
+  mkdir -p "$(dirname "$gp_so")" && cp "$gp_kept" "$gp_so.part" && mv -f "$gp_so.part" "$gp_so" && touch "$gp_kept"
+}
+gp_ext_keep() { # keeps the build just made; a failure here is no reason to stop
+  gp_kept=$(gp_ext_kept)
+  mkdir -p "$(dirname "$gp_kept")" && cp "$gp_so" "$gp_kept.$$" && sha256sum < "$gp_so" | cut -c1-64 > "$gp_kept.sha256" && mv -f "$gp_kept.$$" "$gp_kept"
+  # shellcheck disable=SC2012 # the names are hashes
+  ls -t "$(dirname "$gp_kept")"/*.so 2>/dev/null | tail -n +9 | while IFS= read -r gp_old; do rm -f "$gp_old" "$gp_old.sha256"; done
+  return 0
 }
 
 gate_prep() {
@@ -101,12 +122,17 @@ gate_prep() {
     # another checkout or left from before a merge would run the native checks (the echo canceller's, say) against other code.
     [ -z "$gp_build" ] && [ "$(cat "$gp_stamp" 2>/dev/null)" != "$(gp_ext_stamp)" ] && gp_build="not built here from the current portal/src"
   fi
+  if [ -n "$gp_build" ] && command -v sha256sum >/dev/null 2>&1 && gp_ext_take; then
+    mkdir -p "$gp_root/.local" && gp_ext_stamp > "$gp_stamp"
+    gp_build=
+  fi
   if [ -n "$gp_build" ]; then
     gp_need_tools "apt install build-essential cmake ninja-build python3 curl, then sh portal/build.sh --linux" gcc g++ ar cmake ninja python3 curl sha256sum || return 1
     rm -f "$gp_so" # a copied .so is newer than the cached objects, and Ninja would keep it instead of linking again
     gp_run "building the portal extension ($gp_build)" sh "$gp_root/portal/build.sh" --linux || return 1
     [ -f "$gp_so" ] || { echo "FAIL: gate-prep: portal/build.sh --linux ran but $gp_so is still missing"; return 1; }
     mkdir -p "$gp_root/.local" && gp_ext_stamp > "$gp_stamp"
+    gp_ext_keep
   fi
 
   # 2. the bench host

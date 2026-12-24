@@ -166,6 +166,12 @@ func pick_before_play() -> void:
 	main.settings.unbind(main.cfg)
 	# a started alone slot asks nothing
 	ok("g7_alone_no_d41_once_started", not main._first_alone(3))
+	# the copy cannot be made (the own slot holds a game by now): said, and nothing starts
+	main.play_ctl._copy_to_alone({"from": 4, "to": 3})
+	await process_frame
+	ok("g7_failed_copy_is_said", dlg_named("copy_failed_dialog") != null and main.core == null)
+	clear_dialogs()
+	await process_frame
 	# the pair: a friend's entry keeps the pair id; Join selects the slot whose checkpoints hold it
 	var idx := lib.checkpoints_path(SHA, 5).path_join("index.json")
 	DirAccess.make_dir_recursive_absolute(idx.get_base_dir())
@@ -278,7 +284,7 @@ func restore_conflicts() -> void:
 	await process_frame
 	var d := dlg_named("restore_plan_dialog")
 	ok("g7_restore_names_the_conflict", d != null and dlg_text(d).contains("different and would be replaced: 4."), dlg_text(d))
-	ok("g7_restore_offers_keep", d != null and button(d, "Keep the games on this device") != null and button(d, "Restore") != null and button(d, "No") != null)
+	ok("g7_restore_offers_keep", d != null and button(d, "Keep the games on this device") != null and button(d, "Restore") != null and button(d, "Cancel") != null)
 	if d != null and button(d, "Keep the games on this device") != null:
 		button(d, "Keep the games on this device").pressed.emit()
 		await process_frame

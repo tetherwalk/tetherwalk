@@ -40,6 +40,7 @@ if not M.SPECIES_NAMES and K.INFO_NAME_AT and A.gSpeciesInfo then
 end
 M.STORAGE_PTR = N("gPokemonStoragePtr")   -- gPokemonStoragePtr: currentBox u8 (+3 pad), boxes[14][30] of BoxPokemon (80 bytes)
 M.BOXES, M.SLOTS, M.BOX_MON, M.MON = K.PC_BOXES or 14, K.PC_BOX_MONS or 30, mon_lib.BOX_BYTES, pair.MON_BYTES
+M.PACKED_PC = mon_lib.packed_pc(K) -- its boxes are left out of the snapshot
 M.FALLEN = mon_lib.mark16(0) -- BoxPokemon +30 once lib/challenge.lua marks a fallen Pokémon (lib/mon.lua)
 M.MAX_LINKS, M.MAX_DEAD, M.MAX_NAME = 80, 60, 24
 M.INFO, M.INFO_BYTES, M.INFO_GENDER = A.gSpeciesInfo, K.INFO_BYTES or 28, K.INFO_GENDER -- the species row's genderRatio byte; nil = no gender
@@ -410,7 +411,7 @@ end
 function O:box_mons()
   local m, out = self.mem, {}
   local base = M.STORAGE_PTR and m.read32(M.STORAGE_PTR)
-  if not base or not ewram(base) then return out end
+  if M.PACKED_PC or not base or not ewram(base) then return out end
   for i = 0, M.BOXES * M.SLOTS - 1 do
     local mon = self:read_mon(base + 4 + i * M.BOX_MON, false)
     if mon and not mon.egg then out[#out + 1] = mon end

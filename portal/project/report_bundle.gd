@@ -13,6 +13,7 @@
 extends RefCounted
 
 const Lang := preload("res://lang.gd")
+const CpIndex := preload("res://cp_index.gd")
 const BuildInfo := preload("res://build_info.gd")
 const CrashLog := preload("res://crash_log.gd")
 const RomLibrary := preload("res://rom_library.gd")
@@ -114,17 +115,35 @@ func gather() -> Dictionary:
 		var side := RegEx.create_from_string(SIDECAR_RE)
 		for f in DirAccess.get_files_at(library.saves_dir):
 			if re.search(f) != null or side.search(f) != null:
-				files["saves/" + f] = FileAccess.get_file_as_bytes(library.saves_dir.path_join(f))
+				_add(files, "saves/" + f, library.saves_dir.path_join(f))
 	if selected != "":
 		for slot in range(1, RomLibrary.MAX_SLOTS + 1): # every slot's checkpoints: a few hundred KB each, and a maintainer may need any to reproduce the problem
 			var dir: String = library.checkpoints_path(selected, slot)
 			if DirAccess.dir_exists_absolute(dir):
 				for f in DirAccess.get_files_at(dir):
 					if f == "index.json" or (f.ends_with(".ss") and f.get_basename().length() > 0):
-						files["checkpoints/%s%s/%s" % [selected, RomLibrary.slot_tag(slot), f]] = FileAccess.get_file_as_bytes(dir.path_join(f))
-	files["portal.cfg"] = FileAccess.get_file_as_bytes(config_path) if FileAccess.file_exists(config_path) else PackedByteArray()
+						_add(files, "checkpoints/%s%s/%s" % [selected, RomLibrary.slot_tag(slot), f], dir.path_join(f))
+				var index := CpIndex.file(dir) # after a cut write the report carries the copy the game would load, under the index's name
+				if index != "":
+					_add(files, "checkpoints/%s%s/index.json" % [selected, RomLibrary.slot_tag(slot)], index)
+	files["portal.cfg"] = without_secrets(FileAccess.get_file_as_bytes(config_path)) if FileAccess.file_exists(config_path) else PackedByteArray()
 	files["crash.txt"] = CrashLog.report(exits).to_utf8_buffer()
 	return files
+
+
+# A file that cannot be read stays out: packed as empty, a restore would write that empty file over the player's own
+static func _add(files: Dictionary, name: String, path: String) -> void:
+	var data: Variant = _read(path)
+	if data != null:
+		files[name] = data
+
+
+## The settings file without the partners' secrets (friends.gd): whoever holds one can enter that pair's room. Done on the text, not on
+## parsed values, so a damaged file loses them too and one without any travels byte for byte.
+static func without_secrets(cfg: PackedByteArray) -> PackedByteArray:
+	var re := RegEx.create_from_string("(\"secret\"\\s*:\\s*)\"[^\"]*\"?")
+	var text := cfg.get_string_from_utf8()
+	return re.sub(text, "$1\"\"", true).to_utf8_buffer() if re.search(text) != null else cfg
 
 
 ## The game slot a bundle path belongs to: 1 to 6 for a save or a checkpoint file (1 Together's names, 2 ".solo", 3 to 6 ".sN"), 0 for what is
@@ -246,13 +265,7 @@ static func copy_to(from: String, to: String) -> String:
 	var data := FileAccess.get_file_as_bytes(from)
 	if data.is_empty():
 		return "unreadable"
-	var f := FileAccess.open(to, FileAccess.WRITE)
-	if f == null:
-		return "cannot_write"
-	f.store_buffer(data)
-	var err := f.get_error()
-	f.close()
-	return "" if err == OK else "cannot_write"
+	return "" if Portal.write_whole(to, data) == OK else "cannot_write"
 
 
 # ---- reading a bundle --------------------------------------------------------------------------------------------------------------
@@ -452,18 +465,23 @@ func apply_restore(p: Dictionary) -> Dictionary:
 		if p.slots[n].has_save:
 			undo["save" + sfx] = _backup_file(library.save_path(sha, n), b.path_join("save%s.sav" % sfx))
 			if undo["save" + sfx] == null:
-				return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
+				return _abort_backup(b)
 		if p.slots[n].checkpoints > 0:
 			undo["checkpoints" + sfx] = _backup_checkpoints(library.checkpoints_path(sha, n), b.path_join("checkpoints" + sfx))
+			if undo["checkpoints" + sfx] == null:
+				return _abort_backup(b)
 	var side_path: String = library.saves_dir.path_join(sha + SlotStore.SUFFIX)
 	var side := _merged_sidecar(p, todo, side_path)
 	if side.action != "none":
 		undo.sidecar = _backup_file(side_path, b.path_join("slots.json"))
 		if undo.sidecar == null:
-			return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
+			return _abort_backup(b)
 	if p.has_cfg:
 		undo.cfg = _backup_file(config_path, b.path_join("portal.cfg"))
-	_write_undo(b, undo)
+		if undo.cfg == null:
+			return _abort_backup(b)
+	if _write_undo(b, undo) != OK:
+		return _abort_backup(b)
 	for n: int in todo:
 		var tag := RomLibrary.slot_tag(n)
 		var save_dest: String = library.save_path(sha, n)
@@ -484,7 +502,8 @@ func apply_restore(p: Dictionary) -> Dictionary:
 		if Portal.write_atomic(side_path, side.bytes) != OK:
 			return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
 	elif side.action == "delete":
-		DirAccess.remove_absolute(side_path)
+		if not _remove_file(side_path):
+			return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
 	if p.has_cfg:
 		if Portal.write_atomic(config_path, p.files["portal.cfg"]) != OK:
 			return {"error": Lang.t("Could not write the restored files."), "backup": b.get_file()}
@@ -593,14 +612,15 @@ func apply_sav(p: Dictionary) -> Dictionary:
 	var dest: String = library.save_path(p.sha1, slot)
 	undo["save" + suffix] = _backup_file(dest, b.path_join("save%s.sav" % suffix))
 	if undo["save" + suffix] == null:
-		return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
+		return _abort_backup(b)
 	var side_path: String = library.saves_dir.path_join(p.sha1 + SlotStore.SUFFIX)
 	var new_record: bool = p.get("new_record", false) == true
 	if new_record: # the slot's record goes in with the save, and an undo takes both away
 		undo["sidecar"] = _backup_file(side_path, b.path_join("slots.json"))
 		if undo.sidecar == null:
-			return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
-	_write_undo(b, undo)
+			return _abort_backup(b)
+	if _write_undo(b, undo) != OK:
+		return _abort_backup(b)
 	if new_record:
 		# the record first: create refuses a place that already holds files, and the save is about to be one
 		var made := _slot_store().create(p.sha1, str(p.get("kind", SlotStore.legacy_kind(slot))), slot, {}, {"origin": "imported"}, _config())
@@ -635,29 +655,56 @@ func _new_backup() -> String:
 func _backup_file(from: String, to: String) -> Variant:
 	if not FileAccess.file_exists(from):
 		return false
-	return true if DirAccess.copy_absolute(from, to) == OK else null
+	var data: Variant = _read(from)
+	return true if data != null and Portal.write_atomic(to, data) == OK else null
 
 
-func _backup_checkpoints(dir: String, to: String) -> bool:
+# The same for a folder's files: true / false (no folder) / null (any one of them was not kept)
+func _backup_checkpoints(dir: String, to: String) -> Variant:
 	if not DirAccess.dir_exists_absolute(dir):
 		return false
-	DirAccess.make_dir_recursive_absolute(to)
+	if DirAccess.open(dir) == null or DirAccess.make_dir_recursive_absolute(to) != OK:
+		return null
 	for f in DirAccess.get_files_at(dir):
-		DirAccess.copy_absolute(dir.path_join(f), to.path_join(f))
+		if _backup_file(dir.path_join(f), to.path_join(f)) != true:
+			return null
 	return true
+
+
+# The whole file, null when it cannot be read to its end
+static func _read(path: String) -> Variant:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return null
+	var length := f.get_length()
+	var data := f.get_buffer(length)
+	return data if data.size() == length else null
+
+
+static func _remove_file(path: String) -> bool:
+	return not FileAccess.file_exists(path) or DirAccess.remove_absolute(path) == OK
+
+
+# A backup that could not be completed: it is removed (it must not count as one of the kept ones) and nothing has been touched
+func _abort_backup(backup: String) -> Dictionary:
+	_remove_tree(backup)
+	return {"error": Lang.t("Could not keep a backup, so nothing was changed.")}
 
 
 # A restore replaces the checkpoint store: the index and the states go, anything else (pair statistics) stays
 func _clear_checkpoints(dir: String) -> void:
+	for f in _checkpoint_files(dir):
+		DirAccess.remove_absolute(dir.path_join(f))
+
+
+func _checkpoint_files(dir: String) -> Array:
 	if not DirAccess.dir_exists_absolute(dir):
-		return
-	for f in DirAccess.get_files_at(dir):
-		if f == "index.json" or f.ends_with(".ss") or f.ends_with(".ss.tmp"):
-			DirAccess.remove_absolute(dir.path_join(f))
+		return []
+	return Array(DirAccess.get_files_at(dir)).filter(func(f: String): return CpIndex.NAMES.has(f) or f.ends_with(".ss") or f.ends_with(".ss.tmp"))
 
 
-func _write_undo(backup: String, undo: Dictionary) -> void:
-	Portal.write_atomic(backup.path_join("undo.json"), JSON.stringify(undo).to_utf8_buffer())
+func _write_undo(backup: String, undo: Dictionary) -> Error:
+	return Portal.write_atomic(backup.path_join("undo.json"), JSON.stringify(undo).to_utf8_buffer())
 
 
 func _prune_backups(spare: String) -> void:
@@ -692,6 +739,7 @@ func latest_backup() -> String:
 
 
 ## Puts the newest backup back (what did not exist before is removed) and drops it. {"cfg": bool} or {"error"}
+## The backup is dropped only when everything went back: all of it is read first, then written, and only then is anything removed.
 func undo_last() -> Dictionary:
 	var name := latest_backup()
 	if name == "":
@@ -700,36 +748,56 @@ func undo_last() -> Dictionary:
 	var undo: Variant = JSON.parse_string(FileAccess.get_file_as_string(b.path_join("undo.json")))
 	if not undo is Dictionary or not RegEx.create_from_string(SHA_RE).search(str(undo.get("sha1", ""))):
 		return {"error": Lang.t("There is nothing to undo.")}
+	var failed := {"error": Lang.t("Could not write the restored files."), "backup": name}
 	var sha: String = undo.sha1
+	var writes := {} # destination -> the backup file that goes there
+	var removes: Array = []
 	for slot in range(1, RomLibrary.MAX_SLOTS + 1):
 		var suffix := undo_suffix(slot)
 		if undo.get("save" + suffix) != null:
 			var dest: String = library.save_path(sha, slot)
 			if undo["save" + suffix] == true:
-				DirAccess.make_dir_recursive_absolute(dest.get_base_dir())
-				Portal.write_atomic(dest, FileAccess.get_file_as_bytes(b.path_join("save%s.sav" % suffix)))
+				writes[dest] = b.path_join("save%s.sav" % suffix)
 			else:
-				DirAccess.remove_absolute(dest)
+				removes.append(dest)
 		if undo.get("checkpoints" + suffix) != null:
 			var cp: String = library.checkpoints_path(sha, slot)
-			_clear_checkpoints(cp)
+			var kept := b.path_join("checkpoints" + suffix)
+			var held := PackedStringArray()
 			if undo["checkpoints" + suffix] == true:
-				DirAccess.make_dir_recursive_absolute(cp)
-				for f in DirAccess.get_files_at(b.path_join("checkpoints" + suffix)):
-					Portal.write_atomic(cp.path_join(f), FileAccess.get_file_as_bytes(b.path_join("checkpoints" + suffix).path_join(f)))
+				if DirAccess.open(kept) == null:
+					return failed
+				held = DirAccess.get_files_at(kept)
+				for f in held:
+					writes[cp.path_join(f)] = kept.path_join(f)
+			for f in _checkpoint_files(cp):
+				if not held.has(f):
+					removes.append(cp.path_join(f))
 	if undo.get("sidecar") != null: # The slot records go back too
 		var side_path: String = library.saves_dir.path_join(sha + SlotStore.SUFFIX)
 		if undo.sidecar == true:
-			Portal.write_atomic(side_path, FileAccess.get_file_as_bytes(b.path_join("slots.json")))
+			writes[side_path] = b.path_join("slots.json")
 		else:
-			DirAccess.remove_absolute(side_path)
+			removes.append(side_path)
 	var cfg_back := false
 	if undo.get("cfg") != null:
 		cfg_back = true
 		if undo.cfg == true:
-			Portal.write_atomic(config_path, FileAccess.get_file_as_bytes(b.path_join("portal.cfg")))
+			writes[config_path] = b.path_join("portal.cfg")
 		else:
-			DirAccess.remove_absolute(config_path)
+			removes.append(config_path)
+	var data := {}
+	for dest: String in writes:
+		data[dest] = _read(writes[dest])
+		if data[dest] == null:
+			return failed
+	for dest: String in data:
+		DirAccess.make_dir_recursive_absolute(dest.get_base_dir())
+		if Portal.write_atomic(dest, data[dest]) != OK:
+			return failed
+	for path: String in removes:
+		if not _remove_file(path):
+			return failed
 	_remove_tree(b)
 	return {"cfg": cfg_back}
 

@@ -36,6 +36,7 @@ const TouchPrefs := preload("res://touch_prefs.gd")
 const Gamepad := preload("res://gamepad.gd")
 const LayoutEditor := preload("res://touch_layout_editor.gd")
 const Perf := preload("res://perf.gd")
+const LinkQuality := preload("res://link_quality.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const SlotStore := preload("res://slot_store.gd")
 const MyGames := preload("res://my_games.gd")
@@ -71,6 +72,8 @@ const NoticeFilter := preload("res://notice_filter.gd")
 const OverlayEditor := preload("res://overlay_editor.gd")
 const ExtrasPrefs := preload("res://extras_prefs.gd")
 const SoundPrefs := preload("res://sound_prefs.gd")
+const GamePicture := preload("res://game_picture.gd")
+const GameClip := preload("res://game_clip.gd")
 const ObsControl := preload("res://obs_control.gd")
 const ExtrasOverlay := preload("res://extras_overlay.gd")
 const StreamPrefs := preload("res://stream_prefs.gd")
@@ -109,7 +112,10 @@ var cfg := ConfigFile.new()
 var help_screen: Control = null # the Help page while it is up (the old tutorial slideshow is gone)
 var setup_banner: Control = null # the deferred "Finish setup" card after a skip
 var setup_banner_shown := false
+var cfg_damaged := false # portal.cfg could not be read at this start: the lobby says so until dismissed
 var setup_screen: Control = null # the first-run assistant while it is up
+var shortcuts_page: Control = null # the keys and buttons list while it is up (shortcuts_page.gd)
+var _by_keys := false # the last thing used was a keyboard's menu keys (not the mouse or a finger): a screen that opens takes the focus
 var screens := ScreenStack.new() # Settings, Local game and the tutorial over the lobby: Android back, Esc and B go one level up (screen_stack.gd)
 signal trio_go_on_asked(seat: int) # "Go on without <name>" on the trio room card; the reserve flow fills _trio_go_on
 signal trio_split_changed(on: bool) # the split play switch of the trio room card
@@ -130,6 +136,10 @@ var trio_room := TrioRoom.new() # the per-seat state of a trio room (trio_room.g
 var partner_prefs := PartnerPrefs.new() # the partner indicator's options of this player (partner_prefs.gd): the [partner] section
 var overlay_prefs := OverlayPrefs.new() # the overlays' look, places and timing on this device (overlay_prefs.gd): the [overlay] section
 var extras_prefs := ExtrasPrefs.new() # the extras, all off by default (extras_prefs.gd): the [extras] section
+var picture_dir := "" # test seam: where save_picture writes instead of Pictures/Tetherwalk
+var clip_job := GameClip.new() # "Save a clip": this seat's file while it is being made
+var moving := false # two_players.gd is taking this node out of the tree to put it back under its shell
+var window_kept := false # this process remembers where its window was left (sound_prefs.gd remembers)
 var sound_prefs := SoundPrefs.new() # this window's output device, mute, volume and full screen (sound_prefs.gd): the [sound] section of its own portal.cfg
 var extras_box: ExtrasOverlay # the progress bar and the partner's party HP over the game
 var stream_prefs := StreamPrefs.new() # the streamer panel: the [stream] section, never in a profile; only the Overlays page writes it
@@ -141,6 +151,7 @@ var voice_capture := false # checks only: the chat keeps a tap on each remote ou
 var voice_mic := true # false = the voice node takes no real microphone (the checks play a fake one into its mic bus)
 var voice_failed := "" # why the chat is not running although the player asked for it ("no_voice", "blocked", "idle"...): the room page offers the outside apps
 var voice_ptt := false # the room page's Talk button (latched) or the V key held
+var voice_key := false # it is the V key that is held
 var _voice_pref_was := false
 var voice: Node = null # the voice chat of an online room (voice_chat.gd); off until the player turns it on, never made in a Local game
 var ff_clock := 0.0 # wall-clock credit of the fast-forward
@@ -248,6 +259,7 @@ var speed_badge: Label # the factor in use while fast-forward is on
 var menu_badge: Label # the host's count of requests waiting, beside the menu handle (Esc without a pad)
 var badge_n := 0 # requests waiting at the last look: a rise shows the badge again
 var badge_until := 0 # msec until which a touch screen shows the badge
+var diary := preload("res://session_diary.gd").new() # this session's entry in the save file's adventure diary
 var had_partner := false
 var solo_quiet := false # "Play alone": no partner box, waiting notice or status band shows until the player goes to find a partner (_join_from_menu)
 var tracked_room := ""
@@ -267,7 +279,12 @@ var hint_was := false
 var server_text := ""
 var config_path := CONFIG
 var relay: Relay # the Local game's relay, while this device hosts one
+var link_quality := LinkQuality.new()
+var bridge: RefCounted = null # online_bridge.gd, for a tls:// server (lobby_play.gd dial)
+var bridge_roots: X509Certificate = null # null: the system's certificate authorities; only a check sets its own
 var beacon: LanBeacon # beside it: answers a joiner that looks for the host on the Wi-Fi (lan_beacon.gd)
+var link_invite := {} # the invitation that was opened (invite_link.gd parse), until the code field says something else
+var link_invite_label: Label # what it says above the Join field (lobby_screen.gd)
 var local_info := {} # ssid, password, server of the Local game this device hosts (shown in the room menu)
 var pad: TouchPad
 var touch := DisplayServer.is_touchscreen_available() # the game screen draws the touch buttons (the headless check turns it on)
@@ -285,6 +302,8 @@ var hotspot_asked := false # ...and a restart was asked
 
 
 # Screen controllers: each owns one screen's build and update code and reaches main's state through `m`.
+const ShortcutsPage := preload("res://shortcuts_page.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
 const SmokeDriver := preload("res://screens/smoke_driver.gd")
 const LobbyScreen := preload("res://screens/lobby_screen.gd")
 const LobbyGames := preload("res://screens/lobby_games.gd")
@@ -331,7 +350,7 @@ func _ready() -> void:
 	if Seats.supported(): # Settings > Controller's "Open another window" (also under the checks and the screenshots, which hold no seat)
 		Seats.opener = open_window
 		TwoPlayers.opener = open_two_players
-	cfg.load(config_path)
+	cfg_damaged = Portal.load_cfg(cfg, config_path)
 	Lang.load_from(cfg)
 	SetupAssistant.migrate(cfg) # a player who saw the old tutorial or first-run dialog is set up already (rides along with the next save)
 	Settings.migrate_ui_size(cfg) # the UI size default depends on the device now; the marker rides along with the next save of the cfg
@@ -356,6 +375,8 @@ func _ready() -> void:
 		return
 	if not CrashLog.is_on(): # once per process: the breadcrumb next to portal.cfg (crash_log.gd); a seat's Godot log is in its own folder
 		CrashLog.start(config_path.get_base_dir(), Seats.user("user://logs", seat_no()))
+	if cfg_damaged:
+		CrashLog.note("settings", "portal.cfg could not be read: kept as portal.cfg.bad")
 	settings.load_from(cfg)
 	roms_ctl._migrate_slots()
 	touch_prefs.load_from(cfg)
@@ -363,9 +384,17 @@ func _ready() -> void:
 	overlay_prefs.load_from(cfg)
 	extras_prefs.load_from(cfg)
 	sound_prefs.load_from(cfg)
+	if seat == 0: # this process's own window (a shell's hosted seat has no window of its own)
+		var args := OS.get_cmdline_args()
+		var faked := UIScale.fake.has("w")
+		window_kept = SoundPrefs.remembers(SoundPrefs.has_window(), DisplayServer.get_name(), args, faked, Seats.seat)
+		if window_kept:
+			sound_prefs.restore_place() # before full screen: leaving it goes back to this window
+		elif Seats.seat > 1 and SoundPrefs.remembers(SoundPrefs.has_window(), DisplayServer.get_name(), args, faked, 1):
+			sound_prefs.offset_second_window(Seats.seat)
 	sound_prefs.apply_at_start()
 	stream_prefs.load_from(cfg)
-	ach_on = cfg.get_value("achievements", "on", true) != false
+	ach_on = not is_same(cfg.get_value("achievements", "on", true), false)
 	ach_store = AchStore.new(config_path.get_base_dir().path_join("achievements.json"))
 	if ach_store.load_file() == "corrupt":
 		CrashLog.note("achievements", "achievements.json could not be read: kept as achievements.json.bad")
@@ -382,6 +411,7 @@ func _ready() -> void:
 		gamepad.start_window_rule(Seats.seat)
 	gamepad.menu_requested.connect(func(): _back(true))
 	gamepad.speed_requested.connect(flow_ctl._cycle_speed) # the Guide button, or Select + Start held
+	gamepad.signal_requested.connect(_quick_signal)
 	add_child(gamepad)
 	if not is_instance_valid(PhoneControl.instance): # the phone pads' servers (Settings > Controller > Phone as controller); one per process, the shell's seats share it
 		add_child(PhoneControl.new())
@@ -393,6 +423,7 @@ func _ready() -> void:
 	friends.load_from(cfg)
 	UiPrefs.attach(self, cfg, config_path, UITheme.rebuild) # the [ui] look prefs; the theme follows the system where it is "System"
 	VideoPrefs.on_change = game_ctl._apply_video # the picture's size, edges and position, and the screen lock, follow the Settings rows at once
+	game_ctl._sync_keep_on()
 	AudioPrefs.on_change = game_ctl._apply_audio_gate
 	theme = UITheme.build()
 	if OS.has_feature("mobile") or DisplayServer.get_name() != "headless" or UIScale.fake.has("w"): # the UI keeps its physical size (ui_scale.gd): before any screen is built
@@ -416,6 +447,8 @@ func _ready() -> void:
 		lobby_ctl._show_setup() # its end shows the release notice
 	else:
 		lobby_ctl._maybe_beta_notice()
+	if seat == 0:
+		play_ctl._open_launch_invite.call_deferred(true)
 	smoke_ctl._smoke_entry()
 
 var _smoke_keys := -1 # the keys a smoke action holds (-1: none, the player's own keys); read in _process
@@ -491,6 +524,7 @@ func _seats_full() -> void:
 # --- the two-player shell (two_players.gd) --------------------------------------------------------------------------------
 
 var phone_seat: Node = null # phone_seat.gd, this seat's phone flow
+var _keys_stale := 0 # GBA keys held since a panel or a question was over the game: that press is not for the game
 var panel_covered := false # a panel is over the game (the phone is shown the seat's view instead of the game picture)
 var audio_bus := "" # the shell gives each seat its own bus (P1, P2) so one can be muted; "" = Master
 
@@ -520,7 +554,9 @@ func settings_ui_size() -> float:
 func open_two_players() -> void:
 	if not Seats.supported() or core != null or seat != 0:
 		return
-	TwoPlayers.enter(self)
+	if TwoPlayers.enter(self) == "full": # windows opened after the button was drawn took the seats
+		ChoiceDialog.open(Lang.t("Two players in one window"), Lang.t("%d windows are open, the most allowed.") % Seats.MAX,
+			[{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok"}], {"owner": self})
 
 func _fit_scale() -> void:
 	_as_seat()
@@ -547,10 +583,17 @@ func _input(event: InputEvent) -> void:
 	if voice != null:
 		voice.note_input() # the player is at the game: the voice slot is not idle
 		if event is InputEventKey and event.keycode == VoicePrefs.PTT_KEY and not event.echo and not VoicePrefs.open_mic():
+			voice_key = event.pressed
 			voice_ptt = event.pressed # push to talk: held while the key is down
 			voice.ptt_down = voice_ptt
-	if event is InputEventMouseButton and event.pressed:
+	if (event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed:
 		_mouse_since_pad = true
+		_by_keys = false
+	elif core == null and event is InputEventKey and event.pressed and not event.echo and _is_menu_key(event):
+		_by_keys = true # a keyboard alone: the first Tab, arrow or Enter puts the focus on the screen's main control
+		if game_ctl._pad_focus():
+			get_viewport().set_input_as_handled()
+			return
 	elif core == null and gamepad.present() and (event is InputEventJoypadButton or event is InputEventJoypadMotion) and gamepad.listens_to(event.device):
 		var moves := false
 		for a in ["ui_up", "ui_down", "ui_left", "ui_right", "ui_accept"]:
@@ -560,11 +603,23 @@ func _input(event: InputEvent) -> void:
 			if game_ctl._pad_focus():
 				get_viewport().set_input_as_handled()
 				return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F1 and _open_shortcuts_by_key():
+		get_viewport().set_input_as_handled()
+		return
+	if core != null and event is InputEventKey and event.pressed and not event.echo and (_is_menu_key(event) or event.keycode == KEY_ESCAPE):
+		_by_keys = true
 	var top := screens.top()
 	var esc: bool = event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11 and sound_prefs.toggle_fullscreen():
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F11 and gamepad.is_free_key(KEY_F11) and sound_prefs.toggle_fullscreen():
 		sound_prefs.save_to(cfg) # full screen on a desktop, remembered for this window
 		Portal.save_cfg(cfg, config_path)
+		get_viewport().set_input_as_handled()
+		return
+	if core != null and not OS.has_feature("mobile") and event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F12 and gamepad.is_free_key(KEY_F12):
+		if event.shift_pressed:
+			save_clip()
+		else:
+			save_picture()
 		get_viewport().set_input_as_handled()
 		return
 	var cancel: bool = event is InputEventJoypadButton and event.pressed and event.is_action("ui_cancel")
@@ -572,8 +627,8 @@ func _input(event: InputEvent) -> void:
 		menu_ctl._cmd_changed()
 		get_viewport().set_input_as_handled()
 		return
-	if cancel and watch_state.active and not menu.visible: # WB: the back button closes the watch panel
-		menu_ctl._watch_close()
+	if cancel and watch_state.active and watch_state.full and not menu.visible: # WB: back makes the full card small; under the small one B is the game's (running shoes)
+		menu_ctl._watch_toggle()
 		get_viewport().set_input_as_handled()
 		return
 	if cancel and pick_overlay != null and is_instance_valid(pick_overlay) and pick_overlay.visible and not menu.visible:
@@ -586,9 +641,68 @@ func _input(event: InputEvent) -> void:
 	elif core != null and gamepad.is_speed_key(event) and top.is_empty() and not menu.visible and layout_editor == null and overlay_editor == null:
 		flow_ctl._cycle_speed()
 		get_viewport().set_input_as_handled()
-	elif cancel and ((core != null and menu.visible) or (core == null and not top.is_empty() and not top.own_pad)): # B closes the menu, or goes up
+	elif gamepad.signal_of_key(event) > 0 and _game_is_up():
+		_quick_signal(gamepad.signal_of_key(event))
+		get_viewport().set_input_as_handled()
+	elif core != null and gamepad.is_hold_key(event) and top.is_empty() and not menu.visible and layout_editor == null and overlay_editor == null:
+		get_viewport().set_input_as_handled() # held, not pressed: _process reads it, and no focused button takes it
+	elif cancel and ((core != null and (menu.visible or saves_screen != null or ach_screen != null or route_guide != null)) or (core == null and not top.is_empty() and not top.own_pad)): # B closes the menu, or goes up
 		_back(true)
 		get_viewport().set_input_as_handled()
+
+# The game is what the player is looking at and typing into: no menu, page, dialog or text field over it
+func _game_is_up() -> bool:
+	return core != null and screens.top().is_empty() and not menu.visible and layout_editor == null and overlay_editor == null \
+		and game_settings == null and saves_screen == null and ach_screen == null and route_guide == null \
+		and not (is_instance_valid(pick_overlay) and pick_overlay.visible) and ChoiceDialog.current(self) == null and not gamepad._typing()
+
+# A quick signal's key or button: sent at once, without the menu
+func _quick_signal(n: int) -> void:
+	if _game_is_up():
+		menu_ctl.send_signal(n)
+
+const MENU_ACTIONS := ["ui_up", "ui_down", "ui_left", "ui_right", "ui_focus_next", "ui_focus_prev", "ui_accept"]
+
+func _is_menu_key(event: InputEvent) -> bool:
+	return MENU_ACTIONS.any(func(a): return event.is_action_pressed(a))
+
+func _open_shortcuts_by_key() -> bool:
+	if UIScale.is_handheld() or not gamepad.is_free_key(KEY_F1) or ChoiceDialog.current(self) != null:
+		return false
+	_open_shortcuts()
+	return true
+
+func _open_shortcuts() -> void:
+	if shortcuts_page != null:
+		return
+	var p := ShortcutsPage.new()
+	p.setup(gamepad, touch_prefs, VoicePerm.available() and not VoicePrefs.open_mic())
+	p.closed.connect(func():
+		p.queue_free()
+		shortcuts_page = null)
+	shortcuts_page = p
+	screens.push(p, p.back, true, true) # Esc, B and Android back close it, read by the page
+	add_child(p)
+	p.back_button.grab_focus.call_deferred()
+
+# An arrow or the D-pad with nowhere further to go scrolls the page it is on: text below the last button is read without a pointer
+const SCROLL_STEP := 96
+
+func _unhandled_input(event: InputEvent) -> void:
+	var dir := 1 if event.is_action_pressed("ui_down", true) else (-1 if event.is_action_pressed("ui_up", true) else 0)
+	if dir == 0:
+		return
+	var n: Node = get_viewport().gui_get_focus_owner()
+	while n != null and n != self and n != game and n != get_window():
+		var best: ScrollContainer = null
+		for s: ScrollContainer in n.find_children("*", "ScrollContainer", true, false) + ([n] if n is ScrollContainer else []):
+			if s.is_visible_in_tree() and s.get_v_scroll_bar().max_value > s.size.y + 1.0 and (best == null or s.size.x * s.size.y > best.size.x * best.size.y):
+				best = s
+		if best != null:
+			best.scroll_vertical += SCROLL_STEP * dir
+			get_viewport().set_input_as_handled()
+			return
+		n = n.get_parent()
 
 # Esc, a controller's B, or the Android back button or gesture: one level up. The topmost open dialog first, then an editor, then the
 # screen over the lobby (screens), and from the lobby the app is left, by Android's back only (Esc on a PC leaves it alone). In a game
@@ -643,29 +757,34 @@ func _process(delta: float) -> void:
 	_as_seat()
 	if relay:
 		relay.poll()
+	if bridge != null: # also after leaving a game: the last lines still have to go out
+		bridge.poll()
 	if beacon:
 		beacon.poll()
 	play_ctl._poll_reach()
 	solo_ctl.poll(status)
-	if core == null and gamepad.in_use and not _mouse_since_pad:
-		game_ctl._pad_focus() # a screen came back with nothing focused: a pad in use gets its ring at once
+	if (core == null or panel_covered) and ((gamepad.in_use and not _mouse_since_pad) or _by_keys):
+		game_ctl._pad_focus() # a screen came back with nothing focused: a pad or a keyboard in use gets its ring at once
 	if core == null or screen == null or app_paused or closed: # in the background the game waits (Android rarely runs this then anyway); once closed the core is unloaded and has no picture
 		return
-	var covered := menu.visible or game_settings != null or saves_screen != null or ach_screen != null or route_guide != null # a panel is over the game: the keys go to it
+	var covered := menu.visible or game_settings != null or saves_screen != null or ach_screen != null or route_guide != null or shortcuts_page != null # a panel is over the game: the keys go to it
 	panel_covered = covered
 	if TwoPlayers.active != null and covered != _panel_told: # One view: an open panel of this seat needs its own picture in the shell
 		_panel_told = covered
 		core.run_lua(Portal.panel_lua(covered))
+	var asked := covered or ChoiceDialog.current(self) != null # a question over the game takes the buttons too: walking through its answers never walks the player
 	if pad != null:
 		pad.visible = not gamepad.hides_touch() # a controller is in use: the touch keys step aside until the screen is touched
-		pad.covered = covered or not pad.visible
+		pad.covered = asked or not pad.visible
 		pad.picture = boxes_ctl._picture_rect()
 	if menu_badge != null and touch:
 		menu_ctl._show_badge(Time.get_ticks_msec())
-	var mask := pad.mask if pad and not covered else 0
-	if not covered:
+	var mask := pad.mask if pad and not asked else 0
+	if not asked:
 		mask |= gamepad.keyboard_mask() # the keyboard's game keys: KEYS unless the player chose others (Settings > Controller)
 		mask |= gamepad.mask
+	_keys_stale = ~0 if asked else _keys_stale & mask # a button still down from the panel or the question: the game sees it once it is pressed again
+	mask &= ~_keys_stale
 	if _smoke_keys >= 0: # a smoke action holds its own keys (test-only: -1 unless smoke.gd was asked for)
 		mask = _smoke_keys
 	core.set_keys(mask)
@@ -677,8 +796,12 @@ func _process(delta: float) -> void:
 	if last_queued >= 0 and queued < last_queued:
 		audio_alive_ms = now
 	var alive := now - audio_alive_ms < Portal.AUDIO_STALL_MS
-	var fast := Portal.fast_factor(extras_prefs.value("fast_forward"), status.get("x"), covered)
-	flow_ctl._show_speed(extras_prefs.value("fast_forward"), fast)
+	var holding := not asked and gamepad.hold_speed()
+	flow_ctl._set_speed_hold(holding)
+	var want: int = 4 if holding else extras_prefs.value("fast_forward")
+	var fast := Portal.fast_factor(want, status.get("x"), covered)
+	flow_ctl._show_speed(want, fast)
+	flow_ctl._tell_speed_held(extras_prefs.value("fast_forward"), covered)
 	if (fast > 1) != _fast_now:
 		_fast_now = fast > 1
 		game_ctl._apply_audio_gate()
@@ -705,30 +828,66 @@ func _process(delta: float) -> void:
 		perf_label.text = perf.text()
 		panels_ctl._place_perf()
 		core.run_lua("coop.perf()") # the answer (the round trip) shows in the next window
+	if not status.get("in_room", false):
+		if link_quality.clear():
+			flow_ctl._refresh_hud()
+	elif fast == 1 and link_quality.due(now):
+		core.run_lua("coop.perf()")
 	if connect_started > 0 and not covered:
 		hud.text = flow_ctl._band_text() # "Connecting..." turns into the failure message by itself
 	flow_ctl._update_wait_dots()
+	diary.tick()
 	if notice.text != "" and notice_until >= 0 and Time.get_ticks_msec() > notice_until:
 		panels_ctl._dismiss_notice()
 	boxes_ctl._update_partner(covered)
 	if not ran:
 		return
+	var img: Image = core.get_image() # one copy of the frame for everything that shows or sends it: none of them may change it
 	var tex := screen.texture as ImageTexture
 	if tex == null:
-		screen.texture = ImageTexture.create_from_image(core.get_image())
+		screen.texture = ImageTexture.create_from_image(img)
 	else:
-		tex.update(core.get_image())
+		tex.update(img)
 	if battle_link != null and battle_link.role == "fight":
-		battle_link.publish(core.get_image())
+		battle_link.publish(img)
 	var audio: PackedVector2Array = core.take_audio()
 	if is_instance_valid(PhoneControl.instance): # the phone on this seat gets the picture (its own view while a panel covers the game) and the sound
-		PhoneControl.instance.feed(Seats.cur(), core.get_image(), audio, covered)
+		PhoneControl.instance.feed(Seats.cur(), img, audio, covered)
 	var room := playback.get_frames_available()
 	if fast == 1: # a fast-forward is silent: the sound would pile up in the queue
 		playback.push_buffer(audio if audio.size() <= room else audio.slice(0, room))
 	last_queued = audio_capacity - playback.get_frames_available()
 	for raw in core.take_logs():
 		flow_ctl._on_core_line(raw)
+
+func save_picture() -> Dictionary:
+	var img: Image = null if core == null or closed else core.get_image()
+	var got := GamePicture.take(img, settings.game_name, OS.has_feature("mobile"), picture_dir if picture_dir != "" else GamePicture.desktop_dir())
+	var said := ""
+	match str(got.get("saved", got.get("error", ""))):
+		"folder":
+			var dir := str(got.path).get_base_dir()
+			said = Lang.t("Picture saved in %s.") % (dir.get_base_dir().get_file() + "/" + dir.get_file())
+		"downloads":
+			said = Lang.t("Picture saved in Downloads.")
+		"no_picture":
+			said = Lang.t("No picture to save yet.")
+		"cannot_write":
+			said = Lang.t("The picture was not saved: the folder cannot be written.")
+		_:
+			said = Lang.t("The picture was not saved: this device could not share it.")
+	_panel_notice(said)
+	return got
+
+func save_clip() -> void:
+	clip_job.save(null if closed else core, VideoPrefs.clip_seconds(), settings.game_name, OS.has_feature("mobile"),
+		picture_dir if picture_dir != "" else GamePicture.desktop_dir(), _clip_notice)
+
+# The file is ready after a while: the game may have been left by then
+func _clip_notice(text: String) -> void:
+	_as_seat()
+	if is_instance_valid(notice):
+		_panel_notice(text)
 
 # Android can kill a paused app without a word: the save goes to the disk before it is paused (and mGBA flushes it on unload).
 func _flush_save() -> void:
@@ -743,32 +902,47 @@ func _notification(what: int) -> void:
 		lobby_ctl._offer_clipboard_code()
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		_window_in_background = what == NOTIFICATION_APPLICATION_FOCUS_OUT
+		if _window_in_background and voice_key: # the key's release goes to the other window: the microphone must not stay open
+			flow_ctl._voice_let_go()
 		game_ctl._apply_audio_gate()
+		game_ctl._sync_keep_on()
 	if what == NOTIFICATION_APPLICATION_PAUSED: # in the background Android may end the app: that is not a crash
 		CrashLog.mark("paused")
+		flow_ctl._voice_let_go() # nobody sees the Talk button now: a locked or put-away phone does not go on sending
 		_set_paused(true)
 	if what == NOTIFICATION_APPLICATION_RESUMED:
 		CrashLog.mark("running")
 		_set_paused(false)
+		if seat == 0:
+			play_ctl._open_launch_invite.call_deferred(false) # the tree takes no new node while it hands a notification down
 	if what == NOTIFICATION_WM_GO_BACK_REQUEST: # Android's back button: the room menu in a game, else quit
-		_back()
+		_back.call_deferred() # after the notification: a question it opens (leaving a hosted game) would be refused by the tree
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_close()
 
 # The app ends the normal way (closed, or quit from the lobby): the save is written and the breadcrumb says so.
 func _exit_tree() -> void:
-	_close()
+	if not moving: # a move under the shell is not the end of this seat: it keeps its lock
+		_close()
 
 # The two-player shell moves the first window under its own box (out of the tree and back in): that must not leave it closed.
 func _enter_tree() -> void:
+	if not get_viewport().gui_focus_changed.is_connected(screens.note):
+		get_viewport().gui_focus_changed.connect(screens.note)
 	closed = false
+	moving = false
 
 func _close() -> void:
+	clip_job.wait() # a clip being made is written before the app ends
+	if window_kept and not closed:
+		sound_prefs.keep_place(cfg) # where the window is now, written once as the app ends
+		Portal.save_cfg(cfg, config_path)
 	closed = true # the frames still to come before the process ends must not read the unloaded core's (null) picture
 	if core != null:
 		core.unload() # runs the client's shutdown callbacks and flushes the battery save (a second unload is a no-op)
+		diary.end()
 	CrashLog.mark("closed")
-	Seats.release() # the seat is free for another window (a crash leaves the lock to go stale by itself)
+	Seats.release(seat_no()) # this seat is free for another window (the others of a shell keep theirs; a crash leaves the lock to go stale by itself)
 
 # Pause and resume. Paused: no frames and no sound (the battery save was flushed). Resumed: the
 # pacing starts afresh (the queue drained meanwhile), and what Android took away in the background is asked for again: Wi-Fi and
@@ -776,11 +950,17 @@ func _close() -> void:
 func _set_paused(on: bool) -> void:
 	if app_paused == on:
 		return
+	if on:
+		_tell_away(true) # before the pause: no frame runs after it
+		if is_instance_valid(pad):
+			pad.release_all() # Android may never say that the finger left
 	app_paused = on
+	diary.set_paused(on)
 	if is_instance_valid(audio_player):
 		audio_player.stream_paused = on
 	if on or core == null:
 		return
+	_tell_away(false)
 	last_queued = -1
 	audio_alive_ms = Time.get_ticks_msec()
 	clock = 0.0
@@ -788,6 +968,17 @@ func _set_paused(on: bool) -> void:
 		play_ctl._ask_wifi()
 	if hotspot_lost and not hotspot_asked:
 		play_ctl._ask_hotspot()
+
+
+# The partner is told that this app is put down or picked up again: the client writes it to its socket at once. A Local host
+# also moves it on through its own relay, which runs no frame while the app is paused.
+func _tell_away(on: bool) -> void:
+	if core == null or not core.has_method("run_lua"):
+		return
+	core.run_lua(Portal.away_lua(on))
+	if relay:
+		for _i in 2: # read, then write: the guest may be listed before the host
+			relay.poll()
 
 
 # ---- Delegates: the methods other scripts (tests, helpers, the phone seat) call by name; each forwards to its screen controller.

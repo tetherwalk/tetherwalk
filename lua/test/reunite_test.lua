@@ -84,4 +84,50 @@ function T.gifts_are_what_the_story_assumes()
   assert(#reunite.gifts(state(a).flags, state(b).flags) == 0)
 end
 
+-- FireRed's family names its gift flags (data/<id>/flags.lua `named`). The whole table by game, so a game generated without one shows.
+local FR_IDS = { "bpre", "bpre1", "bprs", "bprf", "bprd", "bpri", "bpge", "bpge1", "bpgs", "bpgf", "bpgd", "bpgi", "rr41" }
+
+local function on_game(id, fn)
+  local named = policy.named
+  policy.named = require("data." .. id .. ".flags").named
+  local ok, err = xpcall(fn, debug.traceback, policy.named)
+  policy.named = named
+  assert(ok, id .. ": " .. tostring(err))
+end
+
+function T.firered_gives_every_key_item_the_story_marks_as_given()
+  local want = { { 360, "FLAG_GOT_BICYCLE" }, { 350, "FLAG_GOT_POKE_FLUTE" }, { 261, "FLAG_GOT_ITEMFINDER" }, { 362, "FLAG_GOT_VS_SEEKER" },
+    { 339, "FLAG_GOT_HM01" }, { 265, "FLAG_GOT_SS_TICKET" } }
+  for _, id in ipairs(FR_IDS) do
+    on_game(id, function(named)
+      for _, w in ipairs(want) do
+        local mine, theirs = { f = {}, v = {} }, { f = {}, v = {} }
+        setflag(theirs, assert(named[w[2]], w[2] .. " is not in the data"), true)
+        local g = reunite.gifts(state(mine).flags, state(theirs).flags)
+        assert(#g == 1 and g[1] == w[1], w[2])
+        assert(#reunite.gifts(state(theirs).flags, state(theirs).flags) == 0, w[2] .. ": both had it")
+      end
+    end)
+  end
+end
+
+function T.firered_silph_scope_needs_the_hideout_won()
+  -- a new game hides the scope from the start, so its hide flag alone is no proof that the player holds it
+  for _, id in ipairs(FR_IDS) do
+    on_game(id, function(named)
+      local scope, won = assert(named.FLAG_HIDE_SILPH_SCOPE), assert(named.FLAG_HIDE_CELADON_ROCKETS)
+      local mine, theirs = { f = {}, v = {} }, { f = {}, v = {} }
+      setflag(mine, scope, true); setflag(theirs, scope, true)
+      assert(#reunite.gifts(state(mine).flags, state(theirs).flags) == 0, "neither has reached the hideout")
+      setflag(theirs, won, true)
+      local g = reunite.gifts(state(mine).flags, state(theirs).flags)
+      assert(#g == 1 and g[1] == 359, "theirs picked it up")
+      setflag(theirs, scope, false)
+      assert(#reunite.gifts(state(mine).flags, state(theirs).flags) == 0, "it still lies on the floor in theirs")
+      setflag(theirs, scope, true); setflag(mine, won, true)
+      assert(#reunite.gifts(state(mine).flags, state(theirs).flags) == 0, "both have it")
+    end)
+  end
+end
+
 return T

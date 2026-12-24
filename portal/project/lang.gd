@@ -7,10 +7,11 @@
 ## Which language: the setting ([portal] language in the cfg: "auto" or a code), else the system's, else English.
 extends RefCounted
 
-const CODES: Array[String] = ["en", "es", "fr", "de", "it"]
+const CODES: Array[String] = ["en", "es", "fr", "de", "it", "ru", "pt", "pl", "tr", "id"]
 const AUTO := "auto"
-const MACHINE: Array[String] = ["fr", "de", "it"] # Machine translations no native speaker has read yet; Spanish is maintained by the project and is not marked
-const NAMES := {"en": "English", "es": "Español", "fr": "Français", "de": "Deutsch", "it": "Italiano"}
+const MACHINE: Array[String] = ["fr", "de", "it", "ru", "pt", "pl", "tr", "id"] # Machine translations no native speaker has read yet; Spanish is maintained by the project and is not marked
+const NAMES := {"en": "English", "es": "Español", "fr": "Français", "de": "Deutsch", "it": "Italiano", "ru": "Русский", "pt": "Português (Brasil)",
+	"pl": "Polski", "tr": "Türkçe", "id": "Bahasa Indonesia"}
 const DIR := "res://lang/"
 const Seats := preload("res://seats.gd")
 
@@ -32,13 +33,18 @@ static var seen: Dictionary = {}    # every key asked for since `reset_audit` (t
 static var missing: Dictionary = {} # keys asked for that the table of a non-English language lacks
 
 
+## A system language as one of CODES, else English. Old Android reports Indonesian as "in"; every Portuguese gets the Brazilian table.
+static func from_system(sys: String) -> String:
+	var c := "id" if sys == "in" else sys
+	return c if c in CODES else "en"
+
+
 ## The language the system speaks if the portal has it, else English. COOP_PORTAL_LANG (a code) overrides, for the headless checks.
 static func system_code() -> String:
 	var env := OS.get_environment("COOP_PORTAL_LANG")
 	if env != "": # a test hook: pins the system language (an unknown one means English)
 		return env if env in CODES else "en"
-	var sys := OS.get_locale_language()
-	return sys if sys in CODES else "en"
+	return from_system(OS.get_locale_language())
 
 
 ## The code a stored preference stands for ("auto" or anything unknown: the system's)

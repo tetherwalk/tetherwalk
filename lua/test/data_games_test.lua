@@ -163,11 +163,11 @@ local function data_is_well_formed(id)
   assert(#e.sites > 0 and e.stubBase >= 0x08EB0B20 and e.stubBase + e.stubMax <= e.tableBase)
   -- the stub carries its hook list (header order); expected.lua has a row per written place (a 'word' hook may have several)
   local s = data("stub")
-  assert(s.base == e.stubBase and s.size <= e.stubMax and #s.hooks == 60)
+  assert(s.base == e.stubBase and s.size <= e.stubMax and #s.hooks == 62)
   local rows = {}
   for _, h in ipairs(e.hooks) do rows[h[1]] = (rows[h[1]] or 0) + 1 end
   for _, name in ipairs(s.hooks) do assert(rows[name], "no expected.lua row for hook " .. name) end
-  assert(#e.hooks == 64 and rows.ctrl_link_opp == 5)
+  assert(#e.hooks == 66 and rows.ctrl_link_opp == 5)
   local f = data("flags")
   assert(#f.flags == f.flags_count and #f.vars == f.vars_count)
   local last = -1

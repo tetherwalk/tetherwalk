@@ -15,13 +15,14 @@
 --   ru ro rt             the host's shared rules, its own-randomizer mode bits and seed, and its randomizer flags and trainer id
 --   rq ra                a change of a shared setting asked of the host, and its answer
 --   ck                   the partner's checkpoint label, applied once both games hold it
---   kl kp kq ky kg kn kd kw kz kx    joint checkpoints (coop/checkpoint.lua)
+--   kl kp kq ky kg kn kd kw kz kx ku joint checkpoints (coop/checkpoint.lua)
 --   sc sk                the starter screen's pick and the exclusive-pick claims
 --   zq zr zg zx zn zu zb the story lock-step: shared scene k asked, answered, started, ended, and the rollback
 --   iv iy ix sf sf_no    story invitations and the follow crossings through a story warp (coop/leash.lua)
 --   nm ns nt ne sy fq tw tx    the NPC sync: states, services, obstacles, trainers and their exclaim (lib/npcs.lua)
 --   xw px qs ac cl dx    extras: partner status, pair statistics, quick signals, the achievements' clean/assisted bit, challenge
 --                        records (fallen areas and owned species) and the Pokedex "seen"
+--   ff                   the sender's chosen fast-forward factor
 --   bb bi ov bz bs rm    battle presence, the reserve's own view (ov), bubbles (bz) and the summary of a watched solo battle (bs)
 --   rf bc bk bw          the trio reserve's commands (lib/reserve.lua)
 --   joined peer_joined peer_left promoted pong error trio    the relay's own messages
@@ -36,11 +37,13 @@ local FROM_PEER = { pos = true, flags = true, state = true, pb = true, pb_ok = t
   hi = true, sd = true, ck = true, rq = true, ra = true, tm = true, ta = true, ts = true, th = true, ig = true,
   rd = true, iv = true, ix = true, iy = true, sf = true, sf_no = true, zq = true, zr = true, zg = true, zx = true, zn = true,
   zu = true, sk = true, dx = true, cl = true, xw = true, px = true, qs = true, ac = true,
+  ff = true,
   nm = true, ns = true, nt = true, ne = true, sy = true, fq = true, bb = true, rm = true,
-  rf = true, bc = true, bk = true, bw = true, bi = true, ov = true, bz = true, bs = true } -- the reserve's commands (lib/coop_reserve.lua)
+  rf = true, bc = true, bk = true, bw = true, bi = true, ov = true, bz = true, bs = true,
+  away = true } -- the reserve's commands (lib/coop_reserve.lua)
 for t in pairs(trade.TYPES) do FROM_PEER[t] = true end
 -- joint checkpoints (Coop:_cp_on_msg)
-local CP_TYPES = { kl = true, kp = true, kq = true, ky = true, kg = true, kn = true, kd = true, kw = true, kz = true, kx = true }
+local CP_TYPES = { kl = true, kp = true, kq = true, ky = true, kg = true, kn = true, kd = true, kw = true, kz = true, kx = true, ku = true }
 -- the messages that carry the sender's build and ROM (Coop:_peer_ident). With another ROM nothing else of the partner's
 -- is taken; with another build the pair plays on with checkpoints off.
 local IDENT = { hi = true, kl = true, kp = true, kn = true }
@@ -52,6 +55,8 @@ local CP_THROUGH = { hi = true, pk = true, pos = true, ts = true, ru = true, ck 
 FROM_PEER.ro, CP_THROUGH.ro = true, true
 -- the host's own-randomizer flags and trainer ID (Coop:_own_tid_tick), a setting like "ru"; no other game sends it
 FROM_PEER.rt, CP_THROUGH.rt = true, true
+-- the sender's fast-forward factor, a setting too: it may arrive before the new game's "hi"
+CP_THROUGH.ff = true
 -- what a duo takes without the partner checks (the scene barrier's presses and ends) but a trio needs the seat of
 local TRIO_SEAT = { tb = true, te = true }
 return {

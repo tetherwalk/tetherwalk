@@ -34,6 +34,11 @@ const IDENTITY: Array = ["slot", "kind", "created"]
 const SECTION_FIELDS: Array = ["preset", "profile", "cheats_activated", "cheats_log"]
 # Keys in a slot's settings that belong to one room, not to the configuration: dropped when a configuration is copied or restarted
 const ROOM_KEYS: Array = ["rnd_room"]
+# The type of each field this version reads. One of another type (a damaged or hand-edited file) is dropped, and its reader takes the default.
+const FIELD_TYPES := {"created": TYPE_INT, "updated": TYPE_INT, "played": TYPE_INT, "origin": TYPE_STRING, "preset": TYPE_STRING, "profile": TYPE_STRING,
+	"name": TYPE_STRING, "partner": TYPE_STRING, "role": TYPE_STRING, "pair": TYPE_STRING, "hack_config": TYPE_STRING, "hack_mode": TYPE_STRING,
+	"cheats_activated": TYPE_BOOL, "seed_random": TYPE_BOOL, "alone_ok": TYPE_BOOL, "addr": TYPE_STRING, "hotspot": TYPE_BOOL,
+	"repaired": TYPE_BOOL, "recovered": TYPE_BOOL, "provisional": TYPE_BOOL, "reset": TYPE_INT, "cheats_log": TYPE_ARRAY, "settings": TYPE_DICTIONARY}
 # A name (a slot's "name", its "partner") is at most NAME_MAX characters: letters of any language, digits, spaces and NAME_PUNCT. clean_name and
 # name_problem are the one place the rules live, for what the player types and for what the other device sends.
 const NAME_MAX := 24
@@ -47,6 +52,10 @@ var lib: RomLibrary
 
 func _init(library: RomLibrary) -> void:
 	lib = library
+
+
+## The games whose record file could not be read since the app opened: slot_screen.gd says it until the player dismisses it
+static var damaged := {}
 
 
 static func sha_ok(sha1: String) -> bool:
@@ -79,6 +88,7 @@ func load_store(sha1: String, cfg: ConfigFile = null) -> Dictionary:
 		var read := _read(path)
 		if read.is_empty():
 			DirAccess.rename_absolute(path, path + ".bad") # kept for support, never read again; the slots are rebuilt from their files
+			damaged[sha1] = true
 		else:
 			store = read
 			fresh = false
@@ -360,6 +370,73 @@ func carry(from: String, to: String, slot: int, cfg: ConfigFile = null) -> Strin
 	return "" if _write(to, store) == OK else "cannot_write"
 
 
+## Whether restoring into this slot must first ask who plays it: it has no record and none comes back with the game (`name` = a deleted
+## game's folder, "" = a rotating copy)
+func restore_needs_kind(sha1: String, slot: int, name := "", cfg: ConfigFile = null) -> bool:
+	return not exists(sha1, slot, cfg) and (name == "" or lib.deleted_record(sha1, slot, name).is_empty())
+
+
+## A rotating copy back into the slot (rom_library.gd restore_backup). A free place becomes a slot of `kind` (the number's legacy kind when
+## none is given); a configured one keeps its record. "" or a reason; on a failure the slot is as it was.
+func restore_backup(sha1: String, slot: int, name: String, kind := "", cfg: ConfigFile = null) -> String:
+	if not sha_ok(sha1) or not RomLibrary.slot_ok(slot):
+		return "bad_request"
+	var store := load_store(sha1, cfg) # before the files move: afterwards it would adopt them as a record of its own
+	var commit := Callable()
+	if not store.slots.has(str(slot)):
+		store.slots[str(slot)] = _restored_record(slot, kind)
+		commit = func() -> bool: return _write(sha1, store) == OK
+	return lib.restore_backup(sha1, slot, name, commit)
+
+
+## A deleted game back into the slot, with its checkpoints and the record it was deleted with. Without one (an older build deleted it) the
+## slot keeps its record, or becomes one of `kind`. "" or a reason; on a failure the slot is as it was.
+func restore_deleted(sha1: String, slot: int, name: String, kind := "", cfg: ConfigFile = null) -> String:
+	if not sha_ok(sha1) or not RomLibrary.slot_ok(slot):
+		return "bad_request"
+	var store := load_store(sha1, cfg)
+	var rec := lib.deleted_record(sha1, slot, name)
+	if not rec.is_empty():
+		rec = _plain(rec)
+		rec.erase("provisional")
+		rec.slot = slot
+		if not (rec.get("settings") is Dictionary):
+			rec.settings = {}
+		if not KINDS.has(rec.get("kind", "")):
+			rec.kind = legacy_kind(slot)
+	elif not store.slots.has(str(slot)):
+		rec = _restored_record(slot, kind)
+	var commit := Callable()
+	if not rec.is_empty():
+		rec.updated = _now()
+		store.slots[str(slot)] = rec
+		commit = func() -> bool: return _write(sha1, store) == OK
+	return lib.restore_deleted(sha1, slot, name, commit)
+
+
+## A save file from outside into the slot (rom_library.gd import_save). A free place becomes a slot of `kind` with origin "imported"; a
+## configured one keeps its record. "" or a reason; on a failure the slot is as it was.
+func import_save(sha1: String, slot: int, data: PackedByteArray, kind := "", cfg: ConfigFile = null) -> String:
+	if not sha_ok(sha1) or not RomLibrary.slot_ok(slot):
+		return "bad_request"
+	var store := load_store(sha1, cfg) # before the files move, as restore_backup does
+	var commit := Callable()
+	if not store.slots.has(str(slot)):
+		var rec := _restored_record(slot, kind)
+		rec.origin = "imported"
+		store.slots[str(slot)] = rec
+		commit = func() -> bool: return _write(sha1, store) == OK
+	return lib.import_save(sha1, slot, data, commit)
+
+
+func _restored_record(slot: int, kind: String) -> Dictionary:
+	var rec := _legacy_record(slot, null, "restored")
+	rec.erase("recovered")
+	if KINDS.has(kind):
+		rec.kind = kind
+	return rec
+
+
 # ---------------------------------------------------------------------------------------------------------------------------------
 # Internals
 
@@ -436,7 +513,10 @@ static func _read(path: String) -> Dictionary:
 			store.slots.erase(k)
 			continue
 		var rec: Dictionary = store.slots[k]
-		if not (rec.get("settings") is Dictionary):
+		for f in FIELD_TYPES:
+			if rec.has(f) and typeof(rec[f]) != FIELD_TYPES[f]:
+				rec.erase(f)
+		if not rec.has("settings"):
 			rec["settings"] = {}
 		if not KINDS.has(rec.get("kind", "")):
 			rec["kind"] = legacy_kind(int(k))
