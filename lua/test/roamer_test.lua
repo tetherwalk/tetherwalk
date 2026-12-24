@@ -25,6 +25,11 @@ function T.script_runs_the_games_own_special()
   local s = roamer.script(g)
   assert(#s <= 8, "fits UI_SCRIPT, the field after it is the follower's walk")
   assert(s[1] == 0x25 and s[2] == (g.special & 0xFF) and s[3] == g.special >> 8 and s[4] == 0x02)
+end
+
+function T.special_is_the_index_of_this_games_list()
+  if not package.searchpath("data.storyscan", package.path) then return "skip: lua/data/storyscan.lua is not in this tree (tool-only data)" end
+  local g = roamer.game(require("data.symbols").const)
   assert(require("data.storyscan").specials[g.special + 1] == "InitRoamer", "the index of this game's list")
 end
 
