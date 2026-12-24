@@ -77,4 +77,43 @@ function T.every_lib_module_loads_on_every_record_with_a_stub()
   assert(#fails == 0, table.concat(fails, "\n"))
 end
 
+-- In play the mod cannot count on reading a file: mGBA keeps the mod's folder on package.path only inside require, and once a second
+-- script has run its require looks in that script's folder. So what a battle needs is read with the mod: the tuned difficulty table
+-- (without it FireRed's and LeafGreen's levels played the untuned flags) and Extreme+'s hook.
+local PLAY = [[
+local root, id = ...
+local path = package.path
+package.path = root .. "/?.lua;" .. path
+local rs = require("lib.romselect")
+for _, r in ipairs(require("data.roms")) do if r.id == id then rs.route(r) end end
+if not rs.current or rs.current.id ~= id then print("not routed") return end
+require("lib.coop")
+package.path = path
+local out = {}
+if not require("lib.tweaks").tuned() then out[#out + 1] = "the difficulty table is not found in play" end
+local mem = setmetatable({}, { __index = function() return function() return 0 end end })
+local why = "no team"
+local p = require("lib.aiplus_play").new({ mem = mem, log = function(t) why = t end })
+p:frame(true)
+if p.failed and why:find("not found", 1, true) then out[#out + 1] = why:match("^[^\n]*") end
+print(#out == 0 and "ok" or table.concat(out, " | "))
+]]
+
+function T.a_battle_needs_no_file_read_in_play()
+  local script = os.tmpname()
+  local w = assert(io.open(script, "w"))
+  w:write(PLAY)
+  w:close()
+  local fails = {}
+  for _, id in ipairs({ "bpee", "bpes", "bpre", "bpge", "bprs" }) do
+    local cmd = table.concat({ q(interpreter()), q(script), q(root), id }, " ") .. " 2>&1"
+    local p = assert(io.popen(win and ('"' .. cmd .. '"') or cmd))
+    local out = p:read("a")
+    p:close()
+    if out ~= "ok\n" then fails[#fails + 1] = id .. ": " .. out end
+  end
+  os.remove(script)
+  assert(#fails == 0, table.concat(fails, "\n"))
+end
+
 return T

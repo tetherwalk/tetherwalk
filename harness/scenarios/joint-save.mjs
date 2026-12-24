@@ -4,10 +4,11 @@
 // saving...") and both games save at once, as joint save 1; (2) the same from B's start menu: joint save 2; (3) a trade
 // between them ends with a forced joint save in both games (3), so nothing traded is left out of a save.
 // Invented memory setup (it does not exist in the game): as in pair-trade.
+import { msgRe } from '../lib/msg.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { A, inOverworld, varGet } from '../lib/game.mjs';
 import { tradeDuo, SHINY, ZIG, FILLER, readMon, sameMon, hexOf, talk, drive, last, settled, step, UI } from './pair-trade.mjs';
-import { sym, PLACE, K } from '../lib/addr.mjs';
+import { sym, PLACE, K, REC } from '../lib/addr.mjs';
 import { msgAny } from '../lib/msg.mjs';
 
 export const title = 'joint save: from either start menu both games save at once; a trade ends with a forced joint save';
@@ -29,7 +30,7 @@ export const synced = async (d) => (await lua(d.A, 'coop.client:_synced()')) ===
 // in our script, gets A on its texts, until both are free again. Returns { asked: whether our coordinator took the save
 // (the SAVING message), frames: the frames used or -1 }.
 export async function saveFromMenu(d, e, { max = 3000 } = {}) {
-  const other = e === d.A ? d.B : d.A;
+  const others = d.all.filter((x) => x !== e); // one in a pair, two in a trio room
   const from = e.logs.length;
   // START only counts on a frame the field reads keys: after a battle the return to the world (its fade-in) keeps the controls
   // locked for a while after callback2 is already CB2_Overworld, and a START pressed then is lost
@@ -47,12 +48,17 @@ export async function saveFromMenu(d, e, { max = 3000 } = {}) {
     e.hasLog(msgAny(['note.save_partner_cant'], ['joint save']), from);
   let asked = false;
   for (let i = 0; i < 8 && !(asked = await started()); i++) await tap(d, e, KEY.A, 4, 50);
-  let said = -100;
+  const said = new Map();
   for (let f = 0; f <= max; f += 10) {
-    const st = await step(other);
-    if (st && st.ui === UI.SAY && f - said >= 20) { said = f; await tap(d, other, KEY.A); continue; }
+    let st = null, pressed = false;
+    for (const other of others) {
+      const s = await step(other);
+      st ??= s;
+      if (s && s.ui === UI.SAY && f - (said.get(other) ?? -100) >= 20) { said.set(other, f); await tap(d, other, KEY.A); pressed = true; }
+    }
+    if (pressed) continue;
     if (!st && (await lua(e, 'coop.client.native_save == nil and coop.client.box:u8("SV_STATE") == 0')) === 'true' &&
-      (await free(e)) && (await free(other))) return { asked: asked || e.hasLog(/^joint save/, from), frames: f };
+      (await Promise.all(d.all.map(free))).every(Boolean)) return { asked: asked || e.hasLog(/^joint save/, from), frames: f };
     await d.step(10);
   }
   return { asked, frames: -1 };
@@ -75,6 +81,11 @@ export default async function (t, states) {
       t.check(`(${k}) ${e.name} saves from the start menu: ${other.name}'s game says their partner is saving and both save as joint save ${n}`,
         r.asked && r.frames >= 0 && both && (await joint(d.A)) === n && (await joint(d.B)) === n && (await last(other)).startsWith('S save saved'),
         `${r.frames} frames, coordinator ${r.asked}; joint save A ${await joint(d.A)}, B ${await joint(d.B)}; ${other.name} ${await last(other)}; logs ${both}`);
+      const stalled = [[e, fromE], [other, fromO]].filter(([g, at]) => g.logs.slice(at).some((l) => msgRe('note.patch_stalled').test(l))).map(([g]) => g.name);
+      const told = `told: ${stalled.join(', ') || 'nobody'}`;
+      // Known limit of 0.1.0-alpha.2 (CHANGELOG): rr41 writes its save for longer than common.lua's HEARTBEAT_TIMEOUT
+      if (REC.id === 'rr41') t.note(`(${k}) known limit: this game's save outlasts the "stopped responding" wait; ${told}`);
+      else t.check(`(${k}) nobody is told that co-op stopped responding while the game writes its save`, stalled.length === 0, told);
       t.check(`(${k}) the server keeps joint save ${n} for both seats`, !!room && room.saved.every((x) => x === n), JSON.stringify(room?.saved));
     }
 

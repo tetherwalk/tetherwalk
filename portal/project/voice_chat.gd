@@ -107,6 +107,8 @@ var _pre_roll: Array = [] # the last PRE_ROLL_FRAMES packets the closed gate kep
 var _pre_back := 0 # a pre-roll packet being sent: how many 20 ms frames before the current one it was made (the checks place it on the clock)
 var _last_hello := 0
 var _hello_pending := 0 # when the unanswered hello went out (0 = none)
+var _sent_at := 0 # when the last audio packet went out (0 = none since the chat was joined)
+var _asked_at := 0 # a lost hello answer asked for a new token then: GIVE_UP_MS counts from there, not from the old grant
 var _joined_at := 0
 var _last_input := 0
 var _last_beat := 0
@@ -204,7 +206,7 @@ func on_line(msg: Dictionary) -> void:
 				_granted(msg)
 			elif msg.has("queued"):
 				_set_state(State.QUEUED)
-			elif msg.get("off", false) == true and msg.has("why"):
+			elif is_same(msg.get("off", false), true) and msg.has("why"):
 				var why := str(msg.why)
 				_teardown()
 				_set_state(State.OFF)
@@ -213,7 +215,7 @@ func on_line(msg: Dictionary) -> void:
 			if msg.has("from") or not (msg.get("seat") is int or msg.get("seat") is float):
 				return
 			var s := int(msg.seat)
-			var on: bool = msg.get("on", false) == true
+			var on: bool = is_same(msg.get("on", false), true)
 			if on:
 				if state == State.ON:
 					_announce() # a newcomer needs the public key
@@ -246,6 +248,11 @@ func peers_keyed() -> int:
 func is_talking(for_seat: int) -> bool:
 	var r: Remote = _remotes.get(for_seat)
 	return r != null and _now() - r.last_ms <= TALK_MS
+
+
+## The player's own voice is going out now: an audio packet left within the last TALK_MS
+func is_sending() -> bool:
+	return state == State.ON and _sent_at > 0 and _now() - _sent_at <= TALK_MS
 
 
 func remote_seats() -> Array:
@@ -303,7 +310,7 @@ func _granted(msg: Dictionary) -> void:
 		return
 	var again := state == State.ON # a new token for a changed network: the keys stay
 	token = tk
-	port = int(msg.get("port", 0))
+	port = _whole(msg.get("port"), 0)
 	if msg.get("seat") is int or msg.get("seat") is float:
 		seat = int(msg.seat)
 	_udp.close()
@@ -446,6 +453,7 @@ func _teardown() -> void:
 	_peer_input.clear()
 	_pre_roll = []
 	_was_open = false
+	_sent_at = 0
 
 
 func _forget(s: int) -> void:
@@ -484,6 +492,11 @@ func _announce() -> void:
 		send_line.call({"t": "vc", "k": "pk", "seat": seat, "pk": _pk.hex_encode()})
 
 
+# A number of a message, or `def` when that field holds anything else
+static func _whole(v: Variant, def: int) -> int:
+	return int(v) if v is int or v is float else def
+
+
 func _on_vc(msg: Dictionary) -> void:
 	# a trio relay stamps `from` on what it forwards: that, not the claimed seat, says who sent it
 	var who: Variant = msg.get("from", msg.get("seat"))
@@ -508,7 +521,7 @@ func _on_vc(msg: Dictionary) -> void:
 				_announce() # a peer not heard yet needs the public key too, and BEFORE the key sealed to its own: the line keeps the order
 			_send_key_to(from, pk)
 		"key":
-			if not encrypt or int(msg.get("to", -1)) != seat or not _peer_pk.has(from):
+			if not encrypt or _whole(msg.get("to"), -1) != seat or not _peer_pk.has(from):
 				return
 			var shared := VoiceCrypto.shared_key(_secret, _peer_pk[from])
 			var plain := VoiceCrypto.open(shared, str(msg.get("n", "")).hex_decode(), _key_ad(from, seat), str(msg.get("c", "")).hex_decode())
@@ -577,7 +590,7 @@ func _net_tick(now: int) -> void:
 	if not udp_ok:
 		if now - _last_hello >= BIND_RETRY_MS:
 			_hello()
-		if not blocked and now - _joined_at > GIVE_UP_MS:
+		if not blocked and now - maxi(_joined_at, _asked_at) > GIVE_UP_MS:
 			blocked = true
 			udp_blocked.emit()
 		return
@@ -585,6 +598,7 @@ func _net_tick(now: int) -> void:
 		# the forwarder stopped answering: the NAT mapping or the network changed. A new token binds the new address.
 		udp_ok = false
 		rebinds += 1
+		_asked_at = now
 		_hello_pending = 0
 		send_line.call({"t": "voice"})
 		return
@@ -793,6 +807,7 @@ func _send_audio(opus: PackedByteArray) -> void:
 		payload.append_array(sealed)
 	_put(T_AUDIO, payload)
 	sent += 1
+	_sent_at = _now()
 	_seq = (_seq + 1) & 0xffff
 	if _seq == 0:
 		_hi = (_hi + 1) & 0xffff

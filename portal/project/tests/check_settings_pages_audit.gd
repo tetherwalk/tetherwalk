@@ -17,6 +17,8 @@ const ExtrasOverlay := preload("res://extras_overlay.gd")
 const Settings := preload("res://settings.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const SafeFrame := preload("res://safe_frame.gd")
+const StreamSound := preload("res://tests/settings_audit_stream_sound.gd")
+const SetupAssistant := preload("res://setup.gd")
 
 var failed := 0
 var main: Node = null
@@ -136,23 +138,27 @@ func all_nodes(n: Node, out: Array = []) -> Array:
 	return out
 
 
-# The control a catalog entry drew on its page: a check box by its text, a choice or a slider after its caption
+# The control a catalog entry drew on its page: the one option row (option_row.gd) names its card opt_<id> and the control ctl_<id>.
+# The control must be the only one of that name, inside its card, and carry the entry's own label (a check box as its text, the others
+# above it).
 func control_of(page: String, e: Dictionary) -> Control:
-	var box := page_box(page)
-	var kids := box.get_children()
+	var found := page_box(page).find_children("ctl_%s" % e.id, "", true, false)
+	if found.size() != 1:
+		return null
+	var c: Control = found[0]
+	var card: Node = c
+	while card != null and card.name != "opt_%s" % e.id:
+		card = card.get_parent()
+	if card == null:
+		return null
 	var label := Lang.t(e.label)
-	for i in kids.size():
-		var c: Node = kids[i]
-		match e.kind:
-			"bool":
-				if c is CheckBox and c.text == label:
-					return c
-			"choice":
-				if c is Label and c.text == label and i + 1 < kids.size() and kids[i + 1] is OptionButton:
-					return kids[i + 1]
-			"range":
-				if c is Label and c.text.begins_with(label + ":") and i + 1 < kids.size() and kids[i + 1] is HSlider:
-					return kids[i + 1]
+	match e.kind:
+		"bool":
+			return c if c is CheckBox and c.text == label else null
+		"choice", "range":
+			var title := card.find_children("label_%s" % e.id, "Label", true, false)
+			var right: bool = c is OptionButton if e.kind == "choice" else c is HSlider
+			return c if right and title.size() == 1 and title[0].text == label else null
 	return null
 
 
@@ -248,6 +254,9 @@ func run(a: Dictionary) -> void:
 	root.add_child(main)
 	await process_frame
 	main.set_process(false) # stepped by hand
+	if main.setup_screen != null: # the fresh cfg opens the first-run assistant over the lobby: finished the way a player does, or Back would go to it
+		main.setup_screen.finished.emit(SetupAssistant.DONE)
+		await process_frame
 	var real = ClassDB.instantiate("MgbaCore")
 	ok("rom_loads", real.load_rom(a.get("rom", ""), cfg_path.get_base_dir().path_join("game.sav")))
 	for i in int(a.get("warm", 1500)): # ~25 s of game time: past the boot's white screens, as check_shots.gd does
@@ -261,6 +270,9 @@ func run(a: Dictionary) -> void:
 	main.touch = not desktop
 	main.lobby.hide() # _play frees it before the game screen
 	main.gamepad.devices.clear() # a real controller (or a keyboard that reports as one) on this machine must not join the run
+	# the game runs here without the co-op client: its calls find a table that takes any of them, or each would raise the "Something went
+	# wrong" notice over the pages under test
+	main.core.run_lua("coop = coop or setmetatable({}, {__index = function(t) return t end, __call = function(t) return t end})")
 	main._game_screen()
 	await settle(3)
 	step(60)
@@ -280,6 +292,10 @@ func run(a: Dictionary) -> void:
 	await extras_effects()
 	await partner_page()
 	await overlays_page()
+	var more := StreamSound.new(self)
+	await more.stream()
+	await more.sound()
+	await more.picture()
 	await close_settings()
 	await dif3_extreme()
 	print("AUDP done failed=%d" % failed)
@@ -453,7 +469,7 @@ func touch_page() -> void:
 	pad.menu_requested.disconnect(open_cb)
 	# the Android back button: opens the menu only when allowed
 	await close_settings()
-	var mb := entry_of(cat, "menu_back")
+	main.menu.hide() # the double tap and handle rows left it open: back must be what opens it here
 	P.set_value("menu_double_tap", false)
 	P.set_value("menu_handle", "off")
 	P.set_value("menu_back", true)
@@ -468,7 +484,6 @@ func touch_page() -> void:
 	P.set_value("menu_back", true)
 	main.menu.hide()
 	step(2)
-	var unused := mb
 
 
 # ---- the Controller page -----------------------------------------------------------------------------------------------------
@@ -892,7 +907,7 @@ func _large_notice(cat: Array[Dictionary]) -> void:
 	for s in sizes:
 		P.set_value("size", s[0])
 		main._restyle_overlays()
-		main._panel_notice("The host accepted: Infinite Repel -> On")
+		main._panel_notice("The host accepted: Infinite Repel (On)")
 		main._update_partner(false)
 		step(2)
 		main._update_partner(false)
@@ -1003,9 +1018,9 @@ func beta4_solo() -> void:
 	main._update_partner(false)
 	step(2)
 	var shown := []
-	for b in [main.hud, main.menu_badge, main.notice, main.invite_box, main.partner_hint, main.extras_box, main.wait_dots]:
-		if b.visible:
-			shown.append(str(b.name))
+	for what: String in ["hud", "menu_badge", "notice", "invite_box", "partner_hint", "extras_box", "wait_dots"]:
+		if main.get(what).visible:
+			shown.append(what + (": " + str(main.notice.text) if what == "notice" else ""))
 	ok("beta4_solo_shows_no_partner_element", shown.is_empty(), "visible: " + str(shown))
 	await shot("beta4-solo", "no-partner-box")
 	main._join_from_menu("ABCD")

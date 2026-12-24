@@ -31,8 +31,8 @@ async function untilControl(e, { max = 60, dir = 'LEFT', group } = {}) {
 
 // The title screen's callback2 (pret MainCB2): lua/lib no longer spells it, so it is read from the active ROM's intro.lua, where
 // tools/port-syms.mjs keeps it relocated (the "-- MainCB2#1" token). The Thumb bit is kept, as callbacks are stored.
-function titleCb2() {
-  const m = readFileSync(dataFile('intro.lua'), 'utf8').match(/\[0x([0-9A-Fa-f]{8})\] = true, -- MainCB2#1/);
+export function titleCb2In(intro) {
+  const m = intro.match(/\[0x([0-9A-Fa-f]{8})\] = true, -- MainCB2#1/);
   if (!m) throw new Error('MainCB2#1 is not in the intro.lua of this ROM');
   return parseInt(m[1], 16);
 }
@@ -41,7 +41,7 @@ function titleCb2() {
 export async function bootNewGame(e) {
   mkdirSync(STATES, { recursive: true });
   // title (its callback2, MainCB2 in pret; lib/screen.lua CB2_Title) and 'New Game'. Both callbacks are the active ROM's.
-  const title = titleCb2(), naming = romSym('CB2_NamingScreen');
+  const title = titleCb2In(readFileSync(dataFile('intro.lua'), 'utf8')), naming = romSym('CB2_NamingScreen');
   if ((await e.until(async () => (await cb2(e)) === title, { max: 6000, step: 60 })) < 0) throw new Error('the title menu is not reached');
   await e.frames(120);
   await e.press(KEY.START, 4, 60);
@@ -194,6 +194,9 @@ export async function bootRadicalRed(e) {
     throw new Error(`the Radical Red boot: the start menu's save did not finish (status ${await e.r8(sym('gSaveAttemptStatus'))})`);
   }
   await e.frames(60);
+  // The status is spent, as after a power-on: a state that keeps it says "just saved alone" to every client that starts on it, and
+  // no checkpoint older than that start (the same second counts) is loaded on a rejoin.
+  await e.w8(sym('gSaveAttemptStatus'), 0);
   await e.save(state('littleroot'));
   await e.close();
   copyFileSync(e.sav, savFile('littleroot'));

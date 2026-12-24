@@ -8,7 +8,7 @@
 // Town.
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
-import { pos, posStr, warpVia, bagCount, runScript, flag } from '../lib/game.mjs';
+import { pos, posStr, warpVia, bagCount, runScript, flag, setFlag } from '../lib/game.mjs';
 import { talk, drive, last, step, UI } from './pair-trade.mjs';
 import { lua, tap } from './joint-save.mjs';
 import { SCENE_GIFT } from './shared-hm-tm-key-items.mjs';
@@ -79,6 +79,16 @@ export default async function (t, states) {
 
     // ---- (4) both pick A's story
     const fromB4 = d.B.logs.length;
+    // FireRed's family: A's story also says the Poke Flute, the Bicycle and the Silph Scope were handed over (flags set by hand: none of
+    // their scenes is near). The scope counts only with the hideout won: its hide flag is set from the new game on.
+    const named = async (n) => Number(await lua(d.A, `require("lib.flagpolicy").named.${n} or -1`));
+    const keyItems = [];
+    for (const [item, ...names] of [[350, 'FLAG_GOT_POKE_FLUTE'], [360, 'FLAG_GOT_BICYCLE'], [359, 'FLAG_HIDE_SILPH_SCOPE', 'FLAG_HIDE_CELADON_ROCKETS']]) {
+      const ids = await Promise.all(names.map(named));
+      if (ids.some((id) => id < 0)) continue;
+      for (const id of ids) await setFlag(d.A, id);
+      keyItems.push(item);
+    }
     r = await reunite(d, new Map([[d.A, { menu: [REUNITE, 0] }], [d.B, { menu: [0] }]]));
     // G.plain: the story assumes no ordinary item, so the reunite gives the flags only (lua/lib/reunite.lua gifts: key items and HMs)
     const got = G.plain ? 0 : await d.until(async () => (await bagCount(d.B, HM01)) === 1, { max: 600 });
@@ -88,6 +98,12 @@ export default async function (t, states) {
       (await flag(d.B, CUT)) === 1
       && (G.plain ? (await bagCount(d.B, HM01)) === 0 : got >= 0 && d.B.hasLog(new RegExp(`story item: ${HM01} -> 0`), fromB4)),
       `A ${await last(d.A)}; B ${await last(d.B)}; flag ${await flag(d.B, CUT)}, HM01 ${await bagCount(d.B, HM01)}; ${d.B.logs.slice(fromB4).filter((l) => /reunite|story item/.test(l)).join(' / ')}`);
+    if (keyItems.length) {
+      const counts = async () => Promise.all(keyItems.map((i) => bagCount(d.B, i)));
+      const had = await d.until(async () => (await counts()).every((n) => n === 1), { max: 1800 });
+      t.check('(4) B also gets the Poke Flute, the Bicycle and the Silph Scope that story says were given, one of each', had >= 0,
+        `items ${keyItems.join(', ')}: ${(await counts()).join(', ')} after ${had} frames`);
+    }
     const settled = await d.until(async () => !(await differ(d.A)) && !(await differ(d.B)), { max: 300 });
     const qa = await pos(d.A), qb = await pos(d.B);
     t.check('(4) one story again, and both stay where they were', settled >= 0 && (await bagCount(d.A, HM01)) === 1 &&

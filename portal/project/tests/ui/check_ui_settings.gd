@@ -53,7 +53,7 @@ func settings_model() -> void:
 	ok("number_and_switch_reject_other_types", s.values.t_mult == 1.0 and s.values.t_cap == 100 and s.values.t_nuz == false)
 	ok("number_clamp", Settings.clamp_number(s.entry("t_mult"), 9.0) == 2.0 and Settings.clamp_number(s.entry("t_mult"), -3.0) == 0.25 and Settings.clamp_number(s.entry("t_cap"), 0.2) == 1)
 	ok("number_text", s.value_text("t_mult", 1.5) == "x1.5" and s.value_text("t_cap", 30) == "30 levels" and s.value_text("t_cap", 0) == "None")
-	ok("request_text_for_a_number", s.request_text("t_mult", 1.0, 1.25) == "Experience multiplier: x1 -> x1.25", s.request_text("t_mult", 1.0, 1.25))
+	ok("request_text_for_a_number", s.request_text("t_mult", 1.0, 1.25) == "Experience multiplier: from x1 to x1.25", s.request_text("t_mult", 1.0, 1.25))
 	ok("existing_values_load_unchanged", Settings.new().values.capture == "free" and Settings.new().values.free_mode == false and Settings.new().values.rare_candies == false)
 	ok("live_number_reaches_the_client", s.for_client().rules.get("t_mult") == 1.0 and s.for_client().rules.has("t_cap") and not s.for_client().rules.has("t_dead"))
 
@@ -83,7 +83,7 @@ func settings_sections() -> void:
 	ok("convenience_has_only_its_section", conv.find_child("section_I", true, false) != null and conv.find_child("section_A", true, false) == null)
 	# more than OPEN_MAX options: every section starts collapsed; the header says so and counts
 	ok("many_options_start_collapsed", letters.all(func(l): return not common.find_child("body_" + l, true, false).visible), "")
-	ok("header_has_title_and_count", common.find_child("head_A", true, false).text == "A. Story and progress (8)" and not common.find_child("head_A", true, false).get_meta("open"), common.find_child("head_A", true, false).text)
+	ok("header_has_title_and_count", common.find_child("head_A", true, false).text == "Story and progress (8)" and not common.find_child("head_A", true, false).get_meta("open"), common.find_child("head_A", true, false).text)
 	# a tap on a header opens the section and the choice is remembered (this device): in the cfg, and in a new screen
 	common.find_child("head_A", true, false).pressed.emit()
 	ok("tap_opens_the_section", common.find_child("body_A", true, false).visible and common.find_child("head_A", true, false).get_meta("open"))
@@ -672,7 +672,7 @@ func u1f_rows_on_screens() -> void:
 	root.add_child(main)
 	await process_frame
 	var pages := {"General": ["ui/density", "ui/date_format", "ui/reduce_motion", "ui/background", "ui/toast_secs", "ui/confirm_quit"], "Network": ["ui/clipboard_code"], "My game": ["ui/achievement_toasts"],
-		"Sound and window": ["video/scale", "video/filter", "video/position", "video/keep_screen_on", "audio/mute_background", "audio/mute_fast"],
+		"Sound and window": ["video/scale", "video/filter", "video/position", "video/keep_screen_on", "video/clips", "audio/mute_background", "audio/mute_fast"],
 		"Controller": ["pad/menu_hold_s", "pad/listen_s", "pad/axis_on", "pad/axis_assign"], "Touch controls": ["touch/haptic_ms"]}
 	var states := [["wide_comfortable", Vector2(1280, 720), "comfortable", "en"], ["wide_compact", Vector2(1280, 720), "compact", "en"], ["phone_comfortable", Vector2(390, 760), "comfortable", "en"],
 		["phone_compact_german", Vector2(390, 760), "compact", "de"]]
@@ -712,6 +712,14 @@ func u1f_rows_on_screens() -> void:
 		var scale_row: Node = _u1f_find_opt(sc, "video/scale")
 		var mute_fast: Node = _u1f_find_opt(sc, "audio/mute_fast")
 		ok("u1f_levels_" + s[0], scale_row != null and scale_row.visible and (mute_fast == null or not mute_fast.visible))
+		sc.show_page(sc.PAGE_EXTRAS)
+		await process_frame
+		var none: Control = sc.find_child("none_here", true, false)
+		var said := none != null and none.is_visible_in_tree()
+		none.find_child("show_advanced", true, false).pressed.emit()
+		ok("u1f_extras_button_shows_them_" + s[0], sc.level == "advanced" and sc.level_pick.has_focus())
+		await process_frame
+		ok("u1f_extras_say_when_none_shows_" + s[0], said and not none.visible, "at the first level %s" % said)
 		sc.queue_free()
 		await process_frame
 	Lang.set_code(lang_was)
@@ -896,6 +904,45 @@ func choice_dialog_checks() -> void:
 	var kinds: Array = d2.buttons.map(func(b): return b.theme_type_variation)
 	ok("dialog_one_main_action_only", kinds == [&"PrimaryButton", &"", &""] or kinds == ["PrimaryButton", "", ""], str(kinds))
 	d2.cancel()
+	# a "..." menu: the danger action goes after the others, before Cancel, stacked or in a row; a question keeps it as the main answer
+	for size in [Vector2(400, 860), Vector2(1400, 800)]:
+		var pvm := probe_view(size)
+		var om := Control.new()
+		pvm[1].add_child(om)
+		for menu in [true, false]:
+			var dm = UI.choice("Menu", "", [{"text": "Open"}, {"text": "Delete", "kind": "danger"}, {"text": "Copy"}, {"text": "Cancel", "cancel": true}], {"owner": om, "menu": menu})
+			await settle_layout()
+			var order: Array = dm.buttons[0].get_parent().get_children().map(func(b): return b.text)
+			if menu:
+				ok("dialog_menu_danger_is_last_%d" % size.x, order == ["Open", "Copy", "Delete", "Cancel"] and dm.start_index() == 3, str(order))
+			else:
+				ok("dialog_question_danger_is_the_answer_%d" % size.x, order[0 if dm._stacked else -1] == "Delete", str(order))
+			dm.cancel()
+			await settle_layout()
+		pvm[0].queue_free()
+		await process_frame
+	# a long menu on a wide screen: two columns of one width, delete and Cancel on the last row; the panel grows for a longer text, and texts too long for that go in rows
+	for n in [4, 5]:
+		var pvl := probe_view(Vector2(1400, 800))
+		var ol := Control.new()
+		pvl[1].add_child(ol)
+		for tail: String in ["", " with a text of some length", " with a text much longer than half of the widest one"]:
+			var long := tail.length() > 40
+			var acts: Array = range(n).map(func(i): return {"text": "Thing %d%s" % [i, tail]})
+			acts.append_array([{"text": "Delete", "kind": "danger"}, {"text": "Cancel", "cancel": true}])
+			var dl = UI.choice("Menu", "", acts, {"owner": ol, "menu": true})
+			await settle_layout()
+			var bs: Array = dl.buttons
+			var pan: Rect2 = dl.panel.get_global_rect()
+			if long:
+				ok("dialog_long_menu_%d_long_texts_stay_inside" % n, pan.size.x <= 560.5 and bs.all(func(b): return pan.encloses(b.get_global_rect())), str(pan))
+			else:
+				ok("dialog_long_menu_%d_%d_two_even_columns" % [n, tail.length()], bs.all(func(b): return absf(b.size.x - bs[0].size.x) < 1.0) and absf(bs[0].global_position.y - bs[1].global_position.y) < 0.5 and pan.size.x <= (560.5 if tail == "" else 760.5) and bs.all(func(b): return pan.encloses(b.get_global_rect())), str(pan) + str(bs.map(func(b): return b.get_global_rect())))
+				ok("dialog_long_menu_%d_%d_delete_and_cancel_close_it" % [n, tail.length()], absf(bs[n].global_position.y - bs[n + 1].global_position.y) < 0.5 and bs[n].global_position.x < bs[n + 1].global_position.x and bs[n].global_position.y > bs[n - 1].global_position.y, str(bs.map(func(b): return b.get_global_rect())))
+			dl.cancel()
+			await settle_layout()
+		pvl[0].queue_free()
+		await process_frame
 	# a notice: one button, back presses it
 	var seen := []
 	var d3 = UI.choice("", "Something happened.", [{"text": "Accept", "kind": "primary", "on": func(): seen.append("seen")}], {"name": "notice", "owner": o2})
@@ -1048,7 +1095,7 @@ func settings_authority() -> void:
 		and buttons_named(main.menu_box, "Accept").is_empty(), "no card and no buttons on the first page")
 	main._open_requests_page()
 	var texts: Array = find_all(main.menu_box, "Label", []).map(func(l): return l.text)
-	ok("menu_lists_each_request", texts.has("Capture with two wild Pokémon: Free -> 4th-generation rule") and texts.has("Story: Together -> Individual")
+	ok("menu_lists_each_request", texts.has("Capture with two wild Pokémon: from Free to 4th-generation rule") and texts.has("Story: from Together to Individual")
 		and texts.has("Requests from your partner (2)"), str(texts))
 	ok("menu_has_accept_and_reject", buttons_named(main.menu_box, "Accept").size() == 2 and buttons_named(main.menu_box, "Reject").size() == 2)
 	buttons_named(main.menu_box, "Accept")[0].pressed.emit()
@@ -1095,7 +1142,7 @@ func settings_authority() -> void:
 	main._on_status(status_line(false, answered))
 	await process_frame
 	notes = find_all(gs.tabs.get_child(0), "Label", []).map(func(l): return l.text)
-	ok("guest_told_of_a_rejection", main.notice.text == "The host rejected: Experience -> Half" and not notes.any(func(t): return t.contains("Pending")), main.notice.text)
+	ok("guest_told_of_a_rejection", main.notice.text == "The host rejected: Experience (Half)" and not notes.any(func(t): return t.contains("Pending")), main.notice.text)
 	answered = {"guest": true, "shared": host_view.shared, "reqs": [], "mine": [], "answer": {"n": 2, "k": "capture", "v": "free", "ok": true}}
 	main._on_status(status_line(false, answered))
 	ok("guest_told_of_an_acceptance", main.notice.text.begins_with("The host accepted"), main.notice.text)
@@ -1204,7 +1251,7 @@ func profiles_logic() -> void:
 	var rel := Profiles.plan(s, Profiles.values_of(s, "relaxed"), shown, false, false)
 	ok("profile_extends_another", rel.changes.size() == 15 and rel.changes.any(func(c): return c.id == "tm_reusable") and rel.changes.any(func(c): return c.id == "friendly_fire"), str(rel.changes.size()))
 	ok("global_difficulty_profiles", Profiles.plan(s, Profiles.values_of(s, "easy"), shown, false, false).changes.size() == 3 and Profiles.plan(s, Profiles.values_of(s, "hard"), shown, false, false).changes.size() == 3)
-	ok("profile_lines_name_each_change", Profiles.change_lines(s, rec).size() == 6 and Profiles.change_lines(s, rec).all(func(t): return t.contains("->")))
+	ok("profile_lines_name_each_change", Profiles.change_lines(s, rec).size() == 6 and Profiles.change_lines(s, rec).all(func(t): return t.contains(": from ") and t.contains(" to ")))
 	# cheat profiles: never turn cheat mode on, skipped without it
 	var off := Profiles.plan(s, Profiles.values_of(s, "cheat_sandbox"), shown, false, false)
 	ok("cheat_profile_skipped_without_cheat_mode", off.changes.is_empty() and off.skipped.size() == 3 and off.skipped.all(func(k): return k.why == "cheat mode is off"))
@@ -1343,7 +1390,7 @@ func profiles_screens() -> void:
 	await process_frame
 	var dlg = dlg_named("profile_dialog")
 	var shown_text := dlg_text(dlg)
-	ok("profile_dialog_lists_changes_and_skips", dlg != null and shown_text.contains("->") and shown_text.contains("autosave_min: not an option yet"), shown_text)
+	ok("profile_dialog_lists_changes_and_skips", dlg != null and shown_text.contains(": from ") and shown_text.contains("autosave_min: not an option yet"), shown_text)
 	dlg.confirm()
 	await process_frame
 	ok("profile_applied_by_the_host", host.values.tm_reusable == true and host.values.exp_pair == 175 and host.values.own_text_speed == "fast", str(host.values.exp_pair))
@@ -1520,6 +1567,7 @@ func controller_page_reachable() -> void:
 			var pad_b: Button = s.page_buttons.get_node(NodePath(SettingsScreen.PAGE_CONTROLLER))
 			if compact:
 				ok(tag + "_pages_in_a_labelled_drop_down", s.page_pick.is_visible_in_tree() and s.page_label.is_visible_in_tree() and s.page_label.text == Lang.t("Pages") and s.page_pick.item_count == 2, str(s.page_pick.item_count))
+				ok(tag + "_page_head_leaves_room", not s.search_field.visible and s.tools.size.y <= 2 * 56 + 8 + 4, "%.0f units" % s.tools.size.y)
 				s.page_pick.select(1)
 				s.page_pick.item_selected.emit(1)
 			else:
@@ -1541,6 +1589,22 @@ func controller_page_reachable() -> void:
 				s.search_field.text_changed.emit(word)
 				await settle_layout()
 				ok(tag + "_search_%s_finds_the_phone_rows" % word, s.find_child("hit_phone_add", true, false) != null and s.find_child("hit_phone_controller", true, false) != null, word)
+			var search := func(t: String) -> Array:
+				s.search_field.text = t
+				s.search_field.text_changed.emit(t)
+				return s.tabs.get_child(s.search_page).get_child(0).get_children().map(func(c): return str(c.name))
+			if lc == "es":
+				ok(tag + "_search_needs_no_accents", "hit_phone_add" in search.call("telefono") and "hit_phone_add" in search.call("TELÉFONO"))
+			var two: String = s.find_child("hit_phone_add", true, false).text.get_slice(" · ", 0) if "hit_phone_add" in search.call("phone/add") else ""
+			var turned := two.split(" ", false)
+			turned.reverse()
+			ok(tag + "_search_words_in_any_order", two != "" and "hit_phone_add" in search.call(" ".join(turned)), two)
+			s.set_level("basic")
+			var low: Array = search.call("dialogue")
+			ok(tag + "_search_tells_of_advanced_matches", "more_in_advanced" in low and not ("hit_dialogue" in low) and not ("no_match" in low), str(low))
+			s.find_child("more_in_advanced", true, false).pressed.emit()
+			await settle_layout()
+			ok(tag + "_search_shows_the_advanced_matches", s.level == "advanced" and s.find_child("hit_dialogue", true, false) != null and s.find_child("more_in_advanced", true, false) == null and s.search_field.has_focus())
 			s.search_field.text = ""
 			s.search_field.text_changed.emit("")
 			pv[0].queue_free()

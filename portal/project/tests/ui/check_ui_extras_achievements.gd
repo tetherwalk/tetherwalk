@@ -68,6 +68,10 @@ func extras_logic() -> void:
 	# the fast-forward factor
 	ok("fast_factor", Portal.fast_factor(1, {"ff": true}, false) == 1 and Portal.fast_factor(3, {"ff": true}, false) == 3 and Portal.fast_factor(9, {"ff": true}, false) == 4
 		and Portal.fast_factor(3, {"ff": false}, false) == 1 and Portal.fast_factor(3, {"ff": true}, true) == 1 and Portal.fast_factor(3, null, false) == 1 and Portal.fast_factor(3, {}, false) == 1)
+	ok("fast_factor_held_by_the_slower_player", Portal.fast_factor(4, {"ff": true, "fm": 1.0}, false) == 1 and Portal.fast_factor(4, {"ff": true, "fm": 2}, false) == 2
+		and Portal.fast_factor(2, {"ff": true, "fm": 3}, false) == 2 and Portal.fast_factor(3, {"ff": true, "fm": 9}, false) == 3 and Portal.fast_factor(3, {"ff": true, "fm": "1"}, false) == 3)
+	ok("speed_held_says_only_the_partners_limit", Portal.speed_held(4, {"ff": true, "fm": 2}, false) and not Portal.speed_held(4, {"ff": true}, false)
+		and not Portal.speed_held(4, {"ff": false, "fm": 1}, false) and not Portal.speed_held(4, {"ff": true, "fm": 1}, true) and not Portal.speed_held(1, {"ff": true, "fm": 1}, false))
 	# the events: what a status line brings
 	var pr := ExtrasPrefs.new()
 	pr.set_value("alerts", "sound")
@@ -210,10 +214,17 @@ func route_guide_in_the_game() -> void:
 	ok("guide_header_shows", labels.has("Test Road") and g.find_child("Fresh", true, false) != null and g.find_child("Spent", true, false) == null, str(labels))
 	ok("guide_entries_hidden_by_default", taps.size() == 4 and g.find_child("Reveal i0", true, false) != null and not labels.any(func(t): return t.contains("Item A") or t.contains("Mon A"))
 		and find_all(g, "Button", []).all(func(b): return not rtext(b).contains("Item") and not rtext(b).contains("Mon")), str(taps.size()))
+	var titles := taps.map(func(b): return b.find_child("title", true, false)) # a label both wrapped and clipped is one pixel high: the row looked empty
+	ok("guide_hidden_rows_can_be_read", titles.all(func(l): return l != null and l.size.y >= l.get_line_height()), str(titles.map(func(l): return l.size)))
 	var ball: Button = g.find_child("Reveal i0", true, false)
 	ok("guide_collected_mark_on_a_hidden_row", ball != null and rtext(ball).begins_with("✓ ") and rtext(ball).ends_with(RouteGuideData.LABELS.collected)
 		and not rtext(ball).contains("Item A"), rtext(ball) if ball else "")
 	ok("guide_counts_in_the_titles", labels.has(RouteGuideData.LABELS.items % [2, 1]) and labels.has(RouteGuideData.LABELS.species % [RouteGuideData.LABELS.land, 2]), str(labels))
+	await settle_layout()
+	var all_items: Button = g.find_child("Reveal all items", true, false)
+	var row_i0: Button = g.find_child("Reveal i0", true, false)
+	ok("guide_reveal_all_shares_the_headings_line", all_items.get_parent().get_child(0) is Label and not all_items.get_parent().vertical, str(all_items.get_parent().size))
+	ok("guide_a_short_row_takes_one_line", row_i0.size.y <= UITheme.MIN_BUTTON + 0.5, str(row_i0.size.y))
 	g.find_child("Reveal i1", true, false).pressed.emit()
 	await process_frame
 	var shown: Label = g.find_child("Shown i1", true, false)
@@ -224,7 +235,7 @@ func route_guide_in_the_game() -> void:
 	var mon_a: Label = g.find_child("Shown land-261", true, false)
 	ok("guide_reveal_all_reveals_a_section", mon_a != null and mon_a.text.contains("Mon A") and mon_a.text.contains("Lv. 2-4") and mon_a.text.contains("55%")
 		and g.find_child("Shown land-265", true, false) != null and g.find_child("Reveal old-129", true, false) != null
-		and g.find_child("Reveal all land", true, false).disabled, mon_a.text if mon_a else "")
+		and not g.find_child("Reveal all land", true, false).visible, mon_a.text if mon_a else "")
 	main._on_status(guide_status(null, true))
 	await process_frame
 	ok("guide_gift_and_shop_sections", g.find_child("Gifts", true, false) != null and g.find_child("Shops", true, false) != null
@@ -239,15 +250,15 @@ func route_guide_in_the_game() -> void:
 	var gl: Label = g.find_child("Shown g1", true, false)
 	ok("guide_reveal_all_gifts", gl != null and gl.text.contains("Mon G") and gl.text.contains("Lv. 5") and gl.text.ends_with(RouteGuideData.LABELS.may)
 		and g.find_child("Shown g0", true, false).text.contains("Item G x3") and g.find_child("Shown g2", true, false).text == "Mon E (Egg)"
-		and g.find_child("Reveal all gifts", true, false).disabled, gl.text if gl else "")
+		and not g.find_child("Reveal all gifts", true, false).visible, gl.text if gl else "")
 	g.find_child("Reveal s0-1", true, false).pressed.emit()
 	await process_frame
 	var sl: Label = g.find_child("Shown s0-1", true, false)
 	ok("guide_tap_reveals_one_shop_item", sl != null and sl.text == "Item T · $1500" and g.find_child("Reveal s0-0", true, false) != null
-		and not g.find_child("Reveal all s0", true, false).disabled)
+		and g.find_child("Reveal all s0", true, false).visible)
 	g.find_child("Reveal all s0", true, false).pressed.emit()
 	await process_frame
-	ok("guide_reveal_all_a_shop", g.find_child("Shown s0-0", true, false).text == "Item S · $200" and g.find_child("Reveal all s0", true, false).disabled)
+	ok("guide_reveal_all_a_shop", g.find_child("Shown s0-0", true, false).text == "Item S · $200" and not g.find_child("Reveal all s0", true, false).visible)
 	main._on_status(guide_status(true))
 	await process_frame
 	ok("guide_spent_mark", g.find_child("Spent", true, false) != null and g.find_child("Fresh", true, false) == null and g.find_child("Shown i1", true, false) != null)
@@ -461,7 +472,7 @@ func u2d_fixture_states() -> void:
 	UiPrefs.cfg = ConfigFile.new() # a scratch cfg with no path: nothing is saved
 	var empty_saves := {"host": true, "together": false, "auto": [], "slots": [false, false, false], "solo": false}
 	var some_saves := {"host": true, "together": true, "mine": "0a1b2c3d-3",
-		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot 1", "both": true},
+		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot:1", "both": true},
 			{"id": "0a1b2c3d-2", "t": 1791634000, "zone": "Littleroot Town", "both": false}],
 		"slots": [{"id": "0a1b2c3d-3", "t": 1791634500, "zone": "Oldale Town", "both": true}, false, false], "solo": false}
 	var none := AchStore.new("user://check_u2d_none.json")

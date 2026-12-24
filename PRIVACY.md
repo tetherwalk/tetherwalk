@@ -1,36 +1,57 @@
 # Privacy
 
-Tetherwalk has no account, no analytics, no advertising and no telemetry. Over the internet the app sends exactly one thing, and only in
-one case: a request to GitHub, to look for a newer build, if the build has an update source (see "Updates" below). A bug report is never
-sent by the app: you read the text, copy it and post it yourself in your browser (see "Bug and idea reports" below). Nothing
-else leaves your device. The game's own traffic (the relay, voice, the QR code, the OBS view and Pokélink) stays on your own network or your
-own computer; on Android, the QR scanner is bundled in the app and runs on the phone (see "The QR scanner"). This page
-describes the software in this repository, and whoever runs a relay is responsible for the machine it runs on. The project's website, if you
-use it, has its own legal page and privacy text.
+Tetherwalk has no account, no analytics, no advertising and no telemetry. By itself the app makes one kind of request over the internet: it
+asks whether there is a newer build, and only if the build has an update source (see "Updates" below). The app also has buttons that open
+another site or app when you press them: the bug form and the translation report on GitHub, and, when voice chat is not running in a game
+between two devices, "Talk on Discord / WhatsApp" (see "Buttons that open something else"). A bug report is never sent by the
+app: you read the text, copy it and post it yourself. The game's own traffic (the relay, voice, the OBS view) stays on your own network or
+your own computer; on Android, the QR scanner is bundled in the app and runs on the phone. This page describes the software in this
+repository, and whoever runs a relay is responsible for the machine it runs on. The project's website, if you use it, has its own legal
+page and privacy text.
 
-The local-network beacon (a host announces itself so a partner can find it) and the join QR code carry the game's name, the host's name and the
-game's pair id, as `docs/protocol.md` describes. They stay on the local network (the QR code is shown on the host's screen); nothing of that
-goes to the internet.
+## What two devices tell each other on your network
+
+A host announces itself on the local network so a partner can find it, and shows a join QR code on its screen (`docs/protocol.md`). Between
+them they carry the game's name and identity, the game's pair id, the room code, the host's address and the host's name. The name is the one
+you set in the app's configuration; without one it is the **device's model name**, or "Player 1". The joining device sends its own name to the
+host the same way. In the Wi-Fi and hotspot forms the QR code also holds the **Wi-Fi network's name and password**, so treat that screen as
+you would the password itself. Nothing of this goes to the internet.
 
 ## What the relay sees
 
 - **The room code** you create or join.
-- **Your IP address**, as any server sees the address of a connection, while you are connected. The relay does not record it.
-- **The game messages** that pass through it: the co-op data of your game (positions, battle choices, items handed over), as
-  one line of JSON each (`docs/protocol.md`). Nothing from your ROM file or your save file is sent.
+- **Your IP address**, as any server sees the address of a connection. The relay does not write it to its log. It does keep it in memory to
+  limit abuse: how many connections an address has, the address that created each room (for as long as the room exists) and the count of
+  wrong room codes from an address (up to 24 hours after a block).
+- **The game messages** that pass through it, one line of JSON each (`docs/protocol.md`): positions, battle choices, story progress, items,
+  your in-game player name and team data (species, nickname, level, HP, and the whole Pokémon in a trade). Your ROM file and your save file
+  are not sent.
 
 ## What the relay keeps
 
-- **Nothing on disk.** The relay writes no file and has no database.
-- **In memory only**, per room: who sits in each seat, the number of the last joint save, and the deliveries the partner has not
-  confirmed yet. A room is deleted when a player leaves on purpose, or 24 hours after both players are gone; a restart of the relay
-  forgets every room.
-- **A log of room events only**: a line with the time and "room XXXX created", "closed" or "expired". It holds no name, game data or address.
+- **In memory**, per room: the room code, who sits in each seat and the device name it gave, when it was last active, the number of the last
+  joint save, a secret per seat for the feed that reads the room, and the deliveries the partner has not confirmed yet. A room is deleted
+  when the last player leaves on purpose, 24 hours after everyone has dropped, or after 30 minutes with players connected and no game
+  message. A restart of the relay forgets the rooms, unless the next point applies.
+- **On disk, nothing by default.** There is no database. A Node relay whose operator sets `STATE_FILE` writes its open rooms (codes, seat
+  secrets, undelivered messages; no addresses) to that file when it is shut down, so they survive a restart; it deletes the file when it reads
+  it back.
+- **A log.** The Node relay logs events without room codes ("a room was created", "closed", "expired") and, once a minute, counts of rooms,
+  connections and errors. It holds no name, game data or address. The separate relay script that runs under Godot adds the room code to
+  those lines.
 
 The host the relay runs on (a VPS, a router, a container platform) may keep its own connection logs; check with whoever runs it.
-In **Local game** mode the relay runs on one of the two devices, on your own network, and the game's own traffic between the two devices
-never leaves that network. The two exceptions that can reach the internet in a build, neither of them part of the game's traffic, are
-described next.
+In **Local game** mode the relay runs on one of the two devices, on your own network, and the game's traffic between the two devices
+never leaves that network. What can reach the internet from a build is not part of that traffic, and is described next.
+
+## Buttons that open something else
+
+Nothing happens until you press one, and what follows is handled by that site or app.
+
+- **Open the bug form** and the translation report open this repository's issue forms on GitHub in your browser. The translation link
+  carries the app's language and the name of the screen.
+- **Talk on WhatsApp** opens a `wa.me` link holding a short message with your room code; you choose who receives it.
+- **Talk on Discord** copies that message to your clipboard and opens Discord.
 
 ## Updates
 
@@ -81,6 +102,10 @@ What you post on GitHub is public and handled by GitHub under its own privacy st
 
 Settings, ROM copies, battery saves and checkpoints stay in the app's own storage on your device. The "crash log" in Settings, About
 is shown only to you; nothing is sent, and it is shared only if you copy and paste it yourself.
+The app also keeps, in that storage, a list of recent partners (their name, the relay, the room code and the pair's id and secret), an
+adventure diary for each save (times, partner name, badges, team) and the last host you joined, **with that Wi-Fi network's name and
+password** when the join code carried them, so you can pick up where you left off.
+"Prepare OBS" connects to OBS on your own computer; the password you type for it is not saved.
 The "Public report" in the same page builds a text for a bug report: the version, the platform, the game's id and checksum, your numeric
 settings and the last lines of the log, with file paths, user and player names, IP addresses, room codes, links and tokens removed (best effort:
 read it before you post it). It holds no save file, no ROM and no checkpoint, and nothing is sent: you copy it and paste it yourself.

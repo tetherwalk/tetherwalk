@@ -59,9 +59,9 @@ local EVEN = {
 M.CODE = {
   { N("EncounterOddsCheck+0x10"), X and X.rate and X.rate.orig[1] or 0x21B4, "encounter_rate", rate_movs },
   { N("EncounterOddsCheck+0x12"), X and X.rate and X.rate.orig[2] or 0x0109, "encounter_rate", rate_lsls },
-  { N("Cmd_getexp+0x154"), 0x2C19, "exp_share", { none = 0x2CFF } },
-  { N("Cmd_getexp+0x25a"), 0x2C19, "exp_share", { none = 0x2CFF } },
-  { N("Cmd_getexp+0x33e"), 0x2C19, "exp_share", { none = 0x2CFF } },
+  { N("Cmd_getexp+0x154"), 0x2C19, "exp_share", { none = 0x2CFF, party = 0x42A4 } },
+  { N("Cmd_getexp+0x25a"), 0x2C19, "exp_share", { none = 0x2CFF, party = 0x42A4 } },
+  { N("Cmd_getexp+0x33e"), 0x2C19, "exp_share", { none = 0x2CFF, party = 0x42A4 } },
   -- MonGainEVs' multiplier (movs r2, #1; with Pokerus movs r2, #2)
   { N("MonGainEVs+0x42"), 0x2201, "evs", { none = 0x2200, double = 0x2202 } },
   { N("MonGainEVs+0x48"), 0x2202, "evs", { none = 0x2200, double = 0x2204 } },

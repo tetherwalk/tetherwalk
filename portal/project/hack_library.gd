@@ -42,7 +42,7 @@ static func identify(rom: PackedByteArray, patch: PackedByteArray, known: Array,
 			if not h.get("playable", true) or not BetaScope.hack_offered(h):
 				return Util.fail("not_playable", Lang.t("%s is recognized, but the mod cannot play it yet.") % h.name) # blocked, or not in the public release (beta_scope.gd)
 			return {"record": h, "data": r.data, "sha1": sha1, "base": base.sha1, "format": r.format}
-	return Util.fail("unknown_hack", Lang.t("This hack or version is not supported yet."))
+	return Util.fail("unknown_hack", Lang.t("This hack or version is not supported. Choose a patch of a hack the app lists."))
 
 
 static func _base_name(sha1: String, bases: Array) -> String:
@@ -167,15 +167,16 @@ func cache_path(sha1: String) -> String:
 	return "%s/%s.gba" % [index_dir, sha1]
 
 
-## The cached patched image when it exists and its sha1 is the hack's identity; else an empty array (a wrong file is deleted).
+## The cached patched image when it exists and its sha1 is the hack's identity; else an empty array (a wrong file is deleted)
 func cached_image(sha1: String) -> PackedByteArray:
 	var p := cache_path(sha1)
 	if not FileAccess.file_exists(p):
 		return PackedByteArray()
 	var data := FileAccess.get_file_as_bytes(p)
-	if not data.is_empty() and RomLibrary.sha1_of(data) == sha1:
+	if RomLibrary.sha1_of(data) == sha1:
 		return data
-	DirAccess.remove_absolute(p)
+	if not data.is_empty(): # read, and wrong; a read that failed deletes nothing (it may be the only copy of an image added whole)
+		DirAccess.remove_absolute(p)
 	return PackedByteArray()
 
 
@@ -303,6 +304,7 @@ func carry_save(lib, from: String, to: String, cfg: ConfigFile = null) -> Dictio
 			records += 1
 		if Portal.write_atomic(lib.save_path(to, slot), data) != OK:
 			return {"error": Lang.t("Could not carry the saved game over.")}
+		lib.copy_diary(lib.diary_path(from, slot), lib.diary_path(to, slot))
 		carried.append(slot)
 		if first_backup == "":
 			first_backup = backup

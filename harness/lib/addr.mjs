@@ -129,9 +129,9 @@ const hexAfter = (from, key) => Number(new RegExp(`${key} = (0x[0-9A-Fa-f]+)`).e
 const stage3 = INTRO_LUA.indexOf('stage = 3,');
 // The intro movie's callback2 (the screen after the copyright one, which one key skips): the expansion's own intro screen where the
 // build has one (EXPANSION_INTRO builds: CB2_ExpansionIntro, then the old movie's MainCB2_Intro for a few frames), else MainCB2_Intro
-const introCb2 = (name) => { const m = new RegExp(`\\[(0x[0-9A-Fa-f]+)\\] = true, -- ${name}\\b`).exec(INTRO_LUA); return m && Number(m[1]); };
+export const introCb2In = (text, name) => { const m = new RegExp(`\\[(0x[0-9A-Fa-f]+)\\] = true, -- ${name}\\b`).exec(text); return m && Number(m[1]); };
 export const introMenuAuto = /\bauto = true\b/.test(INTRO_LUA); // the main menu starts a new game without being shown
-export const introMovieCb2 = introCb2('CB2_ExpansionIntro') ?? introCb2('MainCB2_Intro');
+export const introMovieCb2 = introCb2In(INTRO_LUA, 'CB2_ExpansionIntro') ?? introCb2In(INTRO_LUA, 'MainCB2_Intro');
 export const titleCb2 = Number(/\[(0x[0-9A-Fa-f]+)\]/.exec(INTRO_LUA.slice(stage3))[1]);
 // ... the task that runs once the title waits for START, the main menu's callback2 and its input task (same file)
 export const titleTask = hexAfter(stage3, 'task');

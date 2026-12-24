@@ -172,6 +172,7 @@ export class NetSim {
     if (this.queue) emu.net = this; // Emu.frames: the byte counts, and a frame run outside Duo.step settles (Duo.solo)
     const srv = net.createServer((c) => {
       this.activity++;
+      if (this.downs?.has(emu)) { c.destroy(); return; }
       const up = net.connect(this.target, this.targetHost);
       c.setNoDelay(true); up.setNoDelay(true); // like the server: no Nagle, each chunk leaves as soon as its turn comes
       const clock = () => emu.frame;
@@ -194,7 +195,7 @@ export class NetSim {
       // The game's side: when the game closes its socket (coop.leave: send, then close) the OS may report a reset instead of an
       // orderly end, depending on what was still unread (a Windows race). What the game sent before closing is already in flight and
       // still arrives, so any close of the game's side but cut() travels like an orderly one (the drop-while-walking scenario lost its "leave" this way).
-      const gameClosed = () => { if (c._cut) up.destroy(); else this.later(emu, (f) => { if (!a.closing) close(a, up)(f); }); };
+      const gameClosed = () => { if (c._orphan) return; if (c._cut) up.destroy(); else this.later(emu, (f) => { if (!a.closing) close(a, up)(f); }); };
       c.on('error', gameClosed); up.on('error', () => this.later(emu, () => c.destroy()));
       // an orderly close (end) waits for what came before it, like TCP; only an abrupt one (cut) cuts the other side at once
       c.on('close', gameClosed); up.on('close', () => this.later(emu, () => { if (!b.closing) c.destroy(); }));
@@ -214,6 +215,12 @@ export class NetSim {
   }
 
   // Cuts an emulator's connections at once (the game closes or crashes): the server notices and tells the other one
+  // The emulator's network goes away: its connections are cut and every new one is refused until up()
+  down(emu) { (this.downs ??= new Set()).add(emu); this.cut(emu); }
+  up(emu) { this.downs?.delete(emu); }
+  // The emulator's own socket fails while the relay's end stays open and is told nothing (a connection left half open by a change of
+  // network): used after blackhole(emu), so what either end had on its way is lost
+  orphan(emu) { for (const s of this.byEmu.get(emu)?.socks ?? []) if (s._game && !s.destroyed) { s._orphan = true; s.destroy(); } }
   cut(emu) { for (const s of this.byEmu.get(emu)?.socks ?? []) { s._cut = true; s.destroy(); } }
   // The server closes an emulator's connections the orderly way (a FIN, as a relay that is stopped or restarted does; NET1): the game
   // reads end of stream, not a reset. What was already sent to the game still arrives first.
@@ -221,6 +228,8 @@ export class NetSim {
   // Silences an emulator without closing anything (loses coverage): nobody is told, nothing simply arrives any more.
   // dir: only one direction ('up': what that emulator sends; 'down': what reaches it); without dir, both.
   blackhole(emu, dir) { for (const l of this.byEmu.get(emu)?.legs ?? []) if (!dir || l.dir === dir) l.stallUntil = Infinity; }
+  // A long stall that loses nothing (a tunnel, a lift): this emulator's traffic waits `frames` of its own, then arrives all at once
+  stall(emu, frames) { for (const l of this.byEmu.get(emu)?.legs ?? []) l.stallUntil = emu.frame + frames; }
   // Like blackhole, but from the first chunk that matches `re` (that chunk included), to lose one exact message. Returns
   // { hit } (hit turns true when it happens).
   trap(emu, dir, re) {

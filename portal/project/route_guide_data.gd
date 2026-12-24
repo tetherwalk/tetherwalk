@@ -25,7 +25,7 @@ const LABELS := {
 	"items_none": "No items on the ground here.",
 	"wild": "Wild Pokémon",
 	"wild_none": "No wild Pokémon here.",
-	"species": "%s (%d species)",
+	"species": "%s (%d)",
 	"hidden": "hidden",
 	"collected": "collected",
 	"tap": "? (tap to reveal)",

@@ -20,7 +20,7 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "signals", "kind": "bool", "default": false, "label": "Quick signals: send them from the Menu, and show your partner's"},
 	{"id": "alerts", "kind": "choice", "default": "off", "label": "Alerts when your partner arrives at a story moment or invites you, disconnects, reconnects or has a Pokémon faint",
 		"values": [["off", "Off"], ["sound", "A short sound"], ["vibration", "Vibration (Android)"], ["both", "Sound and vibration"]]},
-	{"id": "fast_forward", "kind": "choice", "default": 1, "heading": "Speed", "label": "Fast-forward for this player only. It slows back to normal by itself in a shared scene, a pair battle, or when your partner waits for you",
+	{"id": "fast_forward", "kind": "choice", "default": 1, "heading": "Speed", "label": "Fast-forward for this player only. It slows back to normal by itself in a shared scene, a pair battle, or when your partner waits for you. While you can see each other, both play at the slower speed",
 		"values": [[1, "Off"], [2, "x2"], [3, "x3"], [4, "x4"]]},
 ]
 
@@ -91,6 +91,6 @@ static func _clean(e: Dictionary, v: Variant) -> Variant:
 	if e.kind == "bool":
 		return v if v is bool else e.default
 	for pair in e.values:
-		if pair[0] == v:
+		if is_same(pair[0], v): # a hand-edited or damaged cfg may hold any type
 			return v
 	return e.default

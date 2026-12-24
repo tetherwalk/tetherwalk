@@ -622,4 +622,21 @@ function T.status_a_duo_has_neither_block()
   assert(c:trio_view() == nil and c:battle_view() == nil, "a pair room's status stays as it was")
 end
 
+-- ---- one speed while the players see each other: the lowest of those in view ------------------------------------------------
+
+function T.a_trio_runs_at_the_lowest_speed_in_view()
+  local w = trio()
+  local function fm(c) local v = c:x_view(); return v and v.fm end
+  w.a:set_extras({ ff = 4 }); w.b:set_extras({ ff = 3 }); w.cc:set_extras({ ff = 2 })
+  w.frames(30)
+  assert(fm(w.a) == 2 and fm(w.b) == 2 and fm(w.cc) == nil, "the lowest of the three: " .. tostring(fm(w.a)))
+  F.game_boot(w.env[3], 0, 9, 40, 10, 1, 0) -- the third walks far away
+  w.env[3].mem.write8(A.sGlobalScriptContextStatus, 2)
+  w.frames(Coop.FF_SIGHT_CALM + 30)
+  assert(fm(w.a) == 3 and fm(w.b) == nil, "the two still together: " .. tostring(fm(w.a)))
+  w.b:leave()
+  w.frames(30)
+  assert(fm(w.a) == nil, "alone in view: its own choice")
+end
+
 return T

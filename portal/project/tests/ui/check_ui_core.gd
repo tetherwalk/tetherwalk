@@ -61,6 +61,7 @@ func logic() -> void:
 	ok("shown_lua_builds_the_call", Portal.shown_lua(false) == "coop.shown(false)" and Portal.shown_lua(true) == "coop.shown(true)")
 	ok("partner_paused",Portal.partner_state({"in_room": true, "partner": true, "paused": true}, true) == "paused")
 	ok("partner_silent", Portal.partner_state({"in_room": true, "partner": true, "silent": true}, true) == "not responding")
+	ok("partner_away", Portal.partner_state({"in_room": true, "partner": true, "away": true, "silent": true}, true) == "away")
 	ok("partner_waiting", Portal.partner_state({"in_room": true, "partner": false}, false) == "waiting")
 	ok("partner_disconnected", Portal.partner_state({"in_room": true, "partner": false}, true) == "disconnected")
 	ok("partner_offline", Portal.partner_state({"in_room": false}, true) == "offline")
@@ -359,14 +360,22 @@ func save_slots() -> void:
 	ok("carry_only_the_alone_slot", r.get("ok", false) and r.get("slots", 0) == 1 and not FileAccess.file_exists(lib.save_path(to2, 1)) and lib.save_info(to2, 2).saved, str(r))
 	r = main.hacks.carry_save(lib, "a".repeat(40), "b".repeat(40))
 	ok("carry_nothing_is_an_error", r.has("error"))
-	# My games has a "Save slots" button that opens the six-slot screen of the selected game (and none while no game is selected)
+	# My games has a "Save files" button that opens the six-slot screen of the selected game (and none while no game is selected)
 	main.selected_rom = ""
 	main.games_ctl._fill_games()
 	ok("save_slots_button_hidden_without_a_game", main.games_box.find_child("SaveSlots", true, false) == null)
 	main.selected_rom = sha
 	main.games_ctl._fill_games()
+	ok("save_slots_button_hidden_with_no_games", main.games_box.find_child("SaveSlots", true, false) == null)
+	DirAccess.make_dir_recursive_absolute(lib.dir) # the ROM in the library and a game in its save file 1: the list has a card, and the button under it
+	var rom := FileAccess.open(lib.rom_path(sha), FileAccess.WRITE)
+	rom.store_buffer(PackedByteArray([0]))
+	rom.close()
+	fake_save(lib.save_path(sha, 1), [5])
+	main.roms_ctl._slot_store().create(sha, "alone", 1, {}, {}, main.cfg)
+	main.games_ctl._fill_games()
 	var slots_btn: Button = main.games_box.find_child("SaveSlots", true, false)
-	ok("save_slots_button_in_my_games", slots_btn != null and slots_btn.text == "Save slots")
+	ok("save_slots_button_in_my_games", slots_btn != null and slots_btn.text == "Save files")
 	if slots_btn:
 		slots_btn.pressed.emit()
 		await process_frame
@@ -435,8 +444,144 @@ func speed_button() -> void:
 	main._cycle_speed()
 	main._process(0.016)
 	ok("speed_held_at_x1_in_a_shared_scene_and_shown", main.speed_badge.visible and main.speed_badge.text == "x1" and Portal.fast_factor(2, main.status.get("x"), false) == 1)
+	# the drop to x1 is said once, only after the chosen speed had run and never for a panel over the game
+	var said := "normal speed"
+	main.flow_ctl._speed_ran = false
+	main.flow_ctl._speed_scene_told = false
+	main.notice.text = ""
+	main._process(0.016)
+	ok("speed_drop_silent_before_it_ever_ran", not main.notice.text.contains(said), main.notice.text)
+	main.status["x"] = {"ff": true}
+	main._process(0.016)
+	main.flow_ctl._tell_speed_held(2, true)
+	ok("speed_drop_silent_while_fast_or_covered", not main.notice.text.contains(said), main.notice.text)
+	main.status["x"] = {"ff": false}
+	main._process(0.016)
+	ok("speed_drop_says_why", main.notice.text.contains(said), main.notice.text)
+	main.notice.text = ""
+	main.status["x"] = {"ff": true}
+	main._process(0.016)
+	main.status["x"] = {"ff": false}
+	main._process(0.016)
+	ok("speed_drop_said_once", not main.notice.text.contains(said), main.notice.text)
+	await speed_hold(main)
+	await quick_signals(main)
 	main.queue_free()
 	await process_frame
+
+# Hold to fast-forward: the top factor the state allows while the key or button is down, the chosen speed back on release, never written
+func speed_hold(main: Node) -> void:
+	main.extras_prefs.values.fast_forward = 2
+	main.status["x"] = {"ff": true}
+	var saved: Variant = main.cfg.get_value("extras", "fast_forward", 1)
+	var hold := func(down: bool):
+		var e := kk(KEY_SPACE, down)
+		Input.parse_input_event(e)
+		Input.flush_buffered_events()
+		main._process(0.016)
+	main.core.lua.clear()
+	hold.call(true)
+	ok("hold_key_runs_at_the_top_factor", main.speed_badge.text == "x4", main.speed_badge.text)
+	ok("hold_tells_the_client_the_top_factor", main.core.lua.any(func(l): return l.contains("ff=4")))
+	ok("hold_leaves_the_preference_alone", main.extras_prefs.value("fast_forward") == 2 and main.cfg.get_value("extras", "fast_forward", 1) == saved)
+	main.status["x"] = {"ff": true, "fm": 3}
+	main._process(0.016)
+	ok("hold_keeps_to_the_slower_partner", main.speed_badge.text == "x3", main.speed_badge.text)
+	main.status["x"] = {"ff": true}
+	main.core.lua.clear()
+	hold.call(false)
+	ok("hold_release_restores_the_chosen_speed", main.speed_badge.text == "x2" and main.core.lua.any(func(l): return l.contains("ff=2")), main.speed_badge.text)
+	main.gamepad.add_device(7, "Test pad", "guid-hold", false)
+	var trigger := InputEventJoypadMotion.new()
+	trigger.device = 7
+	trigger.axis = JOY_AXIS_TRIGGER_RIGHT
+	trigger.axis_value = 1.0
+	main.gamepad.handle(trigger)
+	main._process(0.016)
+	ok("hold_right_trigger_by_default", main.speed_badge.text == "x4", main.speed_badge.text)
+	trigger.axis_value = 0.0
+	main.gamepad.handle(trigger)
+	main._process(0.016)
+	ok("hold_trigger_release", main.speed_badge.text == "x2", main.speed_badge.text)
+	var mine := Gamepad.new()
+	var cfg := ConfigFile.new()
+	cfg.set_value("keyboard", "map", {"A": "k:%d" % KEY_SPACE})
+	cfg.set_value("gamepad", "maps", {"g": {"R": "a:5:+"}})
+	mine.load_from(cfg)
+	ok("hold_default_never_takes_a_key_or_button_in_use", mine.hold_key == "" and mine.key_code("A") == KEY_SPACE and mine.bindings_for("g").HoldSpeed == "" and mine.bindings_for("g").R == "a:5:+")
+	mine.free()
+
+# The two quick signals on a key and a button: one per press, only with the game up, a partner and the option on
+func quick_signals(main: Node) -> void:
+	var sent := func() -> Array: return main.core.lua.filter(func(l): return l.begins_with("coop.signal("))
+	# one press of the key, the second of rate limit over unless `soon`
+	var press := func(code: int, soon := false) -> Array:
+		if not soon:
+			main.menu_ctl._signal_ms = -100000
+		main.core.lua.clear()
+		main._input(kk(code))
+		main._input(kk(code, false))
+		return sent.call()
+	main.menu.hide()
+	main.status["partner"] = false
+	main.extras_prefs.values.signals = true
+	ok("signal_needs_a_partner", press.call(KEY_1) == [])
+	main.status["partner"] = true
+	main.extras_prefs.values.signals = false
+	ok("signal_needs_the_option", press.call(KEY_1) == [])
+	main.extras_prefs.values.signals = true
+	var come: Array = press.call(KEY_1)
+	var again: Array = press.call(KEY_2, true)
+	ok("signal_key_come_here_once", come == ["coop.signal(1)"], str(come))
+	ok("signal_at_most_one_a_second", again == [], str(again))
+	ok("signal_key_wait", press.call(KEY_2) == ["coop.signal(2)"])
+	main.menu.show()
+	ok("signal_not_with_the_menu_open", press.call(KEY_1) == [])
+	main.menu.hide()
+	var field := LineEdit.new()
+	main.add_child(field)
+	field.grab_focus()
+	ok("signal_not_while_typing", press.call(KEY_1) == [])
+	field.free()
+	main.gamepad.add_device(8, "Signal pad", "guid-signal", false)
+	ok("signal_button_unassigned_by_default", main.gamepad.bindings_for("guid-signal").SignalCome == "" and main.gamepad.bindings_for("guid-signal").SignalWait == "")
+	main.gamepad.maps[main.gamepad.guid_key("guid-signal")] = {"SignalCome": "b:15", "SignalWait": "a:4:+"}
+	main.menu_ctl._signal_ms = -100000
+	main.core.lua.clear()
+	main.gamepad.handle(jb(8, 15))
+	main.gamepad.handle(jb(8, 15, false))
+	ok("signal_button_come_here_once", sent.call() == ["coop.signal(1)"], str(sent.call()))
+	main.menu_ctl._signal_ms = -100000
+	main.core.lua.clear()
+	for v in [1.0, 1.0, 0.0]:
+		var push := InputEventJoypadMotion.new()
+		push.device = 8
+		push.axis = JOY_AXIS_TRIGGER_LEFT
+		push.axis_value = v
+		main.gamepad.handle(push)
+		main.menu_ctl._signal_ms = -100000
+	ok("signal_trigger_wait_once_per_push", sent.call() == ["coop.signal(2)"], str(sent.call()))
+	main.menu.show()
+	main.core.lua.clear()
+	main.gamepad.handle(jb(8, 15))
+	main.gamepad.handle(jb(8, 15, false))
+	ok("signal_button_not_with_the_menu_open", sent.call() == [], str(sent.call()))
+	main.menu.hide()
+	main.gamepad.devices.erase(8)
+	var mine := Gamepad.new()
+	var cfg := ConfigFile.new()
+	cfg.set_value("keyboard", "map", {"A": "k:%d" % KEY_1})
+	mine.load_from(cfg)
+	ok("signal_default_never_takes_a_key_in_use", mine.signal_keys == ["", "2"], str(mine.signal_keys))
+	mine.set_game_key("B", KEY_2)
+	ok("signal_key_gives_way_to_a_new_job", mine.signal_keys == ["", ""], str(mine.signal_keys))
+	mine.reset_keys()
+	mine.listen_key("SignalCome")
+	mine._handle_key(kk(KEY_J))
+	mine.save_to(cfg)
+	mine.load_from(cfg)
+	ok("signal_key_is_bindable_and_kept", mine.signal_keys[0] == "J" and mine.signal_of_key(kk(KEY_J)) == 1, str(mine.signal_keys))
+	mine.free()
 
 func hack_update_carries_the_save() -> void:
 	var main = load("res://main.tscn").instantiate()
@@ -651,6 +796,16 @@ func hacks_in_the_lobby() -> void:
 		main._picked_patch("user://check_ui_pick/%s.ips" % tag)
 		await process_frame
 		ok("hack_%s_adding_the_patch_again_repairs_it" % tag, main.hacks.image(main.library, out_sha).has("data"))
+		# a full disk, or a folder that cannot be written: told before a core opens the save (the emulator would end the app)
+		if ClassDB.class_exists("MgbaCore"):
+			var saves: String = main.library.saves_dir
+			ok("hack_%s_saves_folder_can_be_written" % tag, Portal.can_write(saves) and not FileAccess.file_exists(saves.path_join(".room.tmp")))
+			main.library.saves_dir = base_file.path_join("saves") # inside a file: no folder can exist there
+			main._play("", "127.0.0.1:7777")
+			await process_frame
+			ok("hack_%s_no_room_to_save_asks_d53" % tag, dlg_named("D53") != null and main.core == null)
+			main.library.saves_dir = saves
+			clear_dialogs()
 		# a damaged copy of the original: refused the same way, and adding the original again repairs it
 		var damaged := base_copy.duplicate()
 		damaged[0x2000] = 0x99
@@ -1065,6 +1220,65 @@ func saves_and_return() -> void:
 	main.core = null
 	main._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
 	ok("pause_in_the_lobby", true)
+	# the partner is told when the app goes to the background and when it is back, once each
+	var told := FakeCore.new()
+	main.core = told
+	main._set_paused(false) # whatever the lines above left
+	told.lua.clear()
+	main._set_paused(true)
+	main._set_paused(true)
+	main._set_paused(false)
+	ok("pause_tells_the_partner", told.lua == ["coop.away(true)", "coop.away(false)"], str(told.lua))
+	# a finger that was on a key when the app was put down holds nothing when it comes back
+	var was_pad = main.pad
+	main.pad = load("res://touch_pad.gd").new()
+	root.add_child(main.pad)
+	main.pad._touches[0] = null
+	main._set_paused(true)
+	ok("pause_lets_the_touch_keys_go", main.pad._touches.is_empty(), str(main.pad._touches))
+	main._set_paused(false)
+	main.pad.queue_free()
+	main.pad = was_pad
+	# a Local host: its own relay runs no frame while the app is paused, so the message is passed on as it is sent
+	var host_relay = load("res://relay.gd").new()
+	var port := 0
+	for p in range(47911, 47931):
+		if host_relay.listen(p, "127.0.0.1") == OK:
+			port = p
+			break
+	var peers: Array[StreamPeerTCP] = [StreamPeerTCP.new(), StreamPeerTCP.new()] # the guest first: the worst order for one poll
+	for peer in peers:
+		peer.connect_to_host("127.0.0.1", port)
+		OS.delay_msec(20)
+		host_relay.poll()
+		peer.poll()
+	var say := func(i: int, line: String) -> String: # one line from client i, and what the other has after the pumps
+		peers[i].put_data((line + "\n").to_utf8_buffer())
+		var got := ""
+		for _n in 5:
+			OS.delay_msec(10)
+			host_relay.poll()
+			for peer in peers:
+				peer.poll()
+				if peer.get_available_bytes() > 0:
+					got += peer.get_utf8_string(peer.get_available_bytes())
+		return got
+	var created: String = say.call(1, '{"t":"create","v":4}')
+	var at := created.find('"room":"')
+	say.call(0, '{"t":"join","room":"%s","v":4}' % created.substr(at + 8, 4))
+	var sender := SocketCore.new()
+	sender.peer = peers[1]
+	main.core = sender
+	main.relay = host_relay
+	main._set_paused(true)
+	OS.delay_msec(50) # nothing polls the relay from here: what the guest has is what left at the pause
+	peers[0].poll()
+	var arrived := peers[0].get_utf8_string(peers[0].get_available_bytes()) if peers[0].get_available_bytes() > 0 else ""
+	ok("pause_of_a_local_host_reaches_the_guest", arrived.contains('"away"'), arrived)
+	main.core = null
+	main._set_paused(false)
+	main.relay = null
+	host_relay.stop()
 
 	# a Local game: the joiner remembers it like the host, as one entry that opens the Local game screen
 	main.hud = Label.new()
@@ -1168,9 +1382,21 @@ func joint_checkpoints() -> void:
 	ok("cp_disk_view_newest_pair", dv.get("auto", []).map(func(e): return e.id) == ["0a1b2c3d-5", "0a1b2c3d-4"], str(dv))
 	ok("cp_disk_view_slots", dv.get("slots", []).size() == 3 and dv.slots[0] is Dictionary and dv.slots[0].id == "0a1b2c3d-3" and dv.slots[1] is bool and dv.slots[2] is bool, str(dv.get("slots")))
 
+	for k in [0, -1]: # a focus given while the page opens, first and last button: Back stays in view, the last one is brought into it
+		var opened := SavesScreen.new()
+		opened.setup({"host": true, "together": true, "auto": dv.auto, "slots": dv.slots}, false, "", 1)
+		root.add_child(opened)
+		var bs: Array = find_all(opened, "Button", []).filter(func(b): return not b.disabled)
+		(bs[k] as Button).grab_focus()
+		for i in 6:
+			await process_frame
+		var r: Rect2 = (bs[k] as Button).get_global_rect()
+		ok("cp_saves_opens_on_its_focus_%d" % k, r.position.y >= 0.0 and r.end.y <= opened.size.y + 1.0, "%s in %s" % [r, opened.size])
+		opened.free()
+
 	# the host in a game together: a request from the guest, the Saves screen, Load and Save
-	var view := {"host": true, "together": true, "req": {"id": "0a1b2c3d-3", "label": "slot 1"},
-		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot 1", "both": true},
+	var view := {"host": true, "together": true, "req": {"id": "0a1b2c3d-3", "label": "slot:1"},
+		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot:1", "both": true},
 			{"id": "0a1b2c3d-5", "t": 1791636000, "zone": "Route 101", "pre": true, "both": true},
 			{"id": "0a1b2c3d-2", "t": 1791634000, "zone": "Littleroot Town", "both": false}],
 		"slots": [{"id": "0a1b2c3d-3", "t": 1791634500, "zone": "Oldale Town", "both": true}, false, false], "solo": false}
@@ -1185,12 +1411,27 @@ func joint_checkpoints() -> void:
 	st["saves"] = view
 	main._on_status(st)
 	ok("cp_badge_counts_the_load_request", main.menu_badge.visible and main.menu_badge.text == "1", main.menu_badge.text)
+	main.menu.show()
+	main.menu_ctl._show_badge(Time.get_ticks_msec())
+	ok("cp_badge_never_over_the_open_menu", not main.menu_badge.visible)
+	main.menu.hide()
+	main.menu_ctl._show_badge(Time.get_ticks_msec())
+	ok("cp_badge_back_with_the_game", main.menu_badge.visible)
 	main._fill_menu()
 	ok("u2d_menu_has_the_achievements_entry", button(main.menu_box, "Achievements") != null)
 	ok("cp_menu_has_saves", button(main.menu_box, "Saves") != null)
 	main._open_requests_page()
 	ok("cp_menu_has_saves_and_the_request", buttons_named(main.menu_box, "Accept").size() == 1
-		and find_all(main.menu_box, "Label", []).any(func(l): return l.text == "Your partner asks to load slot 1"))
+		and find_all(main.menu_box, "Label", []).any(func(l): return l.text == "Your partner asks to load checkpoint 1"))
+	main.menu.show()
+	await process_frame
+	await process_frame
+	ok("menu_leaves_room_for_the_focus_ring", main.menu_box.position.x >= 5.0 and main.menu_box.position.y >= 5.0
+		and main.menu_box.get_parent().size.x - main.menu_box.position.x - main.menu_box.size.x >= 5.0, str(main.menu_box.position))
+	var src := preload("res://saves_screen.gd")
+	ok("cp_labels_are_said_by_the_app", src.source_text("slot 3") == "checkpoint 3" and src.source_text("own") == "your own autosave"
+		and src.source_text("auto:1791636740").begins_with("the autosave of ") and src.source_text(null) == "a save"
+		and src.source_text("slot:x") == "slot:x" and src.source_text("la ranura 2") == "la ranura 2")
 	buttons_named(main.menu_box, "Reject")[0].pressed.emit()
 	ok("cp_reject_tells_the_client", core.lua.back() == "coop.cp_answer(false)" and not main.menu_badge.visible, str(core.lua.back()))
 	main._on_status(st) # asked again
@@ -1202,7 +1443,7 @@ func joint_checkpoints() -> void:
 		"%d load, %d save" % [buttons_named(ss, "Load").size(), buttons_named(ss, "Save").size()])
 	var texts: Array = find_all(ss, "Label", []).map(func(l): return l.text)
 	ok("cp_saves_texts", texts.any(func(t): return t.begins_with("Newest autosave · ")) and texts.any(func(t): return t.begins_with("Autosave of "))
-		and texts.has("Checkpoint 2 · empty") and texts.any(func(t): return t.begins_with("Checkpoint 1 · ")) and texts.has("Littleroot Town · goes on from slot 1")
+		and texts.has("Checkpoint 2 · empty") and texts.any(func(t): return t.begins_with("Checkpoint 1 · ")) and texts.has("Littleroot Town · goes on from checkpoint 1")
 		and texts.any(func(t): return t.ends_with("Your partner's game does not have it.")), str(texts))
 	var not_both: Button = ss.find_child("Load 0a1b2c3d-2", true, false)
 	ok("cp_one_partner_lacks_cannot_load", not_both != null and not_both.disabled)
@@ -1306,6 +1547,23 @@ func joint_checkpoints() -> void:
 	empty.free()
 	wipe(dir)
 
+# A page's title is sized against its own row: one line beside Back where it fits at 48, 40 or 32, and Back keeps its height
+func page_headers() -> void:
+	for w: int in [560, 640, 760, 1200]:
+		var pv := probe_view(Vector2(1366, 768))
+		var page := VBoxContainer.new()
+		page.size = Vector2(w, 700)
+		pv[1].add_child(page)
+		var title := UI.label("Partidas guardadas", "TitleLabel", false)
+		var back := UI.button("Back", func(): pass)
+		page.add_child(UI.sub_header(back, title))
+		await settle_layout()
+		ok("header_%d_one_line_beside_back" % w, title.get_line_count() == 1 and page.size.x <= w + 0.5 and title.position.x >= back.size.x + 11.0,
+			str([title.get_line_count(), page.size.x, title.position.x]))
+		ok("header_%d_back_keeps_its_height" % w, back.size.y <= back.get_combined_minimum_size().y + 0.5, str(back.size.y))
+		pv[0].queue_free()
+
+
 func _initialize() -> void:
 	if not start_run():
 		return
@@ -1320,6 +1578,17 @@ func _initialize() -> void:
 	await delete_slot_game()
 	await extreme_run()
 	await speed_button()
+	await page_headers()
 	await saves_and_return()
 	await joint_checkpoints()
 	finish_run()
+
+
+# A stand-in core whose coop.away() writes to a real socket, as the client's does
+class SocketCore extends FakeCore:
+	var peer: StreamPeerTCP
+
+	func run_lua(code: String) -> bool:
+		if code.begins_with("coop.away("):
+			peer.put_data(('{"t":"away","on":%s}\n' % str(code.contains("true"))).to_utf8_buffer())
+		return true

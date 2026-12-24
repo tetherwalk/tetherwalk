@@ -11,12 +11,16 @@ const UI := preload("res://ui.gd")
 const Lang := preload("res://lang.gd")
 const Portal := preload("res://portal.gd")
 const Catalog := preload("res://achievements_catalog.gd")
+const ChoiceDialog := preload("res://choice_dialog.gd")
+
+# News of the connection: a second one of the same kind takes the place of the first
+const REPLACED := ["D13", "D14", "D15", "D16", "D17", "D54"]
 
 # The codes LocalHotspot.java sends (portal/android/local_hotspot); anything else counts as "other".
 const REASONS := ["no_activity", "permission", "incompatible", "timeout", "declined", "no_host", "lost", "cancelled", "other"]
 # The dialogs by id, for the checks
 const IDS := ["N1", "N2", "N3", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20",
-	"D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D45", "D46", "D47", "D48", "D49", "D50", "D51"]
+	"D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D45", "D46", "D47", "D48", "D49", "D50", "D51", "D52", "D53", "D54", "D55"]
 
 
 static func _a(key: String, text: String, kind := "", cancel := false) -> Dictionary:
@@ -48,6 +52,18 @@ static func hotspot_body(code: String) -> String:
 	return Lang.t("Android did not say why. Turning Wi-Fi off and on usually helps.")
 
 
+## The dialog for what the bridge to a tls:// server ran into (online_bridge.gd reasons); {} for an ordinary end of a connection
+static func bridge_notice(reason: String) -> Dictionary:
+	match reason:
+		"tls_failed":
+			return {"id": "D54", "p": {"why": "tls"}}
+		"dns_failed":
+			return {"id": "D13", "p": {"online": true, "why": "dns"}}
+		"connect_failed", "connect_timeout", "tls_timeout":
+			return {"id": "D13", "p": {"online": true, "why": "no_answer"}}
+	return {}
+
+
 ## The sentence under a join dialog for a reason code
 static func join_body(code: String) -> String:
 	match code:
@@ -58,6 +74,27 @@ static func join_body(code: String) -> String:
 		"no_activity":
 			return Lang.t("The app was not in front. Open it and try again.")
 	return Lang.t("Android did not say why. Turning Wi-Fi off and on usually helps.")
+
+
+# ---- the server's refusals ----------------------------------------------------------------------------------------------
+
+## One line for a refusal of the server that has no dialog of its own, with what to do next (lua/lib/coop/messages.lua: which of
+## them the client retries by itself).
+static func refusal_text(reason: String) -> String:
+	match reason:
+		"too_many_attempts":
+			return Lang.t("Too many wrong room codes. Wait a few minutes and try again.")
+		"too_many_connections":
+			return Lang.t("Too many connections from your network. Close other games and wait a moment.")
+		"too_many_rooms":
+			return Lang.t("Too many rooms from your network. Join one or wait a few minutes.")
+		"queue_full":
+			return Lang.t("Too much was waiting for your partner. Join the room again.")
+		"room_idle":
+			return Lang.t("Nobody played for a long time. Come back: your room is waiting.")
+		"rate_limited":
+			return Lang.t("Too many messages at once. It will reconnect by itself.")
+	return Lang.t("The server did not accept the connection. Try again in a moment.")
 
 
 # ---- the client's events ------------------------------------------------------------------------------------------------
@@ -72,7 +109,10 @@ static func from_event(ev: Dictionary) -> Dictionary:
 		"server_full":
 			return {"id": "D16", "p": {}}
 		"server_refused":
-			return {"note": Lang.t("The server did not accept the connection. Try again in a moment.")}
+			var reason := str(ev.get("reason", ""))
+			if reason == "update_required" or reason == "maintenance":
+				return {"id": "D54", "p": {"why": reason}}
+			return {"note": refusal_text(reason)}
 		"lost_server":
 			return {"id": "D17", "p": {}}
 		"peer_busy":
@@ -114,6 +154,13 @@ static func refused_text(code: String, name: String) -> String:
 
 
 static func not_possible(op: String, why: String) -> String:
+	match why: # why a joint save did not happen (lua/lib/coop/save.lua)
+		"partner_busy":
+			return Lang.t("Your partner is busy, so nothing was saved.")
+		"no_answer":
+			return Lang.t("Your partner's game did not answer, so nothing was saved.")
+		"lost":
+			return Lang.t("The connection with your partner was lost, so nothing was saved.")
 	if why == "no_save" or why == "":
 		return Lang.t("There is nothing to load yet.") if op == "load" else Lang.t("There is nothing to save yet.")
 	return Lang.t("That is not possible right now.")
@@ -128,12 +175,14 @@ static func spec(id: String, p := {}) -> Dictionary:
 	var acts: Array = []
 	match id:
 		"N1":
-			t = Lang.t("That hack is not supported yet")
+			t = Lang.t("That hack is not supported")
 			b = str(p.get("text", Lang.t("The app plays only the hacks it lists. Choose another patch.")))
 			acts = [_a("other", Lang.t("Choose another patch..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"N2":
 			t = Lang.t("This app cannot run the game")
 			b = Lang.t("The emulator part of this build did not load. Install the app again.")
+			if str(p.get("os", OS.get_name())) == "Windows": # there it is usually the system or an antivirus holding the library back
+				b = Lang.t("Windows or an antivirus may have blocked a part of the app. Check their protection history, and that you unzipped the whole folder.")
 			acts = [_a("ok", Lang.t("OK"), "primary", true)]
 		"N3":
 			t = Lang.t("The server address is not valid")
@@ -154,6 +203,8 @@ static func spec(id: String, p := {}) -> Dictionary:
 		"D4":
 			t = Lang.t("That file is not a ROM this app plays")
 			b = Lang.t("It needs Pokémon Emerald, FireRed or LeafGreen, from your own cartridge.")
+			if str(p.get("why", "")) != "": # what the file is and what to do (file_guess.gd)
+				b = str(p.why)
 			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("list", Lang.t("See the supported dumps")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D5":
 			t = Lang.t("That file could not be read")
@@ -190,24 +241,37 @@ static func spec(id: String, p := {}) -> Dictionary:
 				b = Lang.t("The app's copy of the patch and its cover are removed; your save stays. To play it again, add the patch again.")
 			acts = [_a("delete", Lang.t("Delete"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D13":
-			t = Lang.t("Could not reach the other device")
-			b = Lang.t("%s did not answer. Check that it is hosting and that both are on the same network.") % str(p.get("where", ""))
+			if str(p.get("why", "")) == "offline":
+				t = Lang.t("No network")
+				b = Lang.t("This device is not connected to a network. Connect to Wi-Fi or mobile data and try again.")
+			elif p.get("online", false): # a server on the internet, not the partner's device
+				t = Lang.t("Could not reach the server")
+				match str(p.get("why", "")):
+					"dns":
+						b = Lang.t("The server's name was not found. Check the server address and your internet connection.")
+					"no_answer":
+						b = Lang.t("The server does not answer. Check your internet connection and try again in a few minutes.")
+					_:
+						b = Lang.t("Check your internet connection and try again in a few minutes.")
+			else:
+				t = Lang.t("Could not reach the other device")
+				b = Lang.t("%s did not answer. Check that it is hosting and that both are on the same network.") % str(p.get("where", ""))
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("change", Lang.t("Change the address")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D14":
 			t = Lang.t("There is no room %s") % str(p.get("room", ""))
 			b = Lang.t("The code may be mistyped, or the room was closed.")
 			acts = [_a("retype", Lang.t("Type the code again"), "primary"), _a("create", Lang.t("Create a room")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D15":
-			t = Lang.t("Room %s already has two players") % str(p.get("room", ""))
+			t = Lang.t("Room %s is full") % str(p.get("room", ""))
 			b = Lang.t("Ask your partner for the right code, or create your own room.")
 			acts = [_a("create", Lang.t("Create a room"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D16":
 			t = Lang.t("The server is full right now")
-			b = Lang.t("Try again in a few minutes, or play a Local game without internet.")
+			b = Lang.t("The app tries again by itself. You can also play a Local game without internet.")
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("local", Lang.t("Local game")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D17":
 			t = Lang.t("Lost the connection to the server")
-			b = Lang.t("Your progress is saved. The app keeps trying; you can also go back to the menu.")
+			b = Lang.t("The app keeps trying; you can also go back to the menu.") + " " + Lang.t("What you have not saved in the game (START > SAVE) may be lost.") # quitting saves nothing in the game
 			acts = [_a("wait", Lang.t("Keep trying"), "primary", true), _a("quit", Lang.t("Quit to menu"))]
 		"D18":
 			t = Lang.t("Nothing was saved")
@@ -231,8 +295,8 @@ static func spec(id: String, p := {}) -> Dictionary:
 			b = Lang.t("Yours is number %d, your partner's %d. The host's save is the one both games use.") % [int(p.get("mine", 0)), int(p.get("theirs", 0))]
 			acts = [_a("saves", Lang.t("Saves"), "primary"), _a("ok", Lang.t("OK"), "", true)]
 		"D22":
-			t = Lang.t("%s wants to load %s") % [str(p.get("who", "")), str(p.get("label", ""))]
-			b = Lang.t("Both games go back to that save.")
+			t = Lang.t("%s wants to go back to a save") % str(p.get("who", ""))
+			b = Lang.t("If you load %s, both games, yours too, go back to that point. What you did after it is undone.") % str(p.get("label", ""))
 			acts = [_a("load", Lang.t("Load it"), "primary"), _a("cancel", Lang.t("Not now"), "", true)]
 		"D23":
 			t = Lang.t("This phone could not open its Wi-Fi")
@@ -261,7 +325,7 @@ static func spec(id: String, p := {}) -> Dictionary:
 				b += " " + Lang.t("The host may have started a new game: scan its new code.")
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("scan", Lang.t("Scan again")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D29":
-			t = Lang.t("The other phone did not answer")
+			t = Lang.t("The other device did not answer")
 			b = Lang.t("Check that both are on the same Wi-Fi and that it still shows the game.") + " " \
 				+ Lang.t("Some home routers keep the devices on them apart (a guest network, or client isolation): then join the host phone's own Wi-Fi by scanning its code.")
 			acts = [_a("retry", Lang.t("Look again"), "primary"), _a("scan", Lang.t("Scan its code again")), _a("cancel", Lang.t("Cancel"), "", true)]
@@ -279,14 +343,15 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("retry", Lang.t("Try again"), "primary", true), _a("quit", Lang.t("Quit and scan again"))]
 		"D33":
 			t = Lang.t("This phone's Wi-Fi did not come back")
-			b = hotspot_body(str(p.get("code", "other"))) + " " + Lang.t("Your progress is saved.")
+			b = hotspot_body(str(p.get("code", "other"))) + " " + Lang.t("What you have not saved in the game (START > SAVE) may be lost.")
 			acts = [_a("retry", Lang.t("Try again"), "primary", true), _a("quit", Lang.t("Quit and create the game again"))]
 		"D34":
-			if p.get("menu", false) == true:
+			if p.get("menu", false) == true: # the app goes, the room stays: a drop, to the relay
 				t = Lang.t("Quit to the menu?")
-			else:
+				b = Lang.t("Your partner's game waits for you; you can come back with the same code.")
+			else: # "leave" to the relay: the pair is over, the partner plays on
 				t = Lang.t("Leave the room?")
-			b = Lang.t("Your partner's game waits for you; you can come back with the same code.")
+				b = Lang.t("Your partner is told and does not wait; you can come back with the same code.")
 			acts = [_a("leave", Lang.t("Leave"), "danger"), _a("cancel", Lang.t("Stay"), "", true)]
 		"D35":
 			t = Lang.t("Cheat mode")
@@ -321,10 +386,10 @@ static func spec(id: String, p := {}) -> Dictionary:
 		"D42": # Delete the game of one slot (the library card's "Delete game"); p.kind "alone" / "together" (no kind: slot 2 is alone); p.name the game
 			if str(p.get("kind", "alone" if int(p.get("slot", 1)) == 2 else "together")) == "alone":
 				t = Lang.t("Delete your own game?")
-				b = Lang.t("The game you play alone in %s and its autosave are removed from this device. The game together, the ROM and the settings stay. This cannot be undone.") % str(p.get("name", ""))
+				b = Lang.t("The game you play alone in %s and its autosave are removed from this device. The game together, the ROM and the settings stay. A copy is kept: in Save files, use Get a save back.") % str(p.get("name", ""))
 			else:
 				t = Lang.t("Delete your Together save file?")
-				b = Lang.t("The game together in %s and its shared saves are removed from this device only. Your own game, the ROM and the settings stay. Your partner keeps their copy: their game starts over only if they pick NEW GAME too. This cannot be undone.") % str(p.get("name", ""))
+				b = Lang.t("The game together in %s and its shared saves are removed from this device only. Your own game, the ROM and the settings stay. Your partner keeps their copy: their game starts over only if they pick NEW GAME too. A copy is kept: in Save files, use Get a save back.") % str(p.get("name", ""))
 			acts = [_a("delete", Lang.t("Delete game"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D43": # "Delete game" while a game or a room is open on this device
 			t = Lang.t("Close the game first")
@@ -338,15 +403,15 @@ static func spec(id: String, p := {}) -> Dictionary:
 			var which := str(p.get("name", ""))
 			if bool(p.get("game", true)):
 				t = Lang.t("Delete this save file?")
-				b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device, and so are its rules. The other save files and the ROM stay. This cannot be undone.") % [int(p.get("slot", 1)), which]
-				acts = [_a("delete", Lang.t("Delete game"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
+				b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device, and so are its rules. The other save files and the ROM stay. A copy is kept: tap Get a save back on this save file's place.") % [int(p.get("slot", 1)), which]
+				acts = [_a("delete", Lang.t("Delete this save file"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
 			else:
 				t = Lang.t("Delete this save file?")
 				b = Lang.t("The rules of save file %d in %s are removed. Nothing was saved in it. This cannot be undone.") % [int(p.get("slot", 1)), which]
 				acts = [_a("delete", Lang.t("Delete this save file"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D47": # "New game with the same settings": the game goes, the settings stay
 			t = Lang.t("Start this save file over?")
-			b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device. Its rules stay, and a random seed is drawn again. This cannot be undone.") % [int(p.get("slot", 1)), str(p.get("name", ""))]
+			b = Lang.t("The save and the checkpoints of save file %d in %s are removed from this device. Its rules stay, and a random seed is drawn again. A copy is kept: Get a save back, in this save file's menu, brings it back.") % [int(p.get("slot", 1)), str(p.get("name", ""))]
 			acts = [_a("reset", Lang.t("New game with the same settings"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D48": # The place that takes the copy is picked from buttons built by the slot screen; this text is the title it shows
 			t = Lang.t("Copy the rules to which save file?")
@@ -358,13 +423,47 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("replace", Lang.t("Replace the settings"), "danger"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D50": # The partner's game is another started run; p.details = the two digests (support only)
 			t = Lang.t("This is not your partner's game")
-			b = Lang.t("Your partner's game started with other settings than yours, so it is another run. You can't play these two games together: pick the game you share on both phones, or start a new one.")
+			b = Lang.t("Your partner's game started with other settings than yours, so it is another run. You can't play these two games together: pick the game you share on both devices, or start a new one.")
 			acts = [_a("games", Lang.t("Choose another game"), "primary"), _a("ok", Lang.t("OK"), "", true)]
 		"D51": # The host's room is on this Wi-Fi while the guest plays alone; p.who = the host's name ("" = unknown)
 			var who := str(p.get("who", ""))
 			t = Lang.t("%s is connected") % (who if who != "" else Lang.t("Player 1"))
 			b = Lang.t("Join now and keep playing: your game goes on where it is, nothing is saved or restarted.")
 			acts = [_a("join", Lang.t("Join"), "primary"), _a("later", Lang.t("Later"), "", true)]
+		"D52": # Put a kept save back; p.when and p.what name it, p.game true = the slot holds a game now,
+			# p.shared true = the partners have saves in common, which win over this copy when they meet (_cp_on_hello)
+			t = Lang.t("Get this save back?")
+			b = "%s · %s\n\n" % [str(p.get("when", "")), str(p.get("what", ""))]
+			if bool(p.get("game", false)):
+				b += Lang.t("It replaces the game in save file %d of %s. The current game is kept as a copy: you can get it back the same way.") % [int(p.get("slot", 1)), str(p.get("name", ""))]
+			else:
+				b += Lang.t("It comes back in save file %d of %s, which holds no game now.") % [int(p.get("slot", 1)), str(p.get("name", ""))]
+			if bool(p.get("shared", false)):
+				b += "\n\n" + Lang.t("You play this one together: when you and your partner meet, both games go on from the newest save you have in common, not from this copy. To go back together, choose a save under Saves.")
+			acts = [_a("restore", Lang.t("Get it back"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D53": # The disk is full or the saves folder cannot be written: the game does not start (portal.gd can_write)
+			t = Lang.t("There is no room to save your game")
+			b = Lang.t("The device may be out of space. Free some space and try again.")
+			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D54": # An online server this device cannot use: p.why = update_required, maintenance or tls (online_bridge.gd)
+			match str(p.get("why", "")):
+				"maintenance":
+					t = Lang.t("The server is under maintenance")
+					b = Lang.t("No new rooms for now. The app tries again by itself; you can also play a Local game.")
+				"tls":
+					t = Lang.t("No secure connection to the server")
+					b = Lang.t("The server's certificate was refused. Check the date and time on this device and the server address, or try another network.")
+				_:
+					t = Lang.t("Update the app")
+					b = Lang.t("This version is too old for the server. Install the newest version and try again.")
+			acts = [_a("quit", Lang.t("Quit to menu"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
+		"D55":
+			t = Lang.t("Your saved game is damaged")
+			b = Lang.t("The save file can no longer be read. This happens when the device turns off or runs out of space while saving.") + "\n\n"
+			b += Lang.t("The app has a complete copy from %s. If you use it, what you played after that copy is lost. The damaged file is kept too.") % str(p.get("when", ""))
+			if bool(p.get("shared", false)):
+				b += "\n\n" + Lang.t("You play this one together: when you and your partner meet, both games go on from the newest save you have in common, not from this copy. To go back together, choose a save under Saves.")
+			acts = [_a("use", Lang.t("Use the copy"), "primary"), _a("anyway", Lang.t("Start anyway")), _a("cancel", Lang.t("Cancel"), "", true)]
 	return {"title": t, "body": b, "actions": acts}
 
 
@@ -384,10 +483,18 @@ static func open(id: String, owner: Variant, p := {}, handlers := {}) -> Control
 		if handlers.has(a.key) and handlers[a.key] is Callable:
 			act["on"] = handlers[a.key]
 		acts.append(act)
+	if REPLACED.has(id): # news of the connection: the newest says it, never a pile of the same question
+		for d in ChoiceDialog.pending():
+			if str(d.opts.get("name", "")) == id:
+				d.dismiss()
 	var opts := {"name": id}
 	if owner != null:
 		opts["owner"] = owner
 	if str(p.get("details", "")) != "":
 		opts["details"] = str(p.details)
+	if p.get("interrupts", false) == true: # it comes up in the middle of a game
+		opts["interrupts"] = true
+	if id == "D22": # its main answer undoes what both played since that save
+		opts["start"] = "cancel"
 	return UI.choice(sp.title, sp.body, acts, opts)
 

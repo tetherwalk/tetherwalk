@@ -51,7 +51,7 @@ for f in mgba-0.10.5/LICENSE mgba-0.10.5.tar.gz lua-5.4.7/src/lua.h godot-cpp-go
 done
 
 # licences into $1/licenses and the notice into $1: mGBA (MPL 2.0, with its source) and the two libraries its build always compiles in, blip_buf (LGPL 2.1) and inih (BSD-3), Lua and godot-cpp (MIT), libopus (BSD-3), Monocypher (BSD-2 or CC0), WebRTC's AEC3 and NS (BSD-3, its patent grant and the FFTs inside it), Godot (MIT,
-# from the engine itself), Pixelify Sans (SIL OFL 1.1, the OBS view's pixel font), Atkinson Hyperlegible Next (SIL OFL 1.1, the UI font)
+# from the engine itself), Pixelify Sans (SIL OFL 1.1, the OBS view's pixel font), Atkinson Hyperlegible Next (SIL OFL 1.1, the UI font), Noto Sans (SIL OFL 1.1, its Cyrillic fallback)
 licences() {
   mkdir -p "$1/licenses"
   cp "$DEPS/mgba-0.10.5/LICENSE" "$1/licenses/mGBA-LICENSE-MPL-2.0.txt"
@@ -68,9 +68,10 @@ licences() {
   "$GODOT" --headless --path "$P/project" --script res://dump_licenses.gd -- "$1/licenses/Godot-LICENSE.txt" >/dev/null 2>&1
   cp "$P/project/obs/pixelify-sans-OFL.txt" "$1/licenses/Pixelify-Sans-OFL.txt"
   cp "$P/licenses/OFL-AtkinsonHyperlegibleNext.txt" "$1/licenses/OFL-AtkinsonHyperlegibleNext.txt"
+  cp "$P/licenses/OFL-NotoSans.txt" "$1/licenses/OFL-NotoSans.txt"
   cp "$P/licenses/Apache-2.0.txt" "$1/licenses/Apache-2.0.txt"
   cp "$P/NOTICE.txt" "$1/NOTICE.txt"
-  for f in mGBA-LICENSE-MPL-2.0.txt blip_buf-LICENSE-LGPL-2.1.txt inih-LICENSE-BSD-3.txt Lua-LICENSE-MIT.txt godot-cpp-LICENSE-MIT.txt Opus-LICENSE-BSD-3.txt Monocypher-LICENCE-BSD-2-or-CC0.txt WebRTC-LICENSE-BSD-3.txt WebRTC-PATENTS.txt Ooura-FFT-LICENSE.txt Godot-LICENSE.txt Pixelify-Sans-OFL.txt OFL-AtkinsonHyperlegibleNext.txt Apache-2.0.txt; do
+  for f in mGBA-LICENSE-MPL-2.0.txt blip_buf-LICENSE-LGPL-2.1.txt inih-LICENSE-BSD-3.txt Lua-LICENSE-MIT.txt godot-cpp-LICENSE-MIT.txt Opus-LICENSE-BSD-3.txt Monocypher-LICENCE-BSD-2-or-CC0.txt WebRTC-LICENSE-BSD-3.txt WebRTC-PATENTS.txt Ooura-FFT-LICENSE.txt Godot-LICENSE.txt Pixelify-Sans-OFL.txt OFL-AtkinsonHyperlegibleNext.txt OFL-NotoSans.txt Apache-2.0.txt; do
     [ -s "$1/licenses/$f" ] || { echo "empty licence file: $f" >&2; exit 1; }
   done
 }
@@ -276,6 +277,8 @@ EOF
   done
   "$BT/aapt$EXE" dump xmltree "$APK" AndroidManifest.xml | grep -q "org.godotengine.plugin.v2.LocalHotspot" \
     || { echo "the APK does not register the LocalHotspot plugin" >&2; exit 1; }
+  "$BT/aapt$EXE" dump xmltree "$APK" AndroidManifest.xml | grep -q 'android:scheme.*"tetherwalk"' \
+    || { echo "the APK does not open invitation links (tetherwalk://join)" >&2; exit 1; }
   # NIGHT-apk: the engine, the extension and the dex are deflated in the APK (stored, the APK is about 85 MB instead of about 30)
   for want in "lib/arm64-v8a/libgodot_android.so" "lib/arm64-v8a/$SO" classes.dex; do
     unzip -v "$APK" "$want" | grep -q " Defl:" || { echo "the APK stores $want uncompressed" >&2; exit 1; }

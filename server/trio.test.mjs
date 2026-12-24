@@ -60,6 +60,14 @@ async function trio(s) {
   return { a, b, c, code: j.room };
 }
 
+// Every seat says hi, as a game does once it runs: until then its deliveries wait in the relay
+async function greet(...seats) {
+  for (const x of seats) {
+    x.send({ t: 'hi', n: 0, q: 0 });
+    for (const y of seats) if (y !== x) assert.equal((await y.next()).t, 'hi');
+  }
+}
+
 // A viewer connection: view {room, seat}; resolves once the relay answered
 async function view(s, room, seat, pub = false) {
   const v = await connect(s);
@@ -215,6 +223,7 @@ test('the removed seat messages are gone: no waiting seat, no watch, no wf, no s
 test('gf is queued per receiver with from and an id of its own; to picks one receiver', async () => {
   const s = await start();
   const { a, b, c, code } = await trio(s);
+  await greet(a, b, c);
   a.send({ t: 'gf', k: 1, i: 5, n: 1 });
   assert.deepEqual(await b.next(), { t: 'gf', k: 1, i: 5, n: 1, from: 0, id: 1 });
   assert.deepEqual(await c.next(), { t: 'gf', k: 1, i: 5, n: 1, from: 0, id: 1 });
@@ -245,6 +254,7 @@ test('gf is queued per receiver with from and an id of its own; to picks one rec
 test('hi {f} drops what the sender gave after its save n from both other seats\' queues, and only that', async () => {
   const s = await start();
   const { a, b, c } = await trio(s);
+  await greet(a, b, c);
   a.send({ t: 'gf', k: 1, i: 1, n: 1, b: 3 }); // id 1 for b and for c
   a.send({ t: 'gf', k: 1, i: 2, n: 1, b: 8 }); // id 2
   for (let k = 0; k < 2; k++) { await b.next(); await c.next(); }
@@ -266,6 +276,7 @@ test('hi {f} drops what the sender gave after its save n from both other seats\'
 test('sd trims the sender\'s own queue, and joined.saved is the lowest over the occupied seats', async () => {
   const s = await start();
   const { a, b, c, code } = await trio(s);
+  await greet(a, b, c);
   b.send({ t: 'gf', k: 1, i: 1, n: 1, to: 0 });
   assert.equal((await a.next()).id, 1);
   a.send({ t: 'sd', n: 4, q: 1 });

@@ -32,13 +32,16 @@ check "no SCRIPT ERROR / parse error in the log" sh -c "! grep -E 'SCRIPT ERROR|
 check "extension loads and the lua client is found (SELFTEST)" test $? -eq 0
 say "== Local game under wine (test build) + Linux headless seat"
 if [ ! -f "$TEST/Tetherwalk.exe" ]; then say "  FAIL  no test build at $TEST (run sh portal/export.sh)"; exit 2; fi
+# A port of its own: anything else on this machine may hold 7777 (a relay, another check), and the host could not listen
+PORT="$(node -e 'const s=require("net").createServer().listen(0,()=>{console.log(s.address().port);s.close()})')"
+export COOP_LOCAL_PORT="$PORT"
 JLOG="$SCRATCH/win-joiner.log"; : >"$JLOG"; : >"$SCRATCH/win-host.log"
 run_exe "$TEST" "$SCRATCH/win-host.log" 120 --smoke=local-host &
 HPID=$!
 end=$(( $(date +%s) + 90 )) # the joiner starts only once the host listens (wine boots slowly)
-until grep -q "local-host: started" "$SCRATCH/win-host.log" || [ "$(date +%s)" -gt "$end" ]; do sleep 2; done
+until grep -qE "local-host: (started|port)" "$SCRATCH/win-host.log" || [ "$(date +%s)" -gt "$end" ]; do sleep 2; done
 XDG_DATA_HOME="$SCRATCH/win-joiner-data" godot --headless --path "$ROOT/portal/project" --script "$ROOT/tools/device-smoke/join_seat.gd" -- \
-  --rom="$ROM" --server=127.0.0.1:7777 --secs=60 --hold=15 >"$JLOG" 2>&1
+  --rom="$ROM" --server="127.0.0.1:$PORT" --secs=60 --hold=15 >"$JLOG" 2>&1
 wait $HPID 2>/dev/null
 check "host started a Local game" grep -q "local-host: started" "$SCRATCH/win-host.log"
 check "host heartbeat in_room=true" grep -q "hb in_room=true" "$SCRATCH/win-host.log"

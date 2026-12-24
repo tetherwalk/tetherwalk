@@ -21,6 +21,8 @@ const syms = {
   sLinkOpen: false, gLastRecvQueueCount: false, gWirelessCommType: false,
   gSavedLinkPlayerCount: false, sSavedLinkPlayers: false, gLinkPlayers: false, gLinkType: false,
   gReceivedRemoteLinkPlayers: false, gBlockReceivedStatus: false,
+  // the wireless task of a Pokemon Center's ground floor (lib/pair.lua end_union_room)
+  Task_InitUnionRoom: false, sWirelessLinkMain: false,
   // pair battle
   gBattleTypeFlags: false, gTrainerBattleOpponent_A: false, gTrainerBattleOpponent_B: false,
   gEnemyParty: false, gPlayerParty: false, gPlayerPartyCount: false, gBattleOutcome: false,
@@ -66,7 +68,7 @@ const syms = {
   ItemUseInBattle_PokeBall: true, DisplayDadsAdviceCannotUseItemMessage: true, Cmd_handleballthrow: true,
   Cmd_trysetcaughtmondexflags: true, Cmd_displaydexinfo: true, Cmd_trygivecaughtmonnick: true, Cmd_givecaughtmon: true,
   CalculatePlayerPartyCount: true, VarGet: true, GetBoxNamePtr: true, GiveMonToPlayer: true,
-  GetEvolutionTargetSpecies: true, BeginEvolutionScene: true, FieldCB_ReturnToFieldNoScriptCheckMusic: true,
+  GetEvolutionTargetSpecies: true, BeginEvolutionScene: true, ExecuteTableBasedItemEffect_: true, FieldCB_ReturnToFieldNoScriptCheckMusic: true,
   FuncIsActiveTask: true, CreateTasksForSendRecvLinkBuffers: true, Task_HandleCopyReceivedLinkBuffersData: true,
   gBattlerPositions: false, gCurrentActionFuncId: false, gBattleCommunication: false, gBattlerByTurnOrder: false,
   gCurrentTurnActionNumber: false, gStringVar1: false, gStringVar2: false, gLeveledUpInBattle: false,
@@ -202,6 +204,8 @@ const hooks = [
   // an HM in the bag counts in the field checks of the moves
   { name: 'hm_knows', kind: 'bl', caller: 'ScrCmd_checkpartymove', callee: 'MonKnowsMove' },
   { name: 'hm_surf', kind: 'bl', caller: 'PartyHasMonWithSurf', callee: 'MonKnowsMove' },
+  // trade_evo "also": the trade items used from the bag work like a stone (their ids are above the item effect table)
+  { name: 'evo_item', kind: 'entry', fn: 'ExecuteTableBasedItemEffect_' },
   // each opponent of a pair battle runs its own trainer's AI flags plus the doubles script
   { name: 'ai_setup', kind: 'entry', fn: 'BattleAI_SetupAIData' },
   // a trainer who battles the pair alone shows one portrait, as in a double battle against one trainer

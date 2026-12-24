@@ -12,7 +12,8 @@ const SlotStore := preload("res://slot_store.gd")
 const SECTION := "friends"
 const MAX := 20
 
-# newest first: {name, server, room, last, local, pair?}. pair = the pair id of the joint checkpoints played with this partner (the slot
+# newest first: {name, server, room, last, local, pair?, secret?}. secret = the pair's own 64 hex digits for an online server (meet_request),
+# never shown and never logged. pair = the pair id of the joint checkpoints played with this partner (the slot
 # picker selects the game slot whose checkpoints hold it). A Local game has one entry (local = true, server and room empty): its relay lives
 # inside the host's portal and its Wi-Fi is new each time, so neither the room nor the address can be joined again; "play again" there
 # means opening the Local game screen. What the pair really keeps (the joint save) lives in each player's own save file.
@@ -29,6 +30,8 @@ func load_from(cfg: ConfigFile) -> void:
 					"local": e.get("local", false) == true}
 				if e.get("pair") is String and pair_ok(e.pair):
 					f["pair"] = e.pair
+				if e.get("secret") is String and secret_ok(e.secret):
+					f["secret"] = e.secret
 				list.append(f)
 
 
@@ -59,6 +62,27 @@ func remember(server: String, room: String, now: String, local := false) -> void
 ## A pair id is 8 hex digits (lua/lib/checkpoint.lua)
 static func pair_ok(pair: String) -> bool:
 	return pair.length() == 8 and pair.is_valid_hex_number()
+
+
+static func secret_ok(secret: String) -> bool:
+	return secret.length() == 64 and secret.is_valid_hex_number()
+
+
+## The secret both partners of an online room were given while connected; true when it changed
+func set_secret(server: String, room: String, secret: String) -> bool:
+	var i := find(server, room)
+	if i < 0 or not secret_ok(secret) or str(list[i].get("secret", "")) == secret:
+		return false
+	list[i]["secret"] = secret
+	return true
+
+
+## What reopens this partner's room days later, when the room code is long gone ({} without a secret). Both send the same
+## secret and the server puts them in one room. Not sent anywhere yet: the server has no "meet" (private notes, online-app).
+func meet_request(i: int, proto: int) -> Dictionary:
+	if i < 0 or i >= list.size() or list[i].local or not list[i].has("secret"):
+		return {}
+	return {"t": "meet", "k": list[i].secret, "v": proto}
 
 
 ## The pair id this partner's game uses (from the status line's checkpoints); true when it changed

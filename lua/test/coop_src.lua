@@ -4,7 +4,7 @@
 -- (notice keys, event codes, message tables) read it through here so they follow the code when it moves between modules.
 local M = {}
 
-M.FILES = { "coop", "coop/common", "coop/wire", "coop/net", "coop/messages", "coop/pair_battle", "coop/own", "coop/rules",
+M.FILES = { "coop", "coop/common", "coop/wire", "coop/net", "coop/outbox", "coop/messages", "coop/pair_battle", "coop/own", "coop/rules",
   "coop/starters", "coop/save", "coop/checkpoint", "coop/extras", "coop/frame", "coop/ghost", "coop/lockstep", "coop/pick",
   "coop/leash", "coop/ui", "coop/ticks" }
 

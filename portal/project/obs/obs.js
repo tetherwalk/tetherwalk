@@ -214,6 +214,7 @@
     return parent;
   }
   function L(feed, key) { return (feed.labels && feed.labels[key]) || key; }
+  function pageLang(doc, feed) { if (feed.lang && doc.documentElement) doc.documentElement.lang = feed.lang; }
   function obj(v) { return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
   function arr(v) { return Array.isArray(v) ? v : []; }
 
@@ -656,6 +657,7 @@
   function render(doc, host, feed, opts, view) {
     while (host.firstChild) host.removeChild(host.firstChild);
     feed = obj(feed);
+    pageLang(doc, feed);
     PX = pixelOf(doc, feed, opts);
     try {
       if (!feed.live) {

@@ -22,6 +22,11 @@
 local M = {}
 M.BYTES = 100          -- sizeof(struct Pokemon)
 M.BOX_BYTES = 80       -- sizeof(struct BoxPokemon)
+--- True when this game's PC does not hold BoxPokemon structs: a CFRU build (MON_PLAIN) keeps 58-byte packed records behind a
+--- pointer table the data do not name, so its boxes must be neither read nor written as 80-byte structs.
+---@param const table symbols.lua `const` of the game
+---@return boolean
+function M.packed_pc(const) return (const.MON_PLAIN or 0) ~= 0 end
 M.FLAGS = 19           -- +0x13: isBadEgg bit 0, hasSpecies bit 1, isEgg bit 2 (1-based position 20 in a string)
 M.MARK_AT = 30         -- +0x1E: the u16 holding the fallen mark
 M.HP = 86              -- +0x56: current HP (u16)

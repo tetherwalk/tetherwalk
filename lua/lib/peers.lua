@@ -17,7 +17,7 @@ M.HOST_SEAT = 0 -- nobody is promoted in a trio: the host is seat 0, present or 
 -- The fight toggle `fo` is gone (fifth pass, G.1): it has no class. `bb` (in a battle) is a trio's (the story gate reads it; a wild pick will too); the pick and reserve families are a trio's too: each adds its row with its handler.
 M.CLASSES = {
   -- broadcast
-  pos = "broadcast", flags = "broadcast", dx = "broadcast", px = "broadcast", ac = "broadcast", xw = "broadcast", qs = "broadcast",
+  pos = "broadcast", flags = "broadcast", dx = "broadcast", px = "broadcast", ac = "broadcast", xw = "broadcast", qs = "broadcast", ff = "broadcast",
   nm = "broadcast", ns = "broadcast", nt = "broadcast", ne = "broadcast", sy = "broadcast",
   fq = "broadcast",
   tw = "broadcast",
@@ -26,6 +26,7 @@ M.CLASSES = {
   ru = "broadcast", ro = "broadcast", rt = "broadcast", rd = "broadcast", ck = "broadcast", cl = "broadcast", sc = "broadcast",
   sk = "broadcast", iv = "broadcast", ix = "broadcast", iy = "broadcast", sf = "broadcast", sf_no = "broadcast", pk = "broadcast",
   bb = "broadcast",
+  away = "broadcast", -- this seat's app went to the background (on) or came back
   ov = "broadcast", -- this seat needs its own view (reason) or not (docs/protocol.md)
   bz = "broadcast", -- partner bubbles: what this seat is busy with (lib/bubble.lua), or nothing
   bs = "broadcast", -- watching the partner's battle: the summary of this seat's solo battle (lib/watch.lua)
@@ -44,7 +45,7 @@ M.CLASSES = {
   -- barrier
   hi = "barrier", state = "barrier",
   sv = "barrier", sr = "barrier", sg = "barrier", sx = "barrier", sd = "barrier",
-  kl = "barrier", kp = "barrier", kq = "barrier", ky = "barrier", kg = "barrier", kn = "barrier", kd = "barrier", kx = "barrier",
+  kl = "barrier", kp = "barrier", kq = "barrier", ky = "barrier", kg = "barrier", kn = "barrier", kd = "barrier", kx = "barrier", ku = "barrier",
   kw = "barrier", kz = "barrier",
   zq = "barrier", zr = "barrier", zg = "barrier", zx = "barrier", zn = "barrier", zu = "barrier", zb = "barrier", tb = "barrier",
 }
@@ -53,7 +54,7 @@ M.RELAY = { create = true, join = true, leave = true, ping = true, view = true }
 
 -- What the host alone acts on: a guest sends these to seat 0 (the checkpoints' hello, take and load answers and requests; a
 -- settings request; a pick's claim, )
-M.TO_HOST = { kl = true, ky = true, kd = true, kw = true, rq = true, sk = true }
+M.TO_HOST = { kl = true, ky = true, kd = true, kw = true, ku = true, rq = true, sk = true }
 -- Answers to the one seat that asked: the host's refusal of a checkpoint request (kz) and of a settings request (ra)
 M.TO_ASKER = { kz = true, ra = true }
 
@@ -80,6 +81,7 @@ function M.peer()
     bad = nil,       -- what its build and ROM are to this one (nil, "build", "rom", "cfg")
     bbad = nil,      -- "build" when only the build differs
     state = nil,     -- its "state" waiting for the join merge
+    ff = nil,        -- its chosen fast-forward factor (1-4), nil while it never told one
     pc = nil,        -- its clean/assisted bit for the achievements (0/1, nil unknown)
     bb = nil,        -- Its "in a battle" ({ with = the partner seat of its double, or nil }), nil when not in one
     rd = nil,        -- Its story digest ("rd" { h, p }) for Reunite, pair by pair

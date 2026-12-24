@@ -48,6 +48,7 @@ const free = async (e) => (await world(e)) && (await e.r8(A.sGlobalScriptContext
 // and names.lua's rows)
 function offPhases(items) {
   const read = (f) => readFileSync(join(ROOT, 'lua', 'data', 'rr41', f), 'utf8');
+  if (!read('symbols.lua').includes('--')) return null; // lean data: the rows carry no phase to compare with
   const phase = new Map([...read('symbols.lua').matchAll(/^ {2}-- {3}(\w+) = false\b.*?: unresolved \((\w+)\)/gm),
     ...read('names.lua').matchAll(/^ {2}\["(\w+)"\] = false, -- unresolved \((\w+)\)/gm)].map((m) => [m[1], m[2]]));
   return items.map((item) => {
@@ -136,7 +137,8 @@ export default async function (t) {
         MB === 0x0203F780 && magic.every((m) => m === MAGIC), `mailbox ${hex8(MB)}, magic ${magic.map(hex8).join(' / ')}`);
       const off = (await d.A.lua('return table.concat(require("lib.coop").off_here(), "|")')).split('|').filter(Boolean);
       const later = offPhases(off);
-      t.check('coop.off_here() lists only items still open (every name it gives is an unresolved row of the open phases)',
+      if (later === null) t.note(`coop.off_here(): ${off.join('; ')} (lua/data carries no comments here: phases not checked)`);
+      else t.check('coop.off_here() lists only items still open (every name it gives is an unresolved row of the open phases)',
         later.every((x) => x.phases.length > 0 && x.phases.every((p) => ['Q6', 'Q7'].includes(p))),
         later.map((x) => `${x.item} [${x.phases.join(',') || 'no phase'}]`).join('; '));
       const hb0 = await Promise.all(es.map((e) => mb.r32(e, 'HEARTBEAT')));

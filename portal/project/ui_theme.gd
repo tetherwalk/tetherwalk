@@ -6,7 +6,8 @@
 ## Regular and Bold) reads every UI token; the pixel font (pixel_font.gd) keeps display and title-l (TitleLabel, HeadingLabel) and is
 ## the whole UI when [ui] font = pixel (every size then snaps to a multiple of 8, at least 16). build makes the one shared Theme; rebuild refills it in place when the theme or the contrast changes
 ## (ui_prefs.gd), so every control restyles at once with no screen restart.
-## Theme type variations: PrimaryButton (the one main action of a screen), DangerButton, CardPanel, SelectedCard, DialogPanel,
+## Theme type variations: PrimaryButton (the one main action of a screen), DangerButton, ChoiceButton (a toggle of a group of choices,
+## ui.gd choice_toggle), CardPanel, SelectedCard, DialogPanel,
 ## TitleLabel, HeadingLabel, DimLabel, ErrorLabel, CodeLabel, TagLabel (the "Experimental" mark). Nothing here imitates any game's
 ## or company's art.
 extends RefCounted
@@ -19,6 +20,9 @@ const BrandMark := preload("res://brand_mark.gd")
 const PX := 2 # screen pixels per art pixel (the pixel art of the emblem, the arrows and the touch keys)
 const FONT_REGULAR := "res://fonts/AtkinsonHyperlegibleNext-Regular.ttf"
 const FONT_BOLD := "res://fonts/AtkinsonHyperlegibleNext-Bold.ttf"
+# Atkinson has no Cyrillic: these draw it (Noto Sans cut down by tools/subset-font.py)
+const FALLBACK_REGULAR := "res://fonts/NotoSansCyrillic-Regular.ttf"
+const FALLBACK_BOLD := "res://fonts/NotoSansCyrillic-Bold.ttf"
 const MIN_BUTTON := 56 # touch-friendly height of a button or a text box
 
 # No text of the portal is drawn under this many units; at UI size Normal a unit is about one dp
@@ -31,6 +35,7 @@ static var _bold: Font # Atkinson Bold
 static var _code: Font # Atkinson Bold with tabular figures (room codes, the local IP)
 static var _pal: Dictionary = {}
 static var _chevrons := {}
+static var _ticks := {}
 static var _sized := {} # variation name -> [base type, px]: the font-size variations made on demand by sized
 
 
@@ -71,6 +76,8 @@ static func build() -> Theme:
 		return _theme
 	_theme = Theme.new()
 	_fill(_theme)
+	for n in _sized: # asked for before the first screen: left out, such a label was drawn in the default font, without its colour
+		_add_sized(_theme, n)
 	return _theme
 
 
@@ -78,12 +85,16 @@ static func build() -> Theme:
 static func rebuild() -> void:
 	_pal = {}
 	_chevrons = {}
+	_ticks = {}
 	if _theme == null:
 		return
-	_theme.clear()
-	_fill(_theme)
+	# Filled apart and merged: every value set on a Theme in use makes the whole tree restyle itself, and there are hundreds of them
+	var fresh := Theme.new()
+	_fill(fresh)
 	for n in _sized:
-		_add_sized(n)
+		_add_sized(fresh, n)
+	_theme.clear()
+	_theme.merge_with(fresh)
 	var tree := Engine.get_main_loop() as SceneTree
 	if tree != null:
 		for n in tree.get_nodes_in_group(BOUND):
@@ -126,14 +137,23 @@ static func sized(c: Control, px: int) -> void:
 	var n := "%s%d" % [base, px]
 	if not _sized.has(n):
 		_sized[n] = [base, px]
-		if _theme != null:
-			_add_sized(n)
+		if _theme != null: # merged, so the tree restyles itself once
+			var one := Theme.new()
+			_add_sized(one, n)
+			_theme.merge_with(one)
 	c.theme_type_variation = n
 
 
-static func _add_sized(n: String) -> void:
-	_theme.set_type_variation(n, _sized[n][0])
-	_theme.set_font_size("font_size", n, _px(_sized[n][1]))
+## The size a label of kind `base` really draws at when asked for px: what must be measured to know whether its text fits
+static func sized_px(base: String, px: int) -> int:
+	if base in ["TitleLabel", "HeadingLabel"] and UiPrefs.pixel_titles(): # the pixel font only draws whole multiples of 8 and took the next one up: a title asked to be smaller was not
+		return maxi(MIN_TEXT, floori(_px(px) / 8.0) * 8)
+	return _px(px)
+
+
+static func _add_sized(t: Theme, n: String) -> void:
+	t.set_type_variation(n, _sized[n][0])
+	t.set_font_size("font_size", n, sized_px(_sized[n][0], _sized[n][1]))
 
 
 static func _fill(t: Theme) -> void:
@@ -145,6 +165,8 @@ static func _fill(t: Theme) -> void:
 	if clean and _regular == null:
 		_regular = load(FONT_REGULAR)
 		_bold = load(FONT_BOLD)
+		_regular.fallbacks = [load(FALLBACK_REGULAR)]
+		_bold.fallbacks = [load(FALLBACK_BOLD)]
 		var tab := FontVariation.new()
 		tab.base_font = _bold
 		tab.opentype_features = {"tnum": 1}
@@ -193,6 +215,12 @@ static func _fill(t: Theme) -> void:
 	_button(t, "ChosenButton", p.surface_3, p.surface_3_hover, p.surface_3_hover, p.accent, p.text, "Button")
 	t.set_stylebox("normal", "ChosenButton", _flat(p.surface_3, p.accent, 3, Tokens.RADIUS, 14, 10))
 	t.set_stylebox("hover", "ChosenButton", _flat(p.surface_3_hover, p.accent, 3, Tokens.RADIUS, 14, 10))
+	# a pick in a group of toggles (ui.gd choice_toggle): the one that is on has a 3-unit accent border and a tick, never a fill (a filled
+	# button is the main action) and never a ring with a gap (that is the focus)
+	_button(t, "ChoiceButton", p.surface_3, p.surface_3_hover, p.surface_3_hover, p.border, p.text, "Button")
+	for state in ["pressed", "hover_pressed"]:
+		t.set_stylebox(state, "ChoiceButton", _flat(p.surface_3, p.accent, 3, Tokens.RADIUS, 16, 12))
+	t.set_constant("h_separation", "ChoiceButton", 8)
 	for kind in ["CheckBox", "CheckButton"]: # their own types: otherwise the Button boxes would be drawn behind the tick
 		for state in ["normal", "hover", "pressed", "disabled", "hover_pressed"]:
 			var e := StyleBoxEmpty.new()
@@ -254,7 +282,9 @@ static func _fill(t: Theme) -> void:
 		t.set_color("caret_color", kind, p.accent_text)
 		t.set_color("selection_color", kind, Color(p.accent, 0.45))
 		t.set_color("font_selected_color", kind, p.text)
-	t.set_constant("caret_width", "LineEdit", 4)
+	t.set_color("font_readonly_color", "TextEdit", p.text_muted) # a code to copy: the engine's pale default was unreadable on the light theme
+	t.set_color("font_uneditable_color", "LineEdit", p.text_muted)
+	t.set_constant("caret_width", "LineEdit", 2) # at 4 it hid half of the first letter
 	t.set_constant("minimum_character_width", "LineEdit", 4)
 
 	# tabs of the settings pages
@@ -574,6 +604,17 @@ static func chevron(open: bool) -> Texture2D:
 			img.rotate_90(COUNTERCLOCKWISE) # pointing right
 		_chevrons[open] = _tex(img)
 	return _chevrons[open]
+
+
+## The tick of a chosen ChoiceButton; off, a blank of the same size, so the button keeps its width when picked.
+static func tick(on: bool) -> Texture2D:
+	if not _ticks.has(on):
+		var img := Image.create_empty(8 * PX, 6 * PX, false, Image.FORMAT_RGBA8)
+		if on:
+			for at: Vector2i in [Vector2i(0, 2), Vector2i(1, 3), Vector2i(2, 4), Vector2i(3, 3), Vector2i(4, 2), Vector2i(5, 1), Vector2i(6, 0)]:
+				img.fill_rect(Rect2i(at * PX, Vector2i(2, 2) * PX), color("accent_text"))
+		_ticks[on] = _tex(img)
+	return _ticks[on]
 
 
 ## The strip behind the room status and the notices drawn over the game (bitmap text has no outline to keep it readable).

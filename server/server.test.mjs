@@ -281,6 +281,8 @@ test('an empty room expires after its time to live', async () => {
 test('deliveries: ids per destination, kept until the joint save, resent on hi, dropped when the sender reloads', async () => {
   const s = await start();
   const { a, b, code } = await room(s);
+  b.send({ t: 'hi', n: 0, q: 0 });
+  assert.equal((await a.next()).t, 'hi');
   a.send({ t: 'gf', item: 1, b: 2 });
   a.send({ t: 'gf', item: 2, b: 3 });
   assert.deepEqual(await b.next(), { t: 'gf', item: 1, b: 2, id: 1 });
@@ -394,5 +396,23 @@ test('an idle connection is closed', async () => {
   const a = await connect(s);
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(a.closed, true);
+  await s.stop();
+});
+
+test('a delivery waits for the greeting, and in a room made again it is numbered after what the game already has', async () => {
+  const s = await start();
+  const { a, b } = await room(s);
+  a.send({ t: 'gf', k: 1, i: 5 });
+  a.send({ t: 'gf', k: 1, i: 6 });
+  a.send({ t: 'pm', d: 'after' });
+  assert.equal((await b.next()).t, 'pm', 'nothing given goes out before the hi');
+  b.send({ t: 'hi', q: 50 });
+  const first = await b.next();
+  const second = await b.next();
+  assert.deepEqual([first.i, first.id, second.i, second.id], [5, 51, 6, 52]);
+  assert.equal((await a.next()).t, 'hi');
+  a.send({ t: 'gf', k: 1, i: 7 });
+  const third = await b.next();
+  assert.deepEqual([third.i, third.id], [7, 53], 'and after it they go out at once');
   await s.stop();
 });

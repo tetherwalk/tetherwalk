@@ -236,6 +236,7 @@ static func build(status: Dictionary, prefs: ObsPrefs, icons: Array = [], tints 
 		"deaths": {"me": num(me.get("deaths")), "partner": num(pa.get("deaths"))},
 		"room": text(status.get("room")) if (prefs.value("show_room") and status.get("in_room", false) == true) else "",
 		"labels": ObsPrefs.labels(),
+		"lang": Lang.code, # the page's upper-casing follows it (Turkish dotted I)
 		"icons": [],
 		"tints": {},
 		"art": [],

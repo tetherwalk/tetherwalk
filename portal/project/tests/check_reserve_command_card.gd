@@ -37,7 +37,8 @@ class FakeCore extends RefCounted:
 		return PackedStringArray()
 
 	func run_lua(code: String) -> bool:
-		lua.append(code)
+		if code != "coop.perf()": # main.gd asks it by the clock, whatever the check just pressed
+			lua.append(code)
 		return true
 
 	func unload() -> void:
@@ -199,6 +200,8 @@ func state_rows() -> void:
 	ok("status_choosing_makes_the_line", c.notice() == "Carl is choosing")
 	c.take_status({"trio": {"you": 0, "hold": 1}})
 	ok("status_hold_makes_the_away_line", c.notice() == "Carl is disconnected: the battle waits")
+	c.take_status({"in_room": true, "trio": {"you": 0, "hold": 1, "slow": true}})
+	ok("status_slow_says_how_to_go_on", c.notice().begins_with("Carl has not answered for a minute."), c.notice())
 	c.take_status({"trio": {"you": 0}})
 	ok("status_without_either_ends_it", c.notice() == "")
 	c.take_status({"rc": bc("mon", 9)})
@@ -644,8 +647,8 @@ func lang_rows() -> void:
 	bagm.open_bag()
 	bagm.choose_item(13)
 	var keys := ["%s commands", "Command", "That was refused. Choose again.", "Target", "%s (ally)", "Lv %d", "Command card", "Switch to %s", "Bag",
-		"The fighter's game cannot use items in a battle like this one.", "Use an item from your own bag on one of the two Pokemon. It leaves your bag only when their game confirms it was used.", "%s x%d", "Use it on", "Nothing in your bag can be used in battle.", "Item %d", "Run", "A reserve cannot run from a battle.", "Move %d", "%s is choosing", "%s is disconnected: the battle waits", "Back", "Foe", "Player %d"]
-	for code in ["es", "fr", "de", "it"]:
+		"The fighter's game cannot use items in a battle like this one.", "Use an item from your own bag on one of the two Pokémon. It leaves your bag only when their game confirms it was used.", "%s x%d", "Use it on", "Nothing in your bag can be used in battle.", "Item %d", "Run", "A reserve cannot run from a battle.", "Move %d", "%s is choosing", "%s is disconnected: the battle waits", "Back", "Foe", "Player %d"]
+	for code in Lang.CODES.slice(1):
 		Lang.set_code(code)
 		Lang.missing.clear()
 		var card := CommandCard.build(c, hs())
@@ -666,7 +669,9 @@ func lang_rows() -> void:
 		for ty in range(18):
 			t.append(MoveData.type_word(ty))
 		ok("card_in_%s_has_no_gap" % code, Lang.missing.is_empty(), str(Lang.missing.keys()))
-		var same: Array = keys.filter(func(k): return Lang.t(k) == k and k not in ["PP %d", "%s x%d"] and not (code == "de" and k == "Item %d"))
+		var words: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://lang/same.json"))
+		var allowed: Array = words.all + words.get(code, []) # identical to English on purpose
+		var same: Array = keys.filter(func(k): return Lang.t(k) == k and k not in allowed and not (code == "de" and k == "Item %d"))
 		ok("keys_in_%s_are_translated" % code, same.is_empty(), str(same))
 		ok("card_texts_in_%s_carry_no_english_line" % code, not t.any(func(x): return x.contains("refused") or x.contains("Switch to") or x.contains("cannot use items") or x.contains("Use it on") or x.contains("cannot run")), str(t))
 		ok("lines_in_%s_name_the_seat_in_the_language" % code, l1 == Lang.t("%s is choosing") % Lang.t("Player %d") % 2 or l1 == Lang.t("%s is choosing") % (Lang.t("Player %d") % 2), l1)

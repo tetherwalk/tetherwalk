@@ -7,6 +7,9 @@
 
 extends RefCounted
 
+const SavePeek := preload("res://save_peek.gd")
+const SavesScreen := preload("res://saves_screen.gd")
+const SessionDiary := preload("res://session_diary.gd")
 const CrashLog := preload("res://crash_log.gd")
 const ExtrasEvents := preload("res://extras_events.gd")
 const HackCfg := preload("res://hack_cfg.gd")
@@ -16,8 +19,12 @@ const Lang := preload("res://lang.gd")
 const NameStep := preload("res://name_step.gd")
 const TwoPlayers := preload("res://two_players.gd")
 const LocalGame := preload("res://local_game.gd")
+const ModCheck := preload("res://mod_check.gd")
 const MyGames := preload("res://my_games.gd")
 const NoticeFilter := preload("res://notice_filter.gd")
+const OnlineBridge := preload("res://online_bridge.gd")
+const InviteLink := preload("res://invite_link.gd")
+const ReachProbe := preload("res://reach_probe.gd")
 const Notices := preload("res://notices.gd")
 const Portal := preload("res://portal.gd")
 const Relay := preload("res://relay.gd")
@@ -67,6 +74,7 @@ func _overflow_button(tip: String, on_press: Callable) -> Button:
 	var b := UI.button("...", on_press, "ghost")
 	b.name = "Overflow"
 	b.tooltip_text = tip
+	UI.speak(b, tip)
 	b.custom_minimum_size.x = UITheme.MIN_BUTTON
 	return b
 
@@ -79,7 +87,7 @@ func _partner_menu(i: int) -> void:
 		{"text": Lang.t("Play again"), "name": "PlayAgainPartner", "on": func(): _play_again(i)},
 		{"text": Lang.t("Rename..."), "name": "RenamePartner", "on": func(): _rename_dialog(i)},
 		{"text": Lang.t("Forget"), "kind": "danger", "name": "ForgetPartner", "on": func(): _confirm_forget(i)},
-		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "partner_menu"})
+		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "partner_menu", "menu": true})
 
 func _rename_dialog(i: int) -> void:
 	if i >= shell.friends.list.size():
@@ -125,8 +133,135 @@ func _continue_card_of(i: int) -> Dictionary:
 
 # Join (the button or Enter in the code field): the game to play first, the one this room's partner shared selected
 func _join_code(code: String) -> void:
-	var i = shell.friends.find(_server_text(""), Portal.filter_room(code) if code != "" else code, false)
-	_choose_slot(SlotStore.KIND_TOGETHER, func(): _play(code), str(shell.friends.list[i].get("pair", "")) if i >= 0 else "")
+	var server := ""
+	var inv: Dictionary = shell.link_invite
+	if not inv.is_empty() and code.to_upper() == inv.room:
+		if not _invite_game(inv):
+			return
+		server = _invite_server(inv)
+	var i = shell.friends.find(_server_text(server), Portal.filter_room(code) if code != "" else code, false)
+	_choose_slot(SlotStore.KIND_TOGETHER, func(): _play(code, server), str(shell.friends.list[i].get("pair", "")) if i >= 0 else "")
+
+# ---- an invitation to an online room (invite_link.gd): it fills the join step in, the player presses Join --------------
+
+## A pasted, scanned or received link. False when the online rooms are off (the text is not for this build)
+func open_invite(text: String) -> bool:
+	if not InviteLink.parse_far(text).is_empty():
+		return _open_far(text)
+	if not shell.online_rooms:
+		return false
+	if shell.core != null:
+		shell.panels_ctl._game_notice(Lang.t("Leave the game first, then open the invitation again."))
+		return true
+	var inv := InviteLink.parse(text)
+	CrashLog.note("invite", "refused" if inv.has("error") else "opened") # never the code or the server
+	if inv.has("error"):
+		UI.choice(Lang.t("Invitation"), str(inv.error), [{"text": Lang.t("OK"), "cancel": true}], {"name": "InviteRefused", "owner": shell})
+		return true
+	NoticeFilter.remember_room(inv.room)
+	shell.link_invite = inv
+	shell.room_edit.text = inv.room
+	shell.lobby_ctl._room_edited()
+	_invite_game(inv)
+	return true
+
+# A game on a virtual network: "Join with a code" with the address and the code filled in. Join stays the player's: a link opens no connection.
+func _open_far(text: String) -> bool:
+	if shell.core != null:
+		shell.panels_ctl._game_notice(Lang.t("Leave the game first, then open the invitation again."))
+		return true
+	if _busy_page():
+		UI.choice(Lang.t("Invitation"), Lang.t("Leave the game first, then open the invitation again."), [{"text": Lang.t("OK"), "cancel": true}], {"name": "InviteRefused", "owner": shell})
+		return true
+	CrashLog.note("invite", "virtual network") # never the code or the address
+	if not is_instance_valid(shell.join_screen):
+		shell.games_ctl._join_with_code()
+	return shell.join_screen._take_far_link(text)
+
+# Whether a page over the lobby is a game of its own: a room this device hosts, or a modified game being played
+func _busy_page() -> bool:
+	return shell.screens.entries.any(func(e: Dictionary) -> bool:
+		var p: Control = e.screen
+		if p is LocalGame:
+			return p.hosting()
+		return is_instance_of(p, load("res://screens/modified_play.gd")))
+
+## A link opens the join page over whatever is open. The pages in sight wait hidden: uncover_pages when it closes, close_pages when it plays
+func cover_pages() -> Array:
+	var pages: Array = shell.screens.entries.map(func(e: Dictionary) -> Control: return e.screen).filter(func(p: Control) -> bool: return p.visible)
+	for p: Control in pages:
+		p.hide()
+	return pages
+
+func uncover_pages(pages: Array) -> void:
+	var left := pages.filter(func(p: Variant) -> bool: return is_instance_valid(p) and not p.is_queued_for_deletion())
+	shell.lobby.visible = left.is_empty()
+	for p: Control in left:
+		p.show()
+		if p is LocalGame:
+			p._host._give_up() # its hosting had failed under the link: the lobby, not an empty page
+
+func close_pages(pages: Array) -> void:
+	for i in range(pages.size() - 1, -1, -1): # the topmost first
+		var p: Variant = pages[i]
+		if not is_instance_valid(p) or p.is_queued_for_deletion():
+			continue
+		if p == shell.setup_screen: # not finished: it is offered again at the next start
+			shell.setup_screen = null
+			p.queue_free()
+		elif p.has_signal("closed") or p.has_signal("back"):
+			p.emit_signal("closed" if p.has_signal("closed") else "back")
+		else:
+			p.queue_free()
+
+# The invitation's game selected; when it is not here, the Local join's words and its button that adds it
+func _invite_game(inv: Dictionary) -> bool:
+	var game := str(inv.game)
+	var sha1: String = shell.games_ctl._sha1_of_game(game)
+	if sha1 != "" and shell.lobby_ctl._missing_of(sha1) == "":
+		shell.games_ctl._select_game_of({"sha1": sha1})
+		shell._refresh_play()
+		return true
+	var base := JoinGame.base_sha1(game)
+	var base_here := base != "" and FileAccess.file_exists(shell.library.rom_path(base))
+	var add: Callable = shell.roms_ctl._browse_patch if (bool(JoinGame.catalog(game).get("hack", false)) and base_here) else shell.roms_ctl._browse
+	UI.choice(Lang.t("You do not have this game"), JoinGame.missing_text(game), [
+		{"text": Lang.t("Add it"), "kind": "primary", "name": "join_add", "on": add},
+		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "JoinMissing", "owner": shell})
+	return false
+
+# The relay an invitation means: the one it names, else the default one (not whatever this device has typed in Settings)
+func _invite_server(inv: Dictionary) -> String:
+	return str(inv.relay) if inv.relay != "" else Portal.DEFAULT_SERVER
+
+## A link scanned or pasted on a join screen: the screen closes and the lobby's join step takes it
+func _wire_invite(s: Node) -> void:
+	if shell.online_rooms:
+		s.open_invite = func(text: String):
+			s.closed.emit()
+			open_invite(text)
+
+var intent_of: Callable = _intent_link # a check names the link here
+
+# The link the app was started with (the command line, or Android's intent), and on Android the one that brought it back
+func _open_launch_invite(starting: bool) -> void:
+	var link := InviteLink.from_args(OS.get_cmdline_args() + OS.get_cmdline_user_args()) if starting else ""
+	if link == "":
+		link = intent_of.call()
+	if link != "":
+		open_invite(link)
+
+# Android: the link of the intent that opened the app, taken once. "" elsewhere and for a plain start
+func _intent_link() -> String:
+	if not Engine.has_singleton("AndroidRuntime"):
+		return ""
+	var activity: Variant = Engine.get_singleton("AndroidRuntime").getActivity()
+	var intent: Variant = activity.getIntent() if activity != null else null
+	var data: Variant = intent.getDataString() if intent != null else null
+	if data == null or not InviteLink.is_invite(str(data)):
+		return ""
+	intent.setData(null)
+	return str(data)
 
 # the pair id of the newest Local game partner ("" when none)
 func _local_pair() -> String:
@@ -248,6 +383,7 @@ func _show_settings(page: String, send: bool, scope: String, slot: int, from: Co
 	s.overlay_changed.connect(shell.boxes_ctl._restyle_overlays)
 	s.ui_size_changed.connect(shell._fit_scale)
 	s.tutorial_requested.connect(func(): shell.lobby_ctl._show_tutorial(Callable(), s))
+	s.shortcuts_requested.connect(shell._open_shortcuts)
 	s.update_check_requested.connect(func(): shell.updater.manual())
 	s.setup_requested.connect(func(): shell.lobby_ctl._show_setup(s))
 	s.achievements_changed.connect(func(on: bool):
@@ -371,7 +507,7 @@ func _on_restored(cfg_changed: bool) -> void:
 		shell.sound_prefs.apply()
 		shell.stream_prefs.load_from(shell.cfg)
 		shell.obs_ctl.set_panel(shell.stream_prefs.value("on"))
-		shell.ach_on = shell.cfg.get_value("achievements", "on", true) != false
+		shell.ach_on = not is_same(shell.cfg.get_value("achievements", "on", true), false)
 		shell.gamepad.load_from(shell.cfg)
 		shell.friends.load_from(shell.cfg)
 		shell.selected_rom = shell.lobby_ctl._stored_selection()
@@ -407,6 +543,7 @@ func _open_local(host := false, cont := {}) -> void:
 	s.saves_dir = shell.library.checkpoints_path(shell.selected_rom, slot) if shell.selected_rom != "" else ""
 	var pair: Variant = shell.cfg.get_value("portal", "local_pair", {})
 	s.cannot_play = _cannot_play
+	_wire_invite(s)
 	s.setup(start_relay, func(info: Dictionary): shell.local_info = info, str(shell.cfg.get_value("portal", "local_server", Settings.server(shell.cfg))), null, _play_missing,
 		pair if pair is Dictionary else {}, _remember_pairing)
 	s.closed.connect(func():
@@ -422,11 +559,11 @@ func _open_local(host := false, cont := {}) -> void:
 		s.queue_free()
 		shell.lobby.show()
 		var wifi := s.game_wifi()
+		var hotspot: bool = server.begins_with("127.") and str(shell.local_info.get("ssid", "")) != ""
 		shell.slot_pick = slot
-		_play(room, server, true, false, s.prefer) # the online server in the lobby is left as it was
-		if shell.core != null: # what Android may take away while the app sleeps, and what the game asks for again on resume
-			shell.game_wifi = wifi
-			shell.game_hotspot = server.begins_with("127.") and str(shell.local_info.get("ssid", "")) != "")
+		_play(room, server, true, false, s.prefer, func(): # the online server in the lobby is left as it was
+			shell.game_wifi = wifi # what Android may take away while the app sleeps, and what the game asks for again on resume
+			shell.game_hotspot = hotspot))
 	shell.screens.push(s, s.request_back) # one level up inside it first (the saves, the waiting card), and a host is asked before leaving
 	shell.add_child(s)
 
@@ -471,7 +608,7 @@ func _play_alone(asked := false, target := 0) -> void:
 		_port_busy(_play_alone.bind(true, target))
 		return
 	shell.slot_pick = target if target > 0 else _kind_slot(SlotStore.KIND_ALONE)
-	_play("", "127.0.0.1:%d" % Portal.LOCAL_PORT, true, true)
+	_play("", "127.0.0.1:%d" % Portal.own_port, true, true)
 
 # The place a game of `kind` starts in when none was picked (slot_pick 0): the game of that kind played last, else the newest saved or first
 # configured one, else a free place (SlotScreen.preselect, the same choice the slot list marks: the kind's usual number first, then the first
@@ -495,6 +632,8 @@ func _copy_to_alone(plan := {}) -> void:
 	var why: String = SlotCopy.apply(shell.roms_ctl._slot_store(), shell.library, shell.selected_rom, plan, shell.cfg) if not plan.is_empty() else "nothing"
 	if why != "":
 		CrashLog.note("game", "copy to the own slot failed: " + why)
+		UI.choice(Lang.t("Copy the pair's game"), Lang.t("Could not copy the pair's game. It is still where it was."),
+			[{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok"}], {"name": "copy_failed_dialog", "owner": shell})
 		return
 	if int(plan.from) == RomLibrary.SLOT_TOGETHER and int(plan.to) == RomLibrary.SLOT_ALONE:
 		Settings.copy_together_to_alone(shell.cfg) # the legacy sections, for older builds (they read only slots 1 and 2)
@@ -518,8 +657,18 @@ func start_relay() -> String:
 		return ""
 	var r := Relay.new()
 	r.single_room_join = true # the other phone joins by scanning the QR: no room code to type, but the QR's secret (docs/protocol.md)
+	Portal.own_port = Portal.LOCAL_PORT
 	if r.listen(Portal.LOCAL_PORT) != OK:
-		return "port_busy"
+		var free := 0
+		for p in Portal.LOCAL_PORTS_MORE:
+			# never discovery's number: the relay's voice socket takes the same number on UDP (relay.gd _voice_open)
+			if p != Portal.FIND_PORT and r.listen(p) == OK:
+				free = p
+				break
+		if free == 0:
+			return "port_busy"
+		Portal.own_port = free
+		CrashLog.note("local game", "port %d is taken: using %d" % [Portal.LOCAL_PORT, free])
 	shell.relay = r
 	shell.beacon = LanBeacon.new() # a joiner on the same home Wi-Fi finds this relay by asking
 	shell.beacon.lookup = func(code: String) -> Dictionary: # a joiner typed a room code: only the device that holds it answers
@@ -534,7 +683,7 @@ func start_relay() -> String:
 		a["room"] = code
 		return a
 	shell.beacon.alone_asked.connect(func(_pair: String): shell.solo_ctl.partner_alone_asked()) # an alone guest asked for this host's pair
-	if shell.beacon.listen(Portal.FIND_PORT, Portal.LOCAL_PORT) != OK: # not fatal: the joiner can still type the server
+	if shell.beacon.listen(Portal.FIND_PORT, Portal.own_port) != OK: # not fatal: the joiner can still type the server
 		CrashLog.note("local game", "LAN discovery off: UDP port %d is taken" % Portal.FIND_PORT)
 	return ""
 
@@ -571,12 +720,32 @@ func _hack_problem(r: Dictionary, sha1: String) -> void:
 func _server_text(server := "") -> String:
 	return server if server != "" else Settings.server(shell.cfg).strip_edges()
 
+func ask_damaged_save(library: RomLibrary, sha1: String, slot: int, offer: String, shared: bool, start: Callable, cancel := func(): pass) -> void:
+	Notices.open("D55", shell, {"when": SavesScreen.date_text(int(offer.get_slice("-", 0))), "shared": shared}, {
+		"use": func():
+			var why := library.restore_backup(sha1, slot, offer)
+			if why == "":
+				start.call(false)
+			else:
+				CrashLog.note("game", "save copy not restored: " + why)
+				Notices.open("D53", shell, {}, {"retry": func(): start.call(false), "cancel": cancel}),
+		"anyway": func(): start.call(true),
+		"cancel": cancel})
+
 # Start the game and connect: room "" creates a room, a code joins that room. solo: "Play alone" (its own rolling autosave);
 # prefer: the joint checkpoint picked on the Local game screen ("" = the newest both games have).
-func _play(room: String, server := "", local := false, solo := false, prefer := "") -> void:
+# `after` runs once the game is running (at once, or after a question was answered); `anyway`: the damaged save was accepted.
+func _play(room: String, server := "", local := false, solo := false, prefer := "", after := Callable(), anyway := false) -> void:
 	var picked: int = shell.slot_pick # the place a wizard or a join made for this start: freed again if the game never runs
 	var text := _server_text(server)
 	var srv := Portal.parse_server(text)
+	var modded = shell.roms_ctl.modified.lib # a modified game starts only while the check says it may (modified_library.gd)
+	var is_modded: bool = modded.exists(shell.selected_rom)
+	if is_modded and not modded.full_coop(shell.selected_rom):
+		shell.slot_pick = 0
+		_free_unplayed(picked)
+		shell.roms_ctl.modified._problem(modded.coop_line(shell.selected_rom))
+		return
 	var missing := _play_missing()
 	if missing != "":
 		shell.slot_pick = 0
@@ -596,8 +765,38 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	_remember_server(text, local)
 
 	DirAccess.make_dir_recursive_absolute(shell.library.saves_dir)
+	if not Portal.can_write(shell.library.saves_dir):
+		CrashLog.note("game", "no room to save")
+		shell.slot_pick = 0
+		_free_unplayed(picked)
+		if local:
+			_release_wifi()
+		Notices.open("D53", shell, {}, {"retry": func(): _play(room, server, local, solo, prefer, after, anyway)})
+		return
 	var slot = shell.slot_pick if shell.slot_pick > 0 else _kind_slot(SlotStore.KIND_ALONE if solo else SlotStore.KIND_TOGETHER) # a slot picked in the list; else the game of this kind played last, else a free place (any place takes either kind)
 	shell.slot_pick = 0
+	var offer: String = "" if anyway else shell.library.damaged_save_offer(shell.selected_rom, slot)
+	if offer != "": # asked before anything of this start is written
+		var again := func(skip: bool):
+			shell.slot_pick = slot
+			_play(room, server, local, solo, prefer, after, skip)
+		var view := SavesScreen.disk_view(shell.library.checkpoints_path(shell.selected_rom, slot))
+		var shared: bool = not solo and [view.get("auto", []), view.get("slots", [])].any(func(l: Array) -> bool: return l.any(func(e: Variant) -> bool: return e is Dictionary))
+		ask_damaged_save(shell.library, shell.selected_rom, slot, offer, shared, again, func():
+			_free_unplayed(picked)
+			if local:
+				_release_wifi())
+		return
+	var copied := false
+	if is_modded:
+		var ready: Dictionary = modded.before_coop(shell.selected_rom) # the first start with a saved game keeps a copy of it
+		if ready.has("error"):
+			_free_unplayed(slot)
+			if local:
+				_release_wifi()
+			shell.roms_ctl.modified._problem(str(ready.error))
+			return
+		copied = ready.copied
 	var bound = shell.settings.bind_slot(shell.roms_ctl._slot_store(), shell.selected_rom, slot, "alone" if solo else "together", shell.cfg) # the slot's values come from its record
 	if bound != "":
 		CrashLog.note("game", "slot store: " + bound)
@@ -630,6 +829,8 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	CrashLog.note("game", "load (%s, room %s)" % ["local" if local else "online", room if room != "" else "new"])
 	var loaded: bool = shell.core.load_rom_bytes(image, save) if is_hack else shell.core.load_rom(ProjectSettings.globalize_path(shell.library.rom_path(shell.selected_rom)), save)
 	image = PackedByteArray()
+	if loaded: # before the entry point: a modified game's clean game, cleared for every other
+		shell.core.run_lua(ModCheck.base_lua(shell.library.modified_record(shell.selected_rom)))
 	if not loaded or not shell.core.load_script(Portal.lua_main()):
 		var why = "\n".join(shell.core.take_logs())
 		shell.core = null
@@ -677,6 +878,8 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	shell.last_refused_n = 0
 	shell.last_req_key = ""
 	shell.had_partner = false
+	shell.link_quality.clear()
+	shell.link_quality.told = false
 	shell.tracked_room = ""
 	shell.game_wifi = {}
 	shell.game_hotspot = false
@@ -685,9 +888,17 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	shell.hotspot_lost = false
 	shell.hotspot_asked = false
 	shell.roms_ctl._slot_store().update(shell.selected_rom, slot, {"provisional": false}, shell.cfg) # the game ran: the save file is kept from now on
+	var store = shell.roms_ctl._slot_store()
+	var sha: String = shell.selected_rom
+	shell.diary.begin(shell.library.diary_path(sha, slot), save, SavePeek.game_of(sha, HackCfg.id_of_scopes(shell.settings.scopes)),
+		func() -> String: return SessionDiary.partner_name(store, sha, slot, shell.cfg, shell.friends.list))
 	_connect(room)
 	shell.lobby.queue_free()
 	shell.game_ctl._game_screen()
+	if after.is_valid():
+		after.call()
+	if copied:
+		shell._game_notice(Lang.t("A copy of your saved game was kept before playing together."))
 
 # Frees the save file a New game wizard or a join made when its game never ran (SlotStore.free_if_unplayed); true when it did
 func _free_unplayed(slot: int) -> bool:
@@ -702,15 +913,43 @@ func _free_unplayed(slot: int) -> bool:
 # 192.168.49.1 or 127.0.0.1), and only a joiner's gateway is worth keeping: the host's own relay is "this device".
 func _remember_server(text: String, local: bool) -> void:
 	if not local:
-		shell.cfg.set_value("portal", "server", text)
+		if shell.link_invite.is_empty() or text != _invite_server(shell.link_invite): # an invitation's server is for that room only
+			shell.cfg.set_value("portal", "server", text)
 	elif not text.begins_with("127."):
 		shell.cfg.set_value("portal", "local_server", text)
 	shell.roms_ctl._save_cfg()
+
+# Where the game dials: the server itself, or for tls:// this device's end of the bridge. The reach probes stay on the real
+# address (the bridge accepts at once even when the server is down).
+func dial(srv: Dictionary) -> Dictionary:
+	if not srv.get("tls", false):
+		return srv
+	if shell.bridge == null or not shell.bridge.serves(srv.host, srv.port):
+		if shell.bridge != null:
+			shell.bridge.stop()
+		shell.bridge = OnlineBridge.new()
+		shell.bridge.link_closed.connect(_bridge_closed)
+		shell.bridge.start(srv.host, srv.port, shell.bridge_roots) # on failure local_port() is 0: the connect fails, nothing goes out in clear
+	return {"host": "127.0.0.1", "port": shell.bridge.local_port()}
+
+# The server answers but the secure channel to it fails: said once per bridge, the client goes on trying by itself
+func _bridge_closed(reason: String) -> void:
+	var m := Notices.bridge_notice(reason)
+	if m.is_empty() or shell.core == null or shell.bridge.get_meta("told", false):
+		return
+	shell.bridge.set_meta("told", true)
+	var p: Dictionary = m.p
+	if ReachProbe.offline(IP.get_local_addresses()):
+		p["why"] = "offline"
+	p["hide"] = ["retry"] # the client tries again by itself: a second connect by hand would ask for another room
+	Notices.open(m.id, shell, p, {"quit": shell.flow_ctl._quit_to_lobby, "change": shell.flow_ctl._change_address})
 
 # The client's socket:connect blocks the app until the host answers, so the host is probed first (reach_probe.gd, a frame at a time)
 # and the client is only told to connect once its port accepted a connection (_poll_reach).
 func _connect(room: String) -> void:
 	NoticeFilter.remember_room(room) # the code of a room this device joins never shows in a notice
+	if shell.bridge != null:
+		shell.bridge.set_meta("told", false) # a new attempt says it again
 	var srv = Portal.parse_server(shell.server_text)
 	if srv.has("error"): # no server set: nothing to connect to (a join without a server set has nothing to connect to)
 		return
@@ -749,7 +988,8 @@ func _poll_reach() -> void:
 	if kind == "switch":
 		var sw = Portal.parse_server(shell.server_text)
 		if verdict == "yes":
-			shell.core.run_lua(Portal.switch_call(sw.host, sw.port, shell.probe_room))
+			var sd := dial(sw)
+			shell.core.run_lua(Portal.switch_call(sd.host, sd.port, shell.probe_room))
 		else:
 			CrashLog.note("game", "live join: no answer from %s:%d" % [sw.host, sw.port])
 			shell.solo_ctl.later()
@@ -758,11 +998,13 @@ func _poll_reach() -> void:
 	if kind == "first":
 		var srv = Portal.parse_server(shell.server_text)
 		if verdict == "yes":
-			shell.core.run_lua(Portal.connect_call(srv.host, srv.port, shell.probe_room, shell.room_seats))
+			var d := dial(srv)
+			shell.core.run_lua(Portal.connect_call(d.host, d.port, shell.probe_room, shell.room_seats, shell.trio_room.seat_in(shell.cfg, shell.probe_room)))
 		else:
 			CrashLog.note("game", "no answer from %s:%d" % [srv.host, srv.port])
 			if shell.notice != null:
-				Notices.open("D13", shell, {"where": "%s:%d" % [srv.host, srv.port]}, {
+				var why: String = "offline" if ReachProbe.offline(IP.get_local_addresses()) else shell.probe.why
+				Notices.open("D13", shell, {"where": "%s:%d" % [srv.host, srv.port], "online": srv.get("tls", false), "why": why}, {
 					"retry": shell.flow_ctl._retry_connect, "change": shell.flow_ctl._change_address})
 	else:
 		shell.core.run_lua(Portal.reach_call(verdict == "yes"))

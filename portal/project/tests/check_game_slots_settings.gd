@@ -18,6 +18,9 @@ func _initialize() -> void:
 	wipe("user://check_g4_roms")
 	dump_mirror()
 	await slot_list_and_actions()
+	await get_back_and_export()
+	await import_save()
+	await damaged_save()
 	await settings_pages()
 	for id in ["rr41"]:
 		await hack_pages(id)
@@ -208,16 +211,308 @@ func slot_list_and_actions() -> void:
 	await process_frame
 	await press(s, "slot_delete_6")
 	var d46 := dlg_named("D46")
-	ok("g4_delete_asks_first", d46 != null and button(d46, "Delete game") != null and lib.slot_has_game(SHA, 6))
+	ok("g4_delete_asks_first", d46 != null and button(d46, "Delete this save file") != null and lib.slot_has_game(SHA, 6))
 	button(d46, "Cancel").pressed.emit()
 	await process_frame
 	ok("g4_delete_cancel_keeps", lib.slot_has_game(SHA, 6))
 	await press(s, "slot_delete_6")
-	button(dlg_named("D46"), "Delete game").pressed.emit()
+	button(dlg_named("D46"), "Delete this save file").pressed.emit()
 	await process_frame
 	ok("g4_delete_frees_the_place", not lib.slot_has_game(SHA, 6) and record_of(main, 6).is_empty() and state_text(s, 6) == "Free save file")
 	await press(s, "slot_delete_5")
 	ok("g4_delete_empty_place_says_so", dlg_named("D46") != null and button(dlg_named("D46"), "Delete this save file") != null)
+	clear_dialogs()
+	main.queue_free()
+	await process_frame
+
+
+# ---- get a save back, export ----------------------------------------------------------------------------------------------------
+
+func get_back_and_export() -> void:
+	var main = await boot()
+	var lib: RomLibrary = main.library
+	var sha := "d".repeat(40)
+	dummy(lib.rom_path(sha), 0x200, 8)
+	main.selected_rom = sha
+	wipe_tree(lib.slot_backups_dir(sha, 1))
+	var store: SlotStore = main._slot_store()
+	store.create(sha, "alone", 1, {}, {"name": "Mine"}, main.cfg)
+	fake_save(lib.save_path(sha, 1), [3])
+	var bytes := FileAccess.get_file_as_bytes(lib.save_path(sha, 1))
+	var s := SlotScreen.new()
+	var state := {"busy": false}
+	s.busy = func() -> bool: return state.busy
+	s.setup(store, sha, "A game", main.settings, main.cfg)
+	main.add_child(s)
+	await process_frame
+	var out := "user://exported.sav"
+	s.save_picker = func(_name: String, on_path: Callable): on_path.call(out)
+	s.find_child("slot_more_1", true, false).pressed.emit()
+	await process_frame
+	var menu := dlg_named("slot_menu")
+	ok("g4_nothing_to_get_back_yet", menu.find_child("slot_restore_1", true, false) == null)
+	menu.find_child("slot_export_1", true, false).pressed.emit()
+	await process_frame
+	ok("g4_export_is_the_save_byte_for_byte", FileAccess.get_file_as_bytes(out) == bytes and FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes
+		and dlg_named("export_done_dialog") != null)
+	ok("g4_export_says_the_folder", dlg_text(dlg_named("export_done_dialog")).contains(ProjectSettings.globalize_path(out).get_base_dir().get_file()), dlg_text(dlg_named("export_done_dialog")))
+	clear_dialogs()
+	await process_frame
+	# an export that cannot be finished leaves the previous export of that name whole
+	var kept := "user://kept.sav"
+	dummy(kept, 64, 9)
+	var before := FileAccess.get_file_as_bytes(kept)
+	DirAccess.make_dir_recursive_absolute(kept + ".tmp/x")
+	s.write_save(1, kept)
+	ok("g4_failed_export_keeps_the_old_one", FileAccess.get_file_as_bytes(kept) == before and dlg_named("export_error_dialog") != null)
+	wipe_tree(kept + ".tmp")
+	DirAccess.remove_absolute(kept)
+	clear_dialogs()
+	await process_frame
+	# the picker shows .srm too, the name other emulators give the same file
+	var filters: Array = []
+	s.open_picker = func(filter_text: String, _on_path: Callable): filters.append(filter_text)
+	s.import_save(1)
+	ok("g4_import_shows_srm", filters.size() == 1 and "*.sav" in str(filters[0]) and "*.srm" in str(filters[0]), str(filters))
+	s.open_picker = Callable()
+	# a damaged record file: the games are kept, their names are not, and the screen says so
+	var records := FileAccess.get_file_as_bytes(store.sidecar_path(sha))
+	var side := FileAccess.open(store.sidecar_path(sha), FileAccess.WRITE)
+	side.store_string("{ broken")
+	side.close()
+	s.refresh()
+	var told: Node = s.find_child("slots_damaged", true, false)
+	ok("g4_damaged_records_are_told", told != null and FileAccess.file_exists(store.sidecar_path(sha) + ".bad"))
+	if told != null:
+		told.find_child("slots_damaged_dismiss", true, false).pressed.emit()
+		await process_frame
+	ok("g4_damaged_records_told_until_dismissed", s.find_child("slots_damaged", true, false) == null)
+	side = FileAccess.open(store.sidecar_path(sha), FileAccess.WRITE)
+	side.store_buffer(records)
+	side.close()
+	DirAccess.remove_absolute(store.sidecar_path(sha) + ".bad")
+	s.refresh()
+	s.write_save(1, lib.save_path(sha, 1))
+	ok("g4_export_never_onto_the_save_itself", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and dlg_named("export_error_dialog") != null)
+	clear_dialogs()
+	await process_frame
+	await press(s, "slot_delete_1")
+	ok("g4_delete_says_a_copy_is_kept", dlg_text(dlg_named("D46")).contains("Get a save back") and not dlg_text(dlg_named("D46")).contains("cannot be undone"))
+	button(dlg_named("D46"), "Delete this save file").pressed.emit()
+	await process_frame
+	var get_back: Button = s.find_child("slot_restore_1", true, false)
+	ok("g4_empty_place_offers_the_deleted_game", get_back != null and not lib.slot_has_game(sha, 1))
+	state.busy = true
+	get_back.pressed.emit()
+	await process_frame
+	ok("g4_restore_refused_in_a_game", dlg_named("restore_busy_dialog") != null and dlg_named("restore_list") == null)
+	clear_dialogs()
+	await process_frame
+	state.busy = false
+	get_back.pressed.emit()
+	await process_frame
+	var list := dlg_named("restore_list")
+	ok("g4_restore_list_names_the_game", list != null and dlg_text(list) != "" and list.find_child("restore_0", true, false).text.ends_with("Deleted game"))
+	list.find_child("restore_0", true, false).pressed.emit()
+	await process_frame
+	ok("g4_restore_asks_first", dlg_named("D52") != null and not lib.slot_has_game(sha, 1))
+	state.busy = true # a room opened while the question was up
+	button(dlg_named("D52"), "Get it back").pressed.emit()
+	await process_frame
+	ok("g4_restore_refused_at_the_last_step", not lib.slot_has_game(sha, 1) and dlg_named("restore_busy_dialog") != null)
+	clear_dialogs()
+	await process_frame
+	state.busy = false
+	s.find_child("slot_restore_1", true, false).pressed.emit()
+	await process_frame
+	dlg_named("restore_list").find_child("restore_0", true, false).pressed.emit()
+	await process_frame
+	button(dlg_named("D52"), "Get it back").pressed.emit()
+	await process_frame
+	ok("g4_restore_brings_the_game_and_its_name", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and store.get_slot(sha, 1, main.cfg).get("name") == "Mine"
+		and s.find_child("slot_title_1", true, false).text == "Mine" and dlg_named("restore_done_dialog") != null)
+	clear_dialogs()
+	await process_frame
+	# a kept copy of a game played together: the saves the partners have in common win over it when they meet, and the question says so
+	store.create(sha, "together", 4, {}, {}, main.cfg)
+	fake_save(lib.save_path(sha, 4), [5])
+	var copies := lib.slot_backups_dir(sha, 4)
+	DirAccess.make_dir_recursive_absolute(copies)
+	fake_save(copies.path_join("1700000000-9.sav"), [7])
+	var copy: Dictionary = s._restorable(4).filter(func(i: Dictionary) -> bool: return not i.deleted)[0]
+	s._confirm_restore(4, copy)
+	ok("g4_restore_nothing_shared_no_warning", dlg_named("D52") != null and not dlg_text(dlg_named("D52")).contains("in common"))
+	clear_dialogs()
+	await process_frame
+	var cps := lib.checkpoints_path(sha, 4)
+	DirAccess.make_dir_recursive_absolute(cps)
+	dummy(cps.path_join("0a1b2c3d-5.ss"), 16, 1)
+	var index := FileAccess.open(cps.path_join("index.json"), FileAccess.WRITE)
+	index.store_string(JSON.stringify({"pairs": {"0a1b2c3d": {"auto": [{"id": "0a1b2c3d-5", "t": 1700000100}], "slots": {}}}}))
+	index.close()
+	s._confirm_restore(4, copy)
+	ok("g4_restore_says_the_shared_saves_win", dlg_text(dlg_named("D52")).contains("in common"))
+	clear_dialogs()
+	await process_frame
+	s._confirm_restore(4, {"name": "x", "deleted": true, "time": 1700000000})
+	ok("g4_restore_deleted_game_brings_its_own", not dlg_text(dlg_named("D52")).contains("in common"))
+	clear_dialogs()
+	main.queue_free()
+	await process_frame
+
+
+# ---- import a save (.sav) -----------------------------------------------------------------------------------------------------
+
+func import_save() -> void:
+	var main = await boot()
+	var lib: RomLibrary = main.library
+	var sha := "e".repeat(40)
+	dummy(lib.rom_path(sha), 0x200, 9)
+	main.selected_rom = sha
+	for n in [1, 2]:
+		wipe_tree(lib.slot_backups_dir(sha, n))
+		wipe_tree(lib.checkpoints_path(sha, n))
+		DirAccess.remove_absolute(lib.save_path(sha, n))
+	DirAccess.remove_absolute(lib.saves_dir.path_join(sha + ".slots.json"))
+	var store: SlotStore = main._slot_store()
+	store.create(sha, "alone", 1, {}, {"name": "Mine"}, main.cfg)
+	fake_save(lib.save_path(sha, 1), [3])
+	var bytes := FileAccess.get_file_as_bytes(lib.save_path(sha, 1))
+	var s := SlotScreen.new()
+	var state := {"busy": false, "pick": "user://imp_out.sav", "asked": 0}
+	s.busy = func() -> bool: return state.busy
+	s.setup(store, sha, "A game", main.settings, main.cfg)
+	main.add_child(s)
+	await process_frame
+	s.save_picker = func(_name: String, on_path: Callable): on_path.call("user://imp_out.sav")
+	s.open_picker = func(_filter: String, on_path: Callable):
+		state.asked += 1
+		if state.pick != "": # "" = the dialog was cancelled
+			on_path.call(state.pick)
+	s.export_save(1)
+	clear_dialogs()
+	await process_frame
+	store.delete(sha, 1, main.cfg)
+	s.refresh()
+	await process_frame
+	var free_btn: Button = s.find_child("slot_import_1", true, false)
+	ok("imp_a_free_place_offers_it", free_btn != null and free_btn.focus_mode == Control.FOCUS_ALL and not free_btn.disabled)
+	state.busy = true
+	free_btn.pressed.emit()
+	await process_frame
+	ok("imp_refused_in_a_game", state.asked == 0 and dlg_named("restore_busy_dialog") != null)
+	clear_dialogs()
+	await process_frame
+	state.busy = false
+	state.pick = ""
+	free_btn.pressed.emit()
+	await process_frame
+	ok("imp_a_cancelled_picker_changes_nothing", state.asked == 1 and not lib.slot_has_game(sha, 1) and not store.exists(sha, 1, main.cfg))
+	dummy("user://imp_small.sav", 1000, 1)
+	fake_save("user://imp_blank.sav", [])
+	for bad: Array in [["user://imp_small.sav", "size"], ["user://imp_blank.sav", "no_game"], ["user://imp_missing.sav", "unreadable"]]:
+		state.pick = bad[0]
+		free_btn.pressed.emit()
+		await process_frame
+		ok("imp_refused_%s" % bad[1], dlg_named("import_refused_dialog") != null and dlg_named("import_kind") == null and not lib.slot_has_game(sha, 1) and not store.exists(sha, 1, main.cfg))
+		clear_dialogs()
+		await process_frame
+	state.pick = "user://imp_out.sav"
+	free_btn.pressed.emit()
+	await process_frame
+	ok("imp_a_new_place_asks_who_plays", dlg_named("import_kind") != null and not lib.slot_has_game(sha, 1))
+	dlg_named("import_kind").find_child("import_alone", true, false).pressed.emit()
+	await process_frame
+	var rec := store.get_slot(sha, 1, main.cfg)
+	ok("imp_export_delete_import_gives_the_same_bytes", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and rec.get("kind") == "alone" and rec.get("origin") == "imported"
+		and dlg_named("import_done_dialog") != null and not dlg_text(dlg_named("import_done_dialog")).contains("Get a save back"))
+	clear_dialogs()
+	await process_frame
+
+	# over a game: the save, the checkpoints and the record are kept first, and nothing old is left to be loaded over the import
+	store.update(sha, 1, {"name": "Kept"}, main.cfg)
+	var cps := lib.checkpoints_path(sha, 1)
+	DirAccess.make_dir_recursive_absolute(cps)
+	dummy(cps.path_join("0a1b2c3d-5.ss"), 16, 1)
+	dummy(cps.path_join("autosave.ss"), 16, 2)
+	fake_save("user://imp_other.sav", [7])
+	var other := FileAccess.get_file_as_bytes("user://imp_other.sav")
+	state.pick = "user://imp_other.sav"
+	await press(s, "slot_more_1")
+	var menu := dlg_named("slot_menu")
+	var item: Button = menu.find_child("slot_import_1", true, false)
+	ok("imp_the_menu_offers_it_beside_export", item != null and item.focus_mode == Control.FOCUS_ALL and item.get_index() == menu.find_child("slot_export_1", true, false).get_index() + 1)
+	item.pressed.emit()
+	await process_frame
+	var plan := dlg_named("import_plan_dialog")
+	ok("imp_asks_before_replacing", plan != null and dlg_text(plan).contains("Kept") and dlg_text(plan).contains("kept in a copy") and not dlg_text(plan).contains("your partner")
+		and FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes)
+	button(plan, "Cancel").pressed.emit()
+	await process_frame
+	ok("imp_cancel_changes_nothing", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and FileAccess.file_exists(cps.path_join("autosave.ss")) and lib.list_deleted(sha, 1).size() == 1)
+	clear_dialogs()
+	await process_frame
+
+	# the copy cannot be written (a file where the backups folder goes): nothing changes
+	var good_backups := lib.backups_dir
+	dummy("user://imp_blocked", 1, 1)
+	lib.backups_dir = "user://imp_blocked"
+	s.import_from(1, "user://imp_other.sav")
+	button(dlg_named("import_plan_dialog"), "Import").pressed.emit()
+	await process_frame
+	ok("imp_a_failed_copy_changes_nothing", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and FileAccess.file_exists(cps.path_join("autosave.ss"))
+		and FileAccess.file_exists(cps.path_join("0a1b2c3d-5.ss")) and dlg_text(dlg_named("import_error_dialog")).contains("nothing was changed")
+		and not FileAccess.file_exists(lib.save_path(sha, 1) + RomLibrary.RESTORING))
+	lib.backups_dir = good_backups
+	clear_dialogs()
+	await process_frame
+
+	s.import_from(1, "user://imp_other.sav")
+	state.busy = true # a room opened while the question was up
+	button(dlg_named("import_plan_dialog"), "Import").pressed.emit()
+	await process_frame
+	ok("imp_refused_at_the_last_step", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and dlg_named("restore_busy_dialog") != null)
+	clear_dialogs()
+	await process_frame
+	state.busy = false
+	s.import_from(1, "user://imp_other.sav")
+	button(dlg_named("import_plan_dialog"), "Import").pressed.emit()
+	await process_frame
+	ok("imp_over_a_game_leaves_only_the_imported_save", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == other and not DirAccess.dir_exists_absolute(cps)
+		and store.get_slot(sha, 1, main.cfg).get("name") == "Kept" and dlg_text(dlg_named("import_done_dialog")).contains("Get a save back"))
+	clear_dialogs()
+	await process_frame
+	await press(s, "slot_more_1")
+	dlg_named("slot_menu").find_child("slot_restore_1", true, false).pressed.emit()
+	await process_frame
+	var first: Button = dlg_named("restore_list").find_child("restore_0", true, false)
+	ok("imp_what_was_there_is_listed", first != null and first.text.ends_with("Deleted game"))
+	first.pressed.emit()
+	await process_frame
+	button(dlg_named("D52"), "Get it back").pressed.emit()
+	await process_frame
+	ok("imp_what_was_there_comes_back", FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bytes and FileAccess.file_exists(cps.path_join("autosave.ss"))
+		and FileAccess.file_exists(cps.path_join("0a1b2c3d-5.ss")))
+	clear_dialogs()
+	await process_frame
+
+	# together: the partner has to do the same, also for a new place, and for the guest of a game
+	state.pick = "user://imp_other.sav"
+	s.import_save(2)
+	await process_frame
+	dlg_named("import_kind").find_child("import_together", true, false).pressed.emit()
+	await process_frame
+	ok("imp_together_new_place_says_the_partner_sentence", dlg_text(dlg_named("import_plan_dialog")).contains("your partner must import") and not lib.slot_has_game(sha, 2))
+	button(dlg_named("import_plan_dialog"), "Import").pressed.emit()
+	await process_frame
+	ok("imp_together_written", FileAccess.get_file_as_bytes(lib.save_path(sha, 2)) == other and store.get_slot(sha, 2, main.cfg).get("kind") == "together")
+	clear_dialogs()
+	await process_frame
+	store.update(sha, 2, {"role": "guest"}, main.cfg)
+	s.refresh()
+	await process_frame
+	await press(s, "slot_more_2")
+	ok("imp_a_guest_may_import", not dlg_named("slot_menu").find_child("slot_import_2", true, false).disabled)
 	clear_dialogs()
 	main.queue_free()
 	await process_frame
@@ -233,6 +528,105 @@ func create_kind_enabled(s: Control, n: int) -> bool:
 	var yes: bool = kind != null and not kind.disabled and kind.selected == -1
 	await press(s, "slot_create_cancel")
 	return yes
+
+
+func whole_save(seed_: int) -> PackedByteArray:
+	var d := PackedByteArray()
+	d.resize(0x20000)
+	for id in 14:
+		var at: int = id * 0x1000
+		d.encode_u32(at, seed_)
+		d.encode_u16(at + 0xFF4, id)
+		d.encode_u16(at + 0xFF6, seed_)
+		d.encode_u32(at + 0xFF8, 0x08012025)
+		d.encode_u32(at + 0xFFC, 7)
+	return d
+
+
+func put(path: String, data: PackedByteArray) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_buffer(data)
+	f.close()
+
+
+# An image the core runs (a header and a loop), so that "the game starts" is a running core and not a refused load
+func loop_rom(path: String) -> void:
+	var b := PackedByteArray()
+	b.resize(0x1000000)
+	b.encode_u32(0, 0xEA00002E)
+	b[0xB2] = 0x96
+	b.encode_u32(0xC0, 0xEAFFFFFE)
+	put(path, b)
+
+
+func kept(lib: RomLibrary, sha: String) -> Array:
+	return lib.list_backups(sha, 1).map(func(n): return FileAccess.get_file_as_bytes(lib.slot_backups_dir(sha, 1).path_join(n)))
+
+
+# A fresh device whose slot 1 holds `save` with `copies` kept, started as Play would; returns [main, what ran]
+func start_damaged(sha: String, save: PackedByteArray, copies: Array) -> Array:
+	var main = await boot()
+	var lib: RomLibrary = main.library
+	wipe(lib.slot_backups_dir(sha, 1))
+	loop_rom(lib.rom_path(sha))
+	put(lib.save_path(sha, 1), save)
+	for i in copies.size():
+		put(lib.slot_backups_dir(sha, 1).path_join("%d-0.sav" % (1000 + i)), copies[i])
+	main.selected_rom = sha
+	var ran := []
+	main.slot_pick = 1
+	main.play_ctl._play("", "127.0.0.1:7999", false, true, "", func(): ran.append(1))
+	await process_frame
+	return [main, ran]
+
+
+func drop(main: Node) -> void:
+	main.core = null
+	clear_dialogs()
+	main.queue_free()
+	await process_frame
+
+
+func damaged_save() -> void:
+	if not ClassDB.class_exists("MgbaCore"):
+		print("UI g4_damaged_save=skip (no mGBA core)")
+		return
+	var sha := "d".repeat(40)
+	var good := whole_save(5)
+	var bad := good.duplicate()
+	for i in range(0x3000, 0x20000):
+		bad[i] = 0
+	var r: Array = await start_damaged(sha, bad, [good])
+	var main = r[0]
+	var lib: RomLibrary = main.library
+	var d: Node = dlg_named("D55")
+	ok("g4_damaged_asks_before_starting", d != null and main.core == null and r[1].is_empty() and FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bad and kept(lib, sha) == [good])
+	var was_asked := d != null
+	if was_asked:
+		button(d, "Cancel").pressed.emit()
+		await process_frame
+	ok("g4_damaged_cancel_changes_nothing", was_asked and main.core == null and FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) == bad and kept(lib, sha) == [good])
+	await drop(main)
+	r = await start_damaged(sha, bad, [good])
+	main = r[0]
+	d = dlg_named("D55")
+	if d != null:
+		button(d, "Use the copy").pressed.emit()
+	var restored := FileAccess.get_file_as_bytes(lib.save_path(sha, 1)) if d != null else PackedByteArray()
+	ok("g4_damaged_copy_restored_and_game_starts", restored == good and r[1] == [1] and main.core != null)
+	ok("g4_damaged_bytes_are_kept", kept(main.library, sha).has(bad) and kept(main.library, sha).has(good))
+	await drop(main)
+	r = await start_damaged(sha, bad, [good])
+	main = r[0]
+	d = dlg_named("D55")
+	if d != null:
+		button(d, "Start anyway").pressed.emit()
+	ok("g4_damaged_start_anyway_starts", d != null and r[1] == [1] and main.core != null and kept(main.library, sha).has(bad) and kept(main.library, sha).has(good))
+	await drop(main)
+	r = await start_damaged(sha, bad, [])
+	ok("g4_damaged_without_a_copy_starts", dlg_named("D55") == null and r[1] == [1] and r[0].core != null)
+	await drop(r[0])
 
 
 # ---- the settings page: home, empty slot, started slot ---------------------------------------------------------------------------

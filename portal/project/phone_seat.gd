@@ -246,6 +246,7 @@ func start_together() -> String:
 		return ""
 	if main.selected_rom == "" or main.core != null: # a window of its own: the Local game of seat 1's window, joined over loopback
 		return _note("no_rom" if main.selected_rom == "" else "playing")
+	# LOCAL_PORT, not own_port: seat 1 is another process, and this one cannot tell which port that one took when the usual one was held
 	main._choose_slot(SlotStore.KIND_TOGETHER, func(): main._play(Portal.ANY_ROOM, "127.0.0.1:%d" % Portal.LOCAL_PORT, true, false))
 	return ""
 

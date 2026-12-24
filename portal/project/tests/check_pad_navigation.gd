@@ -62,6 +62,8 @@ func back_button(g: Gamepad) -> int:
 
 
 func _initialize() -> void:
+	if OS.get_environment("COOP_PORTAL_LANG") == "": # controls are found by their English text, whatever the system speaks
+		OS.set_environment("COOP_PORTAL_LANG", "en")
 	await lobby_with_the_pad()
 	await row_inner_buttons()
 	await slider_scroll()

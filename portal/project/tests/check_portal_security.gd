@@ -68,6 +68,7 @@ func spin(relay: RefCounted, clients: Array, ms := 250) -> void:
 
 func _initialize() -> void:
 	_relay_rows()
+	_stall_rows()
 	_qr_rows()
 	_beacon_rows()
 	_phone_rows()
@@ -131,6 +132,89 @@ func _relay_rows() -> void:
 	ok("online_relay_unchanged", o.last_code() == "no_such_room", str(o.msgs))
 	relay.stop()
 	online.stop()
+
+
+# A guest that stops reading must not stop the host's app: the relay never waits for a socket. Its backlog is capped (the client is
+# closed, the seat kept), the order of what it takes later is kept, and what was queued before a refusal still arrives.
+func _stall_rows() -> void:
+	var relay := Relay.new()
+	relay.listen(0, "127.0.0.1")
+	var pad := "x".repeat(50000)
+	var guest := _raw(relay)
+	var c: RefCounted = relay._clients[0]
+	# a reader that stalls: queuing for it never blocks. A thread reads after 3 s, so that a blocking write fails the row, not hangs it
+	var thread := Thread.new()
+	var queued := [false]
+	thread.start(func():
+		var until := Time.get_ticks_msec() + 3000
+		while not queued[0] and Time.get_ticks_msec() < until:
+			OS.delay_msec(10)
+		while not queued[0]:
+			var n := guest.get_available_bytes()
+			if n > 0:
+				guest.get_data(n)
+			OS.delay_msec(1))
+	var t0 := Time.get_ticks_msec()
+	for i in 500:
+		relay._send_line(c, pad)
+	var took := Time.get_ticks_msec() - t0
+	queued[0] = true
+	thread.wait_to_finish()
+	ok("stalled_guest_never_blocks", took < 2000, "%d ms" % took)
+	ok("stalled_guest_backlog_is_capped", c.closing and c.out.size() <= Relay.MAX_BACKLOG + 50001, "%d bytes waiting" % c.out.size())
+	relay.poll()
+	ok("stalled_guest_is_dropped", relay._clients.is_empty())
+	guest.disconnect_from_host()
+	guest = _raw(relay)
+	c = relay._clients[0]
+	# a slow reader: everything arrives, in order
+	for i in 60:
+		relay._send_line(c, "%04d%s" % [i, pad])
+	var got := _read_all(relay, guest, 60 * 50005)
+	var lines := got.get_string_from_utf8().split("\n", false)
+	var ordered := lines.size() == 60
+	for i in mini(lines.size(), 60):
+		ordered = ordered and lines[i].begins_with("%04d" % i) and lines[i].length() == 50004
+	ok("slow_reader_gets_everything_in_order", ordered, "%d lines, %d bytes" % [lines.size(), got.size()])
+	guest.disconnect_from_host()
+	relay.poll()
+	# refused with a backlog in front: the reason still arrives, then the line closes
+	var bad := _raw(relay)
+	var r: RefCounted = relay._clients[0]
+	for i in 60:
+		relay._send_line(r, pad)
+	bad.put_data("y".repeat(relay.max_line + 10).to_utf8_buffer())
+	var tail := _read_all(relay, bad, 1 << 30).get_string_from_utf8()
+	ok("refusal_arrives_before_the_close", tail.strip_edges().get_slice("\n", tail.strip_edges().count("\n")).contains("line_too_long") and relay._clients.is_empty(), tail.right(120))
+	relay.stop()
+
+
+func _raw(relay: RefCounted) -> StreamPeerTCP:
+	var p := StreamPeerTCP.new()
+	p.connect_to_host("127.0.0.1", relay.port())
+	var until := Time.get_ticks_msec() + 3000
+	while (relay._clients.is_empty() or p.get_status() != StreamPeerTCP.STATUS_CONNECTED) and Time.get_ticks_msec() < until:
+		p.poll()
+		relay.poll()
+		OS.delay_msec(5)
+	return p
+
+
+# Polls both ends until `want` bytes came or the line closed
+func _read_all(relay: RefCounted, p: StreamPeerTCP, want: int) -> PackedByteArray:
+	var got := PackedByteArray()
+	var until := Time.get_ticks_msec() + 5000
+	while got.size() < want and Time.get_ticks_msec() < until:
+		relay.poll()
+		p.poll()
+		var n := p.get_available_bytes() if p.get_status() == StreamPeerTCP.STATUS_CONNECTED else 0
+		if n > 0:
+			got.append_array(p.get_data(n)[1])
+		elif p.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+			break
+		else:
+			OS.delay_msec(1)
+	return got
 
 
 func partner_client(relay: RefCounted, code: String) -> Variant:

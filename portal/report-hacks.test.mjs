@@ -64,7 +64,7 @@ test('a hack bundle the portal writes opens on the real hack: base, patch, check
   const b = readBundle(out);
   assert.deepEqual(b.problems, []); assert.deepEqual(b.extras, []);
   const m = b.manifest;
-  assert.equal(m.format, 2); // raised the bundle format to 2
+  assert.equal(m.format, 3); // report_bundle.gd FORMAT: six slots with their records
   assert.deepEqual([m.rom.id, m.rom.hack, m.rom.sha1, m.rom.base_sha1, m.rom.patch_sha1], [rec.id, rec.id, rec.sha1, rec.base, rec.patch_sha1]);
   assert.equal(checkpointEntries(b).length, 1);
   assert.ok(![...b.files.keys()].some((k) => /\.(gba|ips|ups|bps)$/i.test(k)), 'never a ROM or a patch');

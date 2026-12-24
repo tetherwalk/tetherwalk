@@ -103,6 +103,16 @@ static func forget_rooms() -> void:
 	_codes().clear()
 
 
+## A name the player gave (a file's, a border's) inside a notice: without the characters that no notice may hold and short, so a border
+## called "my_frame" does not cost the player the whole sentence.
+static func name_for(raw: String) -> String:
+	var out := ""
+	for c in raw:
+		out += " " if FORBIDDEN.contains(c) or c == "\"" or c.unicode_at(0) < 32 else c
+	out = out.strip_edges()
+	return out if out.length() <= 32 else out.substr(0, 31) + "…"
+
+
 ## The one short, friendly sentence for a failure; "" while the last one is under ERROR_EVERY_MS old (a loop of errors is one notice).
 static func friendly_error(now_ms: int) -> String:
 	var n := Seats.cur()

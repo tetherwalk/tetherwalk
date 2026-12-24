@@ -59,7 +59,7 @@ if not p150 then
 end
 p150.log, p150.last, p150.on = {}, nil, false
 return "ok"`;
-const recording = (e, on) => e.lua(`rr41-rival-ai.on = ${on}; return "ok"`);
+const recording = (e, on) => e.lua(`p150.on = ${on}; return "ok"`);
 async function recorded(e) {
   const s = await e.lua('return table.concat(p150.log, "|")');
   return s === '' ? [] : s.split('|').map((x) => x.split(':')).map(([b, f]) => ({ b: Number(b), flags: parseInt(f, 16) >>> 0 }));

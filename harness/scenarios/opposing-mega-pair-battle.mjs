@@ -96,7 +96,7 @@ export default async function (t, states) {
       ok && [lead1, lead3].every(([s, it]) => s === M.species && it === M.item),
       `battler 1 ${lead1.join('/')}, battler 3 ${lead3.join('/')} (species/item; want ${M.species}/${M.item}); party writes ${writes}`);
     if (process.env.COOP_OPPOSING_MEGA_PAIR_BATTLE_NOGUARD) for (const e of [d.A, d.B]) await e.lua('coop.client.pair.watch_scripts_stack = function() end; return "ok"');
-    await d.A.lua('opposing-mega-pair-battle.on = true; return "ok"');
+    await d.A.lua('p262.on = true; return "ok"');
     await chooseMove(d, d.A, 0, 0); // Growl: both opponents are still on the field after turn 1
     await chooseMove(d, d.B, 2, 0);
     await waitTurn(d, { fresh: true });
@@ -104,7 +104,7 @@ export default async function (t, states) {
     t.check('(2) after turn 1 both opponents are the Mega form in the master\'s battle', mega1 === M.into && mega3 === M.into,
       `battler 1 ${mega1}, battler 3 ${mega3} (want ${M.into}); underflows the client put right so far ${n0}`);
     const n = await fightToEnd(d, { max: 3000 });
-    const probe = await d.A.lua('opposing-mega-pair-battle.on = false; return string.format("%d %d %d", p262.max, p262.over, p262.frames)');
+    const probe = await d.A.lua('p262.on = false; return string.format("%d %d %d", p262.max, p262.over, p262.frames)');
     const [max, over, frames] = probe.split(' ').map(Number);
     t.check(`(3) at every frame's end of the battle the master's battle scripts stack is within its ${SS_SLOTS} slots`, frames > 0 && over === 0,
       `largest size ${max}, frames past the slots ${over} of ${frames}; underflows the client put right ${n0} by turn 2${process.env.COOP_OPPOSING_MEGA_PAIR_BATTLE_NOGUARD ? '; client guard OFF (COOP_OPPOSING_MEGA_PAIR_BATTLE_NOGUARD)' : ''}`);

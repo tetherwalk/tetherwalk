@@ -8,22 +8,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { findGodot, ownPorts } from '../harness/lib/platform.mjs';
+import { startChromium } from '../harness/lib/chromium.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GODOT = findGodot();
 
-async function startBrowser() {
-  const require = createRequire(import.meta.url);
-  for (const dir of [process.env.PLAYWRIGHT_DIR, null].filter((d) => d !== undefined)) {
-    try { return await (dir ? createRequire(join(dir, 'package.json')) : require)('playwright').chromium.launch(); } catch { /* next */ }
-  }
-  return null;
-}
-const browser = GODOT && existsSync(GODOT) ? await startBrowser() : null;
+const browser = GODOT && existsSync(GODOT) ? (await startChromium())?.browser ?? null : null;
 if (browser) test.after(() => browser.close());
 const skip = browser ? false : 'no Godot or no headless Chromium (set GODOT and PLAYWRIGHT_DIR)';
 

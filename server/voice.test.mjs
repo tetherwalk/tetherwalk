@@ -247,21 +247,33 @@ test('asking again gives a new token (a changed network) and the old one stops w
   } finally { await env.stop(); }
 });
 
-test('a slot with no voice for idleMs is released, keepalives do not hold it, and the seat is told', async () => {
+test('a player who only listens keeps the slot while the partner talks, or while the game is being played', async () => {
+  const env = await start({ idleMs: 300, sweepMs: 20 });
+  try {
+    const [a, b] = await room(env);
+    const beats = [setInterval(() => a.udp.out(T_HELLO, a.token, 0), 60)];
+    try {
+      beats.push(setInterval(() => b.udp.out(T_AUDIO, b.token, 1, Buffer.from('b')), 40));
+      await wait(900);
+      assert.equal(env.voice.slots(), 2, 'listening to the partner');
+      clearInterval(beats.pop());
+      beats.push(setInterval(() => a.line.say({ t: 'pos', x: 1 }), 40));
+      await wait(900);
+      assert.equal(env.voice.slots(), 2, 'nobody talks, but they play');
+    } finally { beats.forEach(clearInterval); }
+  } finally { await env.stop(); }
+});
+
+test('with nobody talking nor playing for idleMs the slots are released, keepalives do not hold them, and the seats are told', async () => {
   const env = await start({ idleMs: 150, sweepMs: 20 });
   try {
     const [a, b] = await room(env);
-    const keep = setInterval(() => a.udp.out(T_HELLO, a.token, 0), 30);
+    const keep = setInterval(() => { a.udp.out(T_HELLO, a.token, 0); a.line.say({ t: 'ping' }); }, 30);
     try {
-      b.udp.out(T_AUDIO, b.token, 1, Buffer.from('b keeps talking'));
-      const talk = setInterval(() => b.udp.out(T_AUDIO, b.token, 1, Buffer.from('b')), 40);
-      try {
-        assert.deepEqual(await a.line.next((m) => m.t === 'voice' && m.off, 1000), { t: 'voice', off: true, why: 'idle' });
-        assert.deepEqual(await b.line.next((m) => m.t === 'voice_peer' && !m.on), { t: 'voice_peer', seat: 0, on: false });
-        assert.equal(env.voice.slots(), 1, 'the seat that talks keeps its slot');
-      } finally { clearInterval(talk); }
+      for (const p of [a, b]) assert.deepEqual(await p.line.next((m) => m.t === 'voice' && m.off, 1000), { t: 'voice', off: true, why: 'idle' });
+      assert.equal(env.voice.slots(), 0);
     } finally { clearInterval(keep); }
-    assert.equal(env.voice.stats.released, 1);
+    assert.equal(env.voice.stats.released, 2);
   } finally { await env.stop(); }
 });
 

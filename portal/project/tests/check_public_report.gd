@@ -67,6 +67,10 @@ func scrub() -> void:
 		ok("scrub_keeps_" + kept.replace(" ", "_").replace("/", "_").replace(":", "_").left(24), out.contains(kept), "lost %s in:\n%s" % [kept, out])
 	for tag in ["<path>", "<file>", "<url>", "<ip>", "<room>", "<secret>", "<name>", "<email>", "<id>"]:
 		ok("scrub_marks_" + tag.trim_prefix("<").trim_suffix(">"), out.contains(tag), out)
+	var codes := ReportPublic.scrub("room ABCD234 gone, code WXYZ2345 full, dialing tls://play.example.net now")
+	ok("scrub_long_codes_and_tls_hosts", codes == "room <room> gone, code <room> full, dialing <url> now", codes)
+	var words := "room MEMBERS 2, code OVERFLOW, the room CHANGED2X"
+	ok("scrub_leaves_long_words", ReportPublic.scrub("code OVERFLOW, join DISABLED") == "code OVERFLOW, join DISABLED", ReportPublic.scrub(words))
 	ok("scrub_is_idempotent", ReportPublic.scrub(out, [NAME, PARTNER]) == out)
 	ok("scrub_of_clean_text_is_unchanged", ReportPublic.scrub("[portal] settings: opened\nframe 3 ok") == "[portal] settings: opened\nframe 3 ok")
 	ok("scrub_name_is_a_whole_word", ReportPublic.scrub("Marisolina Marisol", ["Marisol"]) == "Marisolina <name>")

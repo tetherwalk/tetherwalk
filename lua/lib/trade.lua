@@ -20,16 +20,23 @@ local mon_lib = require("lib.mon")
 local flagsync = require("lib.flagsync") -- sizes of the story blocks (Emerald 300 flag bytes, FireRed 288)
 local duel = require("lib.duel")
 local bubble = require("lib.bubble") -- what a busy partner answers to a press of A (partner bubbles)
+local json = require("lib.json")
 local qlog = require("lib.qlog") -- is this game replaying the Quest Log (shared with coop.lua)
 local T = require("lib.strings").get -- every message we print: data/text/<lang>.lua, English when a key is missing
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
 local TR = mailbox.TR
+local N = require("lib.names")
+local PRINTER, TEXT = N("sTextPrinters"), N("gStringVar4") -- the field message box's printer and the message it prints
+local PRINTER_ACTIVE = 0x1B    -- struct TextPrinter.active; its +0 is currentChar
+local STRING_VAR_BYTES = 1000  -- sizeof(gStringVar4)
 
 local M = {}
 M.REPLY_TIMEOUT = 600    -- frames waiting for a protocol reply (not for a human choice: those cancel with B)
 M.OPEN_TIMEOUT = 600     -- frames waiting for the partner's game to be free to open our script
 M.RECONCILE_EVERY = 300  -- frames between two "tz" for a trade in doubt
+M.UNDONE_FIRST = 60      -- frames from a game's load to its first question about an exchange the load undid
+M.MADE_KEPT = 16         -- exchanges kept after the save that has them, for a partner whose game lost one
 M.MAIL = mon_lib.LEVEL + 2   -- struct Pokemon.mail (+85, the byte after the level; +61 on a rebuilt game), position in the string: MAIL_NONE = 0xFF
 -- struct Item (gItems) by the data's layout (K.ITEM_*), pret's by default: 44 bytes, the name (14 bytes) first, 377 items
 M.ITEM_NAME = K.ITEM_BYTES or 44  -- sizeof(struct Item)
@@ -170,7 +177,7 @@ function M.new(env, send, peer)
   peer.reunite = peer.reunite or function() return nil end
   local mem = setmetatable({}, { __index = function(_, k) local f = env.mem[k]; return function(...) return main(f, ...) end end })
   return setmetatable({ env = env, mem = mem, box = mailbox.new(env.mem), send = function(msg) return main(send, msg) end,
-    peer = peer, frame = 0, s = nil, committed = {}, doubts = {}, want_open = false, scene = nil, last = nil }, Trade)
+    peer = peer, frame = 0, s = nil, committed = {}, doubts = {}, made = {}, undone = {}, want_open = false, scene = nil, last = nil }, Trade)
 end
 
 --- True while a session of any kind is running.
@@ -314,10 +321,18 @@ function Trade:_initiator(s)
     self.send({ t = "tn", s = s.sid, why = "no" })
     return self:_fail("no")
   end
+  -- A game with no joint save yet cannot be sent back to one: a reset after the commit would leave a Pokémon doubled or
+  -- lost. As in the Cable Club, both save before the trade is final (an older partner's "ta" has no js: nothing to ask).
+  local presave = r.js == true and self.peer.unsaved ~= nil and main(self.peer.unsaved)
+  if presave and not self:_lead_save(s) then
+    self.send({ t = "tn", s = s.sid })
+    return self:_fail("unsaved")
+  end
   s.tp = self.frame
   self.send({ t = "tp", s = s.sid })
   ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), name) })
-  r, why = wait({ tr = true, tn = true }, { timeout = M.REPLY_TIMEOUT })
+  -- after that save the partner still has its own "saved" box to read
+  r, why = wait({ tr = true, tn = true }, { timeout = (presave and 3 or 1) * M.REPLY_TIMEOUT })
   if not r or r.t == "tn" then
     if not r then self.send({ t = "tn", s = s.sid, why = why }) end
     return self:_fail(r and r.why or why)
@@ -326,6 +341,7 @@ function Trade:_initiator(s)
   self.committed[s.sid] = main(self.peer.n) -- tagged with the joint save it came after
   self.send({ t = "tc", s = s.sid })
   s.tc = self.frame
+  self:_note_made(s.sid, { kind = kind, mon = theirs, item = item, name = name, slot = slot, mine = mon, gives = kind ~= "trade" })
   if kind == "trade" then
     self:_scene(slot, theirs, name)
   elseif kind == "mon" then
@@ -576,16 +592,24 @@ function Trade:_partner(s, q)
     s.result = "no"
     return ui(TR.END)
   end
-  self.send({ t = "ta", s = s.sid, m = mine and pair.hex(mine), n = pair.hex(self:_my_name()) })
+  self.send({ t = "ta", s = s.sid, m = mine and pair.hex(mine), n = pair.hex(self:_my_name()), js = true })
   ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), name) })
-  local r, why = wait({ tp = true, tn = true }, { cancel = true })
+  local r, why = wait({ tp = true, tn = true, sv = true }, { cancel = true })
+  if r and r.t == "sv" then -- no joint save yet: theirs leads one before the trade is final
+    if not self:_follow_save(s, int(r.n) or 0) then
+      self.send({ t = "tn", s = s.sid })
+      return self:_fail("unsaved")
+    end
+    ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), name) })
+    r, why = wait({ tp = true, tn = true }, { cancel = true })
+  end
   if not r or r.t == "tn" then
     if not r then self.send({ t = "tn", s = s.sid, why = why }) end
     return self:_fail(r and r.why or why)
   end
   local d = { kind = q.kind, mon = q.mon, item = q.item, name = name, slot = slot, mine = mine, state = "wait",
     n = main(self.peer.n) }
-  self.doubts[s.sid] = d
+  self.doubts[s.sid], self.dirty = d, true
   s.tp = self.frame
   self.send({ t = "tr", s = s.sid })
   -- longer than the initiator's wait for "tr": when it gives up, its "tn" normally arrives first and nothing is left in doubt
@@ -597,13 +621,14 @@ function Trade:_partner(s, q)
     self:_lead_save(s)
     return ui(TR.END)
   end
-  if r then self.doubts[s.sid] = nil else d.state = "orphan" end
+  if r then self.doubts[s.sid], self.dirty = nil, true else d.state = "orphan" end
   self:_fail(r and r.why or "doubt")
 end
 
 -- P's side of a committed trade. redo: later, in another session (the party may have changed since). true when applied.
 function Trade:_apply(sid, d, redo)
   d.state = "applying"
+  if d.gives then return self:_give_again(sid, d) end
   local slot = d.slot
   if d.kind == "trade" and redo then
     slot = nil
@@ -624,8 +649,30 @@ function Trade:_apply(sid, d, redo)
     if ui(TR.ADD_ITEM, { item = d.item }) ~= 1 then d.state = "hold"; self:_fail("noroom"); return false end
     ui(TR.SAY, { text = M.fmt(T("trade.got_item"), self:_item_name(d.item)) })
   end
-  self.doubts[sid] = nil
+  self.doubts[sid], self.dirty = nil, true
+  self:_note_made(sid, d)
   self.send({ t = "tk", s = sid })
+  return true
+end
+
+-- The giver's side of a gift it lost (Trade:prune): the partner has it, so it leaves this game again. What is no longer in the
+-- party or the bag stays where it is.
+function Trade:_give_again(sid, d)
+  if d.kind == "mon" then
+    local party, count = self:_party()
+    for i = 0, count - 1 do
+      if count > 1 and party:sub(i * pair.MON_BYTES + 1, i * pair.MON_BYTES + 8) == d.mine:sub(1, 8) then
+        ui(TR.TAKE, { arg = TR.IN_PARTY, pos = i })
+        ui(TR.SAY, { text = M.fmt(T("trade.went"), M.nick(d.mine), d.name) })
+        break
+      end
+    end
+  else
+    ui(TR.REMOVE_ITEM, { item = d.item })
+    ui(TR.SAY, { text = M.fmt(T("trade.received_item"), d.name, self:_item_name(d.item)) })
+  end
+  self.doubts[sid], self.dirty = nil, true
+  self:_note_made(sid, d)
   return true
 end
 
@@ -657,7 +704,10 @@ function Trade:_follow_save(s, n)
   self.send({ t = "sr", s = s.sid })
   local r, why = wait({ sg = true, sx = true }, { timeout = M.REPLY_TIMEOUT })
   if not r or r.t == "sx" then
-    if not r then self.send({ t = "sx", s = s.sid, why = why }) end
+    if not r then
+      self.send({ t = "sx", s = s.sid, why = why })
+      if why ~= "gone" then self.owed = n end -- the "sg" may be what got lost: the partner has saved then (Trade:tick)
+    end
     s.saved = false
     return false
   end
@@ -666,6 +716,10 @@ end
 
 -- This game coordinates: the partner freezes in our script ("sr"), then both save
 function Trade:_lead_save(s)
+  if s.lost then -- the partner left, or started over, since the last wait: a new life of theirs must not join this save
+    s.saved = false
+    return false
+  end
   local n = main(self.peer.next_n)
   ui(TR.SHOW, { text = M.fmt(T("save.saving")) })
   self.send({ t = "sv", s = s.sid, n = n })
@@ -677,6 +731,15 @@ function Trade:_lead_save(s)
   end
   self.send({ t = "sg", s = s.sid })
   return self:_save_here(s, n)
+end
+
+-- The partner saved a joint save this game missed (the link went): both save again, under the next number
+function Trade:_owed_save(s)
+  s.kind, s.t0 = "save", self.frame
+  if not yield({ open = true }) then s.result = "busy"; return end
+  self:_lead_save(s)
+  s.result = s.saved and "saved" or "unsaved"
+  ui(TR.END)
 end
 
 -- The partner saves (their start menu, or after a trade whose session already ended here): our script, then save with them
@@ -698,7 +761,7 @@ end
 function Trade:_away(s)
   s.kind, s.t0 = "pause", self.frame
   if not yield({ open = true }) then s.result = "busy"; return end
-  ui(TR.SHOW, { text = M.fmt(T("trade.waiting")) })
+  ui(TR.SHOW, { text = M.fmt(T("trade.away")), hurry = { go = true, reload = true } }) -- back already: no need to finish the text
   while true do
     local r, why = wait({ go = true, reload = true })
     if r and r.t == "reload" then return back_to_save(s) end
@@ -789,11 +852,207 @@ function Trade:poke(t)
   if s and not s.poked then s.poked = t; s.inbox[#s.inbox + 1] = { t = t } end
 end
 
---- This game was loaded from joint save n: what was journaled from save n on never happened here
+-- The journal of exchanges is a room of three's: with two, an exchange and its save close with committed and doubts alone, nothing is
+-- journaled and no file is read or written
+function Trade:_three() return self.peer.trio ~= nil and self.peer.trio() end
+
+-- An exchange was made in this game: kept until it is in a save, and after it, for a partner whose game lost it
+function Trade:_note_made(sid, d)
+  if not self:_three() then return end
+  self.undone[sid], self.dirty = nil, true -- made here after all
+  if self.made[sid] then return end
+  self.made_n = (self.made_n or 0) + 1
+  self.made[sid] = { d = d, n = main(self.peer.n), at = self.made_n }
+  for old, e in pairs(self.made) do
+    if e.at <= self.made_n - M.MADE_KEPT and e.saved then self.made[old] = nil end
+  end
+end
+
+--- This game was saved with number n: every exchange made in it is in that save
+---@param n integer joint save number
+---@param alone? boolean the game's own save, made with no partner: it keeps the number of the last joint save
+function Trade:saved(n, alone)
+  for _, e in pairs(self.made) do
+    if not e.saved then e.saved, e.alone, self.dirty = n, alone, true end
+  end
+  for _, d in self:_each() do if d.was then d.was, d.was_alone, self.dirty = nil, nil, true end end
+end
+
+-- Every journaled exchange: its table, its data and its number. d.was: a checkpoint undid it, but the game's own save, number d.was,
+-- still has it until the next save replaces it: closing the game now goes back to a moment where it was made
+function Trade:_each()
+  local all, i = {}, 0
+  for sid, e in pairs(self.made) do all[#all + 1] = { self.made, e.d, sid } end
+  for sid, u in pairs(self.undone) do all[#all + 1] = { self.undone, u.d, sid } end
+  for sid, d in pairs(self.doubts) do all[#all + 1] = { self.doubts, d, sid } end
+  return function()
+    i = i + 1
+    if all[i] then return all[i][1], all[i][2], all[i][3] end
+  end
+end
+
+-- ---- the journal on disk ----
+-- Closing the app is a cut and a reset at once: the exchanges made, undone and in doubt are also in a file, beside the joint
+-- checkpoints of this save file. Every change of the tables below marks it dirty; Trade:tick writes it in that same frame.
+M.JOURNAL_FILE = "trades.json"
+local RAW = { "mon", "mine", "name" } -- game bytes: hex in the file
+
+local function packed(sid, d, e)
+  local o = { s = sid, kind = d.kind, item = d.item, slot = d.slot, gives = d.gives, n = e.n, at = e.at, saved = e.saved, alone = e.alone,
+    was = d.was, was_alone = d.was_alone }
+  for _, k in ipairs(RAW) do o[k] = d[k] and pair.hex(d[k]) end
+  return o
+end
+
+local function unpacked(o)
+  local sid = type(o) == "table" and int(o.s)
+  if not (sid and KIND[o.kind] and name_hex(o.name)) then return nil end
+  local d = { kind = o.kind, item = int(o.item), slot = int(o.slot), gives = o.gives == true or nil,
+    was = int(o.was), was_alone = o.was_alone == true or nil }
+  if o.kind == "item" then
+    if not d.item then return nil end
+  elseif not (mon_hex(o.mon) or o.gives == true and mon_hex(o.mine)) then return nil end
+  for _, k in ipairs(RAW) do d[k] = type(o[k]) == "string" and pair.unhex(o[k]) or nil end
+  return sid, d
+end
+
+function Trade:_store()
+  self.dirty = nil
+  if not self.fs then return end
+  local made, open = {}, {}
+  for sid, e in pairs(self.made) do made[#made + 1] = packed(sid, e.d, e) end
+  for sid, u in pairs(self.undone) do open[#open + 1] = packed(sid, u.d, u) end
+  for sid, d in pairs(self.doubts) do open[#open + 1] = packed(sid, d, { at = (self.made_n or 0) + 1 }) end
+  local path = self.path
+  if #made + #open == 0 then self.fs.remove(path); self.fs.remove(path .. ".tmp"); return end
+  if not (self.fs.write(path .. ".tmp", json.encode({ v = 1, made = made, open = open })) and self.fs.rename(path .. ".tmp", path)) then
+    self.env.log("trades: the journal could not be written to disk")
+  end
+end
+
+--- Reads back what an earlier run of the app journaled. What was undone or in doubt then is asked to every partner: their seats
+--- may be others now.
+---@param root string the folder of this save file's joint checkpoints, ending in "/"
+---@param fs table as lib/checkpoint.lua's
+function Trade:open(root, fs)
+  self.folder = { root = root, fs = fs }
+  if self:_three() then self:_read(root, fs) end
+end
+
+--- The game joined a room: the journal opens in one of three and closes, as it is on disk, in one of two
+function Trade:room()
+  if self:_three() then
+    if self.folder then self:_read(self.folder.root, self.folder.fs) end
+  elseif self.path then
+    if self.dirty then self:_store() end
+    self.made, self.undone, self.path, self.fs, self.went = {}, {}, nil, nil, nil
+  end
+end
+
+function Trade:_read(root, fs)
+  local path = root .. M.JOURNAL_FILE
+  if self.path == path then return end
+  self.path, self.fs = path, fs
+  local data
+  for _, ext in ipairs({ "", ".tmp" }) do
+    local ok, t = pcall(json.decode, fs.read(path .. ext) or "")
+    if ok and type(t) == "table" and type(t.made) == "table" and type(t.open) == "table" then data = t; break end
+  end
+  if not data then return end
+  for _, o in ipairs(data.made) do
+    local sid, d = unpacked(o)
+    if sid and int(o.n) and int(o.at) and not self.made[sid] then
+      self.made[sid] = { d = d, n = o.n, at = o.at, saved = int(o.saved), alone = o.alone == true or nil }
+      self.made_n = math.max(self.made_n or 0, o.at)
+    end
+  end
+  for _, o in ipairs(data.open) do
+    local sid, d = unpacked(o)
+    if sid and int(o.at) and not self.made[sid] then self:_ask_later(sid, d, o.at) end
+  end
+  if self.peer.ingame and self.peer.ingame() then self:prune(self.peer.n()) end
+end
+
+-- Game n does not have exchange d, which is in the saves from number `saved` on (alone: Trade:saved)
+function Trade:_lacks(n, checkpoint, saved, alone, d)
+  return (n < saved or checkpoint and alone and n <= saved) and not (checkpoint and self:_has_it(d))
+end
+
+-- What game n does not have of the exchanges made: fn(sid, entry) for each, forgotten as made
+function Trade:_not_in(n, checkpoint, fn)
+  for sid, e in pairs(self.made) do
+    if self:_lacks(n, checkpoint, e.saved or e.n + 1, e.alone, e.d) then
+      self.made[sid], self.dirty = nil, true
+      if fn then fn(sid, e) end
+    end
+  end
+end
+
+-- A checkpoint's number does not tell on which side of an exchange it was taken; the party does
+function Trade:_has_it(d)
+  local mon = d.gives and d.mine or d.mon
+  if not mon then return false end
+  local party, count = self:_party()
+  local there = false
+  for i = 0, count - 1 do
+    there = there or party:sub(i * pair.MON_BYTES + 1, i * pair.MON_BYTES + 8) == mon:sub(1, 8)
+  end
+  return there == (d.gives ~= true)
+end
+
+function Trade:_undo(n, checkpoint)
+  for from, d, sid in self:_each() do -- back on a save that has it: made there, not to be made again
+    if d.was and not self:_lacks(n, checkpoint, d.was, d.was_alone, d) then
+      local at = from[sid].at or (self.made_n or 0) + 1
+      from[sid], self.dirty = nil, true
+      self.made[sid] = { d = d, n = d.was - 1, at = at, saved = d.was, alone = d.was_alone }
+      d.was, d.was_alone, d.state, d.n = nil, nil, nil, nil
+    elseif d.was and not checkpoint then d.was, d.was_alone, self.dirty = nil, nil, true end
+  end
+  self:_not_in(n, checkpoint, function(sid, e)
+    if checkpoint and e.saved then e.d.was, e.d.was_alone = e.saved, e.alone end
+    self:_ask_later(sid, e.d, e.at)
+  end)
+end
+
+function Trade:_ask_later(sid, d, at)
+  self.undone[sid], self.dirty = { d = d, at = at, ask = self.frame + M.UNDONE_FIRST }, true
+end
+
+--- The games of the room load a checkpoint, taken at joint save n. A partner that was away does not: it is asked as after a reset
+--- (one that loaded it too answers that its game has no such exchange)
+---@param n integer joint save number
+function Trade:went_back(n)
+  if not self:_three() then return end
+  self:_undo(n, true)
+  self.went = true -- the new life that follows (Trade:prune) is this checkpoint's, not a save's
+end
+
+--- This game was loaded from joint save n: what was journaled from save n on never happened here. An exchange this game lost may
+--- be in a save the partner made (a link cut between the two saves): asked once together, and made again here if it is (Trade:tick)
 ---@param n integer joint save number
 function Trade:prune(n)
+  if not self:_three() then
+    self.owed = nil
+    for sid, tag in pairs(self.committed) do if type(tag) ~= "number" or tag >= n then self.committed[sid] = nil end end
+    for sid, d in pairs(self.doubts) do if (d.n or 0) >= n then self.doubts[sid] = nil end end
+    return
+  end
+  local s = self.s
+  if self.want_open and s and s.y and s.y.open then -- waiting to open since before the reset: not this game's
+    self.want_open = false
+    self:_resume(false)
+  end
+  if not self.went then self:_undo(n, false) end
+  self.went = nil
+  self.owed = nil -- the game that missed that save is gone
   for sid, tag in pairs(self.committed) do if type(tag) ~= "number" or tag >= n then self.committed[sid] = nil end end
-  for sid, d in pairs(self.doubts) do if (d.n or 0) >= n then self.doubts[sid] = nil end end
+  for sid, d in pairs(self.doubts) do -- not applied yet, or being made again (no n): the partner may have its side in a save
+    if (d.n or n) >= n then
+      self.doubts[sid], self.dirty = nil, true
+      self:_ask_later(sid, d, (self.made_n or 0) + 1)
+    end
+  end
 end
 
 -- ---- sessions -----------------------------------------------------------------------------------------------------
@@ -879,6 +1138,45 @@ function Trade:tick()
     end
   end
   if self.frame % M.RECONCILE_EVERY == 0 and self.peer.online() then self:_ask_doubts() end
+  self:_undone_tick()
+  if self.dirty then self:_store() end
+  -- A joint save this game was asked for and never told to make: made once together, if the partner's number says they made it
+  -- (a room of three: each seat asks at a pace of its own, or two games that missed the same save asked at once, for ever)
+  local owed = self.owed
+  if owed then
+    if self.peer.n() >= owed then
+      self.owed = nil
+    elseif not self.s and self.frame % (M.RECONCILE_EVERY + 60 * (self.peer.turn and self.peer.turn() or 0)) == 0
+      and self.peer.synced() and self.peer.peer_n() >= owed and not self.peer.busy() and self.peer.free() then
+      self:_start("R", nil, Trade._owed_save)
+    end
+  end
+end
+
+-- The exchanges a reset undid here: the partner of each is asked, while it is together with this game, whether its own save has it
+function Trade:_undone_tick()
+  if next(self.undone) == nil or self.s or next(self.doubts) ~= nil or not self.peer.synced() then return end
+  local first
+  for sid, u in pairs(self.undone) do
+    if u.yes and (not first or u.at < self.undone[first].at) then first = sid end
+  end
+  if first then -- the oldest first: a later exchange may give what this one brings
+    local d = self.undone[first].d
+    self.undone[first], self.dirty = nil, true
+    d.state, d.n = "redo", nil
+    self.doubts[first] = d
+    return
+  end
+  for sid, u in pairs(self.undone) do
+    if self.frame >= u.ask then
+      u.ask = self.frame + M.RECONCILE_EVERY
+      local seats = self.peer.seats and self.peer.seats()
+      if not seats then self.send({ t = "tz", s = sid, u = true }) end
+      for _, seat in ipairs(seats or {}) do -- every partner: the exchange does not say with whom it was (Trade:open)
+        if not (u.no and u.no[seat]) then self.send({ t = "tz", s = sid, u = true, to = seat }) end
+      end
+    end
+  end
 end
 
 -- Our script is not running any more: ended, or the game was reset (a stale talk flag)
@@ -886,6 +1184,21 @@ function Trade:_gone()
   local m = self.mem
   return self.box:u8("TR_ACTIVE") == 0 or (m.read32(A.gMain + 4) == A.CB2_Overworld | 1
     and m.read8(A.sGlobalScriptContextStatus) == M.CONTEXT_SHUTDOWN)
+end
+
+-- Ends the field message being printed where it is: the printer's next character becomes the terminator. A slow text speed takes
+-- seconds over a box whose news is already old, and our script holds the controls meanwhile.
+function Trade:_cut_text()
+  local m = self.mem
+  local at = m.read32(PRINTER)
+  if m.read8(PRINTER + PRINTER_ACTIVE) == 1 and at >= TEXT and at < TEXT + STRING_VAR_BYTES then
+    m.write8(at, 0xFF)
+  end
+end
+
+local function has_any(inbox, types)
+  for _, m in ipairs(inbox) do if types[m.t] then return true end end
+  return false
 end
 
 function Trade:_drive(s, y)
@@ -906,6 +1219,8 @@ function Trade:_drive(s, y)
       return self:_resume(box:u16("TR_ANS"), box:u8("TR_ARG"), box:u8("TR_POS"))
     elseif self:_gone() then
       return self:_resume(nil)
+    elseif y.hurry and has_any(s.inbox, y.hurry) then
+      self:_cut_text()
     end
   elseif y.wait then
     for i, m in ipairs(s.inbox) do
@@ -983,9 +1298,34 @@ function Trade:on_msg(msg)
   local s = self.s
   if t == "tq" then return self:_on_request(msg, sid) end
   if t == "tk" then self.committed[sid] = nil; return end -- no session waits for it: it may come during the scene
+  if t == "tz" and msg.u == true then -- a reset undid the exchange there: does a save of this game have it?
+    local e = self.made[sid]
+    if not e then return self.send({ t = "tn", s = sid, why = "gone" }) end
+    return e.saved and self.send({ t = "tc", s = sid, u = true }) or nil -- not saved yet: this game may still go back too
+  end
+  if self.undone[sid] and (t == "tc" or t == "tn") then
+    local u = self.undone[sid]
+    if t == "tc" then
+      if msg.u == true then u.yes = true end
+    elseif not u.yes then
+      u.no = u.no or {}
+      u.no[int(msg.from) or 0] = true
+      if self.peer.seats then
+        local _, all = self.peer.seats()
+        for _, seat in ipairs(all or {}) do if not u.no[seat] then return end end
+      end
+      self.undone[sid], self.dirty = nil, true -- nobody has it: it never happened
+    end
+    return
+  end
   if t == "tz" then -- P asks how a trade it lost track of ended
-    if not self.committed[sid] and s and s.sid == sid then s.inbox[#s.inbox + 1] = { t = "tn", s = sid, why = "gone" } end
-    return self.send({ t = self.committed[sid] and "tc" or "tn", s = sid, why = "gone" })
+    local gave = self.committed[sid] or self.made[sid] -- the journal remembers it after the app was closed
+    if not gave and s and s.sid == sid then
+      -- the "no" answered here is binding: a vote still queued (this game stood still, both came together) never commits
+      for i = #s.inbox, 1, -1 do if s.inbox[i].t == "tr" then table.remove(s.inbox, i) end end
+      s.inbox[#s.inbox + 1] = { t = "tn", s = sid, why = "gone" }
+    end
+    return self.send({ t = gave and "tc" or "tn", s = sid, why = "gone" })
   end
   if s and s.sid == sid and (s.role ~= "R" or SAVE_MSG[t]) then
     s.inbox[#s.inbox + 1] = msg
@@ -1006,7 +1346,7 @@ function Trade:on_msg(msg)
     if not d then self.send({ t = "tk", s = sid })
     elseif d.state == "orphan" or d.state == "hold" then d.state = "redo" end
   elseif t == "tn" then
-    if d and d.state == "orphan" then self.doubts[sid] = nil end
+    if d and d.state == "orphan" then self.doubts[sid], self.dirty = nil, true end
   elseif t == "tr" and not self.committed[sid] then
     self.send({ t = "tn", s = sid, why = "gone" }) -- that session is over here: it never commits
   end

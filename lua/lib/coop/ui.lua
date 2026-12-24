@@ -16,6 +16,62 @@ local peers = require("lib.peers")
 local C = require("lib.coop.common")
 local say, M, Coop, int, q_has = C.say, C.M, C.Coop, C.int, C.q_has
 
+-- ---- a game put down (docs/protocol.md "away") ----------------------------------------------
+
+--- This player's app went to the background (on) or came back: the partner is told at once, once per change. The portal calls it
+--- as it pauses and resumes; a paused game runs no frame, and the message leaves without one.
+---@param on boolean
+---@return boolean sent
+function Coop:away(on)
+  on = on == true
+  if on == (self.away_sent == true) then return false end
+  if on and not (self.in_room and self.partner_present) then return false end
+  self.away_sent = on or nil
+  return self:send({ t = "away", on = on })
+end
+
+-- What is known of a partner that is away, by seat (a duo's partner: 0). partner_away is the status line's: anyone.
+function Coop:_away_on(k)
+  self.aways = self.aways or {}
+  if not self.aways[k] then self.aways[k] = { due = self.frame + M.AWAY_SAY } end
+  self.partner_away = true
+end
+
+local function away_name(self, k)
+  if self.trio then return say("note.player", k + 1) end
+  return self:_partner_name()
+end
+
+--- The partner at seat k is here again (it said so, or sent anything else): told only if its leaving was.
+function Coop:_away_back(k)
+  local e = self.aways and self.aways[k]
+  if not e then return end
+  self:_away_drop(k)
+  if e.said then self:notify(say("note.partner_resumed", away_name(self, k))) end
+end
+
+--- Forgets it without a word (the seat left or joined anew).
+function Coop:_away_drop(k)
+  if not self.aways then return end
+  self.aways[k] = nil
+  self.partner_away = next(self.aways) ~= nil
+end
+
+function Coop:_away_tick()
+  if not self.partner_away then return end
+  for k, e in pairs(self.aways) do
+    if e.due and self.frame >= e.due then
+      e.due = nil
+      self.away_noted = self.away_noted or {}
+      local last = self.away_noted[k]
+      if not last or self.frame - last >= M.AWAY_EVERY then
+        self.away_noted[k], e.said = self.frame, true
+        self:notify(say("note.partner_away", away_name(self, k)))
+      end
+    end
+  end
+end
+
 -- ---- the story invitation and the partner indicator ----------------------------------------
 
 -- "Player 1" (the host) or "Player 2": the partner of this player
@@ -38,7 +94,9 @@ function Coop:_invite_send(pos, p, ask)
   self.invite_n = self.invite_n + 1
   self.invite_out = { s = self.invite_n, p = p, at = { group = pos.group, map = pos.map, x = pos.x, y = pos.y }, ask = ask == true }
   local to = self.trio and self:_trio_invite_to(self.invite_out, ask) or nil -- a trio: those missing
-  self:send({ t = "iv", s = self.invite_n, a = ask == true or nil, to = to })
+  local i = self.invite_in
+  if ask and i and i.ask and i.p == p then self:_invite_reply(i, "iy") end -- walked into the moment asked about: that is the Go
+  self:send({ t = "iv", s = self.invite_n, p = p, a = ask == true or nil, to = to })
   self.env.log((ask and "story follow: asked " or "story invitation sent to ") .. (self.invite_out.who or self:_partner_name()))
 end
 
@@ -61,7 +119,8 @@ function Coop:_on_invite_clear(msg, from)
       self:notify(say("note.invite_cant", who))
     end
   elseif self.invite_in and self.invite_in.s == s and self.invite_in.from == from then -- the inviter cleared theirs
-    self.invite_in = nil
+    local i = self.invite_in
+    self.invite_in = i.also and { s = i.also.s, p = i.p, go = false, ask = true, from = i.also.from } or nil -- the other one still asks
     if msg.why == "away" then self:notify(say("note.invite_away_them", who)) end
   end
 end
@@ -80,15 +139,22 @@ function Coop:invite_answer(go)
   end
   local i = self.invite_in
   if not i then return false end
-  if go == true then
+  if go == true and not i.ask then
     i.go = true
-    self:send({ t = "iy", s = i.s, to = i.from }) -- the inviter may go on (the "ask" setting waits for it)
-    if i.ask then self.invite_in = nil end -- accepted: nothing more to show (both are on the same screen)
+    self:send({ t = "iy", s = i.s, to = i.from })
+  elseif go == true then
+    self:_invite_reply(i, "iy") -- the inviter waits for it; accepted: nothing more to show (both are on the same screen)
   else
-    self.invite_in = nil
-    self:send({ t = "ix", s = i.s, why = "later", to = i.from })
+    self:_invite_reply(i, "ix", "later")
   end
   return true
+end
+
+-- The answer to an invitation goes to whoever sent it (in a trio, to both players who asked about the same moment); it is over here
+function Coop:_invite_reply(i, t, why)
+  self.invite_in = nil
+  self:send({ t = t, s = i.s, why = why, to = i.from })
+  if i.also then self:send({ t = t, s = i.also.s, why = why, to = i.also.from }) end
 end
 
 -- When the indicator shows: "invite" (while an invitation is on), "always" (whenever the partner is off the screen) or "never"
@@ -139,7 +205,8 @@ function Coop:_view_tick(pos)
   elseif li and li.ask and not li.go and not li.state then
     inv = { out = false, who = seat(li.from), zone = zone, go = false,
       text = M.invite_ask_text(seat(li.from), zone) }
-  elseif self.invite_out and not (self.invite_out.ask and self.invite_out.ok) then -- an accepted "ask" is not waited on any more
+  -- an accepted "ask" is not waited on any more; the partner's question outranks the own wait, or neither could answer
+  elseif self.invite_out and not (self.invite_out.ask and self.invite_out.ok) and not (self.invite_in and self.invite_in.ask) then
     local w = self.invite_out.who or who
     inv = { out = true, who = w, text = self.invite_out.ask and say("note.wait_accept", w) or nil }
   elseif self.invite_in then
@@ -313,7 +380,8 @@ end
 -- The portal's settings table (coop.client.options, lib/options.lua): applied through the calls above whenever it changes, once a
 -- game is running (the cheat flag lives in the save). A call that fails is logged once and not retried until the table changes.
 function Coop:_options_tick()
-  if self.options == nil then return end
+  -- during the Quest Log recap (FireRed/LeafGreen) what is written into the save goes with its reload: the settings wait
+  if self.options == nil or self:_ql_replaying() then return end
   local p = options.plan(self.options)
   if p.key == self.options_applied then return end
   self.options_applied = p.key
@@ -345,7 +413,11 @@ function Coop:on_keys_read()
   local off = self.screen:filter(held & ~self.keys_added) -- the player's own keys (a second read this frame sees ours)
   local replay = self.trade:replaying() -- FireRed's Quest Log recap: only the player's own skip button may end it
   if replay then off = 0 end
-  if self.ls_out and held & M.KEY_B ~= 0 then self.cancel_ls = true end -- the B button stops waiting for the partner
+  local lo = self.ls_out
+  if lo then -- the B button stops waiting for the partner: a new press, held (B also runs and skips text: neither may cancel)
+    if held & ~self.keys_added & M.KEY_B == 0 then lo.b_at = self.frame -- up: the last frame without it
+    elseif lo.b_at and self.frame - lo.b_at >= M.CANCEL_HOLD then self.cancel_ls = true end
+  end
   local story = held & self.keys_off -- a held story warp ahead (story follow)
   if story ~= 0 then self.keys_hit, off = true, off | story end
   local tied = held & self.leash_off -- a step the leash refuses

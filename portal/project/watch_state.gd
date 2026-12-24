@@ -17,6 +17,7 @@ var mons: Array = [] # [{b, n, l, h, x, t}] b 0 the fighter's Pokemon, 1 the foe
 var lines: Array = []
 var outcome := ""
 var rev := 0 # moves when anything the panel shows changed
+var full := false # the player's choice for the session: the full card, not the small one
 
 
 ## Folds one status. True when the panel has to be redrawn.

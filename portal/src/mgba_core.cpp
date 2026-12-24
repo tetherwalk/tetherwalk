@@ -29,6 +29,8 @@
 #include <mgba-util/table.h>
 #include <mgba-util/vfs.h>
 
+#include "game_clip.h"
+
 extern "C" bool coopSyncFile(const char *path);
 extern "C" const struct mScriptValue coopSyncFile_Binding;
 void register_voice_classes(); // voice_codec.cpp
@@ -40,6 +42,32 @@ using namespace godot;
 static const int AUDIO_RATE = 44100;
 static const int AUDIO_CHUNK = 2048;
 
+// "Save a clip": the frames MgbaCore::clip_take() hands over. encode() may be called from a worker thread.
+class ClipShot : public RefCounted {
+	GDCLASS(ClipShot, RefCounted)
+
+protected:
+	static void _bind_methods() {
+		ClassDB::bind_method(D_METHOD("encode", "scale"), &ClipShot::encode);
+		ClassDB::bind_method(D_METHOD("get_frame_count"), &ClipShot::get_frame_count);
+	}
+
+public:
+	coop_clip::Clip clip;
+
+	int get_frame_count() const { return (int)clip.frames.size(); }
+
+	PackedByteArray encode(int scale) const {
+		std::vector<uint8_t> gif = clip.encode(scale);
+		PackedByteArray out;
+		out.resize((int64_t)gif.size());
+		if (!gif.empty()) {
+			memcpy(out.ptrw(), gif.data(), gif.size());
+		}
+		return out;
+	}
+};
+
 class MgbaCore : public RefCounted {
 	GDCLASS(MgbaCore, RefCounted)
 
@@ -47,7 +75,9 @@ class MgbaCore : public RefCounted {
 	mScriptContext ctx{};
 	bool ctx_ready = false;
 	mScriptEngineContext *lua = nullptr;
+	bool runner_loaded = false; // run_lua's runner is the engine's current chunk
 	std::vector<color_t> video;
+	coop_clip::Ring ring; // the last seconds of the picture, empty while clips are off
 	unsigned width = 0, height = 0;
 	PackedStringArray logs;
 	mCoreCallbacks cbs{};
@@ -162,6 +192,10 @@ protected:
 		ClassDB::bind_method(D_METHOD("run_frame"), &MgbaCore::run_frame);
 		ClassDB::bind_method(D_METHOD("get_image"), &MgbaCore::get_image);
 		ClassDB::bind_method(D_METHOD("take_audio"), &MgbaCore::take_audio);
+		ClassDB::bind_method(D_METHOD("set_clip_seconds", "seconds"), &MgbaCore::set_clip_seconds);
+		ClassDB::bind_method(D_METHOD("clip_take"), &MgbaCore::clip_take);
+		ClassDB::bind_method(D_METHOD("clip_push", "image"), &MgbaCore::clip_push);
+		ClassDB::bind_method(D_METHOD("get_clip_bytes"), &MgbaCore::get_clip_bytes);
 		ClassDB::bind_method(D_METHOD("take_logs"), &MgbaCore::take_logs);
 		ClassDB::bind_method(D_METHOD("flush"), &MgbaCore::flush);
 		ClassDB::bind_static_method("MgbaCore", D_METHOD("sync_file", "path"), &MgbaCore::sync_file);
@@ -282,6 +316,7 @@ public:
 			fail("cannot open " + path);
 			return false;
 		}
+		runner_loaded = false; // the engine holds one chunk: this file takes the runner's place
 		bool ok = lua->load(lua, p.get_data(), vf) && lua->run(lua);
 		vf->close(vf);
 		if (!ok) {
@@ -292,15 +327,31 @@ public:
 	}
 
 	// Runs a chunk of Lua in the same interpreter (e.g. coop.host("relay.example", 7777)). Errors go to the logs.
+	// mGBA 0.10.5 never lets go of a chunk given to load() (its registry reference is overwritten, not released), and leaves what a
+	// chunk returns on the stack. The app sends one a second for hours, so one small runner is loaded once and run again each time: it
+	// takes the code from a global.
 	bool run_lua(const String &code) {
 		if (!lua) {
 			return false;
 		}
 		Scope scope(this);
-		CharString c = code.utf8();
-		VFile *vf = VFileFromConstMemory(c.get_data(), c.length());
-		bool ok = lua->load(lua, "*portal", vf) && lua->run(lua);
-		vf->close(vf);
+		bool ok = true;
+		if (!runner_loaded) {
+			static const char RUNNER[] = "local code = coop_chunk; coop_chunk = nil\n"
+					"local run, why = load(code, '=portal', 't')\n"
+					"if not run then error(why, 0) end\n"
+					"run()";
+			VFile *vf = VFileFromConstMemory(RUNNER, sizeof(RUNNER) - 1);
+			ok = lua->load(lua, "*portal", vf);
+			vf->close(vf);
+			runner_loaded = ok;
+		}
+		if (ok) {
+			CharString c = code.utf8();
+			mScriptValue *text = mScriptStringCreateFromBytes(c.get_data(), c.length());
+			ok = lua->setGlobal(lua, "coop_chunk", text) && lua->run(lua);
+			mScriptValueDeref(text);
+		}
 		if (!ok) {
 			const char *e = lua->getError ? lua->getError(lua) : nullptr;
 			fail("Lua error: " + String::utf8(e ? e : "?"));
@@ -319,8 +370,34 @@ public:
 		if (core) {
 			Scope scope(this);
 			core->runFrame(core);
+			ring.tick((const uint32_t *)video.data(), width, height);
 		}
 	}
+
+	// The length of the clips to keep; 0 (the start) keeps nothing and frees the memory
+	void set_clip_seconds(int seconds) { ring.set_seconds(seconds < 0 ? 0 : (seconds > 60 ? 60 : seconds)); }
+
+	// The frames kept so far, oldest first; the ring goes on
+	Ref<ClipShot> clip_take() {
+		Ref<ClipShot> shot;
+		shot.instantiate();
+		shot->clip = ring.snapshot();
+		return shot;
+	}
+
+	// The checks' synthetic picture: one RGBA8 image straight into the ring, as if it were a kept frame
+	bool clip_push(const Ref<Image> &image) {
+		if (image.is_null() || image->get_format() != Image::FORMAT_RGBA8) {
+			return false;
+		}
+		PackedByteArray px = image->get_data();
+		std::vector<uint32_t> words((size_t)px.size() / 4);
+		memcpy(words.data(), px.ptr(), words.size() * 4);
+		ring.push(words.data(), image->get_width(), image->get_height());
+		return true;
+	}
+
+	int64_t get_clip_bytes() const { return (int64_t)ring.bytes(); }
 
 	// The last frame as an RGBA8 image (240x160). mGBA's 32-bit color_t is XBGR8 in memory: R, G, B, unused.
 	Ref<Image> get_image() {
@@ -400,6 +477,7 @@ public:
 			mScriptContextDeinit(&ctx);
 			ctx_ready = false;
 			lua = nullptr;
+			runner_loaded = false;
 		}
 		if (core) {
 			core->unloadROM(core);
@@ -409,6 +487,7 @@ public:
 		}
 		rom_mem.clear();
 		rom_mem.shrink_to_fit();
+		ring.clear();
 	}
 };
 
@@ -422,6 +501,7 @@ static void initialize(ModuleInitializationLevel level) {
 	SocketSubsystemInit(); // Windows: WSAStartup, without it Lua's sockets fail (error 10093)
 	mLogSetDefaultLogger(&MgbaCore::logger);
 	GDREGISTER_CLASS(MgbaCore);
+	GDREGISTER_CLASS(ClipShot);
 	register_voice_classes();
 	register_voice_crypto_classes();
 	register_voice_echo_classes();

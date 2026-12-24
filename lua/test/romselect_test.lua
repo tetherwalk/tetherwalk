@@ -44,7 +44,7 @@ function T.fake_record_is_selected_and_routes_with_fallback()
   local env = env_of(FAKE.crc32, "AGB-ZZZZ", 3)
   assert(romselect.select_and_route(env, list) == FAKE)
   local ok, a, b = pcall(function() return require("data.l0probe"), require("data.l0only") end)
-  romselect.unroute()
+  romselect.route(nil) -- unrouted, and the fake record is no longer the current one
   package.path = old
   package.loaded["data.l0probe"], package.loaded["data.l0only"] = nil, nil
   assert(ok, a)
@@ -52,6 +52,38 @@ function T.fake_record_is_selected_and_routes_with_fallback()
   assert(b == "base", "falls back to lua/data/<name>.lua")
   for _, n in ipairs({ "data/zzzz/stub.lua", "data/zzzz/l0probe.lua", "data/l0probe.lua", "data/l0only.lua" }) do os.remove(dir .. "/" .. n) end
   os.execute((sep == "\\" and "rmdir /s /q " or "rm -rf ") .. q(dir))
+end
+
+-- a modified copy of a supported game, named by the app after its check: taken as that game, with every check of the loader still on
+function T.a_modified_copy_the_app_accepted_runs_as_its_base()
+  local function with(base, fn)
+    local old = rawget(_G, "COOP_ROM_BASE")
+    rawset(_G, "COOP_ROM_BASE", base)
+    local ok, err = pcall(fn)
+    rawset(_G, "COOP_ROM_BASE", old)
+    assert(ok, err)
+  end
+  local function image() return F.rom_env({ crc = 0x12345678 }) end
+  local expected = require("data.expected")
+  for _, no in ipairs({ false, "", "zz", "bpre", 7 }) do
+    with(no, function() assert(romselect.find(image()) == nil, "refused with the base " .. tostring(no)) end)
+  end
+  with("bpee", function()
+    local rec, modified = romselect.find(image())
+    assert(rec and rec.id == "bpee" and modified == true)
+    assert(loader.verify_rom(image()))
+    rec, modified = romselect.find(F.rom_env())
+    assert(rec.id == "bpee" and not modified, "the dump itself is not a modified copy")
+    local other = image()
+    other.mem.write8(0x080000BC, 1)
+    assert(romselect.find(other) == nil, "another revision")
+    assert(romselect.find(F.rom_env({ crc = 0x12345678, code = "AGB-BPEJ" })) == nil, "another game code")
+    local touched = image()
+    local site = expected.sites[1]
+    touched.mem.write8(site[2], touched.mem.read8(site[2]) ~ 0xFF)
+    local ok, err = loader.verify_rom(touched)
+    assert(not ok and err:find("original bytes differ", 1, true), "a changed site still stops the loader")
+  end)
 end
 
 -- the bench-only unlock: a playable = false record is playable only while the global names exactly its id
@@ -75,7 +107,9 @@ end
 function T.no_dir_routes_nothing()
   local n = #package.searchers
   romselect.route({ id = "bpee" })
-  assert(#package.searchers == n)
+  local after = #package.searchers
+  romselect.route(nil)
+  assert(after == n)
 end
 
 return T

@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { startChromium, NO_CHROMIUM } from '../harness/lib/chromium.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -1126,19 +1127,9 @@ test('defect 7: the pixel card style is square with solid borders (no dashed out
 });
 
 // ---- the rendered page, in a headless Chromium (skipped when none can be started) ----
-async function startBrowser() {
-  const dirs = [process.env.PLAYWRIGHT_DIR, null].filter((d) => d !== undefined);
-  for (const dir of dirs) {
-    try {
-      const req = dir ? createRequire(join(dir, 'package.json')) : require;
-      // a real scrollbar is the thing under test, and headless Chromium hides it by default
-      return await req('playwright').chromium.launch({ ignoreDefaultArgs: ['--hide-scrollbars'] });
-    } catch { /* try the next */ }
-  }
-  return null;
-}
-const browser = await startBrowser();
-const SKIP = browser ? false : 'no headless Chromium (set PLAYWRIGHT_DIR to a folder with playwright installed)';
+// a real scrollbar is the thing under test, and headless Chromium hides it by default
+const browser = (await startChromium({ ignoreDefaultArgs: ['--hide-scrollbars'] }))?.browser ?? null;
+const SKIP = browser ? false : NO_CHROMIUM;
 if (browser) test.after(() => browser.close());
 
 const MONS = [

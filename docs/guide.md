@@ -3,13 +3,40 @@
 Tetherwalk lets two people play the same Pokémon game together, each on their own device. You walk the same story side by side,
 fight trainers as a pair and share one saved game. The project is in alpha: things still change, and this guide describes the app as it is today.
 
+It is the original story, played together. **Every rule and challenge is an option, and challenges start off:** you do not have to
+play a Nuzlocke or a Soul Link, and you do not have to choose anything before you start.
+
 Detail on every setting: [settings.md](settings.md).
+
+## What you can choose
+
+With nothing changed you get the original story, together, with the few choices co-op needs (for example, pair battles give some extra
+EXP so that you level like a solo player; you can change that).
+
+- **Who plays:** two players together, or one alone in a game of their own. Three players is experimental.
+- **Story:** advance it together (the default), or let each player follow their own.
+- **Challenges** (all off at the start): Nuzlocke, Hardcore Nuzlocke, Soul Link, Monolocke, Randomlocke, lives, IronMON and more, as
+  ready-made profiles or one rule at a time.
+- **Difficulty:** the original to begin with; easier or harder trainers, up to Extreme, and an optional level cap.
+- **Comforts** (all off at the start): running indoors, faster text, reusable TMs, Repel renewal, healing or the PC from anywhere.
+
+| You ask about | Today |
+|---|---|
+| Games | Emerald, FireRed, LeafGreen, and the ROM hack Radical Red 4.1 |
+| Game languages | English is Beta; Spanish, French, German and Italian are Experimental; Radical Red is English only |
+| Devices | Android 10 or newer, Windows, Linux, in any mix; Android and Windows are experimental; iPhone only as a controller for a PC (experimental); no macOS |
+| Same Wi-Fi or a phone's hotspot | Works; this is the usual way |
+| Virtual network (VPN) between two homes | From the release after 0.1.0-alpha.1, set up by you (experimental, connection tested on Linux with Tailscale, WireGuard and Hamachi, and on one Android tablet with Tailscale; not yet with a phone, on Windows or with other programs): see [Playing from two different homes](#playing-from-two-different-homes) |
+| Online rooms | Not offered yet |
+| Modified versions of those games | From the release after 0.1.0-alpha.1: [play alone, or together when the app's check accepts it](#modified-games), with no promise that a given one works |
+| Other ROM hacks together, Japanese games | Not supported |
 
 ## What you need
 
-- **Two devices** with the app: Android phones or tablets, Windows PCs or Linux PCs (64-bit), with the same app version on both. In the alpha the two devices play together over a local connection, close to each other: on the host phone's own hotspot, or on the same home Wi-Fi (or with no internet at all). Online games are being built and are hidden in the app until they are switched on. 
+- **Two devices** with the app: Android phones or tablets, Windows PCs or Linux PCs (64-bit), with the same app version on both. The two devices play together over a local connection: on the host phone's own hotspot, or on the same home Wi-Fi (or with no internet at all). Two players in different homes can use a virtual network, which is experimental: see [Playing from two different homes](#playing-from-two-different-homes). Online games are being built and are hidden in the app until they are switched on. 
 - **Your own copy of the game.** Tetherwalk contains no game and does not provide, host or point to ROMs. You must own a legal copy and
   dump it yourself from your cartridge. The app never changes your ROM file: it applies everything while the game runs.
+- **The same game on both devices**, in the same language and version: FireRed does not play with LeafGreen, nor an English copy with a Spanish one.
 - For a ROM hack, also **the hack's own patch file**, which you get from the hack's own publisher.
 - A few spare megabytes: each hack keeps a ready-made copy of about 32 MB on the device.
 
@@ -45,16 +72,16 @@ The app checks the file you add and tells you if it is not on this list.
 
 **English Emerald**, **English FireRed** and **English LeafGreen** (revision 0) and **Radical Red 4.1** are Beta; Radical Red has known gaps (Extreme+ is experimental on it, and arena battles were not tested). Revision 1 of FireRed and LeafGreen and every translated dump (Spanish, French, German and Italian, of every game) are Experimental. Every game is covered by automated co-op runs up to the credits; no person has finished a full co-op game yet.
 
-Extreme+ is on English Emerald, English FireRed rev 0 and Radical Red 4.1, in pair battles only; the other games lack it and do not list it. The bike switch is not in
-LeafGreen, FireRed rev 1 or the translated FireRed.
+Extreme+ is on every supported game, in every language, in pair battles only. The bike switch is on
+Emerald only: FireRed and LeafGreen have one kind of bike.
 
 - **Radical Red 4.1** (a ROM hack of FireRed). You need an English FireRed (USA, Europe, revision 0) and the Radical Red 4.1 patch.
   Radical Red is made by Soupercell and the Radical Red team. They are not affiliated with Tetherwalk; they only gave permission for Tetherwalk to support the hack. Tetherwalk does not include, host or link to Radical Red or its patch. **Beta, with known gaps.** You patch it yourself: the app applies the patch you provide, and never changes your files.
 
-Each hack is supported for the exact version above only. Any other version or hack is refused with "This hack or version is not supported yet."
-Other ROM hacks are not offered. The app and the games are meant to work in every language except Japanese; Japanese ROMs are not supported.
-French, German and Italian are machine translated: the app marks them, and every screen has a "report a translation" link. The Spanish was reviewed by a person.
-**Experimental**: the Android build, speed x2-x4, the randomizer, voice chat (PC only for now), playing with **three players**, using **a phone as a controller** (through its browser), the **one-window view**, achievements, game controllers, the OBS view for streamers and Extreme+. They may break or change, and not every one has been tried with real players. Game controllers were tried with one Bluetooth pad, and the OBS view with a real OBS on one Windows PC; nothing else of this list has been tried on real devices.
+Each hack is supported for the exact version above only. Playing together with any other version or hack is not offered (see [Modified games](#modified-games)).
+Other ROM hacks are not supported. The app and the games are meant to work in every language except Japanese; Japanese ROMs are not supported.
+The app's own language is separate from the game's. The app speaks English, Spanish, French, German and Italian and, from the release after 0.1.0-alpha.1, Russian, Brazilian Portuguese, Polish, Turkish and Indonesian. All but English and Spanish are machine translated: the app marks them, and every screen has a "report a translation" link. The Spanish was reviewed by a person. Messages inside the game follow the language of your ROM: there is no official game in the five new languages, so with them the menus of the app are translated and the game stays in the language of your copy.
+**Experimental**: the Android build, the Windows build (from the release after 0.1.0-alpha.1), speed x2-x4, the randomizer, voice chat (PC only for now), playing with **three players**, using **a phone as a controller** (through its browser), the **one-window view**, achievements, game controllers, the OBS view for streamers and Extreme+. They may break or change, and not every one has been tried with real players. Game controllers were tried with one Bluetooth pad, and the OBS view with a real OBS on one Windows PC; nothing else of this list has been tried on real devices.
 
 ## Install
 
@@ -64,37 +91,39 @@ French, German and Italian are machine translated: the app marks them, and every
   "App blocked to protect your device" or "Unrecognised app developer": that is expected for any app installed outside the store. If you choose to go on,
   tap **More details** (or **Details**) and then **Install anyway**; if the screen offers no such button, open Play Protect in the Play Store app
   and check its scan settings. Install only a file you downloaded from this project's Releases page.
-- **Windows:** download the zipped `Tetherwalk` folder from the same *Releases* page, unzip it anywhere and run `Tetherwalk.exe` inside. Keep the whole folder together: the program needs the files beside it. The program is not signed, so Windows SmartScreen may say "Windows protected your PC": tap **More info**, then **Run anyway**. Install the same build on both devices.
+- **Windows** (experimental): download the zipped `Tetherwalk` folder from the same *Releases* page, unzip it anywhere and run `Tetherwalk.exe` inside. Keep the whole folder together: the program needs the files beside it. The program is not signed, so Windows SmartScreen may say "Windows protected your PC": tap **More info**, then **Run anyway**. Install the same build on both devices. **Experimental** from the release after 0.1.0-alpha.1: that package has only been started on Linux with Wine, not on a real Windows PC (0.1.0-alpha.1 was tried on one). If something fails, please [report it](#if-something-goes-wrong).
 - **Linux:** download `Tetherwalk-build<N>-linux.tar.gz` from the same *Releases* page, unpack it with `tar -xzf` and run `Tetherwalk/Tetherwalk.sh`. Keep the whole folder together. It needs a 64-bit desktop (glibc 2.31 or newer, X11 or Wayland, OpenGL 3.3 or Vulkan). Install the same build on both devices.
 - **iPhone and iPad:** the app does not run on them. An iPhone can only act as a controller through its browser (see "Play with your phone"), which is experimental, and it needs the game to run on a PC.
 
 ### Updating
 
-A build can check for updates by itself, but only if it was made with an update source. **Settings > About > Check for updates** tells you: if it says "Updates are not set up in this build", this one never asks anybody, and nothing updates on its own. Then, to see if there is a newer build, open the *Releases* page of the Tetherwalk repository and compare its newest build number with the version under **Settings > About**. Where a source is set, the app asks once each time it starts, on the main screen and never during a game, and offers the update in a box with **Update** and **Later**. Nothing is downloaded until you press **Update**; the app checks the file, and you finish the install yourself (on Android the system installer asks you, and the first time you may be sent to a page to allow Tetherwalk to install apps, after which you press **Update** again; on Windows you press **Restart now**). These automatic steps have not been tried on a real phone or a real Windows PC yet. To update by hand, download the new file and install it over the old one (on Android, installing a newer APK from the same Releases page over the old app normally keeps your data, but make a copy first; on Windows, unzip the new folder and run it). Both devices must run the same build to play together.
+A build can check for updates by itself, but only if it was made with an update source. **Settings > About > Check for updates** tells you: if it says "Updates are not set up in this build", this one never asks anybody, and nothing updates on its own. Then, to see if there is a newer build, open the *Releases* page of the Tetherwalk repository and compare its newest build number with the version under **Settings > About**. Where a source is set, the app asks once each time it starts (0.1.0-alpha.1 never announces a new version by itself: there, tap **Settings > About > Check for updates**), on the main screen and never during a game, and offers the update in a box with **Update** and **Later**. The app does this on Android and Windows only: on Linux it does not check, so look at the *Releases* page yourself. Nothing is downloaded until you press **Update**. While it downloads, the box shows how much has arrived, and **Cancel** stops it; a slow line is fine, the download only gives up after half a minute with nothing new. Then the app checks the file, and you finish the install yourself (on Android the system installer asks you, and the first time you may be sent to a page to allow Tetherwalk to install apps, after which you press **Update** again; on Windows you press **Restart now**). These automatic steps have not been tried on a real phone or a real Windows PC yet. To update by hand, download the new file and install it over the old one (on Android, installing a newer APK from the same Releases page over the old app normally keeps your data, but make a copy first; on Windows, unzip the new folder and run it). Both devices must run the same build to play together.
 
 ### Before you uninstall: your saves
 
 **Uninstalling the Android app deletes your saved games**, along with the checkpoints and the settings, because they live inside the app's own storage. Clearing the app's data in Android's settings does the same. Updating over the old app does not delete them. On Windows the saves stay in the app's data folder, not in the program folder, so deleting the program folder alone does not remove them, but deleting that data folder does.
 
-The first time you open the app it shows a short notice saying this is an alpha, that things can fail and that uninstalling erases your games, with a **Back up my games** button. **Settings > About > Show the alpha notice** opens it again.
+The first time you open the app it shows a short notice saying this is an alpha, that things can fail, that uninstalling erases your games and how to keep one outside the app. **Settings > About > Show the alpha notice** opens it again.
 
-The app keeps automatic copies of each game's last 5 saves, but they live on the device, so uninstalling the app or clearing its data erases them too. This version cannot export them, so keep the app installed while a game matters to you.
+The app keeps automatic copies of each game's last 5 saves, but they live on the device, so uninstalling the app or clearing its data erases them too. To keep a game outside the app, export it: **Save files** on the game's card, the save file's menu (**⋯**), **Export this save (.sav)**. The file holds the saved game only, not the checkpoints or the rules.
 
-**The switch to the official release key.** Alpha builds are signed with a debug key and the official builds with a release key. Android refuses to install an update signed with a different key, so moving from an alpha build to the first official build means uninstalling the alpha first, which erases your games. This version cannot export your saves, so do not switch while a game matters to you.
+**Updates keep your games.** Every release on the Releases page, from 0.1.0-alpha.1 on, is signed with the same key, so Android installs a newer one over the older one and your games stay. Android refuses an update signed with another key: that happens with an app you built yourself or a test build from before the first release. In that case export every game you care about with **Export this save (.sav)** (above), uninstall, install the release and bring each one back with **Import a save (.sav)...** (see **Getting a save back**).
 
 If the app shows warnings about different versions ("update both devices"), shared games stay switched off until both devices run the same version.
 You can see the version under **Settings > About** and at the bottom of the main screen.
 
 ## First start
 
-1. Open the app. The first time, a short tutorial explains the screens. You can skip it and see it again from **Settings > About > Show the tutorial again**.
-2. Tap **Add a ROM...** and choose your game file. If you want a hack, add the original game first.
+1. Open the app. The first time, a setup assistant takes you through three steps: language and theme, your ROM, and your controls. You can skip it and run it again from **Settings > About > Run setup again**. The starting settings of a new game are chosen under **Settings > Rules** (with the level set to **Advanced**) or on the **New game** screen.
+2. Tap **Add a ROM...** and choose your game file (in the assistant, your first one moves on to the controls by itself). If you want a hack, add the original game first.
 3. For a hack, tap **Add a ROM hack patch...** and choose the patch file. If the patch does not fit, the base game is the wrong one (the app tells you what is missing).
 4. Choose the game in the list and tap **New game**, then pick which of your games to play (the next sections explain the choice). The first time with a hack, the app prepares the patched game in memory and saves a copy; it takes a few seconds.
 
 ## One way to play: pick the game
 
-The main screen opens on **My games**: one card per game you have started, across all your ROMs, the most recently played first. Each card shows the game's name, whether it is Alone or Together, and when you last played. **Continue** goes straight back into it. The **...** menu offers Rename, Rules, Copy rules, New game with the same rules, and Delete. Names are filled in for you and you can change them (up to 32 characters, never empty); older games show as "<game> · Save file N". When you have no games yet, the screen says so and points to the two big buttons below the list: **New game** and **Join with a code**.
+The main screen opens on **My games**: one card per game you have started, across all your ROMs, the most recently played first. Each card shows the game's name, whether it is Alone or Together, and when you last played, with what that session gave (its length, new badges, new species caught). **Continue** goes straight back into it. The **...** menu offers Rename, Rules, Copy rules, New game with the same rules, Diary, and Delete. Names are filled in for you and you can change them (up to 32 characters, never empty); older games show as "<game> · Save file N". When you have no games yet, the screen says so and points to the two big buttons below the list: **New game** and **Join with a code**.
+
+**Diary** keeps one entry per time you play that save file: the date, how long, alone or with whom, the new badges, how many species you caught for the first time, and the team. **Copy** puts it all on the clipboard as text. **Save as picture** draws the adventure as one card (totals, badges, team and dates) and saves it like the game's own picture: in your Pictures folder on a computer, in Downloads with the share sheet on a phone. It is written when you leave the game (and when a phone sends the app to the background), stays on your device beside the save, and holds the last 200 sessions. It goes with the save file when you copy, delete or get it back.
 
 **Continuing a game together.** Pressing **Continue** on a Together card keeps the roles you had: the phone that created the game hosts it and shows "Waiting for <name>...", the other phone searches. On the same home Wi-Fi the guest finds the game by itself (by its pair id, then by the last address, then by its room code). If the host shares its phone hotspot, the guest sees "Scan <name>'s code" with the scanner ready: one scan and you are in. If nothing is found within a short time you get a clear message and **Try again**; **Back** or **Cancel** leaves at any moment. Alone cards just start.
 
@@ -103,7 +132,7 @@ The main screen opens on **My games**: one card per game you have started, acros
 - Pick a game made **Alone** and you play by yourself. The story is individual: nothing waits for a partner, so you can take your starter and go on at once.
 - Pick a game made **Together** and you play with your partner; the next screen is the local pairing described below.
 
-There is no solo/together switch in the menu. Together or alone is chosen when a game is created (**New game...** in the list) and stays with that game. Playing over the internet is not part of the alpha.
+There is no solo/together switch in the menu. Together or alone is chosen when a game is created (**New game...** in the list) and stays with that game. Online games are not part of the alpha; to play from two homes, see [Playing from two different homes](#playing-from-two-different-homes).
 
 ## Playing together
 
@@ -115,14 +144,14 @@ No internet and no server are needed. The two devices must be close to each othe
 
 1. On one device tap **New game**, pick the game if asked, then **Together with a partner** (nothing is preselected). The line "Rules: ..." with **Change** lets you adjust the rules first. Tap **Create**. The first free save file is used and named for you; if all six are full, the app asks which one to replace.
 2. The host screen opens its own Wi-Fi hotspot (allow the permission if Android asks) and shows a big QR code with the room code under it. **Alone** skips all this and starts the game.
-3. On the other device tap **Join with a code**. The code field is at the top: on the same home Wi-Fi, type the code the host's screen shows and tap **Join**; the phone looks for that game on the Wi-Fi for a few seconds. If the host made a hotspot, tap **Scan the QR** instead and scan its QR code (a typed code cannot find a hotspot). If Android asks about the Wi-Fi connection, accept it. If you do not have the game, the app says which game and version it needs (and the original ROM, for a ROM hack) and offers **Add it**; once added, the join goes on by itself. The joined game becomes a Together save file named "<game> with <host>" with the host's rules; your own settings stay as they are. Tap **Start the game** on the host when you are both ready.
+3. On the other device tap **Join with a code**. The code field is at the top: on the same home Wi-Fi, type the code the host's screen shows; once it is whole, the phone looks for that game on the Wi-Fi for a few seconds. If the host made a hotspot, tap **Scan the QR** instead and scan its QR code (a typed code cannot find a hotspot). If Android asks about the Wi-Fi connection, accept it. If you do not have the game, the app says which game and version it needs (and the original ROM, for a ROM hack) and offers **Add it**; once added, the join goes on by itself. When you typed or scanned the code, you go into the game as soon as the host is in it; otherwise tap **Join game**. The joined game becomes a Together save file named "<game> with <host>" with the host's rules; your own settings stay as they are. Tap **Start the game** on the host when you are both ready.
 4. If the second device joins early, its screen waits until the host is in the game. If it says "No game found", tap **Look again**.
 
 **The scanner.** The QR scanner (ZXing) is bundled in the app and runs entirely on the phone: it asks for the camera permission, needs no internet and no Google services, and sends nothing anywhere. If the camera is not available, join by hand instead.
 
-**Joining by hand.** On the same screen, **Join**, with the address and code the host's screen shows.
+**Joining by hand.** Tap **Join with a code** and type the code the host's screen shows. If the host's screen also shows a Wi-Fi name and password, the game is on its hotspot: connect to that Wi-Fi first, in the device's own Wi-Fi settings, then type the code.
 
-**Both devices on the same home Wi-Fi.** If both phones are already on the same home Wi-Fi, the joining device can find the host by itself: tap **Join with a code** and type the code (or the address the host's screen shows, such as `192.168.0.42:7777`; the host's screen shows it when it has one). It looks for the host about once a second. This does not work on a guest network or on a router that keeps devices apart ("client isolation"): then join the host's own hotspot by scanning its code. A phone may also drop the home Wi-Fi when it opens its hotspot; if the host is not found, join its hotspot too.
+**Both devices on the same home Wi-Fi.** If both phones are already on the same home Wi-Fi, the joining device can find the host by itself: tap **Join with a code** and type the code. It looks for the host about once a second. This does not work on a guest network or on a router that keeps devices apart ("client isolation"): then join the host's own hotspot by scanning its code. A phone may also drop the home Wi-Fi when it opens its hotspot; if the host is not found, join its hotspot too. If another program holds the port the app usually uses, it takes another one by itself: when you type an address, type it exactly as the host's screen shows it, port included.
 
 ### Two players on one PC
 
@@ -132,22 +161,81 @@ On a PC with two game pads you can play together on one screen. Open **Settings 
 
 Two separate windows of the portal on one PC share the pads this way: the first window listens to every pad, as always. A second or third window listens to no pad until you open its **Settings > Controls > Controller** and tick one for it; a short notice on that window says so. A pad ticked in a later window stops playing in the first one.
 
-**One view** is the other way to share the screen. Press F9 in the two-player window and choose **One view** next to **View** (the default stays **Split screen**). Player 1's game fills the window and the other players appear in it as their characters, walking, running, riding and surfing as they do in their own game. A small window for a player opens only while that player needs their own screen (a menu, a sign or a conversation, another map, a battle of their own) and goes away when they are done. On a wide window it is a column at the side; on a small one it is a corner window over Player 1's picture. In a battle the window splits equally. **Add a third player** in the same panel gives three players, two small windows and, in a battle of two with a third waiting, a small tile along the bottom that shows the fight. A phone player's own screen is on the phone, so it never takes a window here. For the screen-box **Tether shape** see Settings > Together.
+**One view** is the other way to share the screen. Press F9 in the two-player window and choose **One view** next to **View** (the default stays **Split screen**). Player 1's game fills the window and the other players appear in it as their characters, walking, running, riding and surfing as they do in their own game. A small window for a player opens only while that player needs their own screen (a menu, a sign or a conversation, another map, a battle of their own) and goes away when they are done. On a wide window it is a column at the side; on a small one it is a corner window over Player 1's picture. In a battle the window splits equally. **Add a third player** in the same panel gives three players, two small windows and, in a battle of two with a third waiting, a small tile along the bottom that shows the fight. A phone player's own screen is on the phone, so it never takes a window here. For the screen-box **Tether shape** see Settings > Common settings > Story and progress.
 
-Under **Settings > Together** the **Tether** keeps the two players close: nobody can walk more than the number of tiles you pick (2 to 12) away from the other, but anyone can step back. Doors and map changes take the partner along, and if the tether stays stretched for a while the Menu offers a **Go to my partner** button. It works the same on two devices.
+Under **Settings > Common settings > Story and progress** the **Tether** keeps the two players close: nobody can walk more than the number of tiles you pick (2 to 12) away from the other, but anyone can step back. Doors and map changes take the partner along, and if the tether stays stretched for a while the Menu offers a **Go to my partner** button. It works the same on two devices.
 
-### Over the internet (not available yet)
+### Playing from two different homes
 
-The alpha plays only between two devices close to each other, as described above. Playing from different homes comes in a later release, and nothing in the app lets you try it now.
+From the release after 0.1.0-alpha.1, two players far apart can play as a **Local game over a virtual network**: a program that makes two devices in different places behave as if they were on the same network. You choose the program. Tetherwalk does not include it and does not set it up; other people make it, with their own terms and prices.
+
+This is experimental. We have tested the connection on Linux with Tailscale, WireGuard and Hamachi, and on one Android tablet with Tailscale. We have not tried it yet with a phone, on Windows or with the other programs below. If you try one of those, please tell us how it goes, also if it works.
+
+**A VPN made to hide your address does not work for this.** The kind sold for private browsing connects each of you to a company's server, not to each other. You need a program that joins your two devices.
+
+Online rooms (playing without a virtual network) are not offered yet.
+
+**Which program**
+
+| Program | Runs on | How two people join |
+|---|---|---|
+| Tailscale | Android, Windows, Linux | The host shares only the device that hosts: on Tailscale's website, open **Machines**, then the device's menu, **Share**, and send the link. The player who shared their device is always the one who hosts; to swap, the other shares theirs too. Or the host invites the partner to their network under **Users**, which lets the partner reach all of the host's devices there |
+| ZeroTier | Android, Windows, Linux | The host creates a network on ZeroTier's website and sends its network ID. Both devices join that ID, and the host authorises them on the website |
+| Radmin VPN | Windows only | One creates a network with a name and a password in the program; the other presses **Join network** and types them |
+| Hamachi | Windows, Linux | One creates a network in the program; the other joins it with its ID and password |
+| WireGuard | Android, Windows, Linux | You write the configuration of both devices yourselves; only if you already know it |
+
+The app names these programs when it finds one on, and any other works if it gives each device an IPv4 address the other can reach. Only let people you trust into your virtual network.
+
+**Once, before the first game** (both players):
+
+1. Install the same program on both devices and join them as the table says.
+2. Check that the program shows the other device as connected.
+3. On a phone, turn off any other VPN: Android keeps only one on at a time.
+
+**Every time:**
+
+1. Turn the virtual network on, on both devices.
+2. The host creates the game as usual, or taps **Continue** on one already started. When the host's device sees a virtual network, the host screen offers **Same Wi-Fi** or **Virtual network (name)**: pick the virtual one. The app remembers your choice. On Android no hotspot is opened while the virtual network is picked.
+3. If Windows asks about the firewall on the host's PC, press **Allow access**.
+4. The host taps **Copy address and code** and sends it to the partner in a message.
+5. The partner taps **Join with a code**, pastes it in the code field and taps **Join**. It fills in the address too. To type them instead, tap **Playing from another home?** and enter the address and the code. The code alone, without the address, may not find the game on a virtual network.
+
+What the host sends is a link. Opened in a browser, it shows a page that says the same: copy it and paste it in **Join with a code**. It holds the host's address on the virtual network and the room code, so send it only to your partner.
+
+To go on with a saved game, both tap **Continue**. If the host's address has changed since the last time, the app says so and asks for the new one.
+
+**If it does not connect,** the app says what it found:
+
+| The app says | What to do |
+|---|---|
+| Turn on the virtual network on this device | It is off, or it stopped: turn it on and try again |
+| The device answers, but no game is open on it | The host opens the game again and leaves its screen on |
+| The device answers, but not with this code | Compare the code with the host's screen. After several wrong tries, wait a few minutes |
+| No answer | Check that the virtual network is on at the host's end and that no firewall blocks the game: it uses TCP port 7777 and UDP port 7778 on the host |
+
+If the game connects but voice chat does not, the game goes on without it, and the Room page says so.
+
+- **The other device answers a ping, or another game works, but Tetherwalk does not:** it is nearly always the host's firewall. Windows asks only once, and it often treats a virtual network as a *public* one. On the host, search Windows for **Allow an app through Windows Firewall**, find **Tetherwalk** and tick both **Private** and **Public**.
+- **"Its Tetherwalk is an older version":** update the app on both devices. Both players need the same version.
+- **Phones:** pick a program with an app for your phone, such as Tailscale or ZeroTier. Radmin VPN is for Windows only, and Hamachi does not support Android 12 or later.
+
+**What to expect.** A virtual network adds delay: usually a few tens of milliseconds between neighbouring countries and more across the world. Walking and exploring stay comfortable; battles and trades may show "Link standby..." a little longer. A connection that keeps dropping will interrupt the game, so prefer a stable Wi-Fi or cable over mobile data.
 
 ### What you see in the game
 
 - The game picture is the real game. A partner indicator shows where your partner is when they are off screen, and a menu button opens the **Menu** of the app.
-- At story moments (a door or an event that starts a scene) the game asks you both to go together. Wait for your partner or tap **Go** on their invitation; **Later** lets each of you carry on alone.
+- At story moments (a door or an event that starts a scene) the game asks you both to go together. Wait for your partner or tap **Go** on their invitation. **Later** means not yet: you can both keep exploring, and that part of the story waits until you go together. Whoever is waiting can hold B for a second to stop.
+- Your partner is in a battle of their own? Stand next to them, press A and pick **Watch**: a small card shows both Pokémon in front, the battle's latest line and the result, while you go on playing; tap it for the full card. It closes by itself after the result, and your partner is not slowed down. If you would rather not be watched, turn off **Watchable battles** in the settings.
 - Trainer battles are double battles, one Pokémon each. "Link standby..." means the game is waiting for your partner; give it a few seconds.
 - If a connection drops in a pair battle, the battle is cancelled for both players and nobody loses anything.
+- If your partner leaves the app for a moment (to read a message, for example), the game tells you, and the partner line says "away" until they are back.
 - A black screen or the word "waiting" usually means the other device is busy with its own part (for example, the two intros of a ROM hack do not run at the same speed). Wait a few seconds.
 - The **x1 / x2 / x3 / x4** button next to the touch keys makes the game run faster, one step per tap. It goes back to x1 in shared scenes and pair battles.
+
+### Voice chat (experimental, PC only for now)
+
+In a game across two devices you can talk to each other: turn it on in **Settings**, under **Network**. While someone is talking, a small box over the game names them, and it says when your own microphone is being sent. The room page of the menu lists the other players as talking or silent. To hide the box, turn off **Show who is talking** next to the other voice settings.
 
 ## Play with your phone
 
@@ -158,7 +246,7 @@ The alpha plays only between two devices close to each other, as described above
 3. On the phone, scan the QR with the camera, or type the link into the browser. Then tap **Tap to play** (the page follows the phone's language).
 4. The QR closes by itself. Pick your slot with the phone: the D-pad moves, **A** accepts, **B** goes back. The phone shows the game above the keys, or between them when you turn it sideways, and plays its sound; that player's sound leaves the PC's speakers.
 
-**No camera, or the link does not open?** Open the address shown under the QR without the part after `#`, and type the 4-character **code** shown on the PC. After three wrong codes the PC makes a new one.
+**No camera, or the link does not open?** Open the address shown under the QR without the part after `#`, and type the 4-character **code** shown on the PC. After three wrong codes the PC makes a new one, and that phone has to wait a moment before its next code counts (longer each time); the page says how long.
 
 **Playing alone first.** If Player 1 is in **Play alone** and a phone is added, the phone joins that game as the partner, and the game keeps being saved as a solo game. This is intended.
 
@@ -173,9 +261,22 @@ The alpha plays only between two devices close to each other, as described above
 
 **If it disconnects.** A locked screen, flight mode or weak Wi-Fi only pauses that player: nothing stays pressed, and the page reconnects by itself when it is back (tap once if the sound does not return). If it does not, open the link again or use the code.
 
-**Ending it.** **Disconnect phone** (Settings > Controls > Controller) drops the phone and makes a new link and code; the seat stays open for another phone. **Remove phone player** ends that player's game and gives the window back. Only one phone can use a seat at a time: a second phone gets "already connected".
+**Ending it.** **Disconnect phone** (Settings > Controls > Controller) drops the phone and makes a new link and code; the seat stays open for another phone. **Remove phone player** ends that player's game and gives the window back. Only one phone can use a seat at a time: a second phone is told that another one already plays on that seat and what to do, and it joins by itself once the seat is free.
 
 Playing from another home through the link is not available yet.
+
+## Modified games
+
+From the release after 0.1.0-alpha.1. A modified version of one of the games above can be added and played. The app checks it when you add it: some can also be played together, the rest only alone. It may or may not work: nothing is promised.
+
+- **Add it** with **Add a ROM...** (an already modified `.gba` file), or with **Add a ROM hack patch...** (an IPS, UPS or BPS patch for an original you have added). If the patch could be meant for more than one original, the app asks which one.
+- Its row says what the check found. **Full co-op**: its menu has **Play together** and **Join with a code**, which work as for the other games. **Play alone**: the row says why in one sentence.
+- **Both players need the same file.** A partner whose file differs is told so.
+- The first time you play it together with a saved game, the app keeps a copy of that save first.
+- Played alone, it is played as it is: the app adds nothing to the game, so there are no game settings, no challenges and no cheats. What belongs to the app stays: touch controls, controllers, the picture choices, the speed button, **Save a picture**.
+- It has its own save, kept apart from every other game's. Adding the same file again changes nothing; a new version is a new entry, and the app offers to copy the save over.
+- **More** on its row renames or deletes it. Deleting removes the app's copy and keeps the save.
+- Any other cartridge is refused.
 
 ## Saves
 
@@ -187,30 +288,51 @@ Every game has save slots on your device (up to six games per ROM). The slot you
 
 Any slot can hold either kind: when you start a new game you choose **Together with a partner** or **Alone** (the first game of a ROM suggests together, the next ones alone), and the kind stays for that game.
 
+The list of save files shows, next to when each was last played, the game's own play time (read from the saved game).
+
 How to save: inside the game, **START > SAVE**, as always. It saves into the slot of the game you are playing.
 
 - **Save now** (only in a game you play alone) keeps a checkpoint you can load later. It is not the game's own save, and it needs you to stand still.
 - **Automatic saves for pairs:** after story moments, at story doors, every five minutes and whenever you save in the game. When you return to a room, the host loads the latest point both of you have.
-- When your partner is saving you see "Your partner is saving." Do not switch off until both of you see "saved the game". If a message says the co-op stopped responding while your partner saves, wait a few seconds: it reconnects by itself.
+- When your partner is saving you see "Your partner is saving." Do not switch off until both of you see "saved the game".
 - **When you return to the room, pick the same option on the title screen:** both CONTINUE or both NEW GAME. If one picks NEW GAME and the other CONTINUE, you end up in different games; close the game and choose the same.
-- **Start the pair's game from zero:** with no game or room open, tap **Delete game** on the "Together" line of the game's card, **on both devices**. The save and its checkpoints are removed; the ROM, the other slot and the settings stay. The app first keeps a copy of what it removes (see **Getting a save back** below), so a wrong tap can be fixed by hand.
-- **Delete game** (the app's) is not the red **Delete** button of the ROM.
-- You can import an existing save with **Import a save (.sav)...** on the main screen: you pick which of the game's places it goes into (or a new game, together or alone, in the first free place). When you play with a partner, they import theirs too.
+- **FireRed, LeafGreen and Radical Red without a saved game** (nobody used START > SAVE) start NEW GAME by themselves, with no menu. That does not start the pair over: when you return to the room, the latest point both of you have is loaded.
+- **Start the pair's game from zero:** with no game or room open, tap **Save files** on the game's card, open the menu (**⋯**) of the save file you play together and tap **New game with the same rules**, **on both devices**. The save and its checkpoints are removed; the rules, the ROM and the other save files stay. (**Delete save file**, in the same menu, frees the place instead.) The app first keeps a copy of what it removes (see **Getting a save back** below), so a wrong tap can be undone.
+- **Delete save file** is not the red **Delete** button of the ROM.
+- You can import an existing save: tap **Save files** on the game's card, then **Import a save (.sav)...**, on a free place or in a save file's menu (**⋯**). When you play with a partner, they import theirs too.
 
 ### Getting a save back
 
-The app keeps its own safety copies, next to the saves, in the folder `save_backups` of the app's data folder (on Windows `%APPDATA%\Godot\app_userdata\Tetherwalk`, on Linux `~/.local/share/godot/app_userdata/Tetherwalk`; on Android it is inside the app, so only the report file survives an uninstall). Each saved game has a sub-folder named like its save file, and in it:
+The app keeps its own safety copies, and you get one back from the app itself:
+
+1. Close the game and leave the room, then tap **Save files** on the game's card.
+2. Open the save file's menu (**⋯**) and tap **Get a save back**. On a free place that holds deleted games or copies, the button is on the place itself: this is where to look after deleting a game by mistake.
+3. Pick an entry, newest first, by its date: **Deleted game** (comes back with its checkpoints, name and rules) or **Copy made when the game started** (the saved game only). Confirm with **Get it back**.
+
+Nothing is lost by doing it: the game that was in that save file is kept as a copy first, and appears in the same list. If the copy cannot be written, the save file stays as it was and the app says so. A game deleted with an older version of the app did not keep its name and rules, so the app may ask whether you play it together or alone.
+
+If a save file can no longer be read when you start it (the device turned off or ran out of space while saving), the app says so first and offers its newest complete copy: **Use the copy** puts it back and starts the game, **Start anyway** leaves the file as it is. The damaged file is kept as a copy.
+
+**Export this save (.sav)**, in the same menu, writes a copy of the saved game to a file you choose. To bring that file back (or a save from another emulator):
+
+1. Close the game and leave the room, tap **Save files** on the game's card, and tap **Import a save (.sav)...** on a free place or in a save file's menu (**⋯**).
+2. Choose the file. On a free place, say whether you play it together or alone.
+3. If asked, confirm with **Import**. The game that was in that save file, with its checkpoints, is kept first: **Get a save back** returns it.
+
+#### The copies in the folder
+
+The list above is read from the folder `save_backups` of the app's data folder (on Windows `%APPDATA%\Godot\app_userdata\Tetherwalk`, on Linux `~/.local/share/godot/app_userdata/Tetherwalk`; on Android it is inside the app, so an uninstall erases it: export what you want to keep). Each saved game has a sub-folder named like its save file, and in it:
 
 - `<time>-<n>.sav`: a copy made every time you start that game, when the save changed since the last copy. The newest 5 are kept.
-- `deleted-<time>-<n>/`: the game you removed with **Delete game** or **New game with the same rules**: `game.sav` and its `checkpoints` folder. The newest 5 are kept.
+- `deleted-<time>-<n>/`: a game removed with **Delete save file** or **New game with the same rules**, or replaced by **Get a save back** or **Import a save (.sav)...**: `game.sav`, its `checkpoints` folder and `slot.json` (the save file's name and rules). The newest 5 are kept.
 
-To restore one by hand: close the app, copy the file you want over `saves/<same name>.sav` (the name of the sub-folder plus `.sav`), start the app. Anything you replace by importing or restoring a report can also be put back with the undo the app offers right after.
+To restore one by hand: close the app, copy the file you want over `saves/<same name>.sav` (the name of the sub-folder plus `.sav`), start the app. To undo an import, use **Get a save back**.
 
 ## Settings and profiles
 
 Open **Settings** from the main screen, or from the Menu while you play. The settings have these parts:
 
-- **Common settings:** the rules of the pair: how the story is shared, pair battles, wild Pokémon, experience, money, items, difficulty and challenges such as Nuzlocke. They do not mark your save.
+- **Common settings:** the rules of the pair: how the story is shared, pair battles, wild Pokémon, experience, money, items, difficulty and, if you want them, challenges such as Nuzlocke (they start off). They do not mark your save.
 - **Convenience:** things such as infinite Repel, healing the party and opening the PC from anywhere. These appear as buttons in the app's Menu. They do not mark your save.
 - **Cheats:** things that create resources from nothing. You must type "enable cheat mode" and accept a warning, and your save is **permanently marked**.
 - **Overlays, Extras, Touch controls, Controller, Sound and window, Partner, Language:** how the app looks and behaves on your own device. They never reach your partner or the game.
@@ -220,7 +342,7 @@ Open **Settings** from the main screen, or from the Menu while you play. The set
 Who decides: the host's choice applies to the room. When a guest changes a shared rule, the host has to accept the request. Some options do not exist in some games;
 the app simply leaves them out. Settings the game itself does not support are not an error.
 
-**Profiles** are ready-made sets of rules. Open **Settings > Common settings > Profiles**, pick one, and tap **Apply profile...**; the app lists what will change and asks first.
+**Profiles** are ready-made sets of rules, and using one is optional. Open **Settings > Common settings > Profiles**, pick one, and tap **Apply profile...**; the app lists what will change and asks first.
 There are profiles for a relaxed game, a harder one, Soul Link and the best-known challenges (Nuzlocke, Hardcore Nuzlocke, Randomlocke, Monolocke, IronMON). The card shows "In effect: ..." and says "with changes" if you edit something by hand afterwards.
 Apply a profile **before** you start playing or with your partner present: each rule that changes reaches them as a request they must accept.
 
@@ -228,8 +350,17 @@ Apply a profile **before** you start playing or with your partner present: each 
 
 **Radical Red does not use the app's randomizer.** The app hides it there and does not offer the profiles made only of randomizer options (such as Randomlocke). Radical Red brings its own randomizer in the game's new-game menu. The host turns it on; the guest joins the room **before** pressing NEW GAME and receives the host's randomizer.
 
-Each player chooses the app's **Language** (automatic, English, Spanish, French, German or Italian) and the **UI size** (Small, Normal, Large) for their own device. If a notice covers the invitation, set the Overlays size to Normal.
+Each player chooses the app's **Language** (automatic, or one of the list) and the **UI size** (Small, Normal, Large) for their own device. If a notice covers the invitation, set the Overlays size to Normal.
 Details of every option: [settings.md](settings.md).
+
+## Screen filters and borders
+
+From the release after 0.1.0-alpha.1. Both are off until you choose one, and both change only what **your** screen shows: the game, your save and your partner's screen stay as they are. Saved pictures and clips are not filtered and have no border.
+
+- **A screen filter:** **Settings > Picture and sound > Screen filter.** Pick LCD grid, Scanlines, Softer pixels, GBA screen colors or Warmer light, and set how strong it is.
+- **A border around the game:** on the same page, tap **Borders**, then **Add a border** and choose a picture (PNG, JPG or WebP) or a `.zip` with a full-screen RetroArch overlay. It is turned on at once. There you can also preview, rename, turn off or delete each one, and use one in a single game. A picture with a see-through window in the middle is lined up so that the window matches the game; one without it fills the screen behind the game. Buttons drawn inside an overlay do nothing.
+
+The border never covers the game or the touch keys. It shows where there is free room around the picture: on a wide screen or a phone held sideways, not on a phone held upright. A border made for a television may not line up exactly: check it with **Preview**. Tetherwalk does not include any borders; use files you are allowed to use.
 
 ## Streaming from a phone or tablet
 
@@ -394,8 +525,13 @@ what the OBS view shows, on your own computer, and never the room code. Lives an
 - **Controller:** Xbox, PlayStation and 8BitDo pads and most others work over USB or Bluetooth; connect it as you would for any other app. In **Settings > Controls > Controller** you can assign any button.
   By default the buttons are placed like on a Game Boy Advance (the right-hand button is A, the bottom one is B): the Nintendo way, where Circle accepts and Cross goes back. You can switch to the Sony and Xbox way (the labels printed on your pad), where Cross accepts and Circle goes back.
   While a controller is in use the touch keys hide; touching the screen shows them again. Holding Select and Start together for about a second opens the Menu.
-- **Sound and window (PC and others):** in **Settings > Sound and window** each window picks its own sound output (for example one window on the TV and one on the headphones), can be muted and has its own volume; the Menu also has a **Mute this window** button. Each window remembers its own choice. On a PC, **F11** switches full screen on and off (the **Full screen** setting remembers it).
-- **Keyboard (PC):** arrows move; X is A, Z is B, S is R, A is L, Enter is Start, Backspace is Select; Tab changes speed (that key can be changed in Settings > Controls > Controller).
+- **Sound and window (PC and others):** in **Settings > Sound and window** each window picks its own sound output (for example one window on the TV and one on the headphones), can be muted and has its own volume; the Menu also has a **Mute this window** button. Each window remembers its own choice. On a PC, **F11** switches full screen on and off (the **Full screen** setting remembers it), and the window opens where and as big as you left it.
+- **Save a picture:** the Menu's **Save a picture** button (**F12** on a PC) keeps the game's picture as a PNG: in `Pictures/Tetherwalk` on a PC; on Android it lands in Downloads and the share sheet opens.
+- **Save a clip:** the Menu's **Save a clip** button (**Shift+F12** on a PC) keeps the last 15 seconds of your own game as an animated GIF, **without sound**, in the same place as the pictures. The last seconds stay in memory only; nothing is written until you ask. **Settings > Sound and window > Clips of the last moments, without sound** chooses Off, 15 or 30 seconds (a phone starts with Off, to save memory). Making the file takes a few seconds and you can keep playing.
+- **Keyboard (PC):** arrows move; X is A, Z is B, S is R, A is L, Enter is Start, Backspace is Select; Tab changes speed (that key can be changed in Settings > Controls > Controller). Holding Space (or the right trigger of a controller) runs the game as fast as it can for as long as you hold it, without changing the speed you chose; both can be changed in the same place. With quick signals on and a partner connected, 1 sends "Come here" and 2 sends "Wait" straight from the game, without the Menu (keys and controller buttons can be chosen in the same place; the controller has none to start with).
+- **Every key and button:** **F1** on a PC, or **Settings > Controls > Controller > Keys and buttons list**, shows them all as you have them set now. A phone shows what applies to it.
+- **Without a mouse:** the whole portal works with only a keyboard (arrows or Tab to move, Enter to choose, Esc to go back) or only a controller (the D-pad or left stick to move, A to choose, B to go back). On a page with nothing left to select, up and down scroll the text. Closing a screen puts you back on the button that opened it.
+- **Screen reader:** the portal's buttons, options and pages say their names to the system's screen reader (TalkBack, NVDA, Orca). The game's own picture is not read. This has only been checked by automatic tests, not yet with a real reader.
 - Lists and drop-downs move with your finger; they only choose something when you tap an option. Turn on automatic rotation on your phone: the app rearranges itself in portrait.
 
 ## If something goes wrong
@@ -415,6 +551,9 @@ The **public report** is a short text that carries the log and the version only,
 **Where do I get the ROM or the patch?** Tetherwalk does not provide or point to ROMs. Dump your own cartridge. A hack's patch comes from that hack's own publisher.
 
 **Do both of us need the ROM?** Yes. Each device needs its own copy of the game (and the patch, for a hack). Nothing is sent between you except the co-op messages.
+
+**Does it have to be the same game?** Yes: the same game, in the same language and the same version of it. FireRed does not play with LeafGreen, and an English
+Emerald does not play with a Spanish one. If the two differ, the app says so and you cannot play together. The devices can differ: a phone and a PC play fine.
 
 **One of us is on a different app version.** Update both devices; shared games stay off until the versions match.
 

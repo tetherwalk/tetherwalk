@@ -77,7 +77,8 @@ test('notice bubble: only one filtered path opens it', () => {
   assert.equal(boxes, 1, 'coop.box( outside _notice');
   assert.ok(/coop\.box\(%s\)" % Portal\.to_lua\(shown\)/.test(body(main, '_notice')) && /var shown := NoticeFilter\.clean\(text\)/.test(body(main, '_notice')));
   // every console line goes through the router, which sends only "notice" and "error" kinds to the bubble
-  assert.equal([...main.matchAll(/\bcore\.take_logs\(\)/g)].length, 2, 'take_logs in main.gd: the load failure dialog (details, copy only) and the loop');
+  assert.equal([...main.matchAll(/\bcore\.take_logs\(\)/g)].length, 3, 'take_logs: the load failure dialog (details, copy only), the loop, and the modified game, whose lines are thrown away');
+  assert.ok(/^\t+core\.take_logs\(\)$/m.test(read('screens/modified_play.gd')), 'the modified game shows none of its core lines');
   assert.ok(/for raw in core\.take_logs\(\):\s*\n\s*(?:flow_ctl\.)?_on_core_line\(raw\)/.test(main));
   const router = body(main, '_on_core_line');
   assert.ok(/Portal\.route_line\(raw(, (?:shell\.)?_lines)?\)/.test(router));

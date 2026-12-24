@@ -198,7 +198,8 @@ const frSyms = {
   FldEff_PokecenterHeal: true, Task_PokecenterHeal: true,
   sMapNames: false, // the route guide's area names (GetMapName reads sMapNames[mapsec - KANTO_MAPSEC_START]); Emerald's are gRegionMapEntries
 };
-const syms = { ...Object.fromEntries(Object.entries(bpee.syms).filter(([k]) => !pendingKeys.has(k))), ...frSyms };
+const syms = { ...Object.fromEntries(Object.entries(bpee.syms).filter(([k]) => !pendingKeys.has(k))), ...frSyms,
+  ItemUseCB_EvolutionStone: true, Task_DoUseItemAnim: true, gPartyMenu: true };
 
 // ---------------------------------------------------------------- hooks
 // The 38 same-shape hooks of.2 (hook mechanics and `orig_*` prologue carry over; only the address changes).
@@ -209,10 +210,11 @@ const sameShape = new Set([
   'lvl_getexp', 'lvl_learn', 'lvl_stop', 'lvl_box', 'turn_choose', 'show_intro_text', 'pair_wild_battle', 'wild_intro', 'wild_run',
   'wild_run_check', 'wild_ball', 'catch_dex', 'catch_nick', 'catch_count', 'lvl_traded', 'ot_check', 'ball_emit', 'ball_anim',
   'ball_anim_partner', 'ball_task', 'link_send', 'link_recv', 'gift_additem', 'gift_removeitem', 'gift_givemon', 'gift_giveegg',
-  'trade_talk', 'ff_first', 'ff_next', 'hm_knows', 'hm_surf',
+  'trade_talk', 'ff_first', 'ff_next', 'hm_knows', 'hm_surf', 'evo_item',
 ]);
 const hooks = [
   ...bpee.hooks.filter((h) => sameShape.has(h.name)),
+  { name: 'evo_item_cb', kind: 'entry', fn: 'ItemUseCB_EvolutionStone' }, // trade items as stones: see patches/coop_starters.h
   // new-shape: same job, FireRed's function (an entry hook with its own orig_* copy, or rewritten whole)
   { name: 'pool_force_switch', kind: 'entry', fn: 'Cmd_forcerandomswitch' },
   { name: 'pool_partner_pal', kind: 'entry', fn: 'GetPartyBoxPaletteFlags' },
@@ -370,7 +372,8 @@ const flags = {
     'FLAG_BADGE05_GET', 'FLAG_BADGE06_GET', 'FLAG_BADGE07_GET', 'FLAG_BADGE08_GET', 'FLAG_SYS_GAME_CLEAR', 'FLAG_SYS_B_DASH',
     // the progression gifts the reunite hands to the game that adopts a story (lua/lib/reunite.lua ITEMS_NAMED)
     'FLAG_GOT_HM01', 'FLAG_GOT_HM02', 'FLAG_GOT_HM03', 'FLAG_GOT_HM04', 'FLAG_GOT_HM05', 'FLAG_GOT_HM06', 'FLAG_GOT_OLD_ROD',
-    'FLAG_GOT_GOOD_ROD', 'FLAG_GOT_SUPER_ROD', 'FLAG_GOT_COIN_CASE', 'FLAG_GOT_SS_TICKET'],
+    'FLAG_GOT_GOOD_ROD', 'FLAG_GOT_SUPER_ROD', 'FLAG_GOT_COIN_CASE', 'FLAG_GOT_SS_TICKET', 'FLAG_GOT_BICYCLE', 'FLAG_GOT_POKE_FLUTE',
+    'FLAG_GOT_ITEMFINDER', 'FLAG_GOT_VS_SEEKER', 'FLAG_HIDE_SILPH_SCOPE', 'FLAG_HIDE_CELADON_ROCKETS'],
 };
 const vars = {
   count: bpee.vars.count,

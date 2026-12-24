@@ -15,6 +15,9 @@ local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local M, Coop = C.M, C.Coop
 
+-- an elevation no player ever stands on (the game never stores 15 for one): objects on it collide with nobody
+M.NO_COLLISION_ELEV = 0xF
+
 --- where a partner's follower stands: one tile behind the partner's real tile `r` along the way he faces (when his ghost is drawn
 --- elsewhere, the follower still keeps behind the real tile). nil: he has no follower out, or no ghost to follow. The table has no
 --- avatar variant (the follower never rides or surfs). A trio uses it for each ghost (r1 or r2 of _ghost_targets).
@@ -209,6 +212,33 @@ function Coop:_tile_free(x, y)
 end
 
 M.APART_RECHECK = 6 -- frames before a "no free tile" answer is asked again (a person may have moved away, a map may have just loaded)
+
+local HELD_KEYS = 0x2C -- struct Main's heldKeys
+local DPAD = { [0x10] = { 1, 0 }, [0x20] = { -1, 0 }, [0x40] = { 0, -1 }, [0x80] = { 0, 1 } } -- right, left, up, down
+
+--- A sprite drawn aside (both on one real tile) stands where nobody is: held towards, it lets the player through, so it cannot
+--- shut a one-tile passage or keep them off a trigger tile. Solid otherwise: a talk finds it only at the player's elevation.
+---@param pos table this player's position
+---@param obj table? the live ghost object
+---@param shown table? where the sprite is meant to stand
+---@param r table? the partner's real position
+function Coop:_ghost_pass(pos, obj, shown, r)
+  if not obj then return end
+  local m = self.env.mem
+  local at = self.save:object_addr(obj.id) + 0x0B
+  local b, pass = m.read8(at), false
+  if shown and r and r.x == pos.x and r.y == pos.y and (shown.x ~= r.x or shown.y ~= r.y) then
+    local keys = m.read16(A.gMain + HELD_KEYS)
+    for mask, d in pairs(DPAD) do
+      if keys & mask ~= 0 and obj.x == pos.x + d[1] and obj.y == pos.y + d[2] then pass = true end
+    end
+  end
+  if pass then
+    if b & 0xF ~= M.NO_COLLISION_ELEV then m.write8(at, b | M.NO_COLLISION_ELEV) end
+  elseif b & 0xF == M.NO_COLLISION_ELEV and b >> 4 ~= M.NO_COLLISION_ELEV then
+    m.write8(at, (b & 0xF0) | (b >> 4)) -- the other nibble still holds the elevation it had
+  end
+end
 
 --- Where the partner's sprite stands: their real position, except in two cases where it is drawn on a free tile instead. Only the sprite moves: neither real position does.
 ---   1. Both real tiles are the same (a shared arrival or warp, a game start, a state load, a scene): never on the player's tile; on the

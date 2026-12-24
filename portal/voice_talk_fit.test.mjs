@@ -11,6 +11,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findGodot, scratchEnv, ownPorts } from '../harness/lib/platform.mjs';
+import { CODES } from './lang.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
@@ -34,7 +35,7 @@ test('the Talk / Stop talking button fits its button in es, en, fr, it and de (c
   const { r, text, lines } = run('');
   assert.ok(!/SCRIPT ERROR|Parse Error/.test(text), text.slice(-2500));
   assert.deepEqual(lines.filter((l) => /=FAIL/.test(l)), [], text.slice(-2500));
-  for (const lang of ['es', 'en', 'fr', 'it', 'de']) {
+  for (const lang of ['en', ...CODES]) {
     for (const kind of ['talk', 'stop']) {
       assert.ok(lines.some((l) => l.startsWith(`TF talk_${kind}_${lang}_dark_360x800_fits=ok`)), `${lang} ${kind}: ${text.slice(-2500)}`);
       assert.ok(lines.some((l) => l.startsWith(`TF talk_${kind}_${lang}_light_1366x768_fits=ok`)), `${lang} ${kind}: ${text.slice(-2500)}`);

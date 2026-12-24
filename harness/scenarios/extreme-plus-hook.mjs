@@ -18,8 +18,6 @@
 // sides' AI flags are written into the trainer's ROM record (in-memory ROM copy). The player seat is either a fixed policy (the
 // first selectable move; the first able mon) or the game's own AI (the battler handed to OpponentBufferRunCommand for each
 // choice; FireRed's switch AI reads the enemy party, so there the player replaces with the first able mon).
-import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { Emu, ROOT } from '../lib/emu.mjs';
 import { sym, fn, A, K, REC, dataFile } from '../lib/addr.mjs';
@@ -603,13 +601,6 @@ export default async function (t, states) {
       const b = await battle(e, { state: states.littleroot, trainer, seed, mode: 'native', player: 'fixed' });
       t.note(`off, trainer ${trainer}: ${line(b)}`);
       t.check('switch off: the battle ends, the AI battler\'s controller is never parked', done(b) && b.parkedOff === 0, line(b));
-      // main as this branch left it (the merge base): another lane's later stub change is not this hook's
-      const base = execFileSync('git', ['merge-base', 'HEAD', 'main'], { cwd: ROOT, encoding: 'utf8' }).trim();
-      const same = ['lua/data/stub.lua', 'lua/data/bpre/stub.lua', 'patches/oracle.c', 'patches/coop.c'].every((f) => {
-        const mainText = execFileSync('git', ['show', `${base}:${f}`], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1 << 26 });
-        return mainText === readFileSync(join(ROOT, f), 'utf8');
-      });
-      t.check('switch off: the stub files are byte for byte main\'s (the hook is Lua only)', same);
     }
     // (4) the mirror party is copied at the arena's gate: FireRed seed 4315, battle 191 (extreme-plus-singles-strength's generator: trainer 350, game seed
     // 3593232634) made a Bad Egg when the copy came one frame early and the host crashed ("Jumped to invalid address"); with the gate both

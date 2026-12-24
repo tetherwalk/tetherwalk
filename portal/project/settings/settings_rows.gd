@@ -26,6 +26,11 @@ func _labelled(caption: Control, control: Control) -> BoxContainer:
 	row.add_theme_constant_override("separation", 4)
 	row.add_child(caption)
 	row.add_child(control)
+	var words: Label = caption if caption is Label else caption.find_children("*", "Label", false, false)[0]
+	if control is OptionButton:
+		UI.speak_option(control, words.text)
+	else:
+		UI.speak(control, words.text)
 	return row
 
 
@@ -65,8 +70,9 @@ func _fill_general(box: VBoxContainer) -> void:
 # Network: the online server and the local game's address (the server field is not offered inside a game: it is read when one starts)
 func _fill_network(box: VBoxContainer) -> void:
 	box.add_child(_note(Lang.t("Where online and local games connect. Only this device.")))
-	var row := HFlowContainer.new()
-	row.add_theme_constant_override("h_separation", 32)
+	var row := VBoxContainer.new() # one field under the other, each as wide as the page: an address is long
+	row.name = "network_fields"
+	row.add_theme_constant_override("separation", 12)
 	if not scr.in_game:
 		row.add_child(_server_row())
 	row.add_child(_local_server_row())
@@ -93,6 +99,7 @@ func _local_server_row() -> Control:
 			scr.cfg.set_value("portal", "local_server", t.strip_edges())
 			preload("res://portal.gd").save_cfg(scr.cfg, scr.config_path))
 	var col := _labelled(UI.label(Lang.t("Local game server"), "DimLabel"), edit)
+	col.add_child(_note(Lang.t("For games on your own network with a server of your own. Most people leave it as it is.")))
 	col.add_child(err)
 	return col
 
@@ -100,7 +107,7 @@ func _local_server_row() -> Control:
 # My game: the achievements switch (and, inside a game, the list)
 func _fill_mygame(box: VBoxContainer) -> void:
 	box.add_child(_note(Lang.t("Your own game. The text and play rules that belong to a save file are under Rules.")))
-	var on: bool = scr.cfg.get_value("achievements", "on", true) == true
+	var on: bool = is_same(scr.cfg.get_value("achievements", "on", true), true)
 	var holder := {}
 	var spec := {"id": "own_achievements", "kind": "bool", "label": Lang.t("Achievements"), "default": true, "scope": Lang.t("This device"),
 		"desc": Lang.t("Track the achievements while you play (the list is in the menu).")}
@@ -120,31 +127,6 @@ func _fill_mygame(box: VBoxContainer) -> void:
 		var open = UI.button(Lang.t("Open achievements"), func(): scr.achievements_requested.emit())
 		open.name = "open_achievements"
 		box.add_child(open)
-
-
-# Which game the rules, the conveniences and the cheats on these pages are for: the pair's game or the player's own (save slot 2).
-# Two separate sets: changing one never changes the other. Before a game: a pick. Inside one: the slot being played, said in words.
-func _slot_row() -> Control:
-	# (the home Settings no longer picks a slot; this older picker stays for a screen built by hand)
-	var note_text = Lang.t("The rules of your own game (playing alone). The pair's game has its own, and neither changes the other.") if scr.settings.is_alone() \
-		else Lang.t("The rules of the pair's game. Playing alone has its own, and neither changes the other.")
-	if scr.in_game:
-		var only := _note(note_text)
-		only.name = "slot_note"
-		return only
-	var pick := OptionButton.new()
-	UI.scroll_popup(pick)
-	pick.name = "SlotPick"
-	pick.custom_minimum_size = Vector2(260, 56)
-	pick.add_item(Lang.t("Together (the pair's game)"), 0)
-	pick.add_item(Lang.t("Alone (your own game)"), 1)
-	pick.select(scr.settings.slot - 1)
-	pick.item_selected.connect(func(i: int): scr.set_slot(i + 1))
-	var col := _labelled(UI.label(Lang.t("Settings for"), "DimLabel", false), pick)
-	var n := _note(note_text)
-	n.name = "slot_note"
-	col.add_child(n)
-	return col
 
 
 # Show the other game's settings (the held ones are written to their own section first)
@@ -173,6 +155,7 @@ func _server_row() -> Control:
 		if why == "":
 			preload("res://portal.gd").save_cfg(scr.cfg, scr.config_path))
 	var col := _labelled(UI.label(Lang.t("Game server"), "DimLabel"), edit)
+	col.add_child(_note(Lang.t("Where games over the internet meet. Most people leave it as it is.")))
 	col.add_child(err)
 	return col
 
@@ -323,12 +306,11 @@ func _fill_catalog(page: String, box: VBoxContainer) -> void:
 				body.add_child(card)
 			else:
 				body.add_child(_option(page, e))
-	var empty := _note(Lang.t("No options at this level. Pick a higher level above."))
-	empty.name = "no_match"
+	var empty := _none_here("no_match")
 	empty.hide()
 	box.add_child(empty)
 	scr.pages[page].empty = empty
-	var reset = UI.button(Lang.t("Reset this page"), func(): scr._ask_reset_page(page), "danger")
+	var reset = UI.button(Lang.t("Reset this page"), func(): scr._ask_reset_page(page), "danger_ghost") # it asks first, and the dialog has the solid red one
 	reset.name = "reset_page"
 	reset.visible = not scr.read_only
 	box.add_child(reset)
@@ -356,7 +338,7 @@ func _entries(page: String) -> Array[Dictionary]:
 
 func _collapsed(page: String, id: String) -> bool:
 	var fallback: bool = _entries(page).size() > scr.OPEN_MAX
-	return scr.cfg.get_value(scr.UI_SECTION, scr._ui_key(page, id), fallback) == true
+	return is_same(scr.cfg.get_value(scr.UI_SECTION, scr._ui_key(page, id), fallback), true)
 
 
 func _ui_key(page: String, id: String) -> String:
@@ -385,11 +367,11 @@ func _apply_filter(page: String) -> void:
 		var open: bool = not scr._collapsed(page, s.id)
 		s.node.visible = n > 0
 		s.body.visible = open
-		s.header.text = "%s (%d)" % [Lang.t(s.title), n]
+		s.header.text = "%s (%d)" % [Lang.t(s.title).substr(3), n] # without the letter of docs/settings.md: a page shows some of them only
 		s.header.icon = UITheme.chevron(open) # a chevron, down when open and right when closed
 		s.header.set_meta("open", open)
 		any = any or n > 0
-	var empty: Label = scr.pages[page].empty
+	var empty: Control = scr.pages[page].empty
 	if empty != null:
 		empty.visible = not any
 	var reset: Button = scr.pages[page].get("reset")
@@ -547,6 +529,21 @@ func _save() -> void:
 
 func _note(text: String) -> Label:
 	return UI.label(text, "DimLabel")
+
+
+# What a page says while every option of it is above the first level, with the button that shows them
+func _none_here(id: String) -> VBoxContainer:
+	var v := VBoxContainer.new()
+	v.name = id
+	v.add_theme_constant_override("separation", 10)
+	v.add_child(_note(Lang.t("Every option of this page is an Advanced one.")))
+	var more := UI.button(Lang.t("Show the Advanced options"), func():
+		scr.set_level("advanced")
+		scr.level_pick.grab_focus()) # this button is gone now: the focus goes to what changed
+	more.name = "show_advanced"
+	more.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	v.add_child(more)
+	return v
 
 
 # The small "Why?" button under a limited row; it opens the reason notice with the whole option's reason, or with the chosen value's, or with each limited value's

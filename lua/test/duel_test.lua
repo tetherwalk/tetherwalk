@@ -20,6 +20,24 @@ function T.first_duel_is_a_double()
   assert(duel.forced(false, 0, 0) == nil, "the rule off: the first one is chosen too")
 end
 
+-- What the menu offers (Coop:_duel_offer): the rules that count are the host's, in both games
+function T.the_rules_turn_the_offer_off_and_free_the_first_format()
+  local Coop = require("lib.coop")
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 5, 5)
+  F.set_flag(env, duel.FLAG_GAME_CLEAR)
+  local c = Coop.new(env)
+  local o = c:_duel_offer()
+  assert(o and o.played == 0 and o.first_double == true, "the defaults: offered, the first one a double")
+  c.pair.rules = { final_duel_first_double = false }
+  o = c:_duel_offer()
+  assert(o and duel.forced(o.first_double, 0, 0) == nil, "the first one is chosen too")
+  c.pair.rules = { final_duel = false }
+  assert(c:_duel_offer() == nil, "off: no duel to offer or accept")
+  c.pair.rules, c.is_host, c.in_room, c.host_rules = {}, false, true, { final_duel = false }
+  assert(c:_duel_offer() == nil, "a guest follows the host's rule")
+end
+
 function T.both_must_agree()
   assert(duel.agree(1, 1) == 1 and duel.agree(2, 2) == 2)
   assert(duel.agree(1, 2) == nil and duel.agree(0, 0) == nil and duel.agree(nil, 1) == nil)

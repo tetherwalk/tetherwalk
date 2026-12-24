@@ -39,7 +39,7 @@ local function game(host, opts)
   function g.tick(over)
     g.frame = g.frame + 1
     local ctx = { frame = g.frame, host = g.host, pos = { group = g.group, map = g.map, x = 10, y = 10, dir = 1 }, mem = g.mem,
-      box = g.box, on = g.on, paused = g.paused, saving = g.saving, script = g.mem.read8(STATUS) ~= 2, ours = g.ours,
+      box = g.box, on = g.on, paused = g.paused, saving = g.saving, script = g.mem.read8(STATUS) ~= 2, ours = g.ours, asking = g.asking,
       per_player = function(f) return f == OWN_FLAG end,
       own_script = function(a) return a == OWN_SCRIPT end,
       talk_check = function(objs) return g.talking end,
@@ -381,6 +381,51 @@ function T.a_guest_talk_holds_the_host_npc_and_gives_its_type_back()
   talk_end(g)
   run(h, g, 6)
   assert(not h.s.busy[7] and F.npc_obj(h.env, 7).type == LOOK, "its own type back")
+end
+
+-- Thirsty Girl, Celadon's department store roof: the guest talks to a walker and its request waits for the host. A step of the
+-- host's walker already on its way must not move the copy meanwhile: the scene would start with it one tile off here.
+function T.the_npc_a_scene_is_asked_for_stands_still_until_it_starts()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  local x = F.npc_obj(g.env, 1).x
+  g.asking = 1
+  assert(F.npc_self_step(h.env, 1, 4))
+  run(h, g, 30)
+  assert(F.npc_obj(g.env, 1).x == x and F.npc_obj(h.env, 1).x == x + 1, "the copy stays where it was talked to")
+  g.asking = nil -- refused or cancelled: it follows the host again
+  run(h, g, 40)
+  assert(#busy_lids(g) == 0 and same(h, g, 1), "followed again after the wait")
+  -- the host asks: its own walker stands still too, longer than a lost talk's timeout, and walks on after it
+  h.asking = 1
+  run(h, g, npcs.BUSY_TIMEOUT + 20)
+  assert(not F.npc_self_step(h.env, 1, 4), "held in the host's own game")
+  h.asking = nil
+  run(h, g, 4)
+  assert(F.npc_obj(h.env, 1).type == WANDER and F.npc_self_step(h.env, 1, 4), "its own type back")
+  -- a static object needs no hold
+  g.asking = 3
+  run(h, g, 4)
+  assert(#busy_lids(g) == 0 and F.npc_obj(g.env, 3).type == STATIC)
+end
+
+-- A hold that ends and starts again before the ring gave the type back (a script runs meanwhile) must not note our FACE type as
+-- the object's own.
+function T.a_second_hold_before_the_type_is_back_keeps_the_own_type()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  h.asking = 1
+  run(h, g, 3)
+  h.mem.write8(STATUS, 0) -- a script runs: the ring waits
+  h.ours, h.asking = true, nil
+  run(h, g, 3)
+  h.asking = 1
+  run(h, g, 3)
+  h.asking = nil
+  run(h, g, 3)
+  h.mem.write8(STATUS, 2)
+  run(h, g, 6)
+  assert(F.npc_obj(h.env, 1).type == WANDER, "still a walker")
 end
 
 function T.busy_ends_on_map_change_partner_leaving_and_timeout()

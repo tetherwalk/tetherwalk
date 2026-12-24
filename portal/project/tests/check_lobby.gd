@@ -237,6 +237,10 @@ func probe(state: String, tag: String, logical: Vector2, look: String) -> void:
 		ok("%s_empty_state_offers_the_add" % id, not main.library_card.visible and adds.size() == 1 and main.play_no_rom[0].visible)
 	if state == "hack_missing_base":
 		ok("%s_names_the_missing_original" % id, texts.any(func(t): return t.begins_with("Missing the original ROM")))
+	# the library card is as tall as its rows need: "Add a ROM" comes right under the last one, at any size of window
+	if state != "empty":
+		var spare: float = main.roms_scroll.size.y - main.roms_box.get_combined_minimum_size().y
+		ok("%s_library_has_no_empty_half" % id, spare <= 8.0, "%.0f units empty under the last game" % spare)
 	# the page scrolls vertically only: no horizontal bar is needed
 	for sc: ScrollContainer in find_all(lobby, "ScrollContainer", []):
 		var child := sc.get_child(0) as Control

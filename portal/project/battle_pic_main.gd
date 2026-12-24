@@ -2,7 +2,7 @@
 
 # The battle picture's client, run by server/battle-picture.test.mjs against a relay (either one):
 #   godot --headless --path portal/project --script res://battle_pic_main.gd -- pub  <port> <room> <seat> <frames> <interval_ms>
-#   godot --headless --path portal/project --script res://battle_pic_main.gd -- view <port> <room> <seat> <run_ms>
+#   godot --headless --path portal/project --script res://battle_pic_main.gd -- view <port> <room> <seat> <max_ms>
 # pub plays a recorded battle (synthetic, deterministic: a bar emptying under a moving sprite) through the BattleView publisher, the way the
 # fighter's portal does, and prints "PUB sent=N bytes_max=N enc_us_max=N". view is the reserve: the real viewer client and the picture's card
 # logic; it prints "VIEW frames=N distinct=N ... card_at_start=B card_after_stop=B" lines the test reads.
@@ -103,7 +103,7 @@ func _view(v: View, port: int, room: String, seat: int, run_ms: int) -> void:
 	var last_change := t0
 	var card_after_stop := false
 	var card_lines: Array = []
-	while Time.get_ticks_msec() - t0 < run_ms:
+	while not card_after_stop and Time.get_ticks_msec() - t0 < run_ms: # until the frames stopped and the card came back; run_ms is only the limit
 		v.poll()
 		var now := Time.get_ticks_msec()
 		pic.tick(now)

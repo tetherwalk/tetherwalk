@@ -10,11 +10,13 @@
  * - Room-scoped: a packet reaches the other seats of the same room that are in the voice chat, nobody else.
  * - Rate cap per seat (a token bucket over packets and bytes) and a size cap per packet.
  * - The payload is opaque: the forwarder never reads, logs or stores it (clients encrypt it end to end).
- * - A slot is released after idleMs without voice packets (keepalives do not count); maxSlots caps the voice seats of the whole
+ * - A room's slots are released after idleMs in which none of its seats spoke and no game message went (keepalives do not count, and who
+ *   only listens keeps the slot); maxSlots caps the voice seats of the whole
  *   server and the requests beyond it wait in a queue that is served as slots free up.
  */
 import dgram from 'node:dgram';
 import { randomBytes } from 'node:crypto';
+import { addressKey } from './server.mjs';
 
 export const VERSION = 1;
 export const T_AUDIO = 0x01; // client -> forwarder: a voice packet for the room
@@ -26,11 +28,15 @@ export const IN_HEADER = 2 + TOKEN_BYTES + 2; // version, type, token, seq (u16 
 export const OUT_HEADER = 2 + 1 + 2; // version, type, seat, seq
 
 export const MAX_PACKET = 512; // bytes, header included (24 kbit/s Opus at 20 ms is about 60 B + FEC + a 16 B AEAD tag)
+const RECV_BUFFER = 4 * 1024 * 1024; // bytes of the socket's receive buffer
 export const RATE_PPS = 60; // packets per second per seat (20 ms frames are 50)
 export const RATE_BURST = 25; // packets a seat may send at once after a pause (a jitter burst from its network)
 export const RATE_BPS = 16_000; // bytes per second per seat (about 128 kbit/s, five times the default bitrate)
-export const IDLE_MS = 600_000; // a voice slot with no voice for 10 minutes is released
+export const IDLE_MS = 600_000; // the voice slots of a room where nobody talked nor played for 10 minutes are released
 export const MAX_SLOTS = 400; // voice seats held at once on the whole server
+export const MAX_SLOTS_PER_IP = 64; // and by one address (32 pairs behind one carrier address), so that a few cannot take them all
+const QUEUE_NEWS_MS = 1000; // the places in the queue are told at most this often: each change goes to everybody in it
+const ERROR_LOG_MS = 60_000; // a socket error is logged at most this often (a peer can cause one per packet)
 
 /**
  * Creates the forwarder; it listens only after `start`.
@@ -42,6 +48,8 @@ export const MAX_SLOTS = 400; // voice seats held at once on the whole server
  * @param {number} [opts.bps] sustained bytes per second per seat.
  * @param {number} [opts.idleMs] a slot with no voice for this long is released.
  * @param {number} [opts.maxSlots] voice seats held at once; further requests are queued.
+ * @param {number} [opts.maxSlotsPerIp] voice seats one address may hold (0: no limit); its further requests wait in the queue.
+ * @param {boolean} [opts.exemptLoopback] exempt loopback addresses from maxSlotsPerIp.
  * @param {number} [opts.sweepMs] how often idle slots are looked for.
  * @param {(why: 'rate', seat: number, code: string) => void} [opts.onDrop] called for each audio packet the rate cap sheds, with
  *   the sending seat: a relay whose event loop stalled receives the queued packets at once and sheds the ones past the burst allowance.
@@ -50,7 +58,7 @@ export const MAX_SLOTS = 400; // voice seats held at once on the whole server
  */
 export function createVoiceForwarder({
   log = () => {}, onDrop = () => {}, maxPacket = MAX_PACKET, pps = RATE_PPS, burst = RATE_BURST, bps = RATE_BPS,
-  idleMs = IDLE_MS, maxSlots = MAX_SLOTS, sweepMs = Math.min(10_000, Math.max(20, idleMs / 4)),
+  idleMs = IDLE_MS, maxSlots = MAX_SLOTS, maxSlotsPerIp = MAX_SLOTS_PER_IP, exemptLoopback = true, sweepMs = Math.min(10_000, Math.max(20, idleMs / 4)),
 } = {}) {
   const socket = dgram.createSocket('udp4');
   const byToken = new Map(); // token hex -> entry
@@ -60,6 +68,18 @@ export function createVoiceForwarder({
   const stats = { rx: 0, fwd: 0, hello: 0, dropUnknown: 0, dropAddr: 0, dropRate: 0, dropSize: 0, released: 0 };
   let port = 0;
   let timer = null;
+  const budgets = new WeakMap(); // relay socket -> { tokens, bytes, at }: it outlives the token, or each new token would bring a new burst
+  const byIp = new Map(); // address -> voice seats it holds
+  let newsAt = 0; // when the queue was last told its places
+  let newsTimer = null;
+  let errorAt = -Infinity; // when a socket error was last logged
+
+  const hasRoom = (sock) => {
+    if (bySock.size >= maxSlots) return false;
+    const ip = addressKey(sock.remoteAddress);
+    if (!maxSlotsPerIp || (exemptLoopback && (ip.startsWith('127.') || ip === '::1'))) return true;
+    return (byIp.get(ip) ?? 0) < maxSlotsPerIp;
+  };
 
   // The other seats' relay sockets, to tell them who is in the voice chat
   const others = (room, sock) => room.seats.filter((s) => s && s !== sock && !s.destroyed);
@@ -68,7 +88,9 @@ export function createVoiceForwarder({
     const token = randomBytes(TOKEN_BYTES);
     const hex = token.toString('hex');
     const now = Date.now();
-    const e = { token: hex, sock, code, send, room, addr: null, port: 0, tokens: burst, bytes: bps, at: now, lastAudio: now };
+    if (!budgets.has(sock)) budgets.set(sock, { tokens: burst, bytes: bps, at: now });
+    const e = { token: hex, sock, code, send, room, addr: null, port: 0, ip: addressKey(sock.remoteAddress), budget: budgets.get(sock), lastAudio: now };
+    byIp.set(e.ip, (byIp.get(e.ip) ?? 0) + 1);
     byToken.set(hex, e);
     bySock.set(sock, e);
     if (!byRoom.has(code)) byRoom.set(code, new Set());
@@ -86,6 +108,8 @@ export function createVoiceForwarder({
     if (!e) return false;
     bySock.delete(sock);
     byToken.delete(e.token);
+    const held = byIp.get(e.ip) - 1;
+    if (held > 0) byIp.set(e.ip, held); else byIp.delete(e.ip);
     const set = byRoom.get(e.code);
     set?.delete(e);
     if (set && !set.size) byRoom.delete(e.code);
@@ -96,11 +120,21 @@ export function createVoiceForwarder({
   }
 
   function serveQueue() {
-    while (queue.length && bySock.size < maxSlots) {
-      const q = queue.shift();
-      if (q.sock.destroyed || q.sock.room !== q.code) continue;
-      grant(q.sock, q.code, q.send, q.room);
+    for (let i = 0; i < queue.length && bySock.size < maxSlots;) {
+      const q = queue[i];
+      const gone = q.sock.destroyed || q.sock.room !== q.code;
+      if (!gone && !hasRoom(q.sock)) { i++; continue; } // its address holds its share: whoever is behind it goes first
+      queue.splice(i, 1);
+      if (!gone) grant(q.sock, q.code, q.send, q.room);
     }
+    if (!queue.length || newsTimer) return;
+    newsTimer = setTimeout(tellQueue, Math.max(0, newsAt + QUEUE_NEWS_MS - Date.now()));
+    newsTimer.unref?.();
+  }
+
+  function tellQueue() {
+    newsTimer = null;
+    newsAt = Date.now();
     queue.forEach((q, i) => q.send(q.sock, { t: 'voice', queued: i + 1 }));
   }
 
@@ -114,7 +148,7 @@ export function createVoiceForwarder({
       return;
     }
     if (bySock.has(sock)) { release(sock, 'again'); grant(sock, code, send, room); return; }
-    if (bySock.size >= maxSlots) {
+    if (!hasRoom(sock)) {
       if (!queue.some((q) => q.sock === sock)) queue.push({ sock, code, send, room });
       send(sock, { t: 'voice', queued: queue.findIndex((q) => q.sock === sock) + 1 });
       return;
@@ -125,15 +159,16 @@ export function createVoiceForwarder({
   // The relay's hook: a seat's line closed or left its room
   function drop(sock) { release(sock, 'left'); }
 
-  function refill(e, now) {
-    const dt = (now - e.at) / 1000;
-    e.at = now;
-    e.tokens = Math.min(burst, e.tokens + dt * pps);
-    e.bytes = Math.min(bps, e.bytes + dt * bps);
+  function refill(b, now) {
+    const dt = (now - b.at) / 1000;
+    b.at = now;
+    b.tokens = Math.min(burst, b.tokens + dt * pps);
+    b.bytes = Math.min(bps, b.bytes + dt * bps);
   }
 
   socket.on('message', (buf, rinfo) => {
     stats.rx++;
+    if (!rinfo.port) { stats.dropAddr++; return; } // port 0 is legal in a UDP header and cannot be answered: sending to it throws
     if (buf.length < IN_HEADER || buf[0] !== VERSION || (buf[1] !== T_AUDIO && buf[1] !== T_HELLO)) { stats.dropUnknown++; return; }
     if (buf.length > maxPacket) { stats.dropSize++; return; }
     const e = byToken.get(buf.toString('hex', 2, 2 + TOKEN_BYTES));
@@ -141,14 +176,15 @@ export function createVoiceForwarder({
     if (e.addr === null) { e.addr = rinfo.address; e.port = rinfo.port; }
     else if (e.addr !== rinfo.address || e.port !== rinfo.port) { stats.dropAddr++; return; }
     const now = Date.now();
-    refill(e, now);
-    if (e.tokens < 1 || e.bytes < buf.length) {
+    const b = e.budget;
+    refill(b, now);
+    if (b.tokens < 1 || b.bytes < buf.length) {
       stats.dropRate++;
       if (buf[1] === T_AUDIO) onDrop('rate', e.sock.seat, e.code);
       return;
     }
-    e.tokens -= 1;
-    e.bytes -= buf.length;
+    b.tokens -= 1;
+    b.bytes -= buf.length;
     const seq = buf.readUInt16BE(2 + TOKEN_BYTES);
     if (buf[1] === T_HELLO) {
       stats.hello++;
@@ -166,11 +202,31 @@ export function createVoiceForwarder({
       socket.send(out, o.port, o.addr);
     }
   });
-  socket.on('error', (err) => log(`voice socket error: ${err.message}`));
+  // the code only: the message carries the address of the player it was going to
+  socket.on('error', (err) => {
+    if (Date.now() - errorAt < ERROR_LOG_MS) return;
+    errorAt = Date.now();
+    log(`voice socket error: ${err.code ?? err.name}`);
+  });
 
   function sweep() {
     const now = Date.now();
-    for (const e of [...bySock.values()]) if (now - e.lastAudio > idleMs) release(e.sock, 'idle');
+    for (const set of [...byRoom.values()]) {
+      const seats = [...set];
+      const used = Math.max(seats[0].room.active ?? 0, ...seats.map((e) => e.lastAudio));
+      if (now - used > idleMs) for (const e of seats) release(e.sock, 'idle');
+    }
+  }
+
+  // The system's default receive buffer (often 208 KB) overflows in the bursts of a busy server: 8-10 % of the packets lost at 500 rooms,
+  // none with this one. The system may give less (Linux: net.core.rmem_max): voice still works, so it is only said.
+  function roomForBursts() {
+    let given = 0;
+    try {
+      socket.setRecvBufferSize(RECV_BUFFER);
+      given = socket.getRecvBufferSize() / (process.platform === 'linux' ? 2 : 1); // Linux tells twice what it holds for packets
+    } catch { /* refused whole: the default stays */ }
+    if (given < RECV_BUFFER) log(`voice: the system gives ${Math.round(given / 1024)} KB of receive buffer of the ${RECV_BUFFER / 1024} asked for: voices may cut out with many rooms (Linux: raise net.core.rmem_max)`);
   }
 
   function start(listenPort = 0, host = '0.0.0.0') {
@@ -181,6 +237,7 @@ export function createVoiceForwarder({
         port = socket.address().port;
         timer = setInterval(sweep, sweepMs);
         timer.unref?.();
+        roomForBursts();
         log(`voice forwarder listening on udp ${host}:${port}`);
         res(port);
       });
@@ -189,6 +246,7 @@ export function createVoiceForwarder({
 
   function stop() {
     clearInterval(timer);
+    clearTimeout(newsTimer);
     return new Promise((r) => socket.close(r));
   }
 

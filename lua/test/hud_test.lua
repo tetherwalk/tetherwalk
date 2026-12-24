@@ -145,6 +145,91 @@ function T.the_partner_leaving_clears_what_it_sent()
   assert(w.a:x_view() == nil or w.a:x_view().peer == nil, "the HP of a partner who left is not shown")
 end
 
+-- ---- one speed while the players see each other -----------------------------------------------------------------------------
+
+local function stand(env, x, y) F.game_boot(env, 0, 9, x, y, 1, 0); env.mem.write8(A.sGlobalScriptContextStatus, 2) end
+
+local function fm(c) local v = c:x_view(); return v and v.fm end
+
+-- a chooses x4, b x1, both in view
+local function speeds(a, b)
+  local w = setup()
+  w.a:set_extras({ ff = a })
+  w.b:set_extras({ ff = b })
+  w.frames(30)
+  return w
+end
+
+function T.a_player_in_view_holds_the_other_at_the_lower_speed()
+  local w = speeds(4, 1)
+  assert(fm(w.a) == 1, "held at once: " .. tostring(fm(w.a)))
+  assert(fm(w.b) == nil, "nothing holds the slower one")
+  w.b:set_extras({ ff = 2 })
+  w.frames(5)
+  assert(fm(w.a) == 2 and fm(w.b) == nil)
+  w.b:set_extras({ ff = 4 })
+  w.frames(5)
+  assert(fm(w.a) == nil, "the same speed: no limit")
+    assert(w.seen.ff == 5, "one message per change, after each game's first: " .. tostring(w.seen.ff))
+end
+
+function T.the_limit_lifts_only_after_a_calm_out_of_view()
+  local w = speeds(4, 1)
+  stand(w.envB, 25, 10) -- 15 tiles away: out of the window
+  w.frames(10)
+  assert(fm(w.a) == 1, "still held")
+  w.frames(Coop.FF_SIGHT_CALM)
+  assert(fm(w.a) == nil, "lifted")
+  stand(w.envB, 20, 10) -- 10 tiles: the window's wider edge
+  w.frames(3)
+  assert(fm(w.a) == 1, "held again at once")
+  stand(w.envB, 10, 20)
+  w.frames(Coop.FF_SIGHT_CALM + 5)
+  assert(fm(w.a) == nil, "10 tiles down is out")
+  w.b:leave()
+  w.frames(3)
+  assert(fm(w.a) == nil)
+end
+
+function T.a_partner_that_leaves_lifts_the_limit_at_once()
+  local w = speeds(4, 1)
+  w.b:leave()
+  w.frames(3)
+  assert(fm(w.a) == nil)
+end
+
+function T.a_partner_that_never_tells_its_speed_puts_no_limit()
+  local w = setup()
+  local handle = w.relay.handle
+  w.relay.handle = function(s, msg) if msg.t ~= "ff" then return handle(s, msg) end end -- an older build
+  w.a.x.peer_ff = nil
+  w.a:set_extras({ ff = 4 })
+  w.frames(30)
+  assert(fm(w.a) == nil)
+end
+
+function T.an_invalid_speed_is_ignored()
+  local w = speeds(4, 1)
+  for _, bad in ipairs({ 0, 5, -1, 2.5, "2", true }) do
+    w.a:_handle({ t = "ff", k = bad })
+  end
+  w.a:_handle({ t = "ff" })
+  w.frames(3)
+  assert(fm(w.a) == 1)
+end
+
+function T.the_speed_is_told_again_after_a_rejoin()
+  local w = speeds(4, 2)
+  assert(fm(w.a) == 2)
+  local room = w.a.room
+  w.b:leave()
+  w.frames(3)
+  assert(w.a.x.peer_ff == nil, "what the partner who left chose is forgotten")
+  assert(w.b:join(room, "127.0.0.1"))
+  w.frames(30)
+  assert(fm(w.a) == 2, "told again: " .. tostring(fm(w.a)))
+end
+
 function T.quick_signals()
   local w = setup()
   assert(w.a:send_signal(2))

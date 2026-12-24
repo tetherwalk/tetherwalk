@@ -27,8 +27,7 @@ import { step } from './pair-trade.mjs';
 import { REC } from '../lib/addr.mjs';
 import { synced, joint, lua, saveFromMenu } from './joint-save.mjs';
 import { fingerprint, continueAndSettle, sharedStory, diffList } from '../lib/continue-bench.mjs';
-import { parseSave, selfTest, sha1, isBlank, useFamily } from '../lib/save-image.mjs';
-useFamily(process.env.COOP_PATCH ? 'rr' : 'vanilla'); // a patched ROM here is Radical Red, whose sections are larger (see save-image.mjs)
+import { parseSave, selfTest, sha1, isBlank } from '../lib/save-image.mjs';
 
 export const title = 'kill -9 of one or both players (also inside a joint save) and CONTINUE: the save parses, no progress behind the last save, both resume the same story';
 export const unlocked = true;
@@ -63,7 +62,7 @@ class KilledMid extends Error {}
 const kill9 = async (e) => { if (e.dead) return; e.proc.kill('SIGKILL'); await e.exited; };
 
 // Makes the emulator `who` ('A' | 'B') die by SIGKILL and starts a new process on the same .sav in the same pair
-async function respawn(d, who, sav) {
+export async function respawn(d, who, sav) {
   const old = d[who];
   await kill9(old);
   d.ports.delete(old);

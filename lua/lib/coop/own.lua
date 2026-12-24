@@ -59,9 +59,21 @@ end
 
 --- The rules in force in this game (docs/settings.md, "Who decides"): the host's shared values once they have arrived (the
 --- battle ones travel in each "ps" too), else this player's own. Personal keys are always this player's.
+--- The same table on every call while nothing it depends on changes: read only (Coop:_tune adds candy_cap, a key of its own).
 ---@return table the rule table in force
 function Coop:_rules()
-  local r = rules.over(self.pair.rules, not self.is_host and self.host_rules or nil)
+  local own, host = rules.view(self.pair.rules), not self.is_host and self.host_rules or nil
+  local alone, trio, c = self:_solo_run() and true or false, self.trio and true or false, self.rules_kept
+  if c and c.own == own and c.alone == alone and c.trio == trio and rules.held(host, c.host) and rules.held(self.rnd_lock, c.lock) then
+    return c.r
+  end
+  local r = self:_rules_now(host)
+  self.rules_kept = { own = own, alone = alone, trio = trio, host = rules.hold(host), lock = rules.hold(self.rnd_lock), r = r }
+  return r
+end
+
+function Coop:_rules_now(host)
+  local r = rules.over(self.pair.rules, host)
   if self.rnd_lock then for k, v in pairs(self.rnd_lock) do r[k] = v end end -- a started game's randomizer (_rnd_tick)
   if self:_solo_run() then r.free_mode = true end
   if self.trio and r.soul_link then -- Soul Link links two players' areas; a trio has three, so it is off in one

@@ -29,7 +29,7 @@ const MAX_TEXT := 20000 # characters of a pasted string
 # Keys that are not in the catalog yet (autosave_min, turn_timer, sleep_clause...) stay in the lists on purpose: they are skipped
 # today and apply by themselves the day the option exists.
 const LIST: Array[Dictionary] = [
-	{"id": "original", "name": "Original", "desc": "Every setting back to its default: the official game plus the co-op's fixed rules.", "all_defaults": true},
+	{"id": "original", "name": "Original", "desc": "Every setting back to its default: the original game, played together, with no challenge rules.", "all_defaults": true},
 	{"id": "recommended", "name": "Recommended co-op", "desc": "Forgettable HMs usable without teaching, reusable TMs, running indoors, fast text, Repel renewal, pair EXP at the measured 175%.",
 		"values": {"tm_reusable": true, "hm_forget": true, "hm_bag": true, "own_indoors": "run", "own_text_speed": "fast", "own_repel_renew": true,
 			"exp_pair": 175, "autosave_min": 10}},

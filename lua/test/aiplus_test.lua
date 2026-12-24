@@ -594,6 +594,30 @@ function T.x3_status_lines_beat_a_plain_race()
   assert(d and d.slot == 0, "a won race: hit")
 end
 
+-- a link battle (the pair battle): the answer is written, but only the controller's own ExecCompleted tells the other game. The hook leaves
+-- the bit alone, puts a command past the controller's table and lends it the frame; it parks again when the bit clears
+function T.x2_hook_ends_a_link_battles_command_through_the_native_controller()
+  local H, mem, AD = hook_setup()
+  mem.write32(AD.typeFlags, 0x6F)
+  H:frame()
+  emit(mem, AD, hook.CMD.CHOOSEACTION)
+  local waited = 0
+  repeat H:frame(); waited = waited + 1 until mem.read32(AD.funcs + 4) == AD.opponentRun | 1 or waited > 10
+  assert(mem.read32(AD.funcs + 4) == AD.opponentRun | 1 and H.mode == "lent", "lent to the native controller")
+  assert(mem.read8(AD.bufA + 0x200) == hook.CMD.NONE and hook.CMD.NONE > 0x38, "a command of no table entry")
+  assert(mem.read32(AD.exec) & 2 == 2, "the bit is the game's to clear")
+  assert(mem.read8(AD.bufB + 0x200) == 33 and mem.read8(AD.bufB + 0x200 + 1) == 0, "the answer is written")
+  mem.write8(AD.bufA + 0x200, 0x38) -- the native ExecCompleted has run: the word is on its way
+  H:frame()
+  assert(H.mode == "lent" and mem.read32(AD.exec) & 2 == 2, "waits for the word")
+  mem.write32(AD.exec, 0)
+  H:frame()
+  assert(mem.read32(AD.funcs + 4) == AD.dummy | 1, "parked again")
+  emit(mem, AD, hook.CMD.CHOOSEMOVE)
+  H:frame()
+  assert(mem.read8(AD.bufB + 0x200 + 1) == 10 and mem.read8(AD.bufB + 0x200 + 2) == 1, "the stronger slot")
+end
+
 function T.x2_hook_parks_and_answers()
   local H, mem, AD = hook_setup()
   H:frame()
@@ -907,6 +931,43 @@ function T.x4_team_replaces_in_doubles()
       assert(team.hooks[1].log[#team.hooks[1].log].why:find(force, 1, true) == 1, force)
     end
   end)
+end
+
+function T.x4_team_sends_only_its_own_trainers_pokemon()
+  local MON, flags_at = hook.MON, require("data.symbols").addr.gBattleTypeFlags
+  local team, mem, AD = team_setup()
+  for i = 0, 5 do
+    local p = AD.enemyParty + i * MON.bytes
+    mem.write16(p + MON.hp, 50); mem.write16(p + MON.maxhp, 50)
+  end
+  mem.write16(AD.partyIdx + 2, 0); mem.write16(AD.partyIdx + 6, 3)
+  local a, b = team.hooks[1], team.hooks[3]
+  mem.write32(flags_at, 8 | 1) -- one trainer against the pair: both battlers share the party
+  assert(a:valid_pick(4) and b:valid_pick(1), "one trainer: the whole party")
+  local function halves(why)
+    assert(a:valid_pick(2) and not a:valid_pick(4), why .. ": battler 1 keeps to slots 0-2")
+    assert(b:valid_pick(4) and not b:valid_pick(1), why .. ": battler 3 keeps to slots 3-5")
+    for i = 1, 2 do mem.write16(AD.enemyParty + i * MON.bytes + MON.hp, 0) end
+    assert(not a:has_pick() and b:has_pick(), why .. ": nothing left of one trainer's own")
+    for i = 1, 2 do mem.write16(AD.enemyParty + i * MON.bytes + MON.hp, 50) end
+  end
+  mem.write32(flags_at, 8 | 1 | 32768)
+  halves("two opponents")
+  mem.write32(flags_at, 0x80016F) -- as read in a real Emerald pair battle: the two-opponents bit is gone by then
+  halves("the pair battle")
+  for _, h in pairs(team.hooks) do h.AD.twoFoes = nil end -- FireRed/LeafGreen: no such bit
+  mem.write32(flags_at, 8 | 1 | 2 | 64)
+  -- the game's own rule there: battler 1 has slots 3-5 and battler 3 slots 0-2, whatever each has on the field (FireRed leads
+  -- battler 1 with slot 3; Radical Red leads it with slot 0, the other trainer's)
+  for _, leads in ipairs({ { 3, 0 }, { 0, 3 } }) do
+    mem.write16(AD.partyIdx + 2, leads[1]); mem.write16(AD.partyIdx + 6, leads[2])
+    local why = "multi battle, battler 1 leading slot " .. leads[1]
+    assert(a:valid_pick(4) and not a:valid_pick(1), why .. ": battler 1 keeps to slots 3-5")
+    assert(b:valid_pick(1) and not b:valid_pick(4), why .. ": battler 3 keeps to slots 0-2")
+    for i = 4, 5 do mem.write16(AD.enemyParty + i * MON.bytes + MON.hp, 0) end
+    assert(not a:has_pick() and b:has_pick(), why .. ": nothing left of battler 1's trainer")
+    for i = 4, 5 do mem.write16(AD.enemyParty + i * MON.bytes + MON.hp, 50) end
+  end
 end
 
 function T.x2_hook_validates()

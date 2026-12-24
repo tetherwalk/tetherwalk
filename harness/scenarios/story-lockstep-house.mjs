@@ -285,7 +285,7 @@ export async function run(t, mode, hook = null) {
       const bBack = await d.until(async () => d.B.hasLog(new RegExp(`shared scene ${hex8(CLOCK)}: the partner is gone, back to before it`), fromB), { max: 600 });
       // each player presses through its own message (two pages and the button wait), then the gate: A's game waits in the
       // pause box ("Waiting for your partner..."); nothing starts while B is away
-      const WAITING = 'T("trade.waiting")';
+      const WAITING = 'T("trade.away")';
       // Each is pressed until its own message is through: A until its pause box shows, B until its game's script has left the
       // message (coop.lua _rb_frame's script in the mailbox's FOLLOW area). B's message does not start when A's does (each game
       // goes back after its own grace, counted from when it lost the partner), so at 80/30 the presses fell at other points of

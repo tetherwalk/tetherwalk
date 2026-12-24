@@ -192,10 +192,12 @@ func run() -> void:
 	sb._sync_keep_on()
 	sa._as_seat()
 	ok("n9_8_shell_one_seat_leaves_other_still_plays_keeps_on", sa._game_running() and not sb._game_running() and _lock_wanted(sa))
+	ok("power_one_seat_plays_the_screen_keeps_its_rhythm", not VideoPrefs.saves_power())
 	sa.game.free()
 	sa.game = null
 	sa._sync_keep_on()
 	ok("n9_8_shell_last_seat_leaves_releases", not _lock_wanted(sa))
+	ok("power_nobody_plays_the_screen_rests", VideoPrefs.saves_power())
 	Seats.current = 0
 
 	# ---- #7 in the editors: the picture they outline is the game's (whole multiple in real pixels) ----

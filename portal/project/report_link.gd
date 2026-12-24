@@ -14,7 +14,8 @@ const REPO := "tetherwalk/tetherwalk"
 const ISSUES_URL := "https://github.com/" + REPO + "/issues"
 const FORM := "translation.yml"
 const BUG_FORM := "bug_report.yml" # the public report (report_public.gd) is pasted into this form
-const LANGUAGE_NAMES := {"es": "Spanish (es)", "fr": "French (fr)", "de": "German (de)", "it": "Italian (it)"}
+const LANGUAGE_NAMES := {"es": "Spanish (es)", "fr": "French (fr)", "de": "German (de)", "it": "Italian (it)",
+	"ru": "Russian (ru)", "pt": "Portuguese (Brazil) (pt)", "pl": "Polish (pl)", "tr": "Turkish (tr)", "id": "Indonesian (id)"}
 
 static var shell_open := Callable() # test seam: (url) -> int, instead of OS.shell_open
 

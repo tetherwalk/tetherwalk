@@ -45,7 +45,7 @@ static func scrub(text: String, names: Array = []) -> String:
 		if s.length() >= MIN_NAME:
 			t = _sub(t, "(?i)(?<![\\p{L}\\p{N}_])" + _escape(s) + "(?![\\p{L}\\p{N}_])", "<name>")
 	# an address of a server, a link, a mail address
-	t = _sub(t, "(?i)\\b(?:wss?|https?|tcp|udp)://[^\\s\"'<>]+", "<url>")
+	t = _sub(t, "(?i)\\b(?:wss?|https?|tcp|udp|tls)://[^\\s\"'<>]+", "<url>")
 	# a secret named by its key, a token that carries its own shape
 	t = _sub(t, "eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+", "<secret>")
 	t = _sub(t, "(?i)\\b(bearer)(\\s+)[\\w.+/=-]+", "$1$2<secret>")
@@ -56,7 +56,7 @@ static func scrub(text: String, names: Array = []) -> String:
 	# a file that is a game or a save, however it is named (a ROM's name says which copy the player owns)
 	t = _sub(t, "(?i)[\\w .()\\[\\]!&',+-]{0,80}\\.(?:%s)\\b" % FILE_EXT, "<file>")
 	# a room code after its word, an address, a long opaque id
-	t = _sub(t, "((?i:\\b(?:room(?:[_ ]?(?:code|id))?|invite|join(?:ed)?|code)))([\"']?\\s*[:=#]?\\s*[\"']?)[A-Z0-9]{4,6}\\b", "$1$2<room>")
+	t = _sub(t, "((?i:\\b(?:room(?:[_ ]?(?:code|id))?|invite|join(?:ed)?|code)))([\"']?\\s*[:=#]?\\s*[\"']?)(?:[A-Z0-9]{4,6}|[A-HJ-NP-Z2-9]{7,8})\\b", "$1$2<room>")
 	t = _sub(t, "\\b\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d{1,5})?\\b", "<ip>")
 	t = _sub(t, "(?i)(?<![\\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{0,4}(?::[0-9a-f]{1,4}){0,5}|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![\\w:])", "<ip>")
 	t = _sub(t, "(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b", "<id>")

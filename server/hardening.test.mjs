@@ -5,7 +5,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { addressKey, createServer, LIMITS } from './server.mjs';
+import { addressKey, createServer, LIMITS, ROOM_TTL_MS } from './server.mjs';
 
 const open = new Set(); // a failed assertion must not leave a listening server behind
 after(() => { for (const stop of open) stop(); });
@@ -157,7 +157,7 @@ test('message size: a line over the cap closes the connection, one under it pass
   await s.stop();
 });
 
-test('an idle room (seats connected, only pings) is closed after roomIdleMs and its players are told; a busy one is not', async () => {
+test('an idle room (seats connected, only pings) disconnects them after roomIdleMs, tells them and keeps the room; a busy one is not', async () => {
   const s = await start({ roomIdleMs: 400 });
   const mk = async () => {
     const a = await connect(s);
@@ -179,10 +179,56 @@ test('an idle room (seats connected, only pings) is closed after roomIdleMs and 
   await idle.a.waitClosed();
   await idle.b.waitClosed();
   assert.ok(idle.a.msgs.concat(idle.b.msgs).some((m) => m.code === 'room_idle'));
-  assert.ok(!s.rooms.has(idle.code));
+  assert.ok(s.rooms.has(idle.code), 'kept, empty, for its players');
   assert.ok(s.rooms.has(busy.code));
   assert.ok(!busy.a.closed && !busy.b.closed);
   await s.stop();
+});
+
+test('a room put away as idle comes back with its secrets and pending deliveries', async () => {
+  const s = await start({ roomIdleMs: 300 });
+  const a = await connect(s);
+  a.send({ t: 'create', v: 4 });
+  const host = await a.next();
+  const b = await connect(s);
+  b.send({ t: 'join', room: host.room, v: 4 });
+  const guest = await b.next(); await a.next();
+  b.send({ t: 'hi', q: 0 });
+  a.send({ t: 'gf', k: 1 });
+  assert.equal((await b.next()).id, 1);
+  await a.waitClosed();
+  await b.waitClosed();
+  assert.equal(a.msgs.at(-1).code, 'room_idle');
+  const back = await connect(s);
+  back.send({ t: 'join', room: host.room, seat: 1, v: 4, k: guest.vk });
+  assert.deepEqual(await back.next(), { t: 'joined', room: host.room, host: false, peer: false, saved: 0, vk: guest.vk });
+  back.send({ t: 'hi', q: 0 });
+  assert.equal((await back.next()).id, 1);
+  const again = await connect(s);
+  again.send({ t: 'join', room: host.room, seat: 0, v: 4, k: host.vk });
+  assert.equal((await again.next()).host, true);
+  await s.stop();
+});
+
+test('a room put away as idle still counts for its address and can make way once empty long enough', async () => {
+  const s = await start({ roomIdleMs: 150, maxRoomsPerIp: 1, roomSpareMs: 200 });
+  const a = await connect(s);
+  a.send({ t: 'create' });
+  const { room } = await a.next();
+  await a.waitClosed();
+  const b = await connect(s);
+  b.send({ t: 'create' });
+  assert.equal((await b.next()).code, 'too_many_rooms');
+  await sleep(300);
+  b.send({ t: 'create' });
+  assert.equal((await b.next()).t, 'joined');
+  assert.ok(!s.rooms.has(room));
+  await s.stop();
+});
+
+test('the idle limit of a room is two hours and an empty room is kept a day', () => {
+  assert.equal(LIMITS.roomIdleMs, 2 * 3600_000);
+  assert.equal(ROOM_TTL_MS, 24 * 3600_000);
 });
 
 test('an empty room (players dropped) is not closed by the idle rule: its own time to live rules', async () => {
@@ -234,7 +280,7 @@ test('room-code guessing: the viewer channel counts in the same limit', async ()
 });
 
 test('rooms per address: an abandoned room makes way at the cap, one in use, recent or with deliveries waiting does not', async () => {
-  const s = await start({ maxRoomsPerIp: 2, roomSpareMs: 60 });
+  const s = await start({ maxRoomsPerIp: 2, roomSpareMs: 1000 });
   const drop = async (gift) => { // a room whose app was closed without leaving; gift: something waits in it for the other player
     const c = await connect(s);
     c.send({ t: 'create' });
@@ -248,7 +294,7 @@ test('rooms per address: an abandoned room makes way at the cap, one in use, rec
   const kept = await drop(true);
   const spare = await drop(false);
   assert.equal((await create()).code, 'too_many_rooms', 'left a moment ago: its player may be coming back');
-  await sleep(100);
+  await sleep(1050);
   const wrong = await connect(s);
   wrong.send({ t: 'create', n: 7 });
   assert.equal((await wrong.next()).code, 'bad_message');
@@ -375,6 +421,7 @@ test('gf queue: a byte cap holds even when the item count is small', async () =>
 test('gf queue: an honest pair that confirms with sd is never cut, however long it plays', async () => {
   const s = await start({ maxQueueItems: 20, statsMs: 0 });
   const { a, b } = await pairRoom(s);
+  b.send({ t: 'hi', q: 0 });
   for (let round = 0; round < 10; round++) {
     for (let i = 0; i < 10; i++) { a.send({ t: 'gf', k: 1, i }); await b.next(); }
     b.send({ t: 'sd', n: round + 1, q: (round + 1) * 10 });
@@ -385,7 +432,8 @@ test('gf queue: an honest pair that confirms with sd is never cut, however long 
 });
 
 test('socket backlog: a receiver that never reads is closed past maxBacklogBytes, the sender stays and the seat is kept', async () => {
-  const s = await start({ maxBacklogBytes: 200_000, maxQueueItems: 0, maxQueueBytes: 0, statsMs: 0 });
+  // no byte rate: where the system buffers hold more than its burst, it would cut the sender before anything waits here
+  const s = await start({ maxBacklogBytes: 200_000, maxBytesPerSec: 0, maxQueueItems: 0, maxQueueBytes: 0, statsMs: 0 });
   const { a, b } = await pairRoom(s);
   b.sock.pause();
   const big = 'x'.repeat(30_000);
@@ -431,4 +479,82 @@ test('MAX_ROOMS: the maxRooms option sets the cap (server_busy past it)', async 
   const b = await connect(s);
   b.send({ t: 'create' });
   assert.equal((await b.next()).code, 'server_busy');
+});
+
+test('homes that share a carrier address fit: 64 rooms, 256 connections, 20 wrong codes a minute by default', async () => {
+  const s = await start({ statsMs: 0 });
+  const ask = async (m) => { const c = await connect(s); c.send(m); return c.next(); };
+  for (let i = 0; i < 64; i++) assert.equal((await ask({ t: 'create' })).t, 'joined', `room ${i + 1}`);
+  assert.equal((await ask({ t: 'create' })).code, 'too_many_rooms');
+  while (s.clients.length < 256) await connect(s);
+  const over = await connect(s);
+  assert.equal((await over.next()).code, 'too_many_connections');
+  const c = s.clients[255];
+  for (let i = 0; i < 20; i++) { c.send({ t: 'join', room: 'ZZZZZZZZ' }); assert.equal((await c.next()).code, 'no_such_room', `code ${i + 1}`); }
+  c.send({ t: 'join', room: 'ZZZZZZZZ' });
+  assert.equal((await c.next()).code, 'too_many_attempts');
+  await s.stop();
+});
+
+test('a connection in no room and watching none is closed after noRoomMs, pings or not, without a word', async (t) => {
+  const s = await start({ noRoomMs: 300 });
+  const host = await connect(s);
+  host.send({ t: 'create', v: 4 });
+  const h = await host.next();
+  const viewer = await connect(s);
+  viewer.send({ t: 'view', room: h.room, seat: 0 });
+  assert.equal((await viewer.next()).t, 'viewing');
+  const loose = await connect(s);
+  const beat = setInterval(() => { for (const c of [host, viewer, loose]) if (!c.closed) c.send({ t: 'ping' }); }, 50);
+  t.after(() => clearInterval(beat));
+  await loose.waitClosed();
+  assert.ok(loose.msgs.length && loose.msgs.every((m) => m.t === 'pong'), 'no error: the client has nothing to show');
+  await sleep(300);
+  assert.ok(!host.closed && !viewer.closed);
+  const left = Date.now();
+  host.send({ t: 'leave' }); // out of the room on purpose: the time counts from now
+  await host.waitClosed();
+  assert.ok(Date.now() - left >= 250);
+  await s.stop();
+});
+
+test('the time without a room is a minute, and never longer than the silent-connection limit', async (t) => {
+  assert.equal(LIMITS.noRoomMs, 60_000);
+  const s = await start({ idleMs: 250 });
+  const c = await connect(s);
+  const beat = setInterval(() => { if (!c.closed) c.send({ t: 'ping' }); }, 50);
+  t.after(() => clearInterval(beat));
+  await c.waitClosed();
+  await s.stop();
+});
+
+test('a public relay with loopback exempt says so once: behind a local proxy everybody would be loopback', () => {
+  const warnings = (opts) => { const lines = []; createServer({ statsMs: 0, ...opts, log: (m) => lines.push(m) }); return lines.filter((l) => l.includes('EXEMPT_LOOPBACK')).length; };
+  assert.equal(warnings({ codeLength: 6 }), 1);
+  assert.equal(warnings({ requireViewKey: true }), 1);
+  assert.equal(warnings({}), 0, 'a home relay');
+  assert.equal(warnings({ codeLength: 6, requireViewKey: true, exemptLoopback: false }), 0);
+});
+
+test('a full delivery queue closes only the sender: the room, its other seat and what waits there stay', async () => {
+  const s = await start({ maxQueueItems: 3 });
+  const a = await connect(s);
+  a.send({ t: 'create', v: 4 });
+  const host = await a.next();
+  const b = await connect(s);
+  b.send({ t: 'join', room: host.room, v: 4 });
+  const guest = await b.next(); await a.next();
+  for (let i = 0; i < 4; i++) a.send({ t: 'gf', k: i });
+  await a.waitClosed();
+  assert.equal(a.msgs.at(-1).code, 'queue_full');
+  await sleep(30);
+  assert.ok(s.rooms.has(host.room));
+  assert.ok(!b.closed, 'the other player stays seated');
+  assert.equal(s.rooms.get(host.room).q[1].length, 3);
+  b.send({ t: 'hi', q: 0 });
+  const back = await connect(s);
+  back.send({ t: 'join', room: host.room, seat: 0, v: 4, k: host.vk });
+  assert.equal((await back.next()).t, 'joined');
+  assert.ok(guest.vk && !b.closed);
+  await s.stop();
 });

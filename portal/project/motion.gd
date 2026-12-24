@@ -10,7 +10,6 @@ const SHEET_MS := 160
 const TOAST_MS := 120
 const BAR_MS := 120
 const MAX_MS := 200
-const PUSH_SHIFT := 24.0
 const DIALOG_FROM := 0.98
 
 
@@ -68,10 +67,6 @@ static func slide_in(n: Control, shift: Vector2, ms := PUSH_MS, fade := true) ->
 	if fade:
 		n.modulate.a = 0.0
 		tw.tween_property(n, "modulate:a", 1.0, seconds(ms))
-
-
-static func push_in(screen: Control) -> void:
-	slide_in(screen, Vector2(PUSH_SHIFT, 0.0), PUSH_MS)
 
 
 ## A bottom sheet's frame slides up from below the window

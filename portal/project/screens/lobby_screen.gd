@@ -21,6 +21,8 @@ const Tutorial := preload("res://tutorial.gd")
 const UI := preload("res://ui.gd")
 const UIScale := preload("res://ui_scale.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
+const InviteLink := preload("res://invite_link.gd")
+const JoinGame := preload("res://join_game.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
 
@@ -50,13 +52,13 @@ func _show_tutorial(then := Callable(), over: Control = null) -> void:
 	shell.gamepad.focus(t)
 
 # the setup assistant (setup.gd), over the lobby at the first launch, or over Settings when "Run setup again" asks. Done and
-# Skip setup both store the flag (a reopened run never turns "done" into "skipped") and the starting profile picked so far.
+# Skip setup both store the flag (a reopened run never turns "done" into "skipped").
 func _show_setup(over: Control = null) -> void:
 	if shell.setup_screen != null:
 		return
 	var host: Control = over if over != null else shell.lobby
 	var t := SetupAssistant.new()
-	t.setup(Tutorial.detect_kinds(shell.gamepad.present()), shell.gamepad.key_masks(), SetupAssistant.default_profile(shell.cfg), 0, [], shell.cfg, shell.config_path, _setup_rom_name())
+	t.setup(Tutorial.detect_kinds(shell.gamepad.present()), shell.gamepad.key_masks(), 0, shell.cfg, shell.config_path, _setup_rom_name())
 	t.browse_requested.connect(shell.roms_ctl._browse)
 	t.ui_size_changed.connect(shell._fit_scale)
 	t.finished.connect(func(outcome: String):
@@ -64,7 +66,6 @@ func _show_setup(over: Control = null) -> void:
 		shell.setup_screen = null
 		if outcome == SetupAssistant.DONE or SetupAssistant.state(shell.cfg) == "":
 			SetupAssistant.mark(shell.cfg, outcome)
-		SetupAssistant.set_default_profile(shell.cfg, t.profile)
 		shell.roms_ctl._save_cfg()
 		var was_lobby = host == shell.lobby
 		if t.language_touched:
@@ -85,7 +86,7 @@ func _show_setup(over: Control = null) -> void:
 	host.get_parent().add_child(t)
 	shell.gamepad.focus(t)
 
-# the release notice, once (stored as soon as it shows), over the lobby; "Back up my games" opens Settings > About, where Send the report is
+# the release notice, once (stored as soon as it shows), over the lobby; "Back up my games" (a build that offers the report zip) opens Settings > About, where Send the report is
 func _maybe_beta_notice() -> void:
 	if not BetaNotice.due(shell.cfg, false, shell.core != null):
 		return
@@ -159,6 +160,7 @@ func _lobby_screen() -> Control:
 	g.add_child(add_patch)
 	shell.info_label = UI.label("", "DimLabel")
 	shell.info_label.hide()
+	UI.live(shell.info_label)
 	g.add_child(shell.info_label)
 	game_card[0].name = "LibraryCard"
 	shell.library_card = game_card[0]
@@ -199,7 +201,8 @@ func _lobby_screen() -> Control:
 	var join := HBoxContainer.new() # the code and Join side by side at every width
 	join.add_theme_constant_override("separation", 8)
 	shell.room_edit = UI.edit(Lang.t("Room code"))
-	shell.room_edit.max_length = 8
+	UI.speak(shell.room_edit, Lang.t("Room code"))
+	shell.room_edit.max_length = InviteLink.MAX_LEN + 1 # room for a pasted invitation (one too long is refused, not cut); a code is cut to 8 by _room_edited
 	shell.room_edit.custom_minimum_size.x = 0.0
 	shell.room_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	shell.room_edit.text_changed.connect(func(_t): _room_edited())
@@ -213,13 +216,18 @@ func _lobby_screen() -> Control:
 	join.add_child(shell.join_button)
 	join.add_child(UI.info_button(Lang.t("Join"), Lang.t("or join your partner's room with its code")))
 	p.add_child(join)
+	shell.link_invite_label = UI.label("", "DimLabel")
+	shell.link_invite_label.name = "InviteNote"
+	shell.link_invite_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	shell.link_invite_label.hide()
+	p.add_child(shell.link_invite_label)
 	p.add_child(play_row)
 	shell.play_ready = [play_row]
 	shell.play_online = [create, join]
 	var cc := VBoxContainer.new() # the crash banner: what happened, and two plain ways out
 	cc.add_theme_constant_override("separation", 8)
 	cc.add_child(UI.label(Lang.t("The app closed unexpectedly last time."), "DimLabel"))
-	shell.crash_button = UI.button(Lang.t("See what happened"), func(): shell.play_ctl._open_settings(SettingsScreen.PAGE_ABOUT), "primary")
+	shell.crash_button = UI.button(Lang.t("See what happened"), func(): shell.play_ctl._open_settings(SettingsScreen.PAGE_ABOUT)) # not the primary: that one is the way into a game
 	shell.crash_dismiss = UI.button(Lang.t("Dismiss"), func():
 		shell.crash_dismissed = true
 		_refresh_crash())
@@ -237,7 +245,7 @@ func _lobby_screen() -> Control:
 	sb.add_child(UI.label(Lang.t("Setup was skipped."), "DimLabel"))
 	var sb_now := UI.button(Lang.t("Finish setup"), func():
 		shell.setup_banner_shown = false
-		_show_setup(), "primary")
+		_show_setup())
 	sb_now.name = "setup_banner_now"
 	sb.add_child(sb_now)
 	var sb_later := UI.button(Lang.t("Not now"), func():
@@ -248,6 +256,16 @@ func _lobby_screen() -> Control:
 	sb.hide()
 	shell.setup_banner = sb
 	p.add_child(sb)
+
+	if shell.cfg_damaged:
+		var bad := VBoxContainer.new()
+		bad.name = "cfg_damaged_banner"
+		bad.add_theme_constant_override("separation", 8)
+		bad.add_child(UI.label(Lang.t("Your settings file was damaged, so the default settings are in use. The old one is kept as portal.cfg.bad."), "DimLabel"))
+		bad.add_child(UI.button(Lang.t("Dismiss"), func():
+			shell.cfg_damaged = false
+			bad.hide()))
+		p.add_child(bad)
 
 	var friends_card := UI.card(Lang.t("Recent partners"))
 	shell.friends_card_ctrl = friends_card[0]
@@ -294,13 +312,35 @@ func _refresh_crash() -> void:
 func _room_edited() -> void:
 	if not is_instance_valid(shell.room_edit):
 		return
-	var f = Portal.filter_room(shell.room_edit.text)
+	var raw: String = shell.room_edit.text
+	if shell.online_rooms and "://" in raw: # a pasted link, not a code
+		shell.room_edit.text = ""
+		shell.play_ctl.open_invite(raw)
+		return
+	var f = Portal.filter_room(raw)
 	if f != shell.room_edit.text:
 		var at = shell.room_edit.caret_column
 		shell.room_edit.text = f
 		shell.room_edit.caret_column = mini(at, f.length())
 	if is_instance_valid(shell.join_button):
 		shell.join_button.disabled = not Portal.room_ready(f)
+	if f != str(shell.link_invite.get("room", "")):
+		shell.link_invite = {}
+	_refresh_invite()
+
+# What the opened invitation brings, above the Join button: the game, the players and, when it is not the usual one, the server
+func _refresh_invite() -> void:
+	if not is_instance_valid(shell.link_invite_label):
+		return
+	var inv: Dictionary = shell.link_invite
+	shell.link_invite_label.visible = shell.online_rooms and not inv.is_empty()
+	if not shell.link_invite_label.visible:
+		return
+	var game := str(JoinGame.catalog(str(inv.game)).get("name", inv.game))
+	var text := Lang.t("Invitation to room %s for %d players, game: %s. Press Join.") % [inv.room, inv.players, game]
+	if inv.relay != "":
+		text += "\n" + Lang.t("This invitation uses its own server: %s. Join only if you trust who sent it.") % str(inv.relay).trim_prefix("tls://")
+	shell.link_invite_label.text = text
 
 # a room code on the clipboard is offered in the empty Join field (the player still presses Join)
 func _offer_clipboard_code() -> void:
@@ -315,7 +355,7 @@ func _offer_clipboard_code() -> void:
 func _refresh_play() -> void:
 	_offer_clipboard_code()
 	var ready := _has_rom()
-	var anything = not shell.library.list().is_empty() or not shell.hacks.list().is_empty()
+	var anything = not shell.library.list().is_empty() or not shell.hacks.list().is_empty() or not shell.roms_ctl.modified.lib.together().is_empty()
 	for c in shell.play_ready: # (untyped: after a rebuild the old lobby's controls may be gone)
 		if is_instance_valid(c):
 			c.visible = ready
@@ -333,6 +373,6 @@ func _refresh_play() -> void:
 	if is_instance_valid(shell.friends_card_ctrl):
 		shell.friends_card_ctrl.visible = shell.online_rooms
 	if is_instance_valid(shell.library_card):
-		shell.library_card.visible = anything
+		shell.library_card.visible = anything or shell.roms_ctl.modified.any()
 		if is_instance_valid(shell.lobby_cards):
 			shell.lobby_cards.refresh()

@@ -28,11 +28,11 @@ func _init(screen) -> void:
 # How the last session ended, and the report to copy when the app closed by itself (nothing is sent anywhere).
 func _fill_about(box: VBoxContainer) -> void:
 	scr.about_box = box
-	# the Pokélink credit and the version share the first note's label, and the Radical Red credit shares the affiliation note's:
-	# a label of their own each pushes the page past a 1440p window (tests/ui/check_ui_scale_languages.gd desktop_*_no_scroll),
-	# and the report note below is kept to one line to pay for the rest
-	var who = scr._rows._note(Lang.t("Tetherwalk. An independent fan project.") + " " + Lang.t("Pokélink themes: pokelink.app. Not affiliated.") + " · " + BuildInfo.text())
-	who.name = "about_version"
+	# the Pokélink credit shares the first note's label, and the Radical Red credit shares the affiliation note's: a label of their own
+	# each pushes the page past a 1440p window (tests/ui/check_ui_scale_languages.gd desktop_*_no_scroll). The version has its own
+	# label, at the end of the row of buttons, where it costs no line
+	var who = scr._rows._note(Lang.t("Tetherwalk. An independent fan project.") + " " + Lang.t("Pokélink themes: pokelink.app. Not affiliated."))
+	who.name = "about_who"
 	box.add_child(who)
 	var rr = scr._rows._note(Lang.t(Tutorial.DISCLAIMER_AFFILIATION) + " " + Lang.t("Radical Red is made by Soupercell and the Radical Red team. They are not affiliated with Tetherwalk; they only gave permission for Tetherwalk to support the hack. Tetherwalk does not include, host or link to Radical Red or its patch."))
 	rr.name = "about_radical_red_credit"
@@ -59,6 +59,7 @@ func _fill_about(box: VBoxContainer) -> void:
 		if te == null:
 			te = TextEdit.new()
 			te.name = "about_notices_text"
+			UI.speak(te, Lang.t("Licenses and notices"))
 			te.editable = false
 			te.custom_minimum_size.y = 260
 			shown[0] = te
@@ -69,6 +70,13 @@ func _fill_about(box: VBoxContainer) -> void:
 		te.show())
 	notices.name = "about_notices"
 	row.add_child(notices)
+	var version := UI.label(BuildInfo.text(), "DimLabel", false) # never wrapped: the row would squeeze it and cut the hash
+	version.name = "about_version"
+	version.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(version)
+	var privacy = scr._rows._note(Lang.t("Privacy: the room server sees the room code, your IP address and the game messages passing through it. It stores nothing on disk, and its log only says that a room was created, closed or expired. Messages wait in its memory until the room closes, or expires 24 hours after both players leave.") + " " + Lang.t("The portal keeps your data on this device; reports are sent only when you press Send."))
+	privacy.name = "about_privacy"
+	box.add_child(privacy) # what is stored, before the buttons that send or check something
 	box.add_child(row)
 	if Lang.code != "en": # the mark (French, German, Italian) and the way to report a wrong text, to the issue form
 		if Lang.is_machine(Lang.code):
@@ -76,7 +84,6 @@ func _fill_about(box: VBoxContainer) -> void:
 		var report := UI.button(Lang.t("Report a translation"), func(): ReportLink.open(Lang.code, "Settings > About"))
 		report.name = "about_report_translation"
 		box.add_child(report)
-	box.add_child(scr._rows._note(Lang.t("Privacy: the room server sees the room code, your IP address and the game messages passing through it. It stores nothing on disk, and its log only says that a room was created, closed or expired. Messages wait in its memory until the room closes, or expires 24 hours after both players leave.") + " " + Lang.t("The portal keeps your data on this device; reports are sent only when you press Send.")))
 	var said := UI.label(CrashLog.summary(), "ErrorLabel" if CrashLog.unclean() else "DimLabel")
 	said.autowrap_mode = TextServer.AUTOWRAP_WORD
 	box.add_child(said)
@@ -84,6 +91,7 @@ func _fill_about(box: VBoxContainer) -> void:
 	text.editable = false
 	text.custom_minimum_size.y = 260
 	text.hide()
+	UI.speak(text, Lang.t("Copy the report"))
 	var copy := UI.button(Lang.t("Copy the report"), func(): DisplayServer.clipboard_set(text.text))
 	copy.name = "report_copy"
 	copy.hide()
@@ -145,16 +153,19 @@ func _fill_reports(box: VBoxContainer) -> void:
 	if scr.in_game:
 		box.add_child(scr._rows._note(Lang.t("Restoring a report or a save is done from the main screen, not in the middle of a game.")))
 		return
+	var row := HFlowContainer.new() # one wrapping row: a row each pushes this page past a 1440p window once a backup adds Undo
+	row.add_theme_constant_override("h_separation", 8)
+	box.add_child(row)
 	var restore := UI.button(Lang.t("Restore a report..."), restore_report)
 	restore.name = "report_restore"
-	box.add_child(restore)
+	row.add_child(restore)
 	var sav := UI.button(Lang.t("Import a save (.sav)..."), import_sav)
 	sav.name = "sav_import"
-	box.add_child(sav)
+	row.add_child(sav)
 	if scr._bundle().latest_backup() != "":
 		var undo := UI.button(Lang.t("Undo the last restore"), _undo_restore)
 		undo.name = "restore_undo"
-		box.add_child(undo)
+		row.add_child(undo)
 
 
 func _refill_about() -> void:
@@ -266,15 +277,7 @@ func _native_save(file_name: String, on_path: Callable) -> void:
 
 
 func _native_open(filter_text: String, on_path: Callable) -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	if not OS.has_feature("android"): # Android's picker filters by MIME type, and these files have none
-		d.filters = PackedStringArray([filter_text])
-	d.use_native_dialog = true
-	d.file_selected.connect(on_path)
-	scr.add_child(d)
-	d.popup_centered_ratio(0.7)
+	UI.native_open(scr, filter_text, on_path)
 
 
 func _info(node_name: String, title_text: String, text: String) -> void:
@@ -313,7 +316,7 @@ func restore_from(path: String) -> void:
 	var acts: Array = [{"text": Lang.t("Restore"), "kind": "primary", "name": "ok", "on": func(): _do_restore(p)}]
 	if not keep_plan.has("error") and not b.restore_lines(keep_plan).is_empty():
 		acts.append({"text": Lang.t("Keep the games on this device"), "name": "keep", "on": func(): _do_restore(keep_plan)})
-	acts.append({"text": Lang.t("No"), "cancel": true, "name": "cancel"})
+	acts.append({"text": Lang.t("Cancel"), "cancel": true, "name": "cancel"})
 	UI.choice(Lang.t("Restore a report"), Lang.t("This replaces, on this device:"), acts, {"name": "restore_plan_dialog", "content": UI.label("\n".join(lines)), "owner": scr})
 
 
@@ -321,10 +324,23 @@ func _do_restore(p: Dictionary) -> void:
 	var before := Lang.code
 	var r = scr._bundle().apply_restore(p)
 	if r.has("error"):
-		_info("restore_error_dialog", Lang.t("Restore a report"), r.error)
+		_restore_failed(Lang.t("Restore a report"), r, before)
 		return
 	CrashLog.note("settings", "restored a report")
 	_restored(r, before)
+
+
+# A restore or an import that stopped partway has a backup: its Undo is offered right there, and the page is drawn again
+func _restore_failed(title: String, r: Dictionary, before: String) -> void:
+	if not r.has("backup"): # it stopped before touching anything
+		_info("restore_error_dialog", title, r.error)
+		return
+	scr.restored.emit(false) # the configuration is written last, so it is as it was
+	_refill_about()
+	UI.choice(title, r.error, [
+		{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok", "on": _language_if_changed.bind(before)},
+		{"text": Lang.t("Undo"), "name": "undo", "on": _undo_restore},
+	], {"name": "restore_error_dialog", "owner": scr})
 
 
 func _restored(r: Dictionary, before: String) -> void:
@@ -346,6 +362,7 @@ func _undo_restore() -> void:
 	var before := Lang.code
 	var r = scr._bundle().undo_last()
 	if r.has("error"):
+		_refill_about() # part of it may have gone back; the backup stays, so Undo is still there
 		_info("restore_error_dialog", Lang.t("Undo the last restore"), r.error)
 		return
 	CrashLog.note("settings", "undid a restore")
@@ -361,7 +378,7 @@ func import_sav() -> void:
 		_info("sav_refused_dialog", Lang.t("Import a save (.sav)"), Lang.t("Pick a ROM first, then import its save."))
 		return
 	var picker = scr.open_picker if scr.open_picker.is_valid() else _native_open
-	picker.call("*.sav ; " + Lang.t("Save file"), scr.sav_from)
+	picker.call("*.sav, *.srm ; " + Lang.t("Save file"), scr.sav_from)
 
 
 # The file is checked, then the player says which game it goes to (it is not obvious: all are saves of this game), then the confirmation
@@ -387,7 +404,7 @@ func sav_from(path: String, slot := 0, kind := "") -> void:
 	scr._confirm("sav_plan_dialog", Lang.t("Import a save (.sav)"), Lang.t("This replaces, on this device:"), lines, Lang.t("Import"), func():
 		var r := b.apply_sav(p)
 		if r.has("error"):
-			_info("restore_error_dialog", Lang.t("Import a save (.sav)"), r.error)
+			_restore_failed(Lang.t("Import a save (.sav)"), r, Lang.code)
 			return
 		CrashLog.note("settings", "imported a save (slot %d, %s)" % [slot, p.kind])
 		_restored(r, Lang.code))

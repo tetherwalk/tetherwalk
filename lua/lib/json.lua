@@ -127,8 +127,9 @@ function dec(s, i, depth)
     return nil, i + 4
   else
     local num = s:match("^-?%d+%.?%d*[eE]?[+-]?%d*", i)
-    if not num or num == "" or not tonumber(num) then error("json: invalid value") end
-    return tonumber(num), i + #num
+    local v = num and tonumber(num)
+    if not v or v == math.huge or v == -math.huge then error("json: invalid value") end -- encode refuses infinity too
+    return v, i + #num
   end
 end
 

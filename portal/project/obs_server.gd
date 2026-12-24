@@ -524,7 +524,7 @@ func _ws_message(s: Dictionary, op: int, p: PackedByteArray) -> bool:
 		_refuse("version", vs)
 		peer.put_data(ws_close_frame(1008, "handshake version %s: this server speaks %d" % [vs, WS_VERSION]))
 		return false
-	if str(hs.get("dataType", "Protobuf")) != "Protobuf" or hs.get("gzip", false) == true:
+	if str(hs.get("dataType", "Protobuf")) != "Protobuf" or is_same(hs.get("gzip", false), true):
 		_refuse("format", "%s gzip=%s" % [str(hs.get("dataType", "")), str(hs.get("gzip", false))])
 		peer.put_data(ws_close_frame(1003, "only Protobuf without gzip"))
 		return false

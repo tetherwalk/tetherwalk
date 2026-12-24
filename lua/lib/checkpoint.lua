@@ -4,10 +4,14 @@
 -- kept on each device under one folder per ROM. This file is the storage only: the index (index.json) and the names of the state
 -- files. The protocol that decides when both take or load one lives in lib/coop.lua (Coop:_cp_*).
 --
--- index.json = { v = 1, pairs = { [pair] = { seq, auto = { newest first, at most AUTO_KEEP }, slots = { ["1"] = e, ... } } },
+-- index.json = { v = 1, pairs = { [pair] = { seq, auto = { newest first, at most AUTO_KEEP }, slots = { ["1"] = e, ... },
+--   back (the joint save of the battery save while an older checkpoint is played: Store:set_back), top (Store:top) } },
 --   solo = { e }, alone = os.time() of the last native save made with no partner (newer than every checkpoint until a pair makes one) }   with e = { id, t (os.time()), zone, n (the joint save the game had), pre (true: "Autosave of <date>", the
 --   game as it was before a load), from (a load: the KEY of the label it came from: "slot:3", "auto:<t>", "own", "some"; an old index holds the English words, read back by lib/coop.lua M.label_text), fp (the build that took it: lib/build.lua; absent in a
 --   checkpoint of an older build), x (true: refused by this build, never offered or loaded again) }
+-- A guest also keeps wait = { e... }: states it took whose "kg" (the host filed it too) has not arrived, their files still .ss.tmp.
+-- A write goes to index.json.tmp, the old index becomes index.json.bak and the .tmp takes its place: a cut at any step leaves a
+-- whole copy, and an unreadable one is moved aside to index.json.bad, never written over.
 -- A state file is <root><id>.ss. Several entries may name the same id (a loaded slot goes on as the newest autosave).
 local json = require("lib.json")
 local build = require("lib.build")
@@ -16,6 +20,8 @@ local M = {}
 M.AUTO_KEEP = 3
 M.SLOTS = 3
 M.MAX_PAIRS = 8 -- pairs announced to a partner (the most recent ones)
+M.MAX_WAIT = 4  -- states a guest keeps while the host's word on them is missing
+M.PROBE = 20000 -- the highest checkpoint number looked for when the index is rebuilt from the files
 
 --- a checkpoint id: <pair>-<seq> or solo-<seq>. Ids come from the partner and become file names: nothing else gets through.
 ---@param id any
@@ -68,9 +74,10 @@ Store.__index = Store
 --- root: the folder, ending in "/" (the portal makes it: Lua cannot make folders without starting a process)
 ---@param root string
 ---@param fs? table file-system functions, the real one by default
+---@param pair? string the pair id the portal knows: looked for when a lost index is rebuilt
 ---@return table store
-function M.open(root, fs)
-  local self = setmetatable({ root = root, fs = fs or M.real_fs() }, Store)
+function M.open(root, fs, pair)
+  local self = setmetatable({ root = root, fs = fs or M.real_fs(), pair_hint = M.valid_pair(pair) and pair or nil }, Store)
   self:reload()
   return self
 end
@@ -106,7 +113,8 @@ local function clean(idx)
   local out = { v = 1, pairs = {}, solo = {} }
   for p, d in pairs(type(idx.pairs) == "table" and idx.pairs or {}) do
     if M.valid_pair(p) and type(d) == "table" then
-      local pd = { seq = math.tointeger(d.seq) or 0, auto = {}, slots = {}, stats = d.stats ~= nil and clean_stats(d.stats) or nil }
+      local pd = { seq = math.tointeger(d.seq) or 0, auto = {}, slots = {}, stats = d.stats ~= nil and clean_stats(d.stats) or nil,
+        back = math.tointeger(d.back), top = math.tointeger(d.top) }
       for _, e in ipairs(type(d.auto) == "table" and d.auto or {}) do
         local c = entry(e)
         if c and #pd.auto < M.AUTO_KEEP then pd.auto[#pd.auto + 1] = c end
@@ -121,15 +129,84 @@ local function clean(idx)
   if s then out.solo[1] = s end
   local a = math.tointeger(idx.alone)
   if a and a > 0 then out.alone = a end
+  for _, w in ipairs(type(idx.wait) == "table" and idx.wait or {}) do
+    local c = entry(w)
+    if c then
+      local k = math.tointeger(w.slot)
+      c.slot = k and k >= 1 and k <= M.SLOTS and k or nil
+      c.keep = M.valid_id(w.keep) and w.keep or nil
+      out.wait = out.wait or {}
+      if #out.wait < M.MAX_WAIT then out.wait[#out.wait + 1] = c end
+    end
+  end
   return out
 end
 
---- Reads the index from disk, falling back to its .tmp file.
+local function parse(text)
+  if not text then return nil end
+  local ok, idx = pcall(json.decode, text)
+  if ok and type(idx) == "table" then return idx end -- a cut file does not decode
+end
+
+--- Reads the index from disk. A missing or unreadable one is taken from the .tmp (newer: a cut before the last rename) or the
+--- .bak (the write before), which is put back in its place; with neither it is rebuilt from the state files. An unreadable index
+--- is moved aside first. self.damaged says it happened; self.locked (it could not be moved) stops every write.
 function Store:reload()
   local fs, path = self.fs, self.root .. "index.json"
-  local text = fs.read(path) or fs.read(path .. ".tmp") -- a crash between the two steps of a write leaves the .tmp
-  local ok, idx = pcall(json.decode, text or "{}")
-  self.idx = clean(ok and idx or nil)
+  self.damaged, self.locked = nil, nil
+  local text = fs.read(path)
+  local idx = parse(text)
+  if idx then self.idx = clean(idx); return end
+  local texts = { text or "" }
+  if fs.exists(path) then
+    self.damaged = true
+    local n, aside = 1, path .. ".bad"
+    while fs.exists(aside) do n = n + 1; aside = path .. ".bad" .. n end
+    self.locked = not fs.rename(path, aside) or nil
+  end
+  for _, ext in ipairs({ ".tmp", ".bak" }) do
+    local t = fs.read(path .. ext)
+    idx = parse(t)
+    if idx then
+      -- back to its place by a rename, which needs no room: the next write never goes over the only copy
+      if not self.locked then self.locked = not fs.rename(path .. ext, path) or nil end
+      self.idx = clean(idx)
+      return
+    end
+    texts[#texts + 1] = t or ""
+  end
+  if fs.exists(path .. ".bak") then self.damaged = true end
+  self.idx = clean(nil)
+  if self.damaged then self:rebuild(table.concat(texts, " ")) end
+end
+
+--- The index made again from the state files: the pairs named in what is left of the old text, and the portal's. The newest
+--- numbers become the history, the next ones fill the slots. Their build is unknown: each loads only if it gives a sound game.
+---@param text string what could be read of the damaged copies
+function Store:rebuild(text)
+  local me = build.fp()
+  local fp = { s = "0", l = "0", m = me.m, v = me.v }
+  local pairs_, now = {}, os.time()
+  if self.pair_hint then pairs_[self.pair_hint] = true end
+  for p in text:gmatch('%f[%x](%x%x%x%x%x%x%x%x)%f[^%x]') do pairs_[p] = true end
+  for p in pairs(pairs_) do
+    local d, k = { seq = 0, auto = {}, slots = {} }, 0
+    for n = M.PROBE, 1, -1 do
+      local id = p .. "-" .. n
+      if self:has(id) then
+        d.seq = math.max(d.seq, n)
+        local e = { id = id, t = now - k, zone = "", n = 0, fp = fp }
+        k = k + 1
+        if k <= M.AUTO_KEEP then d.auto[k] = e
+        elseif k <= M.AUTO_KEEP + M.SLOTS then d.slots[tostring(k - M.AUTO_KEEP)] = e end
+      end
+    end
+    if k > 0 then self.idx.pairs[p] = d end
+  end
+  for n = M.PROBE, 1, -1 do
+    if self:has("solo-" .. n) then self.idx.solo[1] = { id = "solo-" .. n, t = now, zone = "", n = 0, fp = fp }; break end
+  end
+  self:flush()
 end
 
 --- Path of a checkpoint's state file.
@@ -141,12 +218,17 @@ function Store:path(id) return self.root .. id .. ".ss" end
 ---@return string
 function Store:tmp(id) return self.root .. id .. ".ss.tmp" end
 
---- The index, written next to its place and renamed over the old one
+--- The index, written next to its place and renamed over the old one, which stays as the .bak
 ---@return boolean
 function Store:flush()
-  local path = self.root .. "index.json"
-  if not self.fs.write(path .. ".tmp", json.encode(self.idx)) then return false end
-  return self.fs.rename(path .. ".tmp", path)
+  local fs, path = self.fs, self.root .. "index.json"
+  if self.locked then return false end
+  local tmp = path .. ".tmp"
+  if not fs.write(tmp, json.encode(self.idx)) then fs.remove(tmp); return false end
+  if fs.exists(path) and not fs.rename(path, path .. ".bak") then fs.remove(tmp); return false end
+  if fs.rename(tmp, path) then return true end
+  if fs.rename(path .. ".bak", path) then fs.remove(tmp) end
+  return false
 end
 
 --- A state written to its .tmp becomes the checkpoint's file
@@ -224,19 +306,56 @@ end
 local function bump(d, e) d.seq = math.max(d.seq, tonumber(e.id:match("%d+$")) or 0) end
 
 --- A new autosave of pair p: first in the history (an older entry of the same id leaves it), the oldest beyond AUTO_KEEP goes
+--- (never `keep`, the checkpoint a load is about to read: the "before a load" autosave would otherwise delete the save picked)
 ---@param p string pair id
 ---@param e table an entry `{ id, t, zone, n, pre, from, fp }`
+---@param keep? string
 ---@return boolean true when the index was written
-function Store:add_auto(p, e)
+function Store:add_auto(p, e, keep)
   local d, gone = self:pair(p), {}
   e = entry(e)
   for i = #d.auto, 1, -1 do if d.auto[i].id == e.id then table.remove(d.auto, i) end end
   table.insert(d.auto, 1, e)
   bump(d, e)
-  while #d.auto > M.AUTO_KEEP do gone[#gone + 1] = table.remove(d.auto).id end
+  while #d.auto > M.AUTO_KEEP do
+    local i = #d.auto
+    if d.auto[i].id == keep then i = i - 1 end
+    gone[#gone + 1] = table.remove(d.auto, i).id
+  end
   local ok = self:flush()
-  self:gc(gone)
+  if ok then self:gc(gone) end -- the index on the disk still names them otherwise
   return ok
+end
+
+--- An older checkpoint was loaded and the battery save still holds joint save `n`, the game that was left: with the same number after a
+--- restart it is not newer than what was loaded. nil: a joint save was made since, the battery save is the game played again.
+---@param p string pair id
+---@param n? integer
+function Store:set_back(p, n)
+  local d = self:pair(p)
+  if n and d.back and d.back > n then n = d.back end
+  if d.back ~= n then d.back = n; self:flush() end
+end
+
+--- The highest joint save number this device knows of with the pair: a joint save it made (also one the partner never got to make),
+--- or a checkpoint still filed. The next joint save goes past it: two different saves never share a number (Coop:_next_n).
+---@param p string pair id
+---@return integer 0 with none
+function Store:top(p)
+  local d = self.idx.pairs[p]
+  if not d then return 0 end
+  local n = d.top or 0
+  for _, e in ipairs(d.auto) do n = math.max(n, e.n or 0) end
+  for _, e in pairs(d.slots) do n = math.max(n, e.n or 0) end
+  return n
+end
+
+--- This device is about to write joint save `n` of the pair (before the game writes it: a cut right after must not lose the number)
+---@param p string pair id
+---@param n integer
+function Store:set_top(p, n)
+  local d = self:pair(p)
+  if n > (d.top or 0) then d.top = n; self:flush() end
 end
 
 --- Stores an entry in a manual slot of the pair.
@@ -251,7 +370,12 @@ function Store:set_slot(p, k, e)
   d.slots[tostring(k)] = e
   bump(d, e)
   local ok = self:flush()
-  if old then self:gc({ old.id }) end
+  if ok then
+    if old then self:gc({ old.id }) end
+  else -- not written: the slot is what the disk says it is
+    d.slots[tostring(k)] = old
+    self:gc({ e.id })
+  end
   return ok
 end
 
@@ -262,8 +386,37 @@ function Store:set_solo(e)
   local old = self.idx.solo[1]
   self.idx.solo = { entry(e) }
   local ok = self:flush()
-  if old then self:gc({ old.id }) end
+  if ok then
+    if old then self:gc({ old.id }) end
+  else -- not written: the autosave is what the disk says it is
+    self.idx.solo = { old }
+    self:gc({ e.id })
+  end
   return ok
+end
+
+--- A guest's state taken and not yet confirmed by the host (e: id, t, zone, n, pre, fp, slot, keep), written at once so that a
+--- restart keeps it. The oldest beyond MAX_WAIT goes, with its file.
+---@param e table
+function Store:add_wait(e)
+  local list = self.idx.wait or {}
+  self.idx.wait = list
+  list[#list + 1] = e
+  while #list > M.MAX_WAIT do self.fs.remove(self:tmp(table.remove(list, 1).id)) end
+  self:flush()
+end
+
+--- Takes the waiting state of checkpoint id out of the list (nil: none). The caller files it or removes its file.
+---@param id string
+---@return table|nil
+function Store:take_wait(id)
+  for i, e in ipairs(self.idx.wait or {}) do
+    if e.id == id then
+      table.remove(self.idx.wait, i)
+      if #self.idx.wait == 0 then self.idx.wait = nil end
+      return e
+    end
+  end
 end
 
 --- The entry that names id in pair p (the history first, then the slots: k), or nil
@@ -405,11 +558,19 @@ function Store:alone_since(p)
   return (s ~= nil and s.t > newest) or (self.idx.alone ~= nil and self.idx.alone >= newest)
 end
 
+--- The time of a checkpoint taken now: after the last save made alone, also within its same second and with a clock that went back
+--- (the times are whole seconds, and alone_since reads the order of the two from them).
+---@return integer
+function Store:now()
+  return math.max(os.time(), (self.idx.alone or 0) + 1)
+end
+
 --- The game's own save was made alone (START > SAVE with no partner): that game is newer than every checkpoint made so far.
----@param t? integer time of the save (default: now)
+---@param t? integer time of the save (default: now, never before a checkpoint already made)
 ---@return boolean true when the index was written
 function Store:mark_alone(t)
-  self.idx.alone = math.tointeger(t or os.time())
+  local p = self:recent()
+  self.idx.alone = math.tointeger(t) or math.max(os.time(), p and self:newest_t(p) or 0)
   return self:flush()
 end
 

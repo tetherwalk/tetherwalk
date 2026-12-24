@@ -81,7 +81,7 @@ const WHY := {
 	"frlg_game/ai_level=extreme": "Extreme is not a level of its own here: its one extra trick measured the same as Hard (it won 50.1 % of the head-to-head tests, no clear gain). The game plays Hard, which earns the Hard badge.",
 	"rr41/ai_level=hard": "This game already gives every trainer the strongest AI it has, so Hard would play exactly like Original. The game plays Original instead.",
 	"rr41/ai_level=extreme": "No AI level above Original does anything on this game: every trainer already plays the top one. The game plays Original instead.",
-	# A game that has Extreme+ (English Emerald and FireRed: its record does not lack ai_plus) plays Extreme
+	# A game that has Extreme+ (every vanilla dump: its record does not lack ai_plus) plays Extreme
 	# for real. These scopes come before the game's own (plus_scope); with Custom the categories never reach Extreme+, so they say so.
 	"extreme_plus/ai_level=extreme": "Extreme+ plays in pair battles: the two trainers plan their moves together (about 20 points stronger). Single battles play Extreme. Extreme+ off: Extreme in every battle.",
 	# Radical Red 4.1 has Extreme+ too: its pair battles play it, every other battle plays the game's own AI
@@ -259,8 +259,8 @@ const CATALOG: Array[Dictionary] = [
 		"min": -5, "max": 10, "step": 1, "unit": " levels", "zero": "Original", "name": "Wild levels",
 		"label": "Wild Pokémon level", "desc": "Levels added to every wild table (1 to 100). Feebas, outbreaks and legendaries keep theirs."},
 	{"id": "exp_share", "owner": "slot", "page": PAGE_COMMON, "section": "D", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "held", "name": "Exp. Share",
-		"label": "Exp. Share", "desc": "What the held Exp. Share does.",
-		"values": [["held", "Held item, as in the original game"], ["none", "No Exp. Share: it does nothing"]]},
+		"label": "Exp. Share", "desc": "What the Exp. Share does. The whole party: every Pokémon in the battle gains, with nothing to hold.",
+		"values": [["held", "Held item, as in the original game"], ["none", "No Exp. Share: it does nothing"], ["party", "The whole party"]]},
 	{"id": "exp_mult", "owner": "slot", "page": PAGE_COMMON, "section": "D", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 100,
 		"min": 25, "max": 200, "step": 25, "unit": "%", "name": "EXP multiplier",
 		"label": "EXP multiplier", "desc": "Percent of the EXP of every battle, alone or as a pair."},
@@ -320,7 +320,7 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "held_restore", "owner": "slot", "page": PAGE_COMMON, "section": "F", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "Held items back",
 		"label": "Held items come back after a battle", "desc": "A berry or another held item used up in a battle is back on its Pokémon afterwards."},
 	{"id": "national_dex", "owner": "slot", "page": PAGE_COMMON, "section": "G", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "National Pokédex",
-		"label": "National Pokédex from the start", "desc": "Turned off before the Hall of Fame, the Pokédex goes back to Hoenn's."},
+		"label": "National Pokédex from the start", "desc": "Turned off before the Hall of Fame, the Pokédex goes back to the region's own."},
 	{"id": "final_duel", "owner": "slot", "page": PAGE_COMMON, "section": "K", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": true, "name": "Final Duel",
 		"label": "Final Duel between the two champions", "desc": "Two champions in their home town can invite each other to a duel."},
 	{"id": "final_duel_first_double", "owner": "slot", "page": PAGE_COMMON, "section": "K", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": true, "name": "First duel a double",
@@ -335,7 +335,7 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Trainer levels scaled to the party", "desc": "A trainer whose strongest Pokémon is below your party rises by the gap (never lowered). In a pair battle one game's party counts.",
 		"values": [["off", "Off"], ["average", "To the party's average level"], ["highest", "To the party's highest level"]]},
 	{"id": "trainer_ai", "owner": "slot", "page": PAGE_COMMON, "section": "H", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "original", "name": "Opponent AI",
-		"label": "Opponent AI", "desc": "How trainers choose their moves.",
+		"label": "Opponent AI", "desc": "How trainers choose their moves. Anything but the original replaces the opponent level.",
 		"values": [["original", "Each trainer's own (original)"], ["smart", "Smart: every trainer as a good one"], ["random", "Random moves"]]},
 	{"id": "battle_style", "owner": "slot", "page": PAGE_COMMON, "section": "H", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "option", "name": "Battle style",
 		"label": "Battle style", "desc": "Set: no free switch when the opponent's Pokémon faints.",
@@ -453,7 +453,7 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Random wild Pokémon", "desc": "Each species of a route becomes another. Similar: one with about the same base stats. Scaled: one that suits the route's level, so the choice widens along the game. Fixed once the game has started.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["similar", "Similar strength"], ["scaled", "Scaled to the area's level"]]},
 	{"id": "rnd_starters", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random starters",
-		"label": "Random starters", "desc": "Birch's three Pokémon; the rival's follows. Types: a Grass, a Fire and a Water one that evolves.",
+		"label": "Random starters", "desc": "The professor's three Pokémon; the rival's follows. Types: a Grass, a Fire and a Water one that evolves.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["types", "Keep Grass, Fire, Water"]]},
 	{"id": "rnd_trainers", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random trainers",
 		"label": "Random trainer Pokémon", "desc": "Every trainer's Pokémon, same levels. Similar: about the same base stats.",
@@ -673,7 +673,7 @@ func limited_values(id: String) -> Array:
 	return out
 
 
-## The scope of a game that has Extreme+ (English Emerald or FireRed, and Radical Red 4.1: its record does not lack ai_plus), "" for any other.
+## The scope of a game that has Extreme+ (every vanilla dump and Radical Red 4.1: its record does not lack ai_plus), "" for any other.
 ## The opponent-level rows read it before the game's own scopes: Extreme is a real level there. The Custom rows (ai_cat_*) get their own.
 func plus_scope(id: String) -> String:
 	if hides("ai_plus") or lacks.has("ai_plus"):
@@ -926,7 +926,7 @@ func _load_legacy(cfg: ConfigFile) -> void:
 	for e in catalog:
 		if owner_of_entry(e) == OWNER_SLOT:
 			values[e.id] = _clean(e, cfg.get_value(sec, e.id, e.default))
-	cheats_activated = cfg.get_value(sec, "cheats_activated", false) == true
+	cheats_activated = is_same(cfg.get_value(sec, "cheats_activated", false), true)
 	var pr: Variant = cfg.get_value(sec, "preset", "")
 	preset = pr if pr is String and RegEx.create_from_string("^[a-z_]{0,40}$").search(pr) != null else ""
 	var pf: Variant = cfg.get_value(sec, "profile", "")
@@ -1253,9 +1253,9 @@ static func _num_text(v: Variant) -> String:
 	return t.rstrip("0").trim_suffix(".") if t.contains(".") else t
 
 
-## "Story: Together -> Individual": a request, current value to the one asked
+## "Story: from Together to Individual": a request, current value to the one asked
 func request_text(id: String, current: Variant, asked: Variant) -> String:
-	return "%s: %s -> %s" % [title(id), value_text(id, current), value_text(id, asked)]
+	return Lang.t("%s: from %s to %s") % [title(id), value_text(id, current), value_text(id, asked)]
 
 
 ## NIGHT-avisos: a request that lists several rules (a profile applied mid-game): one text, accepted or refused as a whole

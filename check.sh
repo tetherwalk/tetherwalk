@@ -118,7 +118,27 @@ if command -v node >/dev/null 2>&1; then
   portal_tests || { echo "FAIL: portal page tests (node --test portal/*.test.mjs: the OBS view's page script)"; fail=1; }
   # the tester bot is private: where it is not in the tree (the public export), there is nothing to run
   [ ! -d tools/tester-bot ] || quiet node --test "tools/tester-bot/**/*.test.mjs" || { echo "FAIL: tester bot tests (node --test \"tools/tester-bot/**/*.test.mjs\")"; fail=1; }
+  # the mail watcher is private (python, no dependencies): where it is not in the tree (the public export), there is nothing to run.
+  # The folder name is spelled in two pieces so the export's path scrub leaves this code line alone.
+  mw_dir=priv"ate/tools/mail-watch"
+  [ ! -d "$mw_dir" ] || ! command -v python3 >/dev/null 2>&1 || quiet python3 -m unittest discover -s "$mw_dir" || { echo "FAIL: mail watcher tests (python3 -m unittest discover -s the mail-watch folder)"; fail=1; }
+  if [ -d web/test ]; then
+    if [ ! -d web/node_modules ]; then echo "WARNING: web/node_modules missing (npm ci in web/), skipping the site's tests"
+    else
+      quiet node --test web/test/logic.test.mjs web/test/site.test.mjs web/test/prelaunch.test.mjs web/test/reveal.test.mjs web/test/downloads-closed.test.mjs || { echo "FAIL: site tests (npm run test:logic, test:site in web/)"; fail=1; }
+      web_db=""
+      PATH="$PATH:$HOME/.local/bin" supabase status --workdir web >/dev/null 2>&1 && web_db="web/test/security.test.mjs web/test/e2e.test.mjs"
+      if [ -n "$web_db" ]; then quiet env PATH="$PATH:$HOME/.local/bin" node --test web/test/rls.test.mjs || { echo "FAIL: site access rules (web/test/rls)"; fail=1; }; fi # needs no port
+      [ -n "$web_db" ] || echo "WARNING: the local Supabase stack is not running, skipping the site's database tests"
+      if node -e 'require("net").connect(5173,"127.0.0.1").on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))'; then echo "WARNING: port 5173 is busy, skipping the site's browser tests (site-e2e, security, e2e)"
+      else
+        # shellcheck disable=SC2086  # a list of files
+        quiet env PATH="$PATH:$HOME/.local/bin" node --test --test-concurrency=1 web/test/site-e2e.test.mjs $web_db || { echo "FAIL: site browser and database tests (web/test/site-e2e, security, e2e)"; fail=1; }
+      fi
+    fi
+  fi
   quiet node --test tools/*.test.mjs || { echo "FAIL: tool tests (node --test tools/*.test.mjs; with COOP_ROM they include the BPEE port-syms self-test)"; fail=1; }
+  quiet node --test harness/lib/*.test.mjs || { echo "FAIL: route finder tests (node --test harness/lib/*.test.mjs)"; fail=1; }
   quiet node harness/test-chain.mjs || { echo "FAIL: credits chain tests (node harness/test-chain.mjs: the play-to-credits detector and summary)"; fail=1; }
   node tools/address-guard.mjs || { echo "FAIL: new hard-coded GBA address (node tools/address-guard.mjs; tools/address-allowlist.txt)"; fail=1; }
   node tools/colour-guard.mjs || { echo "FAIL: a colour literal or font-size override outside the theme (node tools/colour-guard.mjs; tools/colour-allowlist.txt)"; fail=1; }
@@ -133,7 +153,11 @@ if command -v lua >/dev/null 2>&1 && command -v luac >/dev/null 2>&1; then
   for f in $lua_files; do
     luac -p "$f" || { echo "FAIL: luac -p $f"; fail=1; }
   done
-  quiet lua lua/test/run.lua || { echo "FAIL: Lua tests (lua lua/test/run.lua)"; fail=1; }
+  lua_pids=""
+  for part in 1 2 3 4; do quiet lua lua/test/run.lua "$part/4" & lua_pids="$lua_pids $!"; done # four parts at the same time
+  lua_bad=0
+  for pid in $lua_pids; do wait "$pid" || lua_bad=1; done
+  [ "$lua_bad" -eq 0 ] || { echo "FAIL: Lua tests (lua lua/test/run.lua)"; fail=1; }
 else
   echo "WARNING: lua/luac 5.4 not installed, skipping the Lua checks"
 fi
@@ -197,6 +221,8 @@ if [ -x "$GODOT_BIN" ] && command -v node >/dev/null 2>&1; then
     quiet node portal/check.mjs audit || { echo "FAIL: game-rule options audit (node portal/check.mjs audit)"; fail=1; }
     quiet node portal/check.mjs w1 || { echo "FAIL: two cores in one process (node portal/check.mjs w1)"; fail=1; }
     quiet node portal/check.mjs audit2 || { echo "FAIL: options matrix audit (node portal/check.mjs audit2)"; fail=1; }
+    # AUD-P (about 1 min, offscreen): every option of the portal's own settings pages does what its label says, phone and desktop. Skips itself without xvfb-run.
+    quiet node portal/check.mjs pages || { echo "FAIL: settings pages audit (node portal/check.mjs pages)"; fail=1; }
     # VQ1 layer 0 (about 3-4 min, 6 offscreen renders): every portal screen in a phone, a tablet and a monitor profile, dark and light:
     # no cut button, no overlap, nothing outside the view (node portal/check.mjs gate). Skips itself without xvfb-run.
     quiet node portal/check.mjs gate || { echo "FAIL: visual geometry gate (node portal/check.mjs gate)"; fail=1; }

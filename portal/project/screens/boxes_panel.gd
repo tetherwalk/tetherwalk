@@ -19,6 +19,11 @@ const SafeFrame := preload("res://safe_frame.gd")
 const UIScale := preload("res://ui_scale.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
+var layouts := 0 # how many times the boxes were laid out (the checks count it)
+var _laid: Array = [] # the last layout: what fed it, the rects it found and the rects it left
+var _settled := false # it came out as the one before it: the next frame that finds the same is skipped
+var _band_left := false # what that layout decided about the two boxes it may make wait
+var _hint_left := false
 
 
 func _init(main) -> void:
@@ -51,6 +56,8 @@ func _update_boxes(covered: bool) -> void:
 		shell.invite_since = now
 		shell.invite_tapped = false
 	var secs: int = p.value("invite_secs")
+	if i is Dictionary and i.get("out") != true and i.get("text") is String: # the partner's game is stopped until this answer
+		shell.invite_tapped = false
 	shell.invite_box.visible = text != "" and not covered and not shell.invite_tapped and (secs == 0 or now - shell.invite_since < secs * 1000)
 	shell.partner_hint.show_hint(null if covered or not p.value("show_hint") else shell.status.get("hint"), shell.partner_prefs.value("arrow"), shell.partner_prefs.value("zone"))
 	if shell.partner_hint.visible:
@@ -64,9 +71,52 @@ func _update_boxes(covered: bool) -> void:
 		shell.hint_was = false
 	shell.extras_box.visible = shell.extras_shown and not covered
 	if not (shell.notice.visible or shell.invite_box.visible or shell.partner_hint.visible or shell.extras_box.visible):
+		_settled = false
 		return
+	# This runs every frame and the layout below is costly: it is skipped while nothing that feeds it has changed
+	var view: Vector2 = shell.get_viewport_rect().size
+	var hint_on: bool = shell.partner_hint.visible
+	var band_on: bool = shell.hud.visible
+	var feeds := _layout_feeds(view, i, text, hint_on, band_on)
+	var before := _box_rects()
+	if _settled and feeds == _laid[0] and before == _laid[1]:
+		shell.hud.visible = _band_left
+		shell.partner_hint.visible = _hint_left
+		return
+	_layout_boxes(p, view, i, text, hint_on, band_on)
+	var result := [feeds, before, _box_rects()]
+	_settled = result == _laid # a first layout after a change runs once more: some sizes settle a frame late
+	_laid = result
+	_band_left = shell.hud.visible
+	_hint_left = shell.partner_hint.visible
+
+# Everything outside the boxes' own rects that the layout reads. A new input of _layout_boxes belongs here too.
+func _layout_feeds(view: Vector2, i: Variant, text: String, hint_on: bool, band_on: bool) -> Array:
+	var p = shell.overlay_prefs
+	var feeds: Array = [view, SafeFrame.rect(view), shell.screen.position, shell.screen.size, Lang.code, p.values.duplicate(), p.custom.duplicate(true),
+		shell.notice.visible, shell.notice.label.text, shell.invite_box.visible, text, i.get("out") if i is Dictionary else null,
+		hint_on, shell.partner_hint.label.text, shell.partner_hint.arrow.visible,
+		shell.extras_box.visible, shell.extras_box.last_lines, shell.extras_box.last_partner, band_on, shell.menu.visible]
+	var pad = shell.pad
+	if pad != null:
+		feeds.append_array([pad.visible, pad.size, pad.picture, pad.follow_picture, pad.keys_top(), pad.status_rect(), pad.overlapping(),
+			shell.touch_prefs.value("menu_handle")])
+		for k: Control in pad.controls.values():
+			feeds.append_array([k.visible, k.get_global_rect()])
+	for c: Control in [shell.hud if pad != null else null, shell.menu_badge]:
+		if c != null:
+			feeds.append_array([c == shell.hud or c.visible, c.get_global_position(), c.size, c.get_combined_minimum_size()])
+	return feeds
+
+func _box_rects() -> Array:
+	var rects: Array = []
+	for n: Control in [shell.notice, shell.invite_box, shell.partner_hint, shell.extras_box]:
+		rects.append_array([n.position, n.size, n.get_combined_minimum_size()])
+	return rects
+
+func _layout_boxes(p: OverlayPrefs, view: Vector2, i: Variant, text: String, hint_on: bool, band_on: bool) -> void:
+	layouts += 1
 	var pic := _picture_rect()
-	var view = shell.get_viewport_rect().size
 	var safe := SafeFrame.rect(view) # the same rectangle as the keys
 	var raw_pic := pic
 	pic = GameLayout.overlay_room(view, safe, pic, shell.pad.keys_top() if shell.pad != null else 0.0, shell.pad != null) # upright: between the picture and the keys
@@ -97,8 +147,6 @@ func _update_boxes(covered: bool) -> void:
 	var room_y := minf(pic.end.y, safe.end.y) - top # boxes are clamped inside the safe frame, so the room ends there too (the picture may reach past it)
 	var base_blockers := blockers
 	var base_cursors := cursors
-	var hint_on = shell.partner_hint.visible
-	var band_on = shell.hud.visible
 	for attempt in 3:
 		var squeeze := attempt >= 1
 		var band_waits := attempt == 2 # the third try lets the status band wait too (a 360-wide phone at the largest size)

@@ -106,12 +106,6 @@ func flag_checks() -> void:
 	ok("b3_not_due_once_set_up", not SetupAssistant.due(old) and not SetupAssistant.due(skipped))
 	SetupAssistant.force_headless = false
 	ok("b3_headless_shows_nothing_unless_asked", not SetupAssistant.due(fresh) or OS.get_environment("COOP_SETUP") != "")
-	ok("b3_default_profile_stored", SetupAssistant.default_profile(fresh) == "" and _set_profile(fresh, "relaxed") == "relaxed")
-
-
-func _set_profile(cfg: ConfigFile, id: String) -> String:
-	SetupAssistant.set_default_profile(cfg, id)
-	return SetupAssistant.default_profile(cfg)
 
 
 # ---- first launch ------------------------------------------------------------------------------------------------------------
@@ -120,7 +114,12 @@ func launch_checks() -> void:
 	var main = await boot()
 	var a = main.setup_screen
 	ok("b3_launch_shows_the_assistant", a != null and a.is_visible_in_tree() and not main.lobby.visible and main.core == null)
-	ok("b3_launch_step_one", a != null and a.index == 0 and a.step_label.text == "Step 1 of 4" and a.title_label.text == "Welcome" and not a.back_button.visible)
+	ok("b3_launch_step_one", a != null and a.index == 0 and a.step_label.text == "Step 1 of 3" and a.title_label.text == "Welcome" and not a.back_button.visible)
+	if a != null: # on a wide window the way on stays under the card, not across the whole window
+		await settle_layout()
+		var nav: Rect2 = a.next_button.get_parent().get_global_rect()
+		var over: Rect2 = a.page_box.get_global_rect()
+		ok("b3_launch_buttons_under_the_card", nav.size.x <= a.WIDTH + 41 and absf(nav.get_center().x - over.get_center().x) < 12.0, "%s %s" % [nav, over])
 	ok("b3_launch_does_not_mark_it", SetupAssistant.state(main.cfg) == "")
 	await drop(main)
 	for text in ["[portal]\nsetup=\"done\"\n", "[portal]\nsetup=\"skipped\"\n", "[portal]\ntutorial_seen=true\n", "[portal]\nfirst_run_seen=true\n"]:
@@ -137,7 +136,7 @@ func launch_checks() -> void:
 # ---- Skip setup on every step ------------------------------------------------------------------------------------------------
 
 func skip_checks() -> void:
-	for step in 4:
+	for step in 3:
 		var main = await boot()
 		var a = main.setup_screen
 		for i in step:
@@ -152,20 +151,14 @@ func skip_checks() -> void:
 		ok("b3_skip_ends_it_on_step_%d" % (step + 1), main.setup_screen == null and main.lobby.visible and SetupAssistant.state(main.cfg) == "skipped"
 			and saved.get_value("portal", "setup", "") == "skipped", str(SetupAssistant.state(main.cfg)))
 		await drop(main)
-	# a skip keeps what was picked on an earlier step
+	# a skip leaves the starting settings alone: nothing written when there were none, the stored ones kept
 	var m = await boot()
-	await press(m.setup_screen, "setup_next")
-	await press(m.setup_screen, "setup_next")
-	await press(m.setup_screen, "setup_next")
-	await press(m.setup_screen, "setup_profile_relaxed")
 	await press(m.setup_screen, "setup_skip")
-	var saved2 := saved_cfg(m)
-	ok("b3_skip_keeps_the_choice", saved2.get_value("portal", "default_profile", "") == "relaxed" and saved2.get_value("portal", "setup", "") == "skipped")
+	ok("b3_skip_writes_no_starting_settings", not saved_cfg(m).has_section_key("portal", "default_profile"))
 	await drop(m)
-	# a skip with nothing picked leaves the default settings
-	m = await boot()
+	m = await boot("[portal]\ndefault_profile=\"relaxed\"\n")
 	await press(m.setup_screen, "setup_skip")
-	ok("b3_skip_leaves_the_defaults", saved_cfg(m).get_value("portal", "default_profile", "") == "")
+	ok("b3_skip_keeps_the_stored_settings", saved_cfg(m).get_value("portal", "default_profile", "") == "relaxed")
 	await drop(m)
 
 
@@ -174,16 +167,15 @@ func back_checks() -> void:
 	var a = main.setup_screen
 	a.next_button.pressed.emit()
 	a.next_button.pressed.emit()
-	a.next_button.pressed.emit()
 	await settle_layout()
-	ok("b3_back_last_step", a.index == 3 and a.next_button.text == "Done" and a.back_button.visible)
+	ok("b3_back_last_step", a.index == 2 and a.next_button.text == "Done" and a.back_button.visible)
 	a._unhandled_key_input(key(KEY_ESCAPE))
-	ok("b3_esc_goes_back_a_step", a.index == 2)
+	ok("b3_esc_goes_back_a_step", a.index == 1)
 	var jb := InputEventJoypadButton.new()
 	jb.button_index = ui_cancel_button()
 	jb.pressed = true
 	a._input(jb)
-	ok("b3_controller_b_goes_back_a_step", a.index == 1 and main.setup_screen == a)
+	ok("b3_controller_b_goes_back_a_step", a.index == 0 and main.setup_screen == a)
 	a.back_button.pressed.emit()
 	a.back_button.pressed.emit() # hidden on step 1, but the call is harmless
 	a.next_button.pressed.emit()
@@ -207,27 +199,16 @@ func back_checks() -> void:
 # ---- the profile reaches the slot that is created -----------------------------------------------------------------------------
 
 func profile_checks() -> void:
-	var main = await boot()
+	var main = await boot("[portal]\ndefault_profile=\"relaxed\"\n")
 	var a = main.setup_screen
 	a.next_button.pressed.emit()
 	a.next_button.pressed.emit()
-	a.next_button.pressed.emit()
 	await settle_layout()
-	var rows: Array = ["default", "recommended", "relaxed", "challenge"]
-	ok("b3_profile_step_offers_the_choices", rows.all(func(r): return a.find_child("setup_profile_%s" % r, true, false) != null and a.find_child("setup_info_%s" % r, true, false) != null))
-	ok("b3_profile_default_is_picked", (a.find_child("setup_profile_default", true, false) as Button).button_pressed)
-	var inline := ""
-	for l in find_all(a, "Label", []):
-		inline += l.text + "\n"
-	ok("b3_profile_no_inline_explanation", not inline.contains("Forgettable HMs") and not inline.contains("Global difficulty"), inline)
-	await press(a, "setup_info_relaxed")
-	ok("b3_profile_info_button_explains", dlg_named("info_dialog") != null and dlg_text(dlg_named("info_dialog")).contains("no friendly fire"), dlg_text(dlg_named("info_dialog")))
-	clear_dialogs()
-	await press(a, "setup_profile_relaxed")
+	ok("b3_last_step_is_the_controls", a.index == 2 and a.next_button.text == "Done" and a.find_child("setup_ui_size", true, false) != null)
 	a.next_button.pressed.emit() # Done
 	await settle_layout()
 	var saved := saved_cfg(main)
-	ok("b3_done_stores_the_flag_and_the_profile", main.setup_screen == null and main.lobby.visible and saved.get_value("portal", "setup", "") == "done"
+	ok("b3_done_stores_the_flag_and_keeps_the_settings", main.setup_screen == null and main.lobby.visible and saved.get_value("portal", "setup", "") == "done"
 		and saved.get_value("portal", "default_profile", "") == "relaxed")
 	# the next new game starts with it
 	var lib: RomLibrary = main.library
@@ -325,21 +306,17 @@ func reopen_checks() -> void:
 	ok("b3_reopen_skip_returns_to_settings_and_keeps_done", main.setup_screen == null and sc.visible and SetupAssistant.state(main.cfg) == "done")
 	again.pressed.emit()
 	await settle_layout()
-	for i in 4:
+	for i in 3:
 		main.setup_screen.next_button.pressed.emit()
 		await settle_layout()
 	ok("b3_reopen_done_returns_to_settings", main.setup_screen == null and sc.visible and SetupAssistant.state(main.cfg) == "done")
-	# a reopened run starts from the profile chosen before
+	# a reopened run leaves the stored starting settings as they are
 	main.cfg.set_value("portal", "default_profile", "challenge")
 	again.pressed.emit()
 	await settle_layout()
-	main.setup_screen.next_button.pressed.emit()
-	main.setup_screen.next_button.pressed.emit()
-	main.setup_screen.next_button.pressed.emit()
-	await settle_layout()
-	ok("b3_reopen_starts_from_the_choice", (main.setup_screen.find_child("setup_profile_challenge", true, false) as Button).button_pressed)
 	main.setup_screen.skip_button.pressed.emit()
 	await settle_layout()
+	ok("b3_reopen_keeps_the_stored_settings", saved_cfg(main).get_value("portal", "default_profile", "") == "challenge")
 	sc.closed.emit()
 	await settle_layout()
 	# a save file or in-game page (no lobby scope) offers no such button
@@ -440,7 +417,7 @@ func phone_floor_checks() -> void:
 	var a = main.setup_screen
 	ok("b3_phone_assistant_is_up", a != null)
 	if a != null:
-		for i in 3:
+		for i in SetupAssistant.STEPS:
 			a._go(i)
 			await settle_layout()
 			var m := floors(a, dpu)

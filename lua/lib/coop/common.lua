@@ -27,9 +27,7 @@ local QUIET_CMD = { [mailbox.CMD.SPAWN] = true, [mailbox.CMD.WALK] = true, [mail
 ---@return string
 local function say(key, ...) return string.format(strings.get(key), ...) end
 
--- The relay's error codes (server/server.mjs) and the notice each one gets; any other is note.server_error
 local SIGNAL_NOTE = { ["no partner"] = "note.signal_nobody", ["wait a moment"] = "note.signal_wait" } -- send_signal's reasons
-local SERVER_NOTE = { no_such_room = "note.server_no_room", room_full = "note.server_full", server_busy = "note.server_busy" }
 
 -- Shared scenes: the one-time story scripts (kind 2 of the one-time table) and their "done" flag (0 = none). A scene whose
 -- flag is not synced (the legendaries: each player has their own) stays per player.
@@ -46,21 +44,27 @@ local SELECTED_OBJECT, LAST_TALKED, FACING = N("gSelectedObjectEvent"), N("gSpec
 
 local M = {}
 M.DEFAULT_PORT = 7777
+M.PROTO = 4             -- protocol version named in create and join (docs/protocol.md)
 M.POS_EVERY = 2          -- minimum frames between two position sends
 M.SYNC_EVERY = 20        -- frames between two flag reads
 M.PING_EVERY = 1800      -- 30 s at 60 fps
 M.NOTICE_EVERY = 180     -- do not repeat a gate notice within 3 s
-M.HEARTBEAT_TIMEOUT = 180
+M.HEARTBEAT_TIMEOUT = 720 -- frames with no beat before it is told: a save writes the cartridge for some 270 frames without one
+M.AWAY_SAY = 30           -- a partner's "away" is said this much later: back before it, nothing is said
+M.AWAY_EVERY = 1800      -- at most one away / back pair of notices every 30 s
 M.PB_RETRY_EVERY = 60    -- the partner is busy: the pair battle is requested again every second...
 M.PB_RETRIES = 10        -- ...and after 10 refusals the battle is the original
 M.DUEL_GO_TIMEOUT = 600  -- frames an agreed Final Duel waits for both players to be free
 M.WB_RETRY_EVERY = 20    -- in a wild encounter the one who found it waits still: it is requested every 1/3 s...
 M.WB_RETRIES = 3         -- ...and after 3 refusals it is the original 1v1
 M.WILD_HEX = pair.MON_BYTES * 2 -- one Pokémon (pair.MON_BYTES) in hex
+M.MOVING_MAX = 8          -- frames in a row the client lets pass while the engine moves the save blocks (Save:moving); the move takes about two
 M.KEEPALIVE_EVERY = 30   -- with a partner in the room, a "pk" every half second...
 M.PEER_SILENCE = 600     -- ...and 10 s with nothing from them during a pair battle (or their request) cancels it
 M.REACH_FRESH = 300       -- a "the host answers" verdict from the portal is good for 5 s of frames (gate_reconnects)
-M.RECONNECT_EVERY = 300  -- the connection dropped (not "leave"): back to the same room and seat every 5 s
+M.QUIET_FRAMES = 600     -- nothing from the server for 10 s: is it there? (a ping of its own)...
+M.QUIET_SECONDS = 10     -- ...and no answer for 10 s more, in frames and on the clock: the connection is dead
+M.RECONNECT_EVERY = 300  -- the connection dropped (not "leave"): back to the same room and seat after 5 s (then slower: Coop:_retry_delay)
 M.HINT_MODES = { invite = true, always = true, never = true } -- when the partner indicator shows (a portal preference)
 local Coop = {}
 Coop.__index = Coop
@@ -144,7 +148,6 @@ return {
   QUIET_CMD = QUIET_CMD,
   say = say,
   SIGNAL_NOTE = SIGNAL_NOTE,
-  SERVER_NOTE = SERVER_NOTE,
   STORY = STORY,
   OWN_SCRIPT = OWN_SCRIPT,
   SELECTED_OBJECT = SELECTED_OBJECT,

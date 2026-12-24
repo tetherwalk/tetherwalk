@@ -22,6 +22,7 @@ export const title = 'screen sync: a shared scene advances in both games; outsid
 const R = PLACE.sceneRam ?? 0;
 const S = R || 0x0203f000, T1 = R ? R + 0x100 : 0x0203f100, T2 = R ? R + 0x140 : 0x0203f140, T3 = R ? R + 0x180 : 0x0203f180;
 const PRINTER = sym('sTextPrinters'), YESNO_TASK = fn('Task_HandleYesNoInput'), WAIT_BUTTON = fn('WaitForAorBPress');
+export const SCENE_AT = S, TEXT_AT = T1;
 const CTX = A.sGlobalScriptContext, STATUS = A.sGlobalScriptContextStatus;
 
 const tap = async (d, e, key, hold = 4, after = 16) => { await e.keys(KEY[key]); await d.step(hold); await e.keys(0); await d.step(after); };

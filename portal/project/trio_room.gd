@@ -115,9 +115,9 @@ func apply(ev: Dictionary) -> void:
 			if s >= 0:
 				seats[s].name = str(ev.get("name", "")).strip_edges().left(24)
 		"bw":
-			if str(ev.get("why", "")) == "away":
+			if str(ev.get("why", "")) in ["away", "slow"]:
 				var w := _seat_of(ev.get("who"))
-				hold = w if w >= 0 and seats[w].state == AWAY else -1
+				hold = w if w >= 0 and seats[w].state == (HERE if str(ev.why) == "slow" else AWAY) else -1
 			elif ev.get("who", "") == "" or _seat_of(ev.get("who")) == hold:
 				hold = -1
 		"split":
@@ -151,7 +151,28 @@ func take_status(st: Dictionary) -> void:
 				var w := _seat_of(r.get("with"))
 				seats[i]["with"] = w if seats[i].battle and w != i else -1
 	var h := _seat_of(sn.get("hold"))
-	hold = h if h >= 0 and seats[h].state == AWAY else -1
+	hold = h if h >= 0 and (seats[h].state == AWAY or (sn.get("slow", false) == true and seats[h].state == HERE)) else -1
+
+
+## Keeps the seat of the room this app is in, so that after the app was closed the join asks for the same seat (seat_in).
+## One room only, the last one. True when the config changed. `room` is the status line's: a code, maybe with "~KEY", never kept with it.
+## `duo_host`: the status line's `host` in a room of two (true: seat 0, false: seat 1); anything else there says no seat
+func remember(cfg: ConfigFile, room: String, duo_host: Variant = null) -> bool:
+	var code := room.get_slice("~", 0).strip_edges().to_upper()
+	var seat := you if active else (0 if duo_host else 1) if duo_host is bool else -1
+	if seat < 0 or code == "" or seat_in(cfg, code) == seat:
+		return false
+	cfg.set_value("trio", "room", code)
+	cfg.set_value("trio", "seat", seat)
+	return true
+
+
+## The seat this app had in that room, -1 when it is another room or none is known
+static func seat_in(cfg: ConfigFile, room: String) -> int:
+	var code := room.get_slice("~", 0).strip_edges().to_upper()
+	if code == "" or str(cfg.get_value("trio", "room", "")) != code:
+		return -1
+	return _seat_of(cfg.get_value("trio", "seat", -1))
 
 
 ## The name shown for a seat: the one the portal was given, else "Player N" (the table's own words, never a fixed person's name)
@@ -179,6 +200,6 @@ func _others(state: String) -> Array:
 	return out
 
 
-## The seat the "Go on without <name>" button is for: a dropped reserve that holds a battle; -1 when there is none
+## The seat the "Go on without <name>" button is for: a reserve that holds a battle, dropped or long without an answer; -1 when there is none
 func go_on_seat() -> int:
-	return hold if hold >= 0 and hold != you and seats[hold].state == AWAY else -1
+	return hold if hold >= 0 and hold != you and seats[hold].state != EMPTY else -1

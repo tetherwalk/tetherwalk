@@ -14,7 +14,7 @@ import { literals } from './gdlex.mjs';
 
 const PROJECT = join(resolve(dirname(fileURLToPath(import.meta.url))), 'project');
 export const LANG_DIR = join(PROJECT, 'lang');
-export const CODES = ['es', 'fr', 'de', 'it'];
+export const CODES = ['es', 'fr', 'de', 'it', 'ru', 'pt', 'pl', 'tr', 'id']; // every language but English, as lang.gd's CODES
 
 // Files that are not shipped UI: checks, benches, tools
 const SKIP = /^(check_|bench_|dump_|reach_probe|relay)/;
@@ -35,6 +35,7 @@ const CONSTS = {
   'saves_screen.gd': ['MONTHS'],
   'tutorial.gd': ['DISCLAIMER_USE', 'DISCLAIMER_AFFILIATION'],
   'voice_prefs.gd': ['PRIVACY', 'MIC_CARD'],
+  'sound_prefs.gd': ['PHONE_WORDS'],
 };
 // Texts built at run time from something that is not a literal (kept here so the scan knows them)
 const EXTRA = ['Landscape', 'Portrait', 'Rules', 'My game', 'General', 'Controls', 'Picture and sound', 'On screen', 'Accessibility', 'Streaming', 'Network', 'Help and about', 'Basic', 'Advanced'];
@@ -79,9 +80,9 @@ export function scan() {
     const src = readFileSync(join(PROJECT, f), 'utf8');
     const lits = literals(src, f);
     const ln = (pos) => src.slice(0, pos).split('\n').length;
-    // 1. Lang.t("literal")
+    // 1. Lang.t("literal"), also through load("res://lang.gd").t("literal") where a static function cannot hold the constant
     for (const l of lits) {
-      if (/Lang\.t\(\s*$/.test(src.slice(Math.max(0, l.start - 12), l.start))) add(l.value, `${f}:${ln(l.start)}`);
+      if (/(?:Lang|lang\.gd"\))\.t\(\s*$/.test(src.slice(Math.max(0, l.start - 20), l.start))) add(l.value, `${f}:${ln(l.start)}`);
     }
     // 2. constants
     for (const name of CONSTS[f] ?? []) {
@@ -167,6 +168,56 @@ export function fontProblems(code, table) {
   return out;
 }
 
+// The reading face: each weight of Atkinson and its Cyrillic fallback (ui_theme.gd). The characters a .ttf has, from its cmap
+// (the format 4 Unicode subtable, which all four carry).
+export function ttfChars(name) {
+  const d = readFileSync(join(PROJECT, 'fonts', name));
+  let cmap = 0;
+  for (let i = 0; i < d.readUInt16BE(4); i++) if (d.toString('latin1', 12 + 16 * i, 16 + 16 * i) === 'cmap') cmap = d.readUInt32BE(20 + 16 * i);
+  const out = new Set();
+  for (let i = 0; i < d.readUInt16BE(cmap + 2); i++) {
+    const at = cmap + d.readUInt32BE(cmap + 8 + 8 * i);
+    if (d.readUInt16BE(cmap + 4 + 8 * i) !== 3 || d.readUInt16BE(at) !== 4) continue;
+    const n = d.readUInt16BE(at + 6); // bytes per array
+    for (let s = 0; s < n; s += 2) {
+      const end = d.readUInt16BE(at + 14 + s), start = d.readUInt16BE(at + 16 + n + s);
+      const delta = d.readUInt16BE(at + 16 + 2 * n + s), ro = at + 16 + 3 * n + s, off = d.readUInt16BE(ro);
+      for (let c = start; c <= end && c < 0xffff; c++) {
+        const g = off ? d.readUInt16BE(ro + off + 2 * (c - start)) : (c + delta) & 0xffff;
+        if (g) out.add(String.fromCodePoint(c));
+      }
+    }
+  }
+  return out;
+}
+
+// How far a .ttf's line reaches above and below the baseline (hhea ascent and descent, at 1000 units per em)
+export function ttfLine(name) {
+  const d = readFileSync(join(PROJECT, 'fonts', name));
+  for (let i = 0; i < d.readUInt16BE(4); i++) if (d.toString('latin1', 12 + 16 * i, 16 + 16 * i) === 'hhea') {
+    const at = d.readUInt32BE(20 + 16 * i);
+    return [d.readInt16BE(at + 4), d.readInt16BE(at + 6)];
+  }
+  return null;
+}
+
+// Characters a table (or a language's own name) uses that neither Atkinson nor its fallback has, in either weight
+export function readingFontProblems(table) {
+  const out = [];
+  const used = new Set(Object.values(table ?? {}).join('').replace(/\n/g, ''));
+  for (const weight of ['Regular', 'Bold']) {
+    const have = new Set([...ttfChars(`AtkinsonHyperlegibleNext-${weight}.ttf`), ...ttfChars(`NotoSansCyrillic-${weight}.ttf`)]);
+    for (const ch of used) if (!have.has(ch)) out.push({ kind: 'reading-font', key: ch, detail: `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} is not in the ${weight} reading face` });
+  }
+  return out;
+}
+
+// The picker's own names of the languages (lang.gd NAMES): drawn whatever language is on
+export function languageNames() {
+  const m = /const NAMES := \{([^}]*)\}/.exec(readFileSync(join(PROJECT, 'lang.gd'), 'utf8'));
+  return Object.fromEntries([...m[1].matchAll(/"(\w+)": "([^"]*)"/g)].map((x) => [x[1], x[2]]));
+}
+
 export function glyphShapeProblems() {
   const out = [];
   for (const [ch, rows] of Object.entries(fontGlyphs())) {
@@ -202,6 +253,10 @@ function main() {
       console.log(`${ps.length ? 'FAIL' : 'PASS'}  ${code}: ${names.length} keys${ps.length ? `, ${ps.length} problems` : ''}`);
       for (const p of ps.slice(0, 40)) console.log(`   ${p.kind}: ${JSON.stringify(p.key).slice(0, 90)} ${p.detail}`);
     }
+    const rf = CODES.flatMap((code) => readingFontProblems(readTable(code))).concat(readingFontProblems(languageNames()), fontProblems('names', languageNames()));
+    if (rf.length) bad++;
+    console.log(`${rf.length ? 'FAIL' : 'PASS'}  every letter has a glyph in the reading face${rf.length ? `, ${rf.length} problems` : ''}`);
+    for (const p of rf.slice(0, 40)) console.log(`   ${p.kind}: ${JSON.stringify(p.key)} ${p.detail}`);
     const gs = glyphShapeProblems();
     if (gs.length) bad++;
     console.log(`${gs.length ? 'FAIL' : 'PASS'}  pixel font glyph shapes${gs.length ? `, ${gs.length} problems` : ''}`);

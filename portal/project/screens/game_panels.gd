@@ -8,6 +8,8 @@
 extends RefCounted
 
 const AchScreen := preload("res://achievements_screen.gd")
+const Lang := preload("res://lang.gd")
+const RouteGuideData := preload("res://route_guide_data.gd")
 const NoticeFilter := preload("res://notice_filter.gd")
 const Portal := preload("res://portal.gd")
 const Profiles := preload("res://profiles.gd")
@@ -25,9 +27,28 @@ var shell # main.gd: owns this controller and holds the state it works on
 func _init(main) -> void:
 	shell = main
 
+var _from_menu := "" # the Menu tile a keyboard or a pad opened a panel with: Back returns there
+
+func _leaving_menu(tile: String) -> void:
+	if shell.menu.visible:
+		_from_menu = tile if shell._by_keys or shell.gamepad.in_use else ""
+	shell.menu.hide()
+
+# After Back or a panel's own close: with a keyboard or a pad the Menu comes back, the focus on the tile that opened the panel
+func _back_to_menu() -> void:
+	var tile := _from_menu
+	if tile == "" or shell.game_settings != null or shell.saves_screen != null or shell.ach_screen != null or shell.route_guide != null or shell.core == null:
+		return
+	_from_menu = ""
+	if not shell.menu.visible:
+		shell.menu_ctl._toggle_menu()
+	for b in shell.menu_box.find_children("*", "Button", true, false):
+		if b.text == tile:
+			b.grab_focus()
+
 
 func _open_game_settings() -> void:
-	shell.menu.hide()
+	_leaving_menu(Lang.t("Settings"))
 	shell.game_settings_bg = ColorRect.new()
 	UITheme.ground(shell.game_settings_bg, 0.94)
 	shell.game_settings_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -37,6 +58,7 @@ func _open_game_settings() -> void:
 	shell.game_settings = SettingsScreen.new()
 	shell.game_settings.set_anchors_preset(Control.PRESET_FULL_RECT)
 	shell.game_settings.scope = SettingsScreen.SCOPE_GAME
+	shell.screens.watch(shell.game_settings)
 	shell.game_settings.perf_on = shell.show_perf
 	shell.flow_ctl._voice_wire(shell.game_settings) # before setup(): setup builds the pages, and the Voice section reads voice_offered
 	shell.game_settings.setup(shell.settings, shell.cfg, shell.config_path, shell.settings_view, true, shell.touch_prefs, shell.gamepad, shell.partner_prefs, shell.overlay_prefs, shell.extras_prefs, shell.sound_prefs)
@@ -44,7 +66,9 @@ func _open_game_settings() -> void:
 	shell.game_settings.extras_changed.connect(func():
 		shell.flow_ctl._send_extras()
 		shell.boxes_ctl._refresh_extras())
-	shell.game_settings.closed.connect(_close_game_settings)
+	shell.game_settings.closed.connect(func():
+		_close_game_settings()
+		_back_to_menu())
 	shell.game_settings.requested.connect(_ask_host)
 	shell.game_settings.changed.connect(_apply_change)
 	shell.game_settings.preset_changed.connect(_push_honor)
@@ -55,6 +79,7 @@ func _open_game_settings() -> void:
 	shell.game_settings.overlay_changed.connect(_send_textbox) # the game_box row
 	shell.game_settings.ui_size_changed.connect(shell._fit_scale)
 	shell.game_settings.tutorial_requested.connect(func(): shell.lobby_ctl._show_tutorial(Callable(), shell.game_settings))
+	shell.game_settings.shortcuts_requested.connect(shell._open_shortcuts)
 	shell.game_settings.achievements_changed.connect(func(on: bool):
 		shell.ach_on = on
 		shell.roms_ctl._save_cfg()
@@ -82,17 +107,20 @@ func _close_game_settings() -> void:
 # ---- the joint checkpoints ------------------------------------------------------------------
 
 func _open_saves() -> void:
-	shell.menu.hide()
+	_leaving_menu(Lang.t("Saves"))
 	shell.saves_screen = SavesScreen.new()
 	var played = int(shell.cfg.get_value("portal", "last_slot", RomLibrary.SLOT_TOGETHER))
 	shell.saves_screen.alone = str(shell.roms_ctl._slot_store().get_slot(shell.selected_rom, played, shell.cfg).get("kind", SlotStore.legacy_kind(played))) == SlotStore.KIND_ALONE
 	shell.saves_screen.setup(shell.saves_view, false, "", played) # it tells which slot this game saves into
 	shell.saves_screen.save_solo_pressed.connect(func(): shell.core.run_lua("coop.cp_save_solo()"))
-	shell.saves_screen.closed.connect(_close_saves)
+	shell.saves_screen.closed.connect(func():
+		_close_saves()
+		_back_to_menu())
 	shell.saves_screen.load_pressed.connect(func(id: String): shell.core.run_lua("coop.cp_load(%s)" % Portal.to_lua(id)))
 	shell.saves_screen.save_pressed.connect(func(k: int): shell.core.run_lua("coop.cp_save(%d)" % k))
 	shell.saves_screen.answered.connect(_answer_save)
 	shell.saves_screen.achievements_pressed.connect(_open_achievements)
+	shell.screens.watch(shell.saves_screen)
 	shell.game.add_child(shell.saves_screen)
 	shell.gamepad.focus(shell.saves_screen)
 
@@ -107,15 +135,18 @@ func _close_saves() -> void:
 func _open_achievements() -> void:
 	if shell.ach_screen != null:
 		return
-	shell.menu.hide() # also reached from the Menu itself
+	_leaving_menu(Lang.t("Achievements"))
 	shell.ach_screen = AchScreen.new()
 	shell.ach_screen.setup(shell.ach_store, str(shell.dict_of(shell.dict_of(shell.status.get("x")).get("ach")).get("fam", "")), shell.ach_on)
-	shell.ach_screen.closed.connect(_close_achievements)
+	shell.ach_screen.closed.connect(func():
+		_close_achievements()
+		_back_to_menu())
 	shell.ach_screen.tracking_changed.connect(func(on: bool):
 		shell.ach_on = on
 		shell.roms_ctl._save_cfg()
 		shell.flow_ctl._send_extras())
 	shell.ach_screen.imported.connect(_ach_changed)
+	shell.screens.watch(shell.ach_screen)
 	shell.game.add_child(shell.ach_screen)
 	shell.gamepad.focus(shell.ach_screen)
 
@@ -150,10 +181,13 @@ func _ach_changed() -> void:
 # ---- the route guide -------------------------------------------------------------------------------
 
 func _open_guide() -> void:
-	shell.menu.hide()
+	_leaving_menu(Lang.t(RouteGuideData.LABELS.menu))
 	shell.route_guide = RouteGuide.new()
 	shell.route_guide.setup(shell.status, shell.guide_revealed)
-	shell.route_guide.closed.connect(_close_guide)
+	shell.route_guide.closed.connect(func():
+		_close_guide()
+		_back_to_menu())
+	shell.screens.watch(shell.route_guide)
 	shell.game.add_child(shell.route_guide)
 	shell.gamepad.focus(shell.route_guide)
 	shell.flow_ctl._send_extras() # the game starts reading the guide (it is not read while nobody looks)

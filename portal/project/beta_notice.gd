@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-## The early-release notice. One short dialog at the first launch, once: this is an alpha release and things can fail, uninstalling the app or clearing its
-## data erases the games, the online games are not on yet, and bugs and ideas go to the project's GitHub Issues page (Settings > About >
-## Public report > Open the bug form). While the report zip is not in the UI (beta_scope.gd report_bundle_offered) the text never sends
-## the player to "Send the report"; a build that offers the zip says the old backup line. ONE flag, the
+## The early-release notice. One short dialog at the first launch, once: this is an alpha release and things can fail, removing the app or
+## its data deletes the games, and playing together works on one Wi-Fi or a virtual network. While the report zip is not in the UI
+## (beta_scope.gd report_bundle_offered) the text never sends the player to "Send the report"; a build that offers the zip does. ONE flag, the
 ## [portal] `beta_notice` key ("seen" once the player closed it). Settings > About > "Show the alpha notice" opens it again without touching
 ## the flag. Never shown to a guest who is joining, inside a game or in a headless run (the benches), unless a check asks for it
 ## (force_headless / COOP_BETA_NOTICE). The shots and checks that fake a device (COOP_UI_FAKE) do not get it over their screens either.
@@ -43,11 +42,12 @@ static func due(cfg: ConfigFile, guest := false, in_game := false) -> bool:
 	return true
 
 
-## The plain lines, as one text. Without the report zip in the UI: things can fail, online is coming, the automatic copies, and where feedback goes.
+## Three short sentences: things can fail, removing the app or its data deletes the games and how to back them up, and where playing
+## together works. No promise and no date. The back-up path is the report zip's where the UI offers it, else a save file's own menu.
 static func body() -> String:
 	if not BetaScope.report_bundle_offered():
-		return Lang.t("Things can fail.\n\nIf you uninstall the app or clear its data, your games are erased.\n\nOnline games are being built and will be switched on soon.") + "\n\n" + Lang.t("The app keeps automatic copies of each game's last 5 saves on this device, but uninstalling erases them too.") + "\n\n" + Lang.t("Found a bug or have an idea? Open Settings > About, press Public report, then Open the bug form: it goes to the project's GitHub Issues page.")
-	return Lang.t("Things can fail.\n\nIf you uninstall the app or clear its data, your games are erased. Back them up first with Settings > About > Send the report.\n\nOnline games are being built and will be switched on soon.") + "\n\n" + Lang.t("The app keeps automatic copies of each game's last 5 saves on this device, but uninstalling erases them too. Before you uninstall, or update to a build signed with a different key, export your games with Settings > About > Send the report.")
+		return Lang.t("Things can fail.\n\nRemoving the app or its data deletes your games: back them up with Save files on a game's card, the menu of the save file, then Export this save (.sav).\n\nPlaying together works on the same Wi-Fi or over a virtual network.")
+	return Lang.t("Things can fail.\n\nRemoving the app or its data deletes your games: back them up with Settings > About > Send the report.\n\nPlaying together works on the same Wi-Fi or over a virtual network.")
 
 
 ## Opens the dialog. `on_backup` (optional) runs after it closes when the player taps "Back up my games"; `on_close` after any answer.
@@ -55,7 +55,7 @@ static func open(owner: Node, on_backup := Callable(), on_close := Callable()) -
 	var actions: Array = [{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok", "on": func():
 		if on_close.is_valid():
 			on_close.call()}]
-	if on_backup.is_valid():
+	if on_backup.is_valid() and BetaScope.report_bundle_offered(): # the zip it leads to; without it the text says how to export a save
 		actions.insert(0, {"text": Lang.t("Back up my games"), "name": "backup", "on": func():
 			if on_close.is_valid():
 				on_close.call()

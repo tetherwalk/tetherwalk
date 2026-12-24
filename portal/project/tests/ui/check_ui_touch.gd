@@ -346,10 +346,25 @@ func touch_layout_editing() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	await process_frame
 
+# Android's back button as the engine sends it: down the tree from the window, which takes no new node until it is over
+func _android_back() -> void:
+	root.propagate_notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await process_frame
+
 # The menu is hidden: it opens by double tap, the back button or Esc; the request count shows for a few seconds
 func touch_menu_ways() -> void:
 	var main = load("res://main.tscn").instantiate()
 	root.add_child(main)
+	await process_frame
+	main._open_local() # a host is asked before the game ends: the question has to show
+	var host: Node = main.find_children("*", "", true, false).filter(func(n): return n is LocalGame)[0]
+	host.host_box.add_child(Control.new())
+	host.host_only = false
+	await _android_back()
+	ok("back_asks_a_host_before_leaving", ChoiceDialog.current() != null and host.is_inside_tree(), str(ChoiceDialog.current()))
+	await _android_back()
+	ok("back_closes_the_question", ChoiceDialog.current() == null and host.is_inside_tree())
+	host.closed.emit()
 	await process_frame
 	var core := FakeCore.new()
 	main.core = core
@@ -368,9 +383,9 @@ func touch_menu_ways() -> void:
 	ok("menu_opens_by_double_tap", main.menu.visible)
 	main._process(0.016) # a panel is over the game now
 	ok("pad_is_covered_by_the_menu", pad.covered)
-	main._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await _android_back()
 	ok("back_closes_the_menu", not main.menu.visible)
-	main._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await _android_back()
 	ok("menu_opens_by_back", main.menu.visible)
 	var esc := InputEventKey.new()
 	esc.keycode = KEY_ESCAPE
@@ -381,14 +396,14 @@ func touch_menu_ways() -> void:
 	ok("menu_opens_by_esc", main.menu.visible)
 	main._input(esc)
 	prefs.set_value("menu_back", false)
-	main._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await _android_back()
 	ok("back_can_be_turned_off_while_another_way_remains", not main.menu.visible)
 	main._input(esc)
-	main._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await _android_back()
 	ok("back_still_closes_an_open_menu", not main.menu.visible)
 	prefs.set_value("menu_double_tap", false)
 	prefs.set_value("menu_handle", "off")
-	main._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	await _android_back()
 	ok("back_is_forced_on_when_it_is_the_last_way", main.menu.visible)
 	main._toggle_menu()
 	prefs.set_value("menu_back", true)
@@ -775,7 +790,7 @@ func get_root_focus() -> Control:
 func save_rows_show_their_text() -> void:
 	var sv = load("res://saves_screen.gd").new()
 	root.add_child(sv)
-	sv.setup({"host": true, "together": true, "auto": [{"id": "a-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot 1", "both": true}],
+	sv.setup({"host": true, "together": true, "auto": [{"id": "a-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot:1", "both": true}],
 		"slots": [{"id": "a-3", "t": 1791634500, "zone": "Oldale Town", "both": true}, false, false], "solo": false}, false, "", 1)
 	for i in 4:
 		await process_frame

@@ -48,13 +48,13 @@ const YESNO_WAIT = sym('Std_MsgboxYesNo') + 9; // Std_MsgboxYesNo after its yesn
 // yes/no boxes: the two drift apart (German and French Emerald at 0 ms: their longer texts put B behind A, so A's B for the
 // nickname box hit B's game elsewhere, B named its starter and answered Birch's question otherwise, and the "agree" answer rule asked
 // again until the presses ran out). A game already free with its starter presses nothing (an A there talks to the lab's people).
-export async function playThrough(d, e, { max = 900, also = null } = {}) {
+export async function playThrough(d, e, { max = 900, also = null, stop = null } = {}) {
   const games = [e, ...(also ? [also] : [])].map((x) => ({ x, asked: 0, prev: 0 }));
   const done = async (x) => (await free(x)) && (await x.r8(A.gPlayerPartyCount)) > 0;
   for (let i = 0; i < max; i++) {
     const fin = [];
     for (const g of games) fin.push(await done(g.x));
-    if (fin.every(Boolean)) return i;
+    if (fin.every(Boolean) || (stop && stop())) return i;
     for (const [k, g] of games.entries()) {
       const ptr = await g.x.r32(A.sGlobalScriptContext + 8);
       if (ptr === YESNO_WAIT && g.prev !== YESNO_WAIT) g.asked++;
@@ -96,13 +96,27 @@ async function both(d, key, wait = 30) {
 }
 
 // Both play their own first battle and the rest of the scene, then the lab (shared); the first one back waits for the other
-async function finishBoth(t, d) {
+// `alone`: A plays its own battle first while B has not started on its own, so A stands at the step barrier and is told so again
+async function finishBoth(t, d, { alone = false } = {}) {
   const fromA = d.A.logs.length, fromB = d.B.logs.length;
+  if (alone) await waitsAlone(t, d, fromA);
   const used = await playThrough(d, d.A, { max: 1500, also: d.B });
   const steps = (e, from) => e.logs.slice(from).filter((l) => msgAny(['note.wait_partner', 'note.wait_accept'], ['story step']).test(l)).join(' | ');
   const went = d.A.hasLog(/story step 1 of scene \d+: both done/, fromA) && d.B.hasLog(/story step 1 of scene \d+: both done/, fromB);
   t.check('each plays its own first battle; both go on together after it (the per-player step barrier)', used >= 0 && went,
     `${used} presses; A ${steps(d.A, fromA)}; B ${steps(d.B, fromB)}`);
+}
+
+async function waitsAlone(t, d, from) {
+  const re = msgAny(['story.wait_choice', 'story.wait_battle']); // the text of the step's screen
+  const said = (e) => e.logs.slice(from).filter((l) => re.test(l)).length;
+  await playThrough(d, d.A, { max: 1500, stop: () => said(d.A) > 0 });
+  const once = said(d.A);
+  await d.step(660);
+  const twice = said(d.A);
+  await d.step(1200);
+  t.check('the first one back waits and is told why, again after 10 s and then every 20 s; the partner is told nothing',
+    once === 1 && twice === 2 && said(d.A) === 3 && said(d.B) === 0, `${once} -> ${twice} -> ${said(d.A)} notices, B ${said(d.B)}`);
 }
 
 async function rivalKeeps(t, d, want, monA, monB) {
@@ -250,7 +264,7 @@ export default async function (t, states) {
     await d.B.press(KEY.A, 4, 4); await d.step(60);
     await d.B.press(KEY.A, 4, 4); await d.step(30);
     t.check('the guest takes Mudkip from the two left', (await choosing(d.B)) < 0, `choosing ${await choosing(d.B)}`);
-    await finishBoth(t, d);
+    await finishBoth(t, d, { alone: true });
     await rivalKeeps(t, d, 2, TORCHIC, MUDKIP); // rival Treecko: VAR_STARTER_MON 2
   } finally { await d.close(); }
 

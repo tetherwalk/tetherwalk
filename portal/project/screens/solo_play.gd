@@ -117,13 +117,11 @@ func play_alone(slot: int) -> void:
 		shell.play_ctl._port_busy(play_alone.bind(slot))
 		return
 	shell.slot_pick = slot
-	shell.play_ctl._play("", "127.0.0.1:%d" % Portal.LOCAL_PORT, true, false)
-	if shell.core == null:
-		return
-	shell.solo_quiet = true # no partner box or waiting notice until the host is there
-	pair = JoinGame.clean_pair(str(rec.get("pair", "")))
-	armed = true
-	_quiet_until = 0
+	shell.play_ctl._play("", "127.0.0.1:%d" % Portal.own_port, true, false, "", func():
+		shell.solo_quiet = true # no partner box or waiting notice until the host is there
+		pair = JoinGame.clean_pair(str(rec.get("pair", "")))
+		armed = true
+		_quiet_until = 0)
 
 
 ## Join pressed: the host's room is the game's room from now on, the running emulator keeps its progress
@@ -132,13 +130,14 @@ func _join() -> void:
 	var f := _find
 	if f == null or f.found == "" or shell.core == null:
 		return
-	var server := "%s:%d" % [f.found, _relay_port()]
+	var server := "%s:%d" % [f.found, f.found_port]
 	var info := JoinGame.found(server, f.found_room, f.found_key, f.found_pair, f.found_name, f.found_game, "", f.found_gname)
 	var made := JoinGame.join(shell.roms_ctl._slot_store(), shell.cfg, shell.settings.sha1, shell.settings.game_name, info,
 		func(_n: int, _kind: String) -> String: return "no slot") # this game's slot exists; a missing one aborts
 	if made.has("error") or int(made.slot) != shell.playing_slot:
 		CrashLog.note("game", "live join refused: " + str(made.get("error", "another slot")))
 		later()
+		shell.panels_ctl._game_notice(Lang.t("Could not join your partner's game. You are still playing on your own."))
 		return
 	shell.server_text = server
 	shell.probe_room = Portal.with_key(f.found_room, f.found_key)

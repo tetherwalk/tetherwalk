@@ -4,8 +4,10 @@
 ## address, how the portal tells the client to create or join a room, and how it reads the client's status channel.
 extends RefCounted
 
+const OnlineBridge := preload("res://online_bridge.gd")
 const Lang := preload("res://lang.gd")
 const NoticeFilter := preload("res://notice_filter.gd")
+const WinAdapters := preload("res://win_adapters.gd")
 
 const DEFAULT_SERVER := "127.0.0.1:7777"
 const GBA_FPS := 16777216.0 / 280896.0 # 59.7275: the GBA's real frame rate
@@ -55,10 +57,22 @@ static func next_speed(choice: int) -> int:
 
 ## The fast-forward factor in force: the player's choice (1-4) only while the client says it is safe
 ## (status.x.ff: no shared scene, lock-step, pair battle, trade, save or wait of the partner) and no panel covers the game; else 1.
+## While the players see each other it is never above x.fm, the slower player's choice.
 static func fast_factor(choice: int, x: Variant, covered: bool) -> int:
 	if choice > 1 and not covered and x is Dictionary and x.get("ff", false) == true:
-		return clampi(choice, 1, 4)
+		return mini(clampi(choice, 1, 4), _speed_cap(x))
 	return 1
+
+
+## Whether the players in view are what holds the chosen factor down right now (nothing else is)
+static func speed_held(choice: int, x: Variant, covered: bool) -> bool:
+	return choice > 1 and not covered and x is Dictionary and x.get("ff", false) == true and _speed_cap(x) < mini(choice, 4)
+
+
+## x.fm, the limit the client reports (a JSON number), 4 without one
+static func _speed_cap(x: Dictionary) -> int:
+	var m: Variant = x.get("fm")
+	return clampi(int(m), 1, 4) if m is int or m is float else 4
 
 
 ## the client, unchanged. In an export: the lua/ folder shipped next to the executable (libmgba opens scripts by plain file
@@ -82,35 +96,29 @@ static func default_server() -> String:
 	return env if env != "" else DEFAULT_SERVER
 
 
-## "host:port" (the port is optional, 7777) -> {host, port}, or {error}. The text ends up inside Lua code, so only
-## hostname/IPv4 characters are accepted.
+## "host:port" (the port is optional, 7777) -> {host, port, tls}, or {error}. "tls://host[:port]" (port 443) says the server is
+## reached over TLS (online_bridge.gd). The text ends up inside Lua code, so only hostname/IPv4 characters are accepted.
 static func parse_server(text: String) -> Dictionary:
-	var parts := text.strip_edges().split(":")
-	var host := parts[0]
-	var port := 7777
-	if parts.size() > 2 or not RegEx.create_from_string("^[A-Za-z0-9.-]+$").search(host):
-		return {"error": Lang.t("Use host or host:port (for example 192.168.1.20:7777).")}
-	if parts.size() == 2:
-		if not parts[1].is_valid_int() or int(parts[1]) < 1 or int(parts[1]) > 65535:
-			return {"error": Lang.t("The port must be a number from 1 to 65535.")}
-		port = int(parts[1])
-	return {"host": host, "port": port}
+	return OnlineBridge.parse_address(text)
 
 
 ## The Lua call that connects the client: a new room without a code, the partner's room with one.
 ## `seats` = 3 asks the relay for a trio room (`coop.host(h, p, 3)`): a room's size is fixed when it is created.
-static func connect_call(host: String, port: int, room: String, seats := 2) -> String:
+## `was`: the seat this app had in that room before it was closed (-1: none known), so it gets its own back.
+static func connect_call(host: String, port: int, room: String, seats := 2, was := -1) -> String:
 	room = room.strip_edges().to_upper()
 	var key := room_key(room)
 	room = room_code(room)
 	if room == ANY_ROOM: # a join with no code: the Local game's relay lets it into its only room (the secret names it: "~KEY")
 		return "coop.join(%s, %s, %d)" % [to_lua("~" + key if key != "" else ""), to_lua(host), port]
 	if key != "":
-		return "coop.join(%s, %s, %d)" % [to_lua(room + "~" + key), to_lua(host), port]
+		room += "~" + key
 	if room == "":
 		if seats == 3:
 			return "coop.host(%s, %d, 3)" % [to_lua(host), port]
 		return "coop.host(%s, %d)" % [to_lua(host), port]
+	if was >= 0:
+		return "coop.join(%s, %s, %d, %d)" % [to_lua(room), to_lua(host), port, was]
 	return "coop.join(%s, %s, %d)" % [to_lua(room), to_lua(host), port]
 
 
@@ -178,7 +186,8 @@ static func room_ready(text: String) -> bool:
 const STATUS_PREFIX := "@@coop-status "
 
 
-## The status dictionary of a log line (room, host, connected, in_room, partner, silent, paused, reconnecting), or {}
+## The status dictionary of a log line (room, host, connected, in_room, partner, silent, away, paused,
+## reconnecting), or {}
 ## when the line is an ordinary notice.
 static func parse_status(line: String, st_lines: Lines = null) -> Dictionary:
 	var ln := st_lines if st_lines != null else shared
@@ -407,6 +416,11 @@ static func panel_lua(on: bool) -> String:
 	return "coop.panel(%s)" % ("true" if on else "false")
 
 
+## The Lua call that says this player's app goes to the background (true) or is back: the partner is told (docs/protocol.md "away").
+static func away_lua(on: bool) -> String:
+	return "coop.away(%s)" % ("true" if on else "false")
+
+
 ## The Lua call that says this seat's game is on screen (an inset or a split view shows it) or not: a game nobody sees draws no ghosts.
 static func shown_lua(on: bool) -> String:
 	return "coop.shown(%s)" % ("true" if on else "false")
@@ -422,6 +436,8 @@ static func partner_state(st: Dictionary, had_partner: bool) -> String:
 	if not st.get("in_room", false):
 		return Lang.t("offline")
 	if st.get("partner", false):
+		if st.get("away", false): # its app is in the background (it said so): that explains the silence that would follow
+			return Lang.t("away")
 		if st.get("silent", false):
 			return Lang.t("not responding")
 		return Lang.t("paused") if st.get("paused", false) else Lang.t("connected")
@@ -537,17 +553,26 @@ static func build_call(number: int, rom_sha1: String) -> String:
 
 # ---- writing files that must survive a crash --------------------------------------------
 
+## Writes a file and makes sure all of it is there: OK, or the error. On a full disk Godot reports nothing for a write smaller than its
+## buffer (store_buffer true, get_error OK after the flush, and an empty file), so the size is read back (Android's content:// places have none to read)
+static func write_whole(path: String, data: PackedByteArray) -> Error:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return FileAccess.get_open_error()
+	var stored := f.store_buffer(data)
+	f.flush() # out of the buffer; Godot's flush does not fsync: write_atomic does that with the native call
+	var err := f.get_error()
+	f.close()
+	if err != OK:
+		return err
+	return OK if stored and (path.begins_with("content://") or FileAccess.get_size(path) == data.size()) else ERR_FILE_CANT_WRITE
+
+
 ## Writes the whole file next to its place and renames it over the old one: a crash or a kill mid-write leaves the old file whole,
 ## never an empty or half-written one (a plain FileAccess WRITE truncates first). OK, or the error.
 static func write_atomic(path: String, data: PackedByteArray) -> Error:
 	var tmp := path + preload("res://seats.gd").tmp_suffix() # seat 1: ".tmp" as always; seats 2-3 their own, so two windows writing one shared file never share the temporary
-	var f := FileAccess.open(tmp, FileAccess.WRITE)
-	if f == null:
-		return FileAccess.get_open_error()
-	f.store_buffer(data)
-	f.flush() # out of the buffer; Godot's flush does not fsync, so the native call below does
-	var err := f.get_error()
-	f.close()
+	var err := write_whole(tmp, data)
 	if err == OK and not sync_file(ProjectSettings.globalize_path(tmp)):
 		err = ERR_FILE_CANT_WRITE
 	if err != OK:
@@ -567,9 +592,36 @@ static func sync_file(real_path: String) -> bool:
 	return _syncer == null or _syncer.call("sync_file", real_path) == true
 
 
+## True when `need` more bytes can be written in `dir`. The emulator maps the save file in memory, so a full disk ends the app without a
+## word (SIGBUS) instead of failing a write: this is asked before a core opens a save. The free space decides; where the system does not
+## say, or says little, a file is really written and deleted.
+const SAVE_ROOM := 1 << 20 # a 128 KB save, its backup and a checkpoint
+
+
+static func can_write(dir: String, need := SAVE_ROOM) -> bool:
+	var probe := dir.path_join(".room.tmp")
+	var d := DirAccess.open(dir)
+	var data := PackedByteArray()
+	data.resize(16 if d != null and d.get_space_left() >= need else need)
+	var ok := write_atomic(probe, data) == OK
+	DirAccess.remove_absolute(probe)
+	return ok
+
+
 ## ConfigFile.save, atomically: user://portal.cfg holds the ROM choice, the pairing, the settings and the partners.
 static func save_cfg(cfg: ConfigFile, path: String) -> Error:
 	return write_atomic(path, cfg.encode_to_text().to_utf8_buffer())
+
+
+## portal.cfg into `cfg`. A file that is there and cannot be read is moved aside as <path>.bad before anything saves the defaults over
+## it, `cfg` is left empty and true comes back. A missing file is a first start, not damage.
+static func load_cfg(cfg: ConfigFile, path: String) -> bool:
+	if cfg.load(path) == OK or not FileAccess.file_exists(path):
+		return false
+	cfg.clear()
+	if DirAccess.rename_absolute(path, path + ".bad") != OK:
+		DirAccess.copy_absolute(path, path + ".bad") # held open by another program: a copy, before the next save writes over it
+	return true
 
 
 # ---- Android and the Local game --------------------------------------------------------------------------
@@ -584,9 +636,9 @@ static func install_lua(from: String, to: String) -> String:
 static func _copy_dir(from: String, to: String) -> void:
 	DirAccess.make_dir_recursive_absolute(to)
 	for f in DirAccess.get_files_at(from):
-		var out := FileAccess.open(to.path_join(f), FileAccess.WRITE)
-		if out:
-			out.store_buffer(FileAccess.get_file_as_bytes(from.path_join(f)))
+		var data := FileAccess.get_file_as_bytes(from.path_join(f))
+		if FileAccess.get_file_as_bytes(to.path_join(f)) != data: # a good copy is left alone: a full disk must not empty it
+			write_atomic(to.path_join(f), data)
 	for d in DirAccess.get_directories_at(from):
 		_copy_dir(from.path_join(d), to.path_join(d))
 
@@ -594,6 +646,12 @@ static func _copy_dir(from: String, to: String) -> void:
 # The Local game's relay port. 7777 for a player; a check sets COOP_LOCAL_PORT to a free port of its own so that checks running at once
 # do not fight over it. Everything that shows or dials the port (the QR/link, the notices, the join address) reads this one value.
 static var LOCAL_PORT := _env_port("COOP_LOCAL_PORT", 7777)
+# Tried in this order when another program holds LOCAL_PORT (7778 is left out: discovery's). None under COOP_LOCAL_PORT: two checks
+# running at once must not land on each other's ports.
+static var LOCAL_PORTS_MORE: Array = [] if OS.has_environment("COOP_LOCAL_PORT") else range(7779, 7787)
+# The port this device's own relay listens on (lobby_play.gd start_relay sets it). Whatever shows or dials this device's relay reads this
+# one; LOCAL_PORT stays the guess for another device's.
+static var own_port := LOCAL_PORT
 
 
 # LAN discovery's UDP port (lan_beacon.gd answers on it, lan_find.gd asks on it): the one above the relay's, so a check that moves
@@ -613,8 +671,118 @@ static func lan_addresses() -> PackedStringArray:
 	return lan_addresses_of(IP.get_local_interfaces())
 
 
-## lan_addresses from a list of interfaces as IP.get_local_interfaces gives them ({name, addresses}): the checks pass made-up ones
+# Networks that live inside this computer (containers, virtual machines): their address leads nowhere from another device. Starts of the
+# interface's name (Linux) or of its friendly name (Windows, where the name is a code); lower case.
+const INNER_NETS: Array[String] = ["docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "lxcbr", "lxdbr", "podman", "cni", "waydroid",
+	"vethernet (wsl", "vethernet (default switch", "vethernet (nat", "virtualbox", "vmware"]
+const TUNNEL_NETS: Array[String] = ["tun", "tap", "wg", "zt", "utun", "feth", "ppp", "ipsec", "ham", "et_", "n2n"]
+# 2. Words no card is called by, anywhere in the name ("Acme VPN Adapter", "OpenVPN Wintun", "nordlynx")
+const TUNNEL_WORDS: Array[String] = ["vpn", "tailscale", "zerotier", "wireguard", "radmin", "hamachi", "netbird", "netmaker", "nebula",
+	"easytier", "nordlynx", "cloudflarewarp", "cloudflare warp", "wintun", "tunnel"]
+# NetBird's wt0, n2n's edge0
+const TUNNEL_NUMBERED := "^(wt|edge)[0-9]+$"
+# 3. Linux says it itself, whatever the user called it: a TUN or TAP device, or a WireGuard one
+static var sys_net := "/sys/class/net" # the check points it at made-up files
+
+
+static func _is_tunnel(iface: Dictionary) -> bool:
+	var numbered := RegEx.create_from_string(TUNNEL_NUMBERED)
+	var names := _names_of(iface)
+	if names.any(func(n: String) -> bool: return n.begins_with("vethernet")):
+		return false
+	# Windows gave no name at all (the registry could not be read): only the address is left to tell by
+	if names[0].begins_with("{") and names[1] in ["", names[0]] and names[2] == "":
+		return Array(iface.get("addresses", [])).any(func(a: String) -> bool: return is_virtual_ipv4(a))
+	for n in names:
+		if numbered.search(n) != null or TUNNEL_NETS.any(func(s: String) -> bool: return n.begins_with(s)) \
+				or TUNNEL_WORDS.any(func(w: String) -> bool: return n.contains(w)):
+			return true
+	var dir := sys_net.path_join(str(iface.get("name", "")).validate_filename())
+	return FileAccess.file_exists(dir.path_join("tun_flags")) or FileAccess.get_file_as_string(dir.path_join("uevent")).contains("DEVTYPE=wireguard")
+
+
+## An interface's names, lower case: Linux's or Windows' GUID, Windows' connection name and its driver's description (win_adapters.gd)
+static func _names_of(iface: Dictionary) -> Array[String]:
+	return [str(iface.get("name", "")).to_lower(), str(iface.get("friendly", "")).to_lower(), str(iface.get("description", "")).to_lower()]
+
+
+static func _is_net(iface: Dictionary, starts: Array[String]) -> bool:
+	var names := _names_of(iface)
+	return starts.any(func(s: String) -> bool: return names.any(func(n: String) -> bool:
+		return n.begins_with(s) and not (s == "veth" and n.begins_with("vethernet")))) # Windows' "vEthernet (External)" is the real network
+
+
+## lan_addresses from a list of interfaces as IP.get_local_interfaces gives them ({name, friendly, addresses}): the checks pass made-up
+## ones. The first one is what the QR code and the link carry, so a network inside this computer counts only when there is nothing else.
 static func lan_addresses_of(ifaces: Array) -> PackedStringArray:
+	var out: PackedStringArray = []
+	for n in lan_networks_of(ifaces):
+		out.append_array(n.addresses)
+	return out
+
+
+## The same addresses grouped by network: [{name, addresses}]. name "" is the network this device is on (home Wi-Fi, cable, its own
+## hotspot); any other name is a virtual network (Tailscale, ZeroTier...), one entry per product. The order is lan_addresses'.
+static func lan_networks_of(ifaces: Array) -> Array:
+	var real := WinAdapters.fill(ifaces).filter(func(i: Dictionary) -> bool: return not _is_net(i, INNER_NETS))
+	var out: Array = []
+	var seen := _addresses_in(real.filter(func(i: Dictionary) -> bool: return not _is_tunnel(i)))
+	if not seen.is_empty():
+		out.append({"name": "", "addresses": seen.duplicate()})
+	for iface in real.filter(func(i: Dictionary) -> bool: return _is_tunnel(i)):
+		for a in _addresses_in([iface]):
+			if a in seen:
+				continue
+			seen.append(a)
+			var name := network_name(iface, a)
+			var at := out.map(func(n: Dictionary) -> String: return n.name).find(name)
+			if at < 0:
+				out.append({"name": name, "addresses": PackedStringArray([a])})
+			else:
+				var more: PackedStringArray = out[at].addresses
+				more.append(a)
+				out[at].addresses = more
+	if out.is_empty():
+		var any := _addresses_in(ifaces)
+		if not any.is_empty():
+			out.append({"name": "", "addresses": any})
+	return out
+
+
+static func lan_networks() -> Array:
+	return lan_networks_of(IP.get_local_interfaces())
+
+
+## The product behind a tunnel interface, for the player: by its name, else by its address range, else "VPN". A guess only picks the
+## words on screen.
+static func network_name(iface: Dictionary, address: String) -> String:
+	var names := _names_of(iface)
+	for known in [["tailscale", "Tailscale"], ["zerotier", "ZeroTier"], ["^(zt|feth)", "ZeroTier"], ["radmin", "Radmin VPN"],
+			["hamachi|^ham", "Hamachi"], ["netbird|^wt[0-9]", "NetBird"], ["netmaker", "Netmaker"], ["nebula", "Nebula"],
+			["easytier|^et_", "EasyTier"], ["nordlynx", "NordVPN Meshnet"], ["cloudflare ?warp", "Cloudflare WARP"], ["openvpn", "OpenVPN"],
+			["^vpn_| - vpn client$|^vpn client adapter", "SoftEther"], ["^n2n|^edge[0-9]", "n2n"], ["wireguard|^wg", "WireGuard"]]:
+		var re := RegEx.create_from_string(known[0])
+		if names.any(func(n: String) -> bool: return re.search(n) != null):
+			return known[1]
+	if address.begins_with("25."):
+		return "Hamachi"
+	if address.begins_with("26."):
+		return "Radmin VPN"
+	# Android (tunN) and macOS (utunN) number every program's adapter alike: macOS's defaults of two, else the commonest on 100.64/10
+	if is_virtual_ipv4(address):
+		if "".join(names).is_empty(): # no adapter to look at: a failed join asks by the host's address alone
+			return "Tailscale"
+		for n in names:
+			if n == "utun100":
+				return "NetBird"
+			if n == "utun69":
+				return "Netmaker"
+		if names.any(func(n: String) -> bool: return n.begins_with("tun") or n.begins_with("utun")):
+			return "Tailscale"
+	return "VPN"
+
+
+static func _addresses_in(ifaces: Array) -> PackedStringArray:
 	var first: PackedStringArray = []
 	var rest: PackedStringArray = []
 	for iface in ifaces:
@@ -622,38 +790,109 @@ static func lan_addresses_of(ifaces: Array) -> PackedStringArray:
 		if name.begins_with("rmnet") or name.begins_with("ccmni"):
 			continue
 		var hotspot := name.begins_with("ap") or name.begins_with("swlan") or name.begins_with("softap") or name == "wlan1"
+		var tunnel := _is_tunnel(iface)
 		for a: String in iface.get("addresses", []):
-			if is_private_ipv4(a) and not a in first and not a in rest:
+			if (is_private_ipv4(a) or (tunnel and is_virtual_ipv4(a))) and not a in first and not a in rest:
 				(first if hotspot else rest).append(a)
 	return first + rest
 
 
-## A private IPv4 address (10/8, 172.16/12, 192.168/16): the only kind a Local game's host can have
+## A private IPv4 address (10/8, 172.16/12, 192.168/16)
 static func is_private_ipv4(a: String) -> bool:
 	return RegEx.create_from_string("^(10[.]|192[.]168[.]|172[.](1[6-9]|2[0-9]|3[01])[.])[0-9.]+$").search(a) != null
 
 
-## What the Local game screen tells the player on this device (os_name: OS.get_name; "this device" because the screen
-## may be a phone or a tablet). From the design. The lines for other devices are `local_help_more`.
-static func local_help(os_name: String) -> String:
-	match os_name:
-		"Android":
-			return Lang.t("You create the game: tap Create a local game. This device opens its own Wi-Fi (it uses no mobile data). Tap Start the game. The other Android player opens Local game > Scan to join and scans the QR code: nothing to type, and if they scan first their screen waits until you are in the game. (Without it: their camera joins the Wi-Fi and they type the room code shown on your game screen.)")
-		"iOS":
-			return Lang.t("With an Android: let the Android create the game, scan its QR code with the Camera app to join its Wi-Fi, then type the server and the room code it shows. With another iPhone or a Mac: Multipeer (allow Local Network access).")
-		_:
-			return Lang.t("Laptop: join the Android's Wi-Fi with the network name and password shown under its QR code, then type the server and the room code it shows.") + " " + Lang.t("Desktop PC: it needs Wi-Fi (or a USB Wi-Fi adapter) to do the same, or a cable to the same router as the other player; then one of you hosts here and the other joins.")
+## The ranges virtual networks use outside the private ones: 100.64/10 (Tailscale, NetBird, Meshnet), 25/8 (Hamachi), 26/8 (Radmin VPN). The last
+## two are public allocations those products borrow, so a host's address in them counts only on a tunnel interface.
+static func is_virtual_ipv4(a: String) -> bool:
+	return RegEx.create_from_string("^(100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|25|26)[.][0-9.]+$").search(a) != null
 
 
-static func local_help_more(os_name: String) -> String:
-	match os_name:
-		"Android":
-			return Lang.t("Laptop: join the Android's Wi-Fi with the network name and password shown under its QR code, then type the server and the room code it shows.") + " " + Lang.t("Desktop PC: it needs Wi-Fi (or a USB Wi-Fi adapter) to do the same, or a cable to the same router as the other player; then one of you hosts here and the other joins.")
-		"iOS":
-			return Lang.t("With Windows: only online or on the same router.")
+## True when `host` is reached over a virtual network rather than this device's own one: it picks the words of a failed join.
+## A virtual range says so itself; a private address (ZeroTier, WireGuard) does when this device has a virtual network and the
+## address is on none of its own /24s.
+static func far_address(host: String, ifaces: Array) -> bool:
+	if is_virtual_ipv4(host):
+		return true
+	if not is_private_ipv4(host):
+		return false
+	var nets := lan_networks_of(ifaces)
+	if not nets.any(func(n: Dictionary) -> bool: return n.name != ""):
+		return false
+	var mine := host.get_slice(".", 0) + "." + host.get_slice(".", 1) + "." + host.get_slice(".", 2) + "."
+	return not nets.any(func(n: Dictionary) -> bool:
+		return n.name == "" and Array(n.addresses).any(func(a: String) -> bool: return a.begins_with(mine)))
+
+
+## The first virtual network this device is on, by name, for a sentence; "" when it is on none
+static func virtual_name(ifaces: Array) -> String:
+	for n: Dictionary in lan_networks_of(ifaces):
+		if n.name != "":
+			return Lang.t("your virtual network") if n.name == "VPN" else str(n.name)
 	return ""
 
 
+## Why a join at `host` failed, one sentence with what to do. `seen` is what a TCP line to it did (lan_find.gd tcp_state);
+## `pair`: a Continue, which asked for a saved game and no code.
+static func far_fail_text(host: String, seen: String, ifaces: Array, pair := false) -> String:
+	var nets := lan_networks_of(ifaces).filter(func(n: Dictionary) -> bool: return n.name != "")
+	var name := network_name({}, host) if is_virtual_ipv4(host) else (str(nets[0].name) if not nets.is_empty() else "VPN")
+	if host.begins_with("100."): # several programs share this range: the one this device runs says more than the address
+		for n: Dictionary in nets:
+			if Array(n.addresses).any(func(a: String) -> bool: return a.begins_with("100.")):
+				name = n.name
+				break
+	if name == "VPN":
+		name = Lang.t("your virtual network")
+	if seen == "refused":
+		return Lang.t("The device at %s answers, but no game is open on it. Ask your partner to open the game, then try again.") % host
+	if seen == "denied":
+		if pair:
+			return Lang.t("The device at %s answers, but it is not hosting this saved game. Ask your partner to tap Continue, then try again.") % host
+		return Lang.t("A new game, or reopening the app, makes a new code: ask your partner for the one on their screen now.") + " " + Lang.t("The device at %s answers, but not with this code. Check the code on the host's screen; after several wrong tries, wait a few minutes.") % host
+	if seen == "old":
+		return Lang.t("The device at %s answers, but its Tetherwalk is an older version. Update the app on both devices, then try again.") % host
+	# no address here in the host's range: the program is off, or another VPN is on in its place
+	var range_start := host.get_slice(".", 0) + "."
+	if is_virtual_ipv4(host) and not nets.any(func(n: Dictionary) -> bool: return Array(n.addresses).any(func(a: String) -> bool: return a.begins_with(range_start))):
+		var other := "" if nets.is_empty() else Lang.t("Turn off any other VPN on this device, if one is on.") + " "
+		return other + Lang.t("Turn on %s on this device, then try again.") % name
+	return Lang.t("No answer from %s. Check that %s is on at your partner's end, that you are both in the same network there, and that no firewall blocks the game. On a Windows host, search Windows for \"Allow an app through Windows Firewall\" and tick Tetherwalk under both Private and Public.") % [host, name]
+
+
+## What the Local game screen tells the player on this device (os_name: OS.get_name; "this device" because the screen
+## may be a phone or a tablet). One short lead for the usual case: the steps appear once hosting starts, and the lines for
+## the other cases are `local_help_more`.
+static func local_help(os_name: String) -> String:
+	match os_name:
+		"Android":
+			return Lang.t("You create the game: tap Create a local game. This device opens its own Wi-Fi (it uses no mobile data) and shows the steps for the other player.")
+		"iOS":
+			return Lang.t("With an Android: let the Android create the game, scan its QR code with the Camera app to join its Wi-Fi, then type the server and the room code it shows. With another iPhone or a Mac: Multipeer (allow Local Network access).")
+		_:
+			return Lang.t("Same Wi-Fi or router? One of you hosts the game and the other joins.")
+
+
+static func local_help_more(os_name: String) -> String:
+	var computers := Lang.t("Laptop: join the Android's Wi-Fi with the network name and password shown under its QR code, then type the server and the room code it shows.") + " " + Lang.t("Desktop PC: it needs Wi-Fi (or a USB Wi-Fi adapter) to do the same, or a cable to the same router as the other player; then one of you hosts here and the other joins.")
+	match os_name:
+		"Android":
+			return computers
+		"iOS":
+			return Lang.t("With Windows: only online or on the same router.")
+	return computers + "\n" + _two_homes()
+
+
+static func local_help_two_homes(os_name: String) -> String:
+	return _two_homes() if os_name in ["Android", "iOS"] else ""
+
+
+static func _two_homes() -> String:
+	return Lang.t("Playing from two homes? Both join the same virtual network. The player's guide explains it: Playing from two different homes.")
+
+
 ## The fold's title, here with the other help texts (the public export bans device names outside this file and the tables).
-static func local_help_fold_title() -> String:
-	return Lang.t("With a laptop or a PC?")
+static func local_help_fold_title(os_name: String) -> String:
+	if os_name in ["Android", "iOS"]:
+		return Lang.t("With a laptop or a PC?")
+	return Lang.t("With a phone, a cable or two homes?")

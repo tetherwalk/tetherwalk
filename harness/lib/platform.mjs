@@ -3,7 +3,7 @@
 // Per-platform lookups shared by the bench, the portal check and the tools (one place, no copies).
 import { join, delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statfsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { defaultRom } from '../../tools/local-paths.mjs';
@@ -89,4 +89,15 @@ export function freeBlock(size = 48) {
 export function ownPorts() {
   const base = freeBlock(49);
   return { COOP_LOCAL_PORT: String(base + 48), COOP_PHONE_PORT_BASE: String(base) };
+}
+
+// For Playwright's `ignoreDefaultArgs`. It starts Chromium with --disable-dev-shm-usage, which puts the memory its processes share in the
+// temporary folder; when that folder is full, or its quota is spent, a page dies half way ("Page crashed", or a navigation that never
+// arrives). /dev/shm is made for it: drop the option when there is room there.
+export function sharedMemoryArgs() {
+  try {
+    const { bavail, bsize } = statfsSync('/dev/shm');
+    if (bavail * bsize > 512 * 1024 * 1024) return ['--disable-dev-shm-usage'];
+  } catch { /* no /dev/shm on this system */ }
+  return [];
 }

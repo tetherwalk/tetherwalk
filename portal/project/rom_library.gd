@@ -9,6 +9,7 @@ extends RefCounted
 
 const Lang := preload("res://lang.gd")
 const BetaScope := preload("res://beta_scope.gd")
+const ModCheck := preload("res://mod_check.gd")
 
 const SIZE := 16777216 # 16 MiB, the Emerald cartridge
 # The supported dumps (mirrors lua/data/roms.lua; check.sh does not compare them, so change both together).
@@ -105,7 +106,38 @@ static func _ascii(b: PackedByteArray) -> String:
 
 
 func rom_path(sha1: String) -> String:
-	return "%s/%s.gba" % [dir, sha1]
+	var own := "%s/%s.gba" % [dir, sha1]
+	if not FileAccess.file_exists(own) and modified_record(sha1) != "": # a modified game played together runs from its own copy
+		return mods_root().path_join(sha1 + ".gba")
+	return own
+
+
+# ---- modified games (modified_library.gd) -----------------------------------------------------
+
+var modified_saves := true # false in the object modified_library.saves() makes, whose folders are already the entry's own
+
+
+## Where the entries of modified games live
+func mods_root() -> String:
+	return str(dir).get_base_dir().path_join("mods")
+
+
+func _is_modified(sha1: String) -> bool:
+	return modified_saves and sha1.length() == 40 and sha1.is_valid_hex_number() and not SUPPORTED.any(func(r): return r.sha1 == sha1) \
+		and FileAccess.file_exists(mods_root().path_join(sha1 + ".cfg"))
+
+
+## The clean game's record id of a modified game that may be played together, "" for everything else
+func modified_record(sha1: String) -> String:
+	if not _is_modified(sha1):
+		return ""
+	var v := ModCheck.stored(mods_root().path_join(sha1 + ".cfg"))
+	return str(v.record) if not v.is_empty() and v.level == "A" and ModCheck.RECORDS.has(v.record) else ""
+
+
+# A modified game keeps its saves in a folder of its own, alone or together, so they never meet a known game's
+func _saves_of(sha1: String) -> String:
+	return str(saves_dir).path_join("modified").path_join(sha1) if _is_modified(sha1) else str(saves_dir)
 
 
 func cover_path(sha1: String) -> String:
@@ -146,7 +178,21 @@ func checkpoints_path(sha1: String, slot := SLOT_TOGETHER) -> String:
 
 
 func save_path(sha1: String, slot := SLOT_TOGETHER) -> String:
-	return "%s/%s%s.sav" % [saves_dir, sha1, slot_tag(slot)]
+	return "%s/%s%s.sav" % [_saves_of(sha1), sha1, slot_tag(slot)]
+
+
+## The slot's adventure diary (session_diary.gd), beside its save; it goes where the save goes (delete, restore, copy)
+func diary_path(sha1: String, slot := SLOT_TOGETHER) -> String:
+	return "%s/%s%s.diary.json" % [_saves_of(sha1), sha1, slot_tag(slot)]
+
+
+## The diary of `from` becomes `to`'s; a `to` left from another game goes when `from` has none. A diary that cannot be copied is no
+## reason to fail what moves the game.
+func copy_diary(from: String, to: String) -> void:
+	if not FileAccess.file_exists(from):
+		DirAccess.remove_absolute(to)
+		return
+	preload("res://portal.gd").write_atomic(to, FileAccess.get_file_as_bytes(from))
 
 
 # Does this ROM's save hold a game that was saved? {"saved": bool, "time": unix time of the last write, 0 when none}. mGBA creates the
@@ -232,6 +278,15 @@ func _record_of(sha1: String) -> Dictionary:
 	for r in SUPPORTED:
 		if r.sha1 == sha1:
 			return r
+	var record := modified_record(sha1) # a modified game behaves as its clean game does, under its own name
+	if record != "":
+		for r in SUPPORTED:
+			if str(r.code).to_lower() + ("" if int(r.revision) == 0 else str(r.revision)) == record:
+				var as_base: Dictionary = r.duplicate()
+				var cfg := ConfigFile.new()
+				if cfg.load(mods_root().path_join(sha1 + ".cfg")) == OK:
+					as_base.name = str(cfg.get_value("game", "name", r.name))
+				return as_base
 	return {}
 
 
@@ -280,13 +335,15 @@ func delete_slot_game(sha1: String, slot: int) -> String:
 		return "cannot_delete"
 	if DirAccess.dir_exists_absolute(cp) and not _remove_tree(cp):
 		return "cannot_delete"
+	DirAccess.remove_absolute(diary_path(sha1, slot))
+	DirAccess.remove_absolute(diary_path(sha1, slot) + ".damaged") # session_diary.gd's
 	return ""
 
 
 # ---- save safety --------------------------------------------------------------------------------
 
 func slot_backups_dir(sha1: String, slot: int) -> String:
-	return "%s/%s%s" % [backups_dir, sha1, slot_tag(slot)]
+	return "%s/%s%s" % [str(backups_dir).path_join("modified") if _is_modified(sha1) else str(backups_dir), sha1, slot_tag(slot)]
 
 
 # Is this save worth keeping a copy of: not empty and not the blank 0xFF file mGBA makes when a game starts?
@@ -302,7 +359,7 @@ static func _worth_keeping(data: PackedByteArray) -> bool:
 ## A rotating copy of the slot's battery save before something overwrites or removes it (a game start: mGBA writes the file in place; a
 ## restore; a copy). The newest `backup_keep` copies stay. Nothing is written when the save equals the newest copy or holds nothing.
 ## "" when nothing was needed or the copy is kept, else a reason.
-func backup_save(sha1: String, slot: int) -> String:
+func backup_save(sha1: String, slot: int, prune := true) -> String:
 	if sha1.length() != 40 or not sha1.is_valid_hex_number() or not slot_ok(slot):
 		return "bad_request"
 	var data := FileAccess.get_file_as_bytes(save_path(sha1, slot))
@@ -317,7 +374,8 @@ func backup_save(sha1: String, slot: int) -> String:
 	var name := "%s-%02d.sav" % [stamp, _next_counter(names, stamp)] # the counter keeps two copies of one second in order
 	if preload("res://portal.gd").write_atomic(dir.path_join(name), data) != OK:
 		return "cannot_write"
-	_prune_names(dir, ".sav", false)
+	if prune:
+		_prune_names(dir, ".sav", false)
 	return ""
 
 
@@ -345,24 +403,225 @@ func list_backups(sha1: String, slot: int) -> Array:
 	return out
 
 
-## Puts a kept copy back as the slot's save (the save it replaces is copied first). "" or a reason.
-func restore_backup(sha1: String, slot: int, name: String) -> String:
+## The kept copy to offer before a game starts on a save that no longer reads (power cut mid-write, full disk), "" when there is nothing to
+## ask: no save, one complete copy of its two, or no complete kept copy. That last one also covers a game whose save format SavePeek does
+## not read: it is never called damaged. A blank save (all 0xFF) is what a new game starts with, so only a copy made after the slot's last
+## New game or Delete counts: the file was wiped under a game that was never put away.
+func damaged_save_offer(sha1: String, slot: int) -> String:
+	var save := save_path(sha1, slot)
+	if not FileAccess.file_exists(save):
+		return ""
+	var data := FileAccess.get_file_as_bytes(save)
+	var peek := preload("res://save_peek.gd")
+	if peek.whole(data):
+		return ""
+	var blank := not data.is_empty() and not _worth_keeping(data)
+	var put_away := 0 # the time of the slot's last New game or Delete
+	var dir := slot_backups_dir(sha1, slot)
+	if blank and DirAccess.dir_exists_absolute(dir):
+		for d in DirAccess.get_directories_at(dir):
+			if d.begins_with("deleted-"):
+				put_away = maxi(put_away, int(d.get_slice("-", 1)))
+	for name: String in list_backups(sha1, slot):
+		if (not blank or int(name.get_slice("-", 0)) > put_away) and peek.whole(FileAccess.get_file_as_bytes(dir.path_join(name))):
+			return name
+	if not blank:
+		preload("res://crash_log.gd").note("game", "save does not read and no complete copy is kept")
+	return ""
+
+
+## Puts a kept copy back as the slot's save (the save it replaces is copied first). `commit` runs once the save is in place (the caller's slot
+## record): when it fails, the slot is put back as it was. "" or a reason.
+func restore_backup(sha1: String, slot: int, name: String, commit := Callable()) -> String:
 	if sha1.length() != 40 or not sha1.is_valid_hex_number() or not slot_ok(slot) or not list_backups(sha1, slot).has(name):
 		return "bad_request"
 	var data := FileAccess.get_file_as_bytes(slot_backups_dir(sha1, slot).path_join(name))
 	if data.is_empty():
 		return "nothing"
-	if FileAccess.file_exists(save_path(sha1, slot)):
-		var why := backup_save(sha1, slot)
+	var save := save_path(sha1, slot)
+	if FileAccess.file_exists(save):
+		var why := backup_save(sha1, slot, false) # pruned only once the restore worked: the copy being restored may be the oldest one
 		if why != "":
 			return why
 	DirAccess.make_dir_recursive_absolute(saves_dir)
-	return "" if preload("res://portal.gd").write_atomic(save_path(sha1, slot), data) == OK else "cannot_write"
+	var staged := save + RESTORING
+	if preload("res://portal.gd").write_atomic(staged, data) != OK or not _swap_in([[staged, save]], commit):
+		DirAccess.remove_absolute(staged)
+		return "cannot_write"
+	_prune_names(slot_backups_dir(sha1, slot), ".sav", false)
+	return ""
+
+
+## The slot's deleted games that hold something, newest first (folder names "deleted-<time>-<n>")
+func list_deleted(sha1: String, slot: int) -> Array:
+	var out: Array = []
+	var base := slot_backups_dir(sha1, slot)
+	if not DirAccess.dir_exists_absolute(base):
+		return out
+	for d in DirAccess.get_directories_at(base):
+		var dir := base.path_join(d)
+		if d.begins_with("deleted-") and (FileAccess.file_exists(dir.path_join("game.sav")) or _has_content(dir.path_join("checkpoints"))):
+			out.append(d)
+	out.sort()
+	out.reverse()
+	return out
+
+
+## The slot record kept with a deleted game (slot.json), {} when it has none (a game deleted by an older build) or it cannot be read
+func deleted_record(sha1: String, slot: int, name: String) -> Dictionary:
+	if not list_deleted(sha1, slot).has(name):
+		return {}
+	return _json_dictionary(slot_backups_dir(sha1, slot).path_join(name).path_join("slot.json"))
+
+
+## Puts a deleted game back in its slot: its save and its checkpoints. What the slot holds goes to the trash first; `commit` runs once the
+## files are in place (the caller's slot record). When anything fails the slot is left as it was. The trash folder itself stays. "" or a reason.
+func restore_deleted(sha1: String, slot: int, name: String, commit := Callable()) -> String:
+	if sha1.length() != 40 or not sha1.is_valid_hex_number() or not slot_ok(slot) or not list_deleted(sha1, slot).has(name):
+		return "bad_request"
+	var from := slot_backups_dir(sha1, slot).path_join(name)
+	var save := save_path(sha1, slot)
+	var cp := checkpoints_path(sha1, slot)
+	var staged_save := save + RESTORING
+	var staged_cp := cp + RESTORING
+	var diary := diary_path(sha1, slot)
+	var staged_diary := diary + RESTORING
+	if DirAccess.dir_exists_absolute(staged_cp) and not _remove_tree(staged_cp):
+		return "cannot_write"
+	var moves: Array = []
+	var kept := ""
+	var why := ""
+	# staged before anything of the slot moves
+	if FileAccess.file_exists(from.path_join("game.sav")):
+		var data := FileAccess.get_file_as_bytes(from.path_join("game.sav"))
+		DirAccess.make_dir_recursive_absolute(saves_dir)
+		if data.is_empty() or preload("res://portal.gd").write_atomic(staged_save, data) != OK:
+			why = "cannot_write"
+		moves.append([staged_save, save])
+	else:
+		moves.append(["", save])
+	if why == "" and _has_content(from.path_join("checkpoints")):
+		if not _copy_tree(from.path_join("checkpoints"), staged_cp):
+			why = "cannot_write"
+		moves.append([staged_cp, cp])
+	else:
+		moves.append(["", cp])
+	if why == "": # the diary comes back with its game; one that cannot be staged is left out
+		copy_diary(from.path_join("diary.json"), staged_diary)
+		moves.append([staged_diary if FileAccess.file_exists(staged_diary) else "", diary])
+	if why == "":
+		_last_trash = ""
+		if not _trash_game(sha1, slot, false):
+			why = "cannot_write"
+		kept = _last_trash
+	if why == "" and not _swap_in(moves, commit):
+		why = "cannot_write"
+	if FileAccess.file_exists(staged_save):
+		DirAccess.remove_absolute(staged_save)
+	DirAccess.remove_absolute(staged_diary)
+	if DirAccess.dir_exists_absolute(staged_cp):
+		_remove_tree(staged_cp)
+	if why != "":
+		if kept != "": # the slot still holds that game: its copy would only be a duplicate (or a half-written one)
+			_remove_tree(kept)
+		return why
+	_prune_names(slot_backups_dir(sha1, slot), "", true)
+	return ""
+
+
+## A save file picked by the player becomes the slot's save. What the slot holds (save, checkpoints, record) goes to the trash first, as a
+## deleted game does, and the checkpoint folder leaves with it: an autosave or a joint checkpoint left there would be loaded over the
+## imported save. The diary stays, as with a kept copy put back (session_diary.gd read_of hides another game's entries). `commit` as in
+## restore_backup. "" or a reason ("cannot_keep": the copy could not be written, nothing changed).
+func import_save(sha1: String, slot: int, data: PackedByteArray, commit := Callable()) -> String:
+	if sha1.length() != 40 or not sha1.is_valid_hex_number() or not slot_ok(slot) or data.is_empty():
+		return "bad_request"
+	var save := save_path(sha1, slot)
+	if FileAccess.file_exists(save) and FileAccess.open(save, FileAccess.READ) == null: # unreadable would pass for "nothing to keep"
+		return "cannot_keep"
+	DirAccess.make_dir_recursive_absolute(saves_dir)
+	var staged := save + RESTORING
+	if preload("res://portal.gd").write_atomic(staged, data) != OK:
+		DirAccess.remove_absolute(staged)
+		return "cannot_write"
+	_last_trash = ""
+	var why := "" if _trash_game(sha1, slot, false) else "cannot_keep"
+	var kept := _last_trash
+	if why == "" and not _swap_in([[staged, save], ["", checkpoints_path(sha1, slot)]], commit):
+		why = "cannot_write"
+	if why != "":
+		DirAccess.remove_absolute(staged)
+		if kept != "": # the slot still holds that game: its copy would only be a duplicate (or a half-written one)
+			_remove_tree(kept)
+		return why
+	_prune_names(slot_backups_dir(sha1, slot), "", true)
+	return ""
+
+
+const RESTORING := ".restoring"
+const REPLACED := ".replaced"
+
+var _last_trash := "" # the folder the last _trash_game made
+
+
+# Each move [from, to]: what is at `to` (a file or a folder) is set aside and `from` takes its place ("" = `to` ends up empty). Renames
+# only, so all of it is undone when one of them, or `commit`, fails; what was set aside is removed only at the end.
+func _swap_in(moves: Array, commit: Callable) -> bool:
+	var done: Array = []
+	var good := true
+	for m: Array in moves:
+		var from := str(m[0])
+		var to := str(m[1])
+		var aside := to + REPLACED
+		var had := FileAccess.file_exists(to) or DirAccess.dir_exists_absolute(to)
+		if had:
+			_remove_path(aside)
+			if DirAccess.rename_absolute(to, aside) != OK:
+				good = false
+				break
+		done.append([from, to, aside, had, false])
+		if from != "":
+			if DirAccess.rename_absolute(from, to) != OK:
+				good = false
+				break
+			done[-1][4] = true
+	if good and commit.is_valid():
+		good = commit.call() == true
+	if good:
+		for d: Array in done:
+			if d[3]:
+				_remove_path(d[2])
+		return true
+	done.reverse()
+	for d: Array in done:
+		if d[4]:
+			DirAccess.rename_absolute(d[1], d[0])
+		if d[3]:
+			DirAccess.rename_absolute(d[2], d[1])
+	return false
+
+
+static func _remove_path(path: String) -> void:
+	if DirAccess.dir_exists_absolute(path):
+		_remove_tree(path)
+	elif FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
+
+static func _has_content(dir: String) -> bool:
+	return DirAccess.dir_exists_absolute(dir) and (not DirAccess.get_files_at(dir).is_empty() or not DirAccess.get_directories_at(dir).is_empty())
+
+
+static func _json_dictionary(path: String) -> Dictionary:
+	var text := FileAccess.get_file_as_string(path) if FileAccess.file_exists(path) else ""
+	var json := JSON.new()
+	return json.data if text != "" and json.parse(text) == OK and json.data is Dictionary else {}
 
 
 # The "trash": a slot's game (its save and checkpoint folder) moves to <backups>/<sha1><tag>/deleted-<time>/ before a delete or a
-# new game removes it; the newest `backup_keep` stay. True when nothing needed keeping or it is kept.
-func _trash_game(sha1: String, slot: int) -> bool:
+# new game removes it; the newest `backup_keep` stay. The slot's record goes along as slot.json, so that a restore brings back its kind, name
+# and rules. True when nothing needed keeping or it is kept.
+func _trash_game(sha1: String, slot: int, prune := true) -> bool:
 	var save := save_path(sha1, slot)
 	var cp := checkpoints_path(sha1, slot)
 	var has_save := _worth_keeping(FileAccess.get_file_as_bytes(save))
@@ -377,9 +636,17 @@ func _trash_game(sha1: String, slot: int) -> bool:
 		return false
 	if has_save and preload("res://portal.gd").write_atomic(dir.path_join("game.sav"), FileAccess.get_file_as_bytes(save)) != OK:
 		return false
+	_last_trash = dir
 	if has_cp and not _copy_tree(cp, dir.path_join("checkpoints")):
 		return false
-	_prune_names(base, "", true)
+	if FileAccess.file_exists(diary_path(sha1, slot)):
+		copy_diary(diary_path(sha1, slot), dir.path_join("diary.json"))
+	var slots: Variant = _json_dictionary(saves_dir.path_join(sha1 + ".slots.json")).get("slots") # slot_store.gd's sidecar, read only
+	if slots is Dictionary and slots.get(str(slot)) is Dictionary:
+		if preload("res://portal.gd").write_atomic(dir.path_join("slot.json"), JSON.stringify(slots[str(slot)], "\t").to_utf8_buffer()) != OK:
+			return false
+	if prune:
+		_prune_names(base, "", true)
 	return true
 
 
@@ -395,6 +662,17 @@ static func _copy_tree(from: String, to: String) -> bool:
 	return true
 
 
+# Takes the newest complete copy out of `names` (oldest first) when the rotation is about to drop it with no complete one newer: a damaged save
+# started a few times would otherwise push out the last good copy. It keeps its file and uses up one place.
+func _spare_last_whole(dir: String, names: Array) -> void:
+	var keep := maxi(backup_keep, 1)
+	for i in range(names.size() - 1, -1, -1):
+		if preload("res://save_peek.gd").whole(FileAccess.get_file_as_bytes(dir.path_join(names[i]))):
+			if i < names.size() - keep and keep > 1:
+				names.append(names.pop_at(i))
+			return
+
+
 # Keeps the newest `backup_keep` files ending in `ext` (or, with `folders`, the folders named deleted-*) of `dir`; names sort by time
 func _prune_names(dir: String, ext: String, folders: bool) -> void:
 	var names: Array = []
@@ -407,6 +685,8 @@ func _prune_names(dir: String, ext: String, folders: bool) -> void:
 			if f.ends_with(ext):
 				names.append(f)
 	names.sort()
+	if not folders and names.size() > maxi(backup_keep, 1):
+		_spare_last_whole(dir, names)
 	while names.size() > maxi(backup_keep, 1):
 		var n: String = names.pop_front()
 		if folders:
@@ -434,4 +714,7 @@ func copy_together_to_alone(sha1: String) -> String:
 	DirAccess.make_dir_recursive_absolute(saves_dir)
 	if backup_save(sha1, SLOT_ALONE) == "cannot_write": # a game already in slot 2 is kept before it is overwritten
 		return "cannot_write"
-	return "" if preload("res://portal.gd").write_atomic(save_path(sha1, SLOT_ALONE), data) == OK else "cannot_write"
+	if preload("res://portal.gd").write_atomic(save_path(sha1, SLOT_ALONE), data) != OK:
+		return "cannot_write"
+	copy_diary(diary_path(sha1), diary_path(sha1, SLOT_ALONE))
+	return ""

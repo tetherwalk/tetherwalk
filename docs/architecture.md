@@ -43,8 +43,8 @@ flowchart LR
 |---|---|---|---|
 | Lua mod | `lua/` | Lua 5.4 | Runs inside mGBA's scripting engine. Holds the co-op rules and the network client. Installs the patch, reads and writes game memory, and keeps the two games in step. |
 | Thumb patch | `patches/` | C (ARM Thumb) | Small functions that run inside the game itself, once per frame, for what the Lua side cannot do in time: hold back one-time scenes while the partner is away, draw the partner, and so on. It talks to Lua through a mailbox in RAM. |
-| Portal | `portal/` | GDScript, C++ | The Godot 4 app (Android and Windows). A GDExtension (`portal/src/mgba_core.cpp`) embeds mGBA with its Lua scripting; the app adds menus, pairing, saves, video, audio, voice chat, the phone pad server and the OBS feed. |
-| Relay | `server/` and `portal/project/relay.gd` | Node.js, GDScript | Passes messages between the players of a room. It keeps no accounts and no state beyond the open rooms. |
+| Portal | `portal/` | GDScript, C++ | The Godot 4 app (Android, Windows and Linux). A GDExtension (`portal/src/mgba_core.cpp`) embeds mGBA with its Lua scripting; the app adds menus, pairing, saves, video, audio, voice chat, the phone pad server and the OBS feed. |
+| Relay | `server/` and `portal/project/relay.gd` | Node.js, GDScript | Passes messages between the players of a room. It keeps no accounts; besides the open rooms it holds only short-lived per-address counters against abuse. |
 
 The relay exists twice with one protocol ([protocol.md](protocol.md)). `server/server.mjs` is the standalone Node server. `relay.gd` is
 a port of it that runs inside the portal, so the device that creates a Local game is its own relay and needs no Node. Both pass the
@@ -90,7 +90,7 @@ The wire format, framing, room rules and error codes are specified in [protocol.
 | `patches/` | The C code compiled to Thumb. `coop.c` is the common code, `games/` holds one file per game family, `mailbox.h` defines the RAM mailbox layout, `coop.ld` the link layout, `build.sh` builds and writes each ROM's `stub.lua`. |
 | `server/` | The Node room relay (`server.mjs`, `index.mjs`), its Dockerfile and its protocol, contract and hardening tests. |
 | `harness/` | The automated bench: a small C host that embeds mGBA without a window (`host/coophost.c`), a Node driver, scenarios and probes that play whole co-op sessions headlessly. |
-| `tools/` | Build-time generators (symbol tables, story data, per-ROM tables), guards that check the code against rules, and the script that cuts the public repository. |
+| `tools/` | Build-time generators (symbol tables, story data, per-ROM tables), and guards that check the code against rules. |
 | `docs/` | The documentation: summary, player's guide, settings, testing, stability, decisions, protocol and this page. |
 
 Tests run at three levels: Lua unit tests (`lua/test/`), Node tests for the relay and the tools (`node --test`), and the headless bench

@@ -43,7 +43,7 @@ func _initialize() -> void:
 	put(lib.save_path(sha), FileAccess.get_file_as_bytes(src.path_join("sav.bin")))
 	put(lib.checkpoints_path(sha).path_join("index.json"), FileAccess.get_file_as_bytes(src.path_join("index.json")))
 	put(lib.checkpoints_path(sha).path_join("solo-1.ss"), FileAccess.get_file_as_bytes(src.path_join("solo-1.ss")))
-	put("user://bt3_portal.cfg", "[net]\nname=\"tester\"\n".to_utf8_buffer())
+	put("user://bt3_portal.cfg", ("[net]\nname=\"tester\"\n[friends]\nlist=[{\n\"name\": \"Ana\",\n\"secret\": \"%s\",\n\"server\": \"tls://x:443\"\n}]\n" % "ab".repeat(32)).to_utf8_buffer())
 	var b := ReportBundle.new(lib)
 	b.config_path = "user://bt3_portal.cfg"
 	b.selected = sha

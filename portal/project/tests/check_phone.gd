@@ -203,12 +203,27 @@ func _sockets() -> void:
 	pa.put_data(text_frame({"t": "hello", "token": "f".repeat(32)}))
 	var refused := pump(pa).get_string_from_ascii()
 	ok("socket_wrong_token_refused_and_not_live", refused.contains("refused") and not srv.connected(), refused)
+	# three wrong codes: the page is told to wait, with the same words for the right code and a wrong one
+	var told_wait := ""
+	for i in 3:
+		pa.put_data(text_frame({"t": "hello", "code": "0000"}))
+		told_wait = pump(pa).get_string_from_ascii()
+	ok("socket_third_wrong_code_says_wait", told_wait.contains("\"wait\":1") and not srv.connected(), told_wait)
+	pa.put_data(text_frame({"t": "hello", "code": srv.code}))
+	var right := pump(pa).get_string_from_ascii()
+	pa.put_data(text_frame({"t": "hello", "code": "0000"}))
+	ok("socket_lockout_answer_hides_whether_the_code_was_right", right.contains("\"wait\":") and right == pump(pa).get_string_from_ascii() and not srv.connected(), right)
 	pa.put_data(text_frame({"t": "hello", "token": tok, "ua": "Check Phone"}))
 	var welcome := pump(pa).get_string_from_ascii()
 	ok("socket_good_token_connects", srv.connected() and welcome.contains("welcome") and events.size() == 1 and events[0][0] == "in" and events[0][2] == "Check Phone", str(events))
 	ok("socket_auto_detects_the_phone", srv.phone_from() == "127.0.0.1" and srv.last_event == "Phone connected")
 	var b := upgrade_client()
 	ok("socket_second_phone_503", (b[1] as String).begins_with("HTTP/1.1 503") and srv.connected(), b[1])
+	# the page cannot read the 503: it asks, and is told the seat is taken (with the Host check of every other page request)
+	var asked := "GET /seat HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % srv.port
+	var told: Dictionary = srv.handle(asked, "127.0.0.1")
+	ok("seat_busy_is_said", told.code == 200 and (told.bytes as PackedByteArray).get_string_from_ascii().ends_with("busy"), str(told.code))
+	ok("seat_question_needs_the_host", srv.handle("GET /seat HTTP/1.1\r\nHost: evil.example\r\n\r\n", "127.0.0.1").code == 403)
 	pa.put_data(masked(2, PackedByteArray([1, 0x09, 0x00, 0x07, 0x00]), PackedByteArray([5, 6, 7, 8])))
 	pump(pa, 60)
 	ok("socket_keys_set_the_mask", srv.current_mask() == 0x09 and srv.input_seq == 7, str(srv.current_mask()))
@@ -241,12 +256,15 @@ func _sockets() -> void:
 	# a client that never says hello is dropped after HELLO_MS (the clock is moved back rather than waited for)
 	var e := upgrade_client()
 	ok("an_unsaid_hello_holds_the_seat_for_now", (e[1] as String).begins_with("HTTP/1.1 101"))
-	srv._seen = Time.get_ticks_msec() - PhoneServer.HELLO_MS - 1
+	srv._adopted = Time.get_ticks_msec() - PhoneServer.HELLO_MS - 1
+	srv._seen = srv._adopted
+	(e[0] as StreamPeerTCP).put_data(text_frame({"t": "ping", "c": 1})) # pings do not keep it: the hello is timed from the adoption
 	pump(e[0], 60)
 	var f3 := upgrade_client()
 	ok("no_hello_drops_the_socket_and_frees_the_seat", (f3[1] as String).begins_with("HTTP/1.1 101"), f3[1])
 	srv.stop()
 	ok("stop_closes_the_listener", not srv.running())
+	_slow_page()
 	var ctl := PhoneControl.new()
 	root.add_child(ctl)
 	await process_frame # _enter_tree runs once the main loop is up
@@ -257,6 +275,62 @@ func _sockets() -> void:
 	root.remove_child(ctl)
 	ctl.free()
 	ok("control_instance_cleared", PhoneControl.instance == null)
+
+
+# A device that asks for a page file and does not read it must not stop the server (a thread reads after 3 s, so a blocking write fails
+# the row instead of hanging it); what it reads later is the whole answer.
+func _slow_page() -> void:
+	var page := PhoneServer.new(SEAT)
+	page.page_dir = OS.get_cache_dir().path_join("check-phone-big")
+	DirAccess.make_dir_recursive_absolute(page.page_dir)
+	var size := 24 * 1024 * 1024
+	var big := PackedByteArray()
+	big.resize(size)
+	var f := FileAccess.open(page.page_dir.path_join("phone.js"), FileAccess.WRITE)
+	f.store_buffer(big)
+	f.close()
+	ok("slow_page_server_starts", page.start("127.0.0.1") == OK)
+	var c := StreamPeerTCP.new()
+	c.connect_to_host("127.0.0.1", page.port)
+	var until := Time.get_ticks_msec() + 2000
+	while c.get_status() != StreamPeerTCP.STATUS_CONNECTED and Time.get_ticks_msec() < until:
+		c.poll()
+		OS.delay_msec(5)
+	c.put_data(req("/phone.js", "127.0.0.1:%d" % page.port).to_utf8_buffer())
+	var done := [false]
+	var got := [0]
+	var thread := Thread.new()
+	thread.start(func():
+		var wait := Time.get_ticks_msec() + 3000
+		while not done[0] and Time.get_ticks_msec() < wait:
+			OS.delay_msec(10)
+		while not done[0]:
+			var n := c.get_available_bytes()
+			if n > 0:
+				got[0] += (c.get_data(n)[1] as PackedByteArray).size()
+			OS.delay_msec(1))
+	var t0 := Time.get_ticks_msec()
+	for i in 20:
+		page.poll()
+		OS.delay_msec(5)
+	var took := Time.get_ticks_msec() - t0
+	done[0] = true
+	thread.wait_to_finish()
+	ok("unread_page_never_blocks", took < 2000, "%d ms" % took)
+	until = Time.get_ticks_msec() + 5000
+	while Time.get_ticks_msec() < until:
+		page.poll()
+		c.poll()
+		var n := c.get_available_bytes() if c.get_status() == StreamPeerTCP.STATUS_CONNECTED else 0
+		if n > 0:
+			got[0] += (c.get_data(n)[1] as PackedByteArray).size()
+		elif c.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+			break
+		else:
+			OS.delay_msec(1)
+	ok("page_arrives_whole", got[0] > size, "%d of more than %d" % [got[0], size])
+	page.stop()
+	DirAccess.remove_absolute(page.page_dir.path_join("phone.js"))
 
 
 func _pad() -> void:

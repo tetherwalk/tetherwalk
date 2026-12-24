@@ -17,6 +17,8 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "mode", "kind": "choice", "default": "open", "label": "Microphone mode",
 		"desc": "Open microphone sends your voice when you speak. Push to talk sends it only while you hold the V key or the Talk button of the room page.",
 		"values": [["open", "Open microphone"], ["ptt", "Push to talk"]]},
+	{"id": "show_talking", "kind": "bool", "default": true, "label": "Show who is talking",
+		"desc": "A small box over the game names who is talking and says when your own microphone is being sent."},
 	{"id": "vol_1", "kind": "range", "default": 100, "min": 0, "max": 200, "step": 5, "unit": "%", "zero": "Muted", "label": "Player 1 volume"},
 	{"id": "vol_2", "kind": "range", "default": 100, "min": 0, "max": 200, "step": 5, "unit": "%", "zero": "Muted", "label": "Player 2 volume"},
 	{"id": "vol_3", "kind": "range", "default": 100, "min": 0, "max": 200, "step": 5, "unit": "%", "zero": "Muted", "label": "Player 3 volume"},
@@ -52,7 +54,7 @@ static func value(id: String) -> Variant:
 			return clampi(int(v), int(e.min), int(e.max)) if (v is int or v is float) else e.default
 		_:
 			for pair in e.values:
-				if pair[0] == v:
+				if is_same(pair[0], v): # a hand-edited or damaged cfg may hold any type
 					return v
 			return e.default
 
@@ -76,11 +78,11 @@ static func volume(seat: int) -> float:
 
 
 static func privacy_seen() -> bool:
-	return UiPrefs.read_in(SECTION, "privacy_seen", false) == true
+	return is_same(UiPrefs.read_in(SECTION, "privacy_seen", false), true)
 
 
 static func mic_card_seen() -> bool:
-	return UiPrefs.read_in(SECTION, "mic_card_seen", false) == true
+	return is_same(UiPrefs.read_in(SECTION, "mic_card_seen", false), true)
 
 
 static func mark_mic_card_seen() -> void:

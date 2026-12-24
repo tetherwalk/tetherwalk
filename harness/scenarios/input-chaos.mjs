@@ -58,15 +58,50 @@ class Chaos {
 // both to the ROM's grass spot (the bench's own teleport: from any map, once each game is free)
 const toGrass = async (d) => { if (!(await freeBoth(d))) { await dump(d, 'not free to teleport'); throw new Error(`NOT_FREE: the pair is not free to teleport: ${await where(d)}`); } const G = PLACE.grass; await teleport(d, d.B, G.group, G.map, G.x - 1, G.y); await teleport(d, d.A, G.group, G.map, G.x, G.y); await d.step(60); };
 
-// B (A every third time) until both games are in the overworld with the script stopped and the controls free
-async function freeBoth(d, rounds = 400) {
+// The key that leaves the screen in `l`, round `i`. The order matters more than the keys: with a short fixed cycle (B, B, A) the A
+// that follows a closed screen reopens it, for ever (START menu with the cursor on the Trainer Card: A opens it, B, B close it; a
+// battle with the cursor on POKeMON: the same with the party), and the pair looks locked when only the bench is going round.
+//   battle, action menu: the cursor to FIGHT (LEFT, UP), then A; battle, other: A
+//   battle, move list: as other, but each time the list is found the cursor moves first: the game refuses a move with no PP (or disabled)
+//     and reopens the list on the same slot, so A alone goes round for ever (2x2 grid; a key towards an empty slot does nothing)
+//   party menu: B (a menu opened by choice), then, for a switch the battle forces, the next slot and its first option (SEND OUT)
+//   anything else: B, with one A every 11 rounds for the screens only A leaves (time enough for B to close what that A opens)
+const PARTY_WAY = [KEY.B, KEY.B, KEY.B, KEY.DOWN, KEY.A, KEY.A];
+const MOVE_WAY = [[], [KEY.UP], [KEY.LEFT], [KEY.RIGHT], [KEY.DOWN]];
+function wayOut(l, i, lists) {
+  if (l.bmenu?.kind === 'move') return [...MOVE_WAY[lists % MOVE_WAY.length], KEY.A];
+  if (l.bat) return l.bmenu?.kind === 'action' ? [KEY.LEFT, KEY.UP, KEY.A] : [KEY.A];
+  if (l.party) return [PARTY_WAY[i % PARTY_WAY.length]];
+  return [i % 11 === 10 ? KEY.A : KEY.B];
+}
+
+// In FireRed and LeafGreen L or R opens the game's help screen, which stops every other callback: memory still says "free on the map",
+// but no code of the game or of ours runs, so a command stays unread. Our heartbeat is what tells; B closes the screen, a level at a time.
+const beat = (e) => e.lua('return coop.client.box:u32("HEARTBEAT")');
+
+// Both games to the overworld with the script stopped and the controls free (wayOut's keys; now and then RUN, which a trainer battle refuses)
+export async function freeBoth(d, rounds = 400) {
+  const lists = new Map(); // how many times each game was found on its move list
   for (let i = 0; i < rounds; i++) {
-    if ((await look(d.A)).free && (await look(d.B)).free) { await d.step(30); if ((await look(d.A)).free && (await look(d.B)).free) return true; }
+    if ((await look(d.A)).free && (await look(d.B)).free) {
+      const was = [await beat(d.A), await beat(d.B)];
+      await d.step(30);
+      if ((await look(d.A)).free && (await look(d.B)).free) {
+        const held = [];
+        for (const [k, e] of [d.A, d.B].entries()) if (await beat(e) === was[k]) held.push(e);
+        if (!held.length) return true;
+        for (const e of held) {
+          if (process.env.COOP_CHAOS_SHOTS) await e.shot(`${process.env.COOP_CHAOS_SHOTS}/input-chaos-held-${e.name}.png`).catch(() => {});
+          await e.press(KEY.B, 4, 8);
+        }
+      }
+    }
     for (const e of [d.A, d.B]) {
       const l = await look(e);
-      // in a battle: A (FIGHT, the first move, the texts; a B would back out again) and now and then RUN (a trainer battle refuses it); elsewhere B, now and then A
-      if (l.bat) { if (l.bmenu && i % 4 === 0) await runFromBattle(e, { maxRounds: 1 }).catch(() => {}); else await e.press(KEY.A, 4, 8); }
-      else await e.press(i % 3 === 2 ? KEY.A : KEY.B, 4, 8);
+      if (l.free) continue; // a free player's A would talk to whoever is in front, its B do nothing
+      if (l.bmenu?.kind === 'action' && i % 4 === 0) { await runFromBattle(e, { maxRounds: 1 }).catch(() => {}); continue; }
+      const n = lists.get(e) ?? 0; if (l.bmenu?.kind === 'move') lists.set(e, n + 1);
+      for (const k of wayOut(l, i, n)) await e.press(k, 4, 8);
     }
     await d.step(20);
   }

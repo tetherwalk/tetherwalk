@@ -286,7 +286,7 @@ func portal_notice_texts() -> Array:
 		for line in read_file(path).split("\n"):
 			if line.contains("_notice(") and not line.begins_with("func "):
 				for m in rx.search_all(line):
-					out.append(m.get_string(1))
+					out.append(m.get_string(1).c_unescape()) # a quote inside the text is written \" in the source
 	for fname in ["extras_events.gd"]:
 		for m in rx.search_all(read_file(root_dir.path_join("portal/project").path_join(fname))):
 			out.append(m.get_string(1))
@@ -309,7 +309,7 @@ func real() -> void:
 	var n := 0
 	var keys := notice_keys()
 	ok("real_notice_keys_found", keys.size() > 60, str(keys.size()))
-	for lang in ["en", "es", "fr", "de", "it"]:
+	for lang in ["en", "es", "fr", "de", "it"]: # the in-game tables follow the ROM's language
 		var t := lua_texts(lang)
 		ok("real_%s_table_read" % lang, t.size() > 150, str(t.size()))
 		for k: String in keys:
@@ -325,7 +325,7 @@ func real() -> void:
 	var texts := portal_notice_texts()
 	ok("real_portal_notices_found", texts.size() >= 12, str(texts.size()))
 	var pb := []
-	for lang in ["en", "es", "fr", "de", "it"]:
+	for lang in Lang.CODES:
 		var j: Variant = JSON.parse_string(read_file(root_dir.path_join("portal/project/lang/%s.json" % lang)))
 		for key: String in texts:
 			var tr: String = str(j.get(key, key)) if j is Dictionary else key
@@ -334,6 +334,11 @@ func real() -> void:
 			if shown == "" or (text.length() <= NoticeFilter.MAX_CHARS and shown != text.strip_edges()):
 				pb.append("%s %s" % [lang, key.substr(0, 40)])
 	ok("real_portal_notices_reach_the_bubble (%d)" % texts.size(), pb.is_empty(), str(pb.slice(0, 6)))
+	# a name of the player's inside a notice never costs the sentence
+	var sentence := "The border \"%s\" cannot be shown."
+	var names := ["my_frame", "neon [v2] {x}", "a\\b|c", "n".repeat(90), "marco\":"]
+	var lost := names.filter(func(n): return NoticeFilter.clean(sentence % NoticeFilter.name_for(n)) == "")
+	ok("a_players_name_in_a_notice", lost.is_empty() and NoticeFilter.name_for("my_frame") == "my frame" and NoticeFilter.clean(sentence % "my_frame") == "", str(lost))
 	ok("real_a_notice_line", bubble_text("@@coop-notice Your partner joined.") == "Your partner joined." and bubble_text("@@coop-notice Your partner joined.\r\n") == "Your partner joined.")
 
 

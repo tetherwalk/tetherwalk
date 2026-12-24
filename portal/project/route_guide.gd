@@ -67,7 +67,7 @@ func refresh(status: Dictionary, force := false) -> void:
 	if view.items.is_empty():
 		ic[1].add_child(UI.label(Data.labels().items_none, "DimLabel"))
 	else:
-		ic[1].add_child(_reveal_all(view.items.map(func(it): return it.id), "items"))
+		_beside(ic[1], ic[1].get_child(0), _reveal_all(view.items.map(func(it): return it.id), "items"))
 	for it in view.items:
 		var shown := Data.is_revealed(revealed, view.key, it.id)
 		var t: String = (it.name + (" x%d" % it.qty if it.qty > 1 else "") + (" · " + Data.labels().hidden if it.hidden else "")) if shown else Data.labels().tap
@@ -81,7 +81,7 @@ func refresh(status: Dictionary, force := false) -> void:
 	if view.gifts.is_empty():
 		gc[1].add_child(UI.label(Data.labels().gifts_none, "DimLabel"))
 	else:
-		gc[1].add_child(_reveal_all(view.gifts.map(func(g): return g.id), "gifts"))
+		_beside(gc[1], gc[1].get_child(0), _reveal_all(view.gifts.map(func(g): return g.id), "gifts"))
 	for g in view.gifts:
 		var shown := Data.is_revealed(revealed, view.key, g.id)
 		var t: String = Data.gift_text(g) + (" · " + Data.labels().may if g.may else "") if shown else Data.labels().tap
@@ -98,8 +98,7 @@ func refresh(status: Dictionary, force := false) -> void:
 		var shop: Dictionary = view.shops[si]
 		var heading: String = Data.labels().points_shop % shop.items.size() if shop.kind == "points" \
 			else Data.labels().deco_shop % [si + 1, shop.items.size()] if shop.kind == "deco" else Data.labels().shop % [si + 1, shop.items.size()]
-		sc[1].add_child(UI.label(heading, "HeadingLabel"))
-		sc[1].add_child(_reveal_all(shop.items.map(func(it): return it.id), shop.id))
+		_beside(sc[1], UI.label(heading, "HighlightLabel"), _reveal_all(shop.items.map(func(it): return it.id), shop.id))
 		for it in shop.items:
 			var shown := Data.is_revealed(revealed, view.key, it.id)
 			var cost: String = (Data.labels().price_bp if it.bp else Data.labels().price) % it.price
@@ -112,8 +111,7 @@ func refresh(status: Dictionary, force := false) -> void:
 	if view.wild.is_empty():
 		wc[1].add_child(UI.label(Data.labels().wild_none, "DimLabel"))
 	for w in view.wild:
-		wc[1].add_child(UI.label(Data.labels().species % [w.label, w.mons.size()], "HeadingLabel"))
-		wc[1].add_child(_reveal_all(w.mons.map(func(mon): return mon.id), w.m))
+		_beside(wc[1], UI.label(Data.labels().species % [w.label, w.mons.size()], "HighlightLabel"), _reveal_all(w.mons.map(func(mon): return mon.id), w.m))
 		for mon in w.mons:
 			var shown := Data.is_revealed(revealed, view.key, mon.id)
 			var t: String = ("%s · %s · %d%%" % [mon.name, Data.level_text(mon.lo, mon.hi), mon.p]) if shown else Data.labels().tap
@@ -131,16 +129,39 @@ func _entry(id: String, text: String, shown: bool) -> Control:
 	var title := b.find_child("title", true, false) as Label
 	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long entry wraps to a second line (a narrow view, a long translation)
 	title.max_lines_visible = 2
-	b.custom_minimum_size.y = 76
+	title.clip_text = false # Godot gives a wrapped label that is also cut to its box one pixel of height: the row came out empty
+	title.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	title.resized.connect(func(): b.custom_minimum_size.y = 76 if title.get_line_count() > 1 else UITheme.MIN_BUTTON) # a button does not grow with its label
 	return b
 
 
 func _reveal_all(ids: Array, tag: String) -> Control:
 	var b := UI.button(Data.labels().reveal_all, func(): _reveal(ids))
 	b.name = "Reveal all " + tag
-	b.disabled = ids.all(func(id): return Data.is_revealed(revealed, view.key, id))
+	b.visible = not ids.all(func(id): return Data.is_revealed(revealed, view.key, id)) # nothing left to reveal: no button
 	b.size_flags_horizontal = Control.SIZE_SHRINK_END
 	return b
+
+
+## A section's heading with its button on the same line; the button goes under it where the whole heading would not fit on one line beside it
+func _beside(card_box: VBoxContainer, heading: Label, button: Control) -> void:
+	var row := BoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	if heading.get_parent() != null:
+		heading.get_parent().remove_child(heading)
+	heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(heading)
+	row.add_child(button)
+	card_box.add_child(row)
+	row.resized.connect(func():
+		var font := heading.get_theme_font("font")
+		var fs := heading.get_theme_font_size("font_size")
+		var line := font.get_string_size(heading.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var below := button.visible and line + 12.0 + button.get_combined_minimum_size().x > row.size.x
+		if below != row.vertical:
+			row.vertical = below
+			heading.update_minimum_size()) # its wrapped height was measured at the old width: a gap would stay under it
 
 
 func _reveal(ids: Array) -> void:

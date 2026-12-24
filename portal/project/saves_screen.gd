@@ -6,6 +6,7 @@
 ## only picks the save the game together starts from. Both games load together: the host decides, a guest's Load is a request.
 extends ColorRect
 
+const CpIndex := preload("res://cp_index.gd")
 const UI := preload("res://ui.gd")
 const UITheme := preload("res://ui_theme.gd")
 const Lang := preload("res://lang.gd")
@@ -65,7 +66,7 @@ func refresh(v: Dictionary) -> void:
 	var req: Variant = view.get("req")
 	if req is Dictionary and not before: # the host decides: the guest's load request
 		var rc := UI.card("") # a sentence reads in the text font: as a card's pixel-font heading it took four lines of a phone
-		rc[1].add_child(UI.label(Lang.t("Your partner asks to load %s") % str(req.get("label", Lang.t("a save"))), "RowTitleLabel"))
+		rc[1].add_child(UI.label(Lang.t("Your partner asks to load %s") % source_text(req.get("label")), "RowTitleLabel"))
 		var row := HBoxContainer.new()
 		row.add_child(UI.button(Lang.t("Accept"), func(): answered.emit(true), "primary"))
 		row.add_child(UI.button(Lang.t("Reject"), func(): answered.emit(false)))
@@ -96,7 +97,7 @@ func refresh(v: Dictionary) -> void:
 			((Lang.t("Newest autosave · %s") if i == 0 else Lang.t("Older autosave · %s")) % date_text(int(e.get("t", 0))))
 		var note := str(e.get("zone", ""))
 		if e.get("from") is String:
-			note += (" · " if note != "" else "") + Lang.t("goes on from %s") % e.from
+			note += (" · " if note != "" else "") + Lang.t("goes on from %s") % source_text(e.from)
 		box.add_child(_row(head_text, note, e, can_load, -1))
 
 	box.add_child(UI.label(Lang.t("Checkpoints"), "HeadingLabel"))
@@ -238,11 +239,46 @@ static func fit_row(row: Control) -> Control:
 	return row
 
 
+## A row whose buttons would leave its words less than a short title's room (a phone upright) puts them under the words, where they flow
+## to a second line when they do not fit side by side. Only the row's width decides, and it never follows what the row holds.
+## A flow, not a column: buttons in a column wrap their own text on a phone (UI.wrap_in_column).
+static func stack_row(row: Control, tail: HFlowContainer) -> void:
+	var line: BoxContainer = tail.get_parent()
+	tail.add_theme_constant_override("h_separation", 8)
+	tail.add_theme_constant_override("v_separation", 4)
+	var caption: Label = row.find_child("caption", true, false)
+	var words := 220.0 if caption != null and caption.text.length() > 48 else 140.0 # a sentence in a title's room took seven lines
+	var fit := func():
+		if not is_instance_valid(row) or not is_instance_valid(tail) or row.size.x <= 0.0:
+			return
+		var flat := -7.0 # one gap less than buttons, and a unit for the rounding
+		for c in tail.get_children():
+			flat += c.get_combined_minimum_size().x + 8.0
+		line.vertical = row.size.x < flat + words
+		tail.custom_minimum_size.x = 0.0 if line.vertical else flat
+	row.resized.connect(fit)
+	fit.call_deferred()
+
+
 static func wrap_label(l: Label) -> void:
 	l.clip_text = false
 	l.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	l.max_lines_visible = -1
+
+
+## The words for a save another one came from, or that the partner asks for: the client's label key (lua/lib/coop/checkpoint.lua:
+## "slot:3", "auto:<time>", "own", "some"), the English words an old index holds for the same, or any other text as it is.
+static func source_text(label: Variant) -> String:
+	var l: String = label if label is String else "some"
+	var cut := l.get_slice(":", 1) if l.contains(":") else l.trim_prefix("slot ")
+	if (l.begins_with("slot:") or l.begins_with("slot ")) and cut.is_valid_int():
+		return Lang.t("checkpoint %d") % int(cut)
+	if l.begins_with("auto:") and cut.is_valid_int():
+		return Lang.t("the autosave of %s") % date_text(int(cut))
+	if l == "own" or l == "your own autosave":
+		return Lang.t("your own autosave")
+	return Lang.t("a save") if l == "some" or l == "a save" or l == "" else l
 
 
 static func date_text(t: int) -> String:
@@ -260,11 +296,8 @@ static func date_text(t: int) -> String:
 ## The saves on this device of the pair it last played with (lua/lib/checkpoint.lua's index.json in dir): { auto, slots, solo } as
 ## the client's view gives them, only entries whose file is there. {} when there are none.
 static func disk_view(dir: String) -> Dictionary:
-	var text := FileAccess.get_file_as_string(dir.path_join("index.json"))
-	if text == "":
-		text = FileAccess.get_file_as_string(dir.path_join("index.json.tmp")) # a crash between the two steps of a write
-	var idx: Variant = JSON.parse_string(text) if text != "" else null
-	if not idx is Dictionary or not idx.get("pairs") is Dictionary:
+	var idx := CpIndex.read(dir) # a cut write leaves the .tmp or the .bak
+	if not idx.get("pairs") is Dictionary:
 		return {}
 	var id_re := RegEx.create_from_string("^[0-9a-f]{8}-[0-9]+$")
 	var entry := func(e: Variant) -> Variant:

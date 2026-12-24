@@ -2,6 +2,7 @@
 
 extends SceneTree
 
+const SessionDiary := preload("res://session_diary.gd")
 const Portal := preload("res://portal.gd")
 const Settings := preload("res://settings.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
@@ -473,10 +474,53 @@ func library() -> void:
 	main._ask_delete_slot(main.selected_rom, 1, "Pokemon Emerald")
 	await snap("dialog-D42-delete-slot-game", main, dialog_measure)
 	await close_dialogs(main)
+	await diary_states(main)
 	await new_game_states(main, store, other)
 	await join_game_states(main, store)
 	await continue_states(main)
+	await save_files_states(main, store, other)
 	await drop(main)
+
+
+# "Save files" of one game: the used places with their menu, and the free ones with their two buttons (upright they go under the title)
+func save_files_states(main: Node, store: SlotStore, sha: String) -> void:
+	main.lobby.hide()
+	for n in [2, 4, 5, 6]: # the new-game pictures filled the six places
+		store.delete(sha, n, main.cfg)
+	var page: Control = load("res://slot_screen.gd").new()
+	page.setup(store, sha, "Pokemon Emerald", main.settings, main.cfg)
+	main.add_child(page)
+	await snap("save-files", page)
+	var more := page.find_child("slot_more_3", true, false) as Button
+	if more != null:
+		more.pressed.emit()
+		await snap("dialog-save-file-menu", main, dialog_measure)
+		await close_dialogs(main)
+	page.queue_free()
+	await process_frame
+	main.lobby.show()
+
+
+# A save file's adventure diary: nothing written yet, then three sessions
+func diary_states(main: Node) -> void:
+	main.lobby.hide()
+	var path: String = main.library.diary_path(main.selected_rom, 1)
+	var team := [{"name": "Swampert", "level": 41, "egg": false}, {"name": "Gardevoir", "level": 39, "egg": false}, {"name": "", "level": 0, "egg": true}]
+	for filled in [false, true]:
+		if filled:
+			for e: Dictionary in [
+				{"t": 1700000000, "min": 25, "together": false, "with": "", "badges": 0, "new_badges": 0, "team": []},
+				{"t": 1700090000, "min": 134, "together": true, "with": "Marta", "badges": 2, "new_badges": 2, "caught": 11, "lv0": 24, "lv1": 33, "team": team.slice(0, 2)},
+				{"t": 1700180000, "min": 58, "together": true, "with": "Marta", "badges": 3, "new_badges": 1, "caught": 4, "lv0": 33, "lv1": 41, "team": team}]:
+				SessionDiary.append(path, e)
+		var page: Control = load("res://diary_page.gd").new()
+		page.setup(path, "", "Pokemon Emerald")
+		main.add_child(page)
+		await snap("diary" if filled else "diary-empty", page)
+		page.queue_free()
+		await process_frame
+	DirAccess.remove_absolute(path)
+	main.lobby.show()
 
 
 func new_game_states(main: Node, store: SlotStore, other: String) -> void:
@@ -503,7 +547,7 @@ func new_game_states(main: Node, store: SlotStore, other: String) -> void:
 	var lg := LocalGame.new()
 	lg.host_only = true
 	lg.host_info = {"game": sha, "name": "Ana's phone"}
-	lg.reserve_room = func() -> String: return "K7M2Q4"
+	lg.reserve_room = func() -> String: return "K7M2"
 	lg.setup(func() -> String: return "", func(_i): pass, "", null, func() -> String: return "")
 	main.add_child(lg)
 	lg._on_hotspot_started_for_check("DIRECT-ab-Pixel", "pw12345678")
@@ -524,13 +568,13 @@ func join_game_states(main: Node, store: SlotStore) -> void:
 	await process_frame
 	await snap("join-empty", s)
 	s.kb_height_override = view().y * 0.4
-	s.room_edit.text = "K7M2Q"
+	s.room_edit.text = "K7M"
 	s.room_edit.grab_focus()
 	await snap("join-keyboard-shown", s, func() -> Dictionary:
 		var r: Rect2 = s.code_row.get_global_rect()
 		return {"field_above_keyboard": r.end.y <= view().y - s.kb_height_override})
 	s.kb_height_override = -1.0
-	s._search_code("K7M2QX")
+	s._search_code("K7M2")
 	await snap("join-searching", s)
 	s._search_failed()
 	await snap("join-unknown-code", s)
@@ -540,7 +584,7 @@ func join_game_states(main: Node, store: SlotStore) -> void:
 	for h: Dictionary in RomHacks.HACKS:
 		game = str(h.id)
 		break
-	main._ask_missing_game(game, {"game": game, "name": "Ana", "room": "K7M2QX", "server": "192.168.1.20:7777"})
+	main._ask_missing_game(game, {"game": game, "name": "Ana", "room": "K7M2", "server": "192.168.1.20:7777"})
 	await snap("dialog-join-missing-game", main, dialog_measure)
 	await close_dialogs(main)
 	main.join_resume = {}
@@ -560,7 +604,7 @@ func join_game_states(main: Node, store: SlotStore) -> void:
 	if main.relay != null:
 		main.relay.stop()
 		main.relay = null
-	w._join("192.168.1.20:7777", "K7M2QX")
+	w._join("192.168.1.20:7777", "K7M2")
 	w.set_process(false)
 	await snap("join-success-waiting", w)
 	w.queue_free()
@@ -604,7 +648,7 @@ func continue_states(main: Node) -> void:
 	h.host_only = true
 	h.continue_plan = {"role": "host", "partner": "Ana", "pair": "p1"}
 	h.host_info = {"game": "", "name": "Marta"}
-	h.reserve_room = func() -> String: return "K7M2QX"
+	h.reserve_room = func() -> String: return "K7M2"
 	h.setup(main.start_relay, func(i: Dictionary): main.local_info = i, "", null, Callable())
 	main.add_child(h)
 	await process_frame
@@ -851,10 +895,10 @@ func online_room() -> void:
 	main._on_status({"in_room": true, "host": true, "partner": false, "room": "QK7P", "settings": {}})
 	await snap("room-created-waiting", main)
 	main._on_status(status_line(true, true))
-	main._notice(Lang.t("The host accepted: %s -> %s") % [main.settings.title("repel"), main.settings.value_text("repel", true)]) # main.gd _on_status's answer to a request
+	main._notice(Lang.t("The host accepted: %s (%s)") % [main.settings.title("repel"), main.settings.value_text("repel", true)]) # main.gd _on_status's answer to a request
 	await snap("room-notice-host-accepted", main)
 	main._dismiss_notice()
-	main._game_notice(Lang.t("Could not reach %s:%d. Check the address, and that the other device is hosting.") % ["192.168.1.20", 7777]) # main.gd _poll_reach's words
+	main._game_notice(Lang.t("Could not reach your partner. Try again later.")) # lobby_play.gd's words
 	await snap("room-notice-unreachable", main)
 	await drop(main)
 
@@ -884,8 +928,8 @@ func in_game() -> void:
 	await snap("game-extras-overlay", main)
 	var sv := status_line(true, true)
 	sv["settings"] = {"guest": false, "shared": {}, "reqs": [], "mine": []}
-	sv["saves"] = {"host": true, "together": true, "req": {"id": "0a1b2c3d-3", "label": "slot 1"},
-		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot 1", "both": true},
+	sv["saves"] = {"host": true, "together": true, "req": {"id": "0a1b2c3d-3", "label": "slot:1"},
+		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot:1", "both": true},
 			{"id": "0a1b2c3d-5", "t": 1791636000, "zone": "Route 101", "pre": true, "both": true},
 			{"id": "0a1b2c3d-2", "t": 1791634000, "zone": "Littleroot Town", "both": false}],
 		"slots": [{"id": "0a1b2c3d-3", "t": 1791634500, "zone": "Oldale Town", "both": true}, false, false], "solo": false}
@@ -973,6 +1017,9 @@ func settings_pages() -> void:
 	for i in s.tabs.get_child_count():
 		var page: String = s.tabs.get_child(i).name
 		s.show_page(page)
+		if i == s.search_page: # with something to find, or the picture is an empty page
+			s.search_field.text = Lang.t("Sound")
+			s.search_field.text_changed.emit(s.search_field.text)
 		for k in SETTLE_FRAMES:
 			await process_frame
 		count += 1
@@ -1236,15 +1283,18 @@ func sheet() -> void:
 
 const SAMPLES := {"D2": {"details": "log line"}, "D3": {"port": 7777}, "D12": {"name": "Pokemon Emerald"}, "D13": {"where": "192.168.1.20:7777"},
 	"D14": {"room": "AB12"}, "D15": {"room": "AB12"}, "D19": {"why": "The save could not be read"}, "D21": {"mine": 3, "theirs": 4},
-	"D22": {"who": "Player 2", "label": "Slot 2"}, "D40": {"from": "Radical Red 4.0", "to": "Radical Red 4.1"}, "D42": {"slot": 1, "name": "Radical Red 4.1"}, "D28": {"rejoin": true, "code": "declined"}, "D34": {}, "D35": {"warning": "Cheats can spoil the game."},
-	"D36": {"page": "Common"}, "D37": {"name": "Relaxed", "count": 12}, "N1": {"text": "This hack or version is not supported yet."},
-	"N3": {"text": "Use host or host:port (for example 192.168.1.20:7777)."}}
+	"D22": {"who": "Your partner", "label": "Slot 2"}, "D40": {"from": "Radical Red 4.0", "to": "Radical Red 4.1"}, "D42": {"slot": 1, "name": "Radical Red 4.1"}, "D52": {"slot": 1, "name": "Radical Red 4.1", "when": "Dec 22 10:00", "what": "Deleted game", "game": true}, "D28": {"rejoin": true, "code": "declined"}, "D34": {}, "D35": {"warning": Settings.CHEAT_WARNING},
+	"D36": {"page": "Common"}, "D37": {"name": "Relaxed", "count": 12}, "N1": {"text": "This hack or version is not supported. Choose a patch of a hack the app lists."},
+	"N3": {"text": "That is not an address. It looks like 192.168.1.20:7777."}}
 
 
 func notices_sheet() -> void:
 	var main = await new_main()
 	for id: String in Notices.IDS:
-		var p: Dictionary = SAMPLES.get(id, {})
+		var p: Dictionary = SAMPLES.get(id, {}).duplicate()
+		for k: String in ["who", "warning", "page", "name", "what", "text"]: # the callers pass these already translated
+			if p.has(k):
+				p[k] = Lang.t(p[k])
 		Notices.open(id, main, p, {})
 		await snap("dialog-%s" % id, null, dialog_measure)
 		await close_dialogs(main)

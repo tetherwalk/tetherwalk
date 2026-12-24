@@ -4,6 +4,8 @@
 // lib/tweaks.lua writes the whole 32-bit aiFlags of every trainer of the table (gTrainers, +28) in the master's ROM copy from the level
 // and the category of the trainer (lua/data/<id>/trainer_cats.lua); the originals are kept in free ROM and put back.
 //   Emerald and FireRed: very_easy 0, easy (flags & 1), original, hard (flags | 7), extreme (flags | 0x107, HP_AWARE).
+//   A game with its own calibrated table (lua/data/<id>/tune.lua, tuned = true: Emerald, FireRed, LeafGreen) keeps every trainer's own
+//   flags at every level: lib/tune.lua plays the level during the battle, which (2) sees in force.
 //   CFRU (Radical Red): the same but extreme is flags | 7 (nothing above 7), so Hard and Extreme are the same there.
 //   Radical Red: its GetAIFlags answered 7 to every trainer battle before it read the table (rr41-rival-ai); while a level is not original
 //   the bmi of that answer is nopped (tools/games/rr41.mjs tweaksLight add, key ai_table), so the table decides and its originals are 7.
@@ -38,8 +40,14 @@ const CATS = ['route', 'gym', 'leader', 'rival', 'evil', 'elite', 'post'];
 const LEVEL = {
   very_easy: () => 0, easy: (o) => o & 1, original: (o) => o, hard: (o) => o | 7, extreme: (o) => o | (CFRU ? 0x7 : 0x107),
 };
+// the game's own calibrated table (a hack without one falls back to Emerald's file, which never answers for it)
+const TUNED = (() => {
+  const f = dataFile('tune.lua').replace(/\\/g, '/');
+  return (!REC.dir || f.includes(`/${REC.dir}/`)) && existsSync(f) && /^\s*tuned = true/m.test(readFileSync(f, 'utf8'));
+})();
 // the flags a category should hold: Radical Red's originals are 7 while the table decides (a level is not original)
 const expectFor = (levels, cat, o) => {
+  if (TUNED) return o >>> 0;
   const active = Object.values(levels).some((l) => l !== 'original');
   return LEVEL[levels[cat]](RR && active ? 7 : o) >>> 0;
 };

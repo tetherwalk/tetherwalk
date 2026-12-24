@@ -28,3 +28,13 @@ test('Local game join: the host is found on a home router Wi-Fi, the hotspot pat
   assert.equal(r.status, 0, text.slice(-1500));
   assert.ok(lines.some((l) => l.startsWith('LANJOIN done failed=0')), lines.slice(-3).join('\n'));
 });
+
+test('Local game over a virtual network: TCP when UDP is blocked, why a join failed, the pasted link, Continue at a new address', { skip, timeout: 200000 }, () => {
+  const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_lan_far.gd'], { encoding: 'utf8', timeout: 180000, windowsHide: true, env: { ...scratch.env, COOP_PORTAL_LANG: 'en' } });
+  const text = `${r.stdout}\n${r.stderr}`;
+  const lines = text.split('\n').filter((l) => l.startsWith('LANFAR '));
+  assert.ok(!/SCRIPT ERROR/.test(text), text.slice(-2000));
+  assert.deepEqual(lines.filter((l) => /=FAIL/.test(l)), [], text.slice(-1500));
+  assert.equal(r.status, 0, text.slice(-1500));
+  assert.ok(lines.some((l) => l.startsWith('LANFAR done failed=0')), lines.slice(-3).join('\n'));
+});

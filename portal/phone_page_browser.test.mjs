@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createRequire } from 'node:module';
+import { startChromium, NO_CHROMIUM } from '../harness/lib/chromium.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -17,19 +17,14 @@ const FILES = { '/': ['index.html', 'text/html'], '/phone.js': ['phone.js', 'tex
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/wake.webm': ['wake.webm', 'video/webm'],
   '/apple-touch-icon.png': ['apple-touch-icon.png.bin', 'image/png'], '/icon-192.png': ['icon-192.png.bin', 'image/png'], '/icon-512.png': ['icon-512.png.bin', 'image/png'] };
 
-async function startBrowser() {
-  const require = createRequire(import.meta.url);
-  for (const dir of [process.env.PLAYWRIGHT_DIR, null].filter((d) => d !== undefined)) {
-    try { return await (dir ? createRequire(join(dir, 'package.json')) : require)('playwright').chromium.launch(); } catch { /* next */ }
-  }
-  return null;
-}
-const browser = await startBrowser();
+const browser = (await startChromium())?.browser ?? null;
 if (browser) test.after(() => browser.close());
-const skip = browser ? false : 'no headless Chromium (set PLAYWRIGHT_DIR to a folder with playwright installed)';
+const skip = browser ? false : NO_CHROMIUM;
 
 let csp = '';
+let seatIs = 'free'; // what the fake host answers to the page's question about its seat
 const server = http.createServer((req, res) => {
+  if (req.url === '/seat') return res.end(seatIs);
   const f = FILES[new URL(req.url, 'http://x').pathname];
   if (!f) { res.statusCode = 404; return res.end('Not found'); }
   res.setHeader('content-type', f[1]);
@@ -37,6 +32,8 @@ const server = http.createServer((req, res) => {
   res.end(readFileSync(join(DIR, f[0])));
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
+// a socket that is not faked is refused the way the host refuses a second phone
+server.on('upgrade', (req, socket) => socket.end('HTTP/1.1 503 A phone is already connected\r\nContent-Length: 0\r\n\r\n'));
 test.after(() => server.close());
 const base = `http://127.0.0.1:${server.address().port}`;
 csp = `default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:${server.address().port}; style-src 'self'; frame-ancestors 'none'`;
@@ -56,7 +53,7 @@ async function phone({ w = 390, h = 844, welcome = true, storage = {} } = {}) {
       if (typeof m === 'string') {
         const d = JSON.parse(m);
         seen.text.push(d);
-        if (d.t === 'hello') ws.send(JSON.stringify(welcome ? { t: 'welcome', seat: 1, key: 'KEY-1' } : { t: 'refused' }));
+        if (d.t === 'hello') ws.send(JSON.stringify(welcome === true ? { t: 'welcome', seat: 1, key: 'KEY-1' } : { t: 'refused', ...(welcome || {}) }));
         if (d.t === 'ping') ws.send(JSON.stringify({ t: 'pong', c: d.c }));
       } else {
         const b = [...m];
@@ -198,5 +195,26 @@ test('the Home Screen icon (standalone, key remembered) rejoins with no tap and 
   await page.goto(`${base}/`);
   await page.click('#startGo');
   assert.ok(await until(() => seen.text.some((d) => d.t === 'hello' && d.key === 'KEY-1' && d.token === '')), 'the remembered key was not sent');
+  await ctx.close();
+});
+
+test('a second phone is told the seat already has one and what to do, not that it is reconnecting', { skip }, async () => {
+  seatIs = 'busy';
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'es-ES' });
+  const page = await ctx.newPage();
+  await page.goto(`${base}/#t=${'9'.repeat(32)}`);
+  await page.click('#startGo');
+  assert.ok(await until(async () => /Desconectar el móvil/.test(await page.textContent('#status'))), await page.textContent('#status'));
+  seatIs = 'free';
+  await ctx.close();
+});
+
+test('a code refused during the lockout says to wait, and for how long', { skip }, async () => {
+  const { ctx, page } = await phone({ welcome: { wait: 4 } });
+  await page.goto(`${base}/`);
+  await page.click('#startGo');
+  await page.fill('#code', 'ab3d');
+  await page.click('#codeGo');
+  assert.ok(await until(async () => /Espera 4 s/.test(await page.textContent('#joinWhy'))), await page.textContent('#joinWhy'));
   await ctx.close();
 });

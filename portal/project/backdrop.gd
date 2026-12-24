@@ -13,7 +13,8 @@
 ## Modes (UiPrefs.background): animated, still (one frame, nothing moves) and off (a flat ground). Reduce motion and high contrast turn
 ## animated into still. The node draws nothing and runs no _process while the game is on screen (set_active), behind an opaque screen
 ## (set_covered), when the window is not in front, and after 60 s without input (it keeps the frame it had). The frame rate is capped
-## (max_fps: the display rate, 30 on a phone).
+## (max_fps: about 60, also on a faster display, and 30 on a phone), and between two of its frames nothing else is drawn either: the
+## lobby runs in Godot's low-processor mode (VideoPrefs.sync_power).
 extends Control
 
 const Themes := preload("res://bg_themes.gd")
@@ -30,11 +31,12 @@ const MARGIN := 8 # art pixels a particle may leave the view by before it wraps
 const BAYER: Array[int] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
 const PAIR_LINK := Color("c9d4ff")
 
-# The veil: alpha at a height (0 top .. 1 foot), as [height, alpha] stops, drawn in the look's deepest colour. The header band is the
-# darkest part above the cards, the middle is light where only cards and the stage sit, the foot carries the muted text. The light UI
-# theme keeps the dark picture but under a stronger veil; high contrast puts a flat 0.92 over the still frame.
+# The veil: alpha at a height (0 top .. 1 foot), as [height, alpha] stops. In the dark theme it is drawn in the look's deepest colour; the
+# header band is the lightest (the picture shows there) and it closes towards the foot, where the rows are. In the light theme it is the
+# palette's page colour, so dark text stands on a light page with the picture faint behind it. High contrast puts a flat 0.92 over the
+# still frame.
 const VEIL_DARK := [[0.0, 0.64], [0.2, 0.45], [0.65, 0.45], [0.9, 0.8], [1.0, 0.8]]
-const VEIL_LIGHT := [[0.0, 0.86], [0.2, 0.86], [0.65, 0.86], [0.9, 0.92], [1.0, 0.92]]
+const VEIL_LIGHT := [[0.0, 0.9], [0.2, 0.9], [0.65, 0.9], [0.9, 0.92], [1.0, 0.92]]
 const VEIL_HIGH := [[0.0, 0.92], [1.0, 0.92]]
 
 var max_fps := 30 if OS.has_feature("mobile") else 60
@@ -176,7 +178,7 @@ func _process(delta: float) -> void:
 	if _fade_left <= 0.0 and not _animating():
 		_sync() # the fade is over and nothing moves: stop running
 		return
-	if max_fps < 60 and _fade_left <= 0.0 and _accum < 1.0 / max_fps - 0.002:
+	if _fade_left <= 0.0 and _accum < 1.0 / max_fps - 0.0035: # every frame at 60 Hz, one in two at 120 or 144: an even step
 		return
 	_accum = 0.0
 	queue_redraw()
@@ -332,11 +334,12 @@ func _make_layer(id: String) -> Dictionary:
 			var lv := Themes.tile_at(tile_name, tx, ty)
 			if lv > 0:
 				timg.fill_rect(Rect2i(tx * PX, ty * PX, PX, PX), levels[lv])
-	# the veil: the look's deepest colour, its alpha by height
+	# the veil: the look's deepest colour (dark theme) or the light page's, its alpha by height
+	var veil_colour: Color = deep if UiPrefs.is_dark() else UITheme.palette().bg
 	var stops := VEIL_HIGH if UiPrefs.high_contrast() else (VEIL_DARK if UiPrefs.is_dark() else VEIL_LIGHT)
 	var vimg := Image.create_empty(1, h, false, Image.FORMAT_RGBA8)
 	for y in h:
-		vimg.set_pixel(0, y, Color(deep, veil_alpha(stops, float(y) / maxf(1.0, h - 1.0))))
+		vimg.set_pixel(0, y, Color(veil_colour, veil_alpha(stops, float(y) / maxf(1.0, h - 1.0))))
 	# the particle counts follow the square root of the area, so a phone keeps enough of them to read
 	var density := 0.6 if minf(size.x, size.y) < 500.0 else 1.0
 	var amount := density * clampf(sqrt(w * h / REF_AREA), 0.3, 2.0)

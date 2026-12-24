@@ -6,17 +6,33 @@
 ## Portal.FIND_PORT, broadcast) and the host's beacon (lan_beacon.gd) answers {"t":"here","port":<its relay's TCP port>}; the
 ## answer's source address is the host. Nothing here blocks: poll from a _process. The static helpers decide what the plugin's
 ## network info means (phone_gateway) and where an ask goes (targets).
+## An address the player gave (`direct`) is asked over TCP too, on the relay's port, when UDP stays quiet: a firewall may drop one
+## and let the other through. What that line did is `tcp_state`, which says why a join failed.
 extends RefCounted
 
 const LanBeacon := preload("res://lan_beacon.gd")
+const Portal := preload("res://portal.gd")
 
 const EVERY_MS := 1000 # between two asks
+const TCP_AFTER_MS := 3000 # UDP alone for this long, then TCP too
+const TCP_WAIT_MS := 3000 # one TCP ask
+const TCP_REFUSED_MS := 2800 # an error sooner than this is the device saying no; a later one is nobody there
 
 var _udp := PacketPeerUDP.new()
 var _find_port := 0
 var _to: PackedStringArray = []
 var _next_ms := 0
-var want := 0 # the relay port asked for: only a beacon of a relay on that port counts (another app's or check's relay does not)
+var direct := "" # the address the player gave or the last host's; "" = no TCP ask
+var direct_port := 0 # its relay port, 0 = `want`
+var tcp_state := "" # "refused" = the device answers but no game is open; "denied" = a relay answers, not for this code or pair;
+	# "old" = the relay of an app from before `find` (0.1.0-alpha.1), which takes the line for a player outside a room; "" = nothing heard
+var _tcp: StreamPeerTCP = null
+var _tcp_since := 0
+var _tcp_next := 0
+var _tcp_sent := false
+var _tcp_buf := ""
+var want := 0 # the relay port asked for: only a beacon of a relay on a port a host may use counts (_host_port)
+var found_port := 0 # the TCP port of the relay at `found`: what the caller dials, which is not always `want`
 var found := "" # the first host that answered for `want`, "" while none has
 var room := "" # The room code typed (upper case): the ask names it and only the host that holds it counts; "" = any host
 var pair := "" # The pair id asked for (Continue): only the host that holds the room of that pair counts; "" = not a pair ask
@@ -36,6 +52,7 @@ func _init(find_port: int, relay_port: int, to: PackedStringArray, p_room := "",
 	_find_port = find_port
 	want = relay_port
 	_to = to
+	_tcp_next = Time.get_ticks_msec() + TCP_AFTER_MS
 	_udp.set_broadcast_enabled(true)
 	_udp.bind(0, "0.0.0.0") # IPv4 only: an IPv6 socket neither sends nor hears an IPv4 broadcast everywhere
 
@@ -46,10 +63,7 @@ func poll(now := Time.get_ticks_msec()) -> String:
 		return found
 	if now >= _next_ms:
 		_next_ms = now + EVERY_MS
-		var pair_ask := {"t": "find", "pair": pair}
-		if alone:
-			pair_ask["alone"] = 1
-		var ask := JSON.stringify(pair_ask if pair != "" else ({"t": "find", "room": room} if room != "" else {"t": "find"})).to_utf8_buffer()
+		var ask := _ask().to_utf8_buffer()
 		for a in _to:
 			_udp.set_dest_address(a, _find_port)
 			_udp.put_packet(ask) # a network that is not there (no default route) is an error here, and nothing to act on
@@ -58,20 +72,87 @@ func poll(now := Time.get_ticks_msec()) -> String:
 		n += 1
 		var msg := LanBeacon.parse(_udp.get_packet())
 		var ip := _udp.get_packet_ip()
-		if found == "" and msg.get("t") == "here" and _int(msg.get("port")) == want and ip != "" and not LanBeacon.ours(str(msg.get("id", ""))) \
-				and (pair == "" or str(msg.get("pair", "")) == pair) and (room == "" or str(msg.get("room", "")).to_upper() == room):
-			found = ip
-			found_room = str(msg.get("room", "")).to_upper()
-			found_game = str(msg.get("game", ""))
-			found_name = str(msg.get("name", ""))
-			found_key = str(msg.get("key", "")).to_upper()
-			found_pair = str(msg.get("pair", ""))
-			found_gname = str(msg.get("gname", ""))
+		_take(msg, ip)
+	if found == "" and direct != "" and (room != "" or pair != ""):
+		_poll_tcp(now)
 	return found
+
+
+func _ask() -> String:
+	var pair_ask := {"t": "find", "pair": pair}
+	if alone:
+		pair_ask["alone"] = 1
+	return JSON.stringify(pair_ask if pair != "" else ({"t": "find", "room": room} if room != "" else {"t": "find"}))
+
+
+func _take(msg: Dictionary, ip: String) -> void:
+	if found == "" and str(msg.get("t")) == "here" and _host_port(_int(msg.get("port"))) and ip != "" and not LanBeacon.ours(str(msg.get("id", ""))) \
+			and (pair == "" or str(msg.get("pair", "")) == pair) and (room == "" or str(msg.get("room", "")).to_upper() == room):
+		found = ip
+		found_port = _int(msg.get("port"))
+		found_room = str(msg.get("room", "")).to_upper()
+		found_game = str(msg.get("game", ""))
+		found_name = str(msg.get("name", ""))
+		found_key = str(msg.get("key", "")).to_upper()
+		found_pair = str(msg.get("pair", ""))
+		found_gname = str(msg.get("gname", ""))
+
+
+# One TCP ask at a time. A denied one waits longer before the next: every wrong code counts towards the host's backoff.
+func _poll_tcp(now: int) -> void:
+	if _tcp == null:
+		if now < _tcp_next:
+			return
+		_tcp = StreamPeerTCP.new()
+		_tcp_since = now
+		_tcp_sent = false
+		_tcp_buf = ""
+		if _tcp.connect_to_host(direct, direct_port if direct_port > 0 else want) != OK:
+			_end_tcp(now, "")
+		return
+	_tcp.poll()
+	var st := _tcp.get_status()
+	if st == StreamPeerTCP.STATUS_CONNECTED:
+		if not _tcp_sent:
+			_tcp_sent = true
+			_tcp.put_data((_ask() + "\n").to_utf8_buffer())
+		var n := _tcp.get_available_bytes()
+		if n > 0:
+			_tcp_buf += _tcp.get_utf8_string(mini(n, LanBeacon.MAX_PACKET))
+		if _tcp_buf.contains("\n") or _tcp_buf.length() > LanBeacon.MAX_PACKET:
+			var msg := LanBeacon.parse(_tcp_buf.get_slice("\n", 0).to_utf8_buffer())
+			_take(msg, direct)
+			_end_tcp(now, "old" if msg.get("t") == "error" and msg.get("code") == "not_in_room" else "")
+			return
+	elif st != StreamPeerTCP.STATUS_CONNECTING:
+		if _tcp_sent:
+			_end_tcp(now, "denied")
+		else:
+			_end_tcp(now, "refused" if now - _tcp_since < TCP_REFUSED_MS else "")
+		return
+	if now - _tcp_since > TCP_WAIT_MS:
+		_end_tcp(now, "")
+
+
+func _end_tcp(now: int, state: String) -> void:
+	_tcp.disconnect_from_host()
+	_tcp = null
+	_tcp_next = now + (5000 if state == "denied" else 2000)
+	if state != "":
+		tcp_state = state
+
+
+# The port asked for, or one a host's relay may have taken instead (portal.gd LOCAL_PORTS_MORE). Another app's or check's relay does not
+# count; under COOP_LOCAL_PORT the list is empty and only `want` does.
+func _host_port(p: int) -> bool:
+	return p == want or (not Portal.LOCAL_PORTS_MORE.is_empty() and (p == Portal.LOCAL_PORT or p in Portal.LOCAL_PORTS_MORE))
 
 
 func close() -> void:
 	_udp.close()
+	if _tcp != null:
+		_tcp.disconnect_from_host()
+		_tcp = null
 
 
 ## Where one ask goes: the limited broadcast (the link of the network the system routes it to) and, for every private IPv4 address
@@ -82,8 +163,9 @@ static func targets(addrs: PackedStringArray) -> PackedStringArray:
 	var out := PackedStringArray(["255.255.255.255"])
 	for a in addrs:
 		var p := a.split(".")
-		if p.size() == 4:
-			var b := "%s.%s.%s.255" % [p[0], p[1], p[2]]
+		if p.size() == 4 and not a.begins_with("100."): # Tailscale carries no broadcast
+			# Hamachi and Radmin VPN are one /8 that carries broadcasts
+			var b := "%s.255.255.255" % p[0] if Portal.is_virtual_ipv4(a) else "%s.%s.%s.255" % [p[0], p[1], p[2]]
 			if not b in out:
 				out.append(b)
 	return out

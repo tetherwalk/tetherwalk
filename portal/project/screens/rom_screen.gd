@@ -9,7 +9,9 @@ extends RefCounted
 
 const BgThemes := preload("res://bg_themes.gd")
 const CrashLog := preload("res://crash_log.gd")
+const FileGuess := preload("res://file_guess.gd")
 const Lang := preload("res://lang.gd")
+const ModifiedScreen := preload("res://screens/modified_screen.gd")
 const Notices := preload("res://notices.gd")
 const Portal := preload("res://portal.gd")
 const RomCover := preload("res://rom_cover.gd")
@@ -23,10 +25,12 @@ const UITheme := preload("res://ui_theme.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
 
 var shell # main.gd: owns this controller and holds the state it works on
+var modified: ModifiedScreen # games whose content the app does not know: played alone (modified_library.gd)
 
 
 func _init(main) -> void:
 	shell = main
+	modified = ModifiedScreen.new(main)
 
 
 func _label(text: String) -> Label:
@@ -51,7 +55,8 @@ func _browse() -> void:
 func _picked_rom(p: String) -> void:
 	var r = shell.library.import_file(p)
 	if r.has("error"):
-		_rom_problem(r, p)
+		if str(r.get("reason", "")) != "unsupported" or not modified.take_rom(p):
+			_rom_problem(r, p)
 		return
 	shell.info_label.hide()
 	var save = shell.library.save_path(r.sha1)
@@ -81,7 +86,8 @@ func _browse_patch() -> void:
 func _picked_patch(p: String) -> void:
 	var r = shell.hacks.add_patch(shell.library, p)
 	if r.has("error"):
-		_patch_problem(r, p)
+		if str(r.get("reason", "")) != "unsupported_hack" or not modified.take_patch(p):
+			_patch_problem(r, p)
 		return
 	_select_rom(r.sha1)
 	_fill_roms()
@@ -102,7 +108,7 @@ func _rom_problem(r: Dictionary, path: String) -> void:
 	var raw := str(r.get("error", ""))
 	match str(r.get("reason", "")):
 		"unsupported":
-			Notices.open("D4", shell, {}, {"other": _browse, "list": _show_supported})
+			Notices.open("D4", shell, {"why": FileGuess.sentence(FileGuess.of_file(path))}, {"other": _browse, "list": _show_supported})
 		"save_failed":
 			Notices.open("D6", shell, {"details": raw}, {"retry": _picked_rom.bind(path)})
 		_:
@@ -211,6 +217,7 @@ func _fill_roms() -> void:
 			caption = Lang.t("Missing the patch file. Add it again.")
 		shell.roms_box.add_child(_rom_row(h.sha1, h.name, shell.library.cover_path(h.sha1) if shell.library.has_cover(h.sha1) else "", caption, st.ok,
 			func(): _ask_delete(h.sha1, h.name, true)))
+	modified.fill(shell.roms_box)
 	shell.lobby_ctl._refresh_play()
 	_refresh_backdrop()
 
@@ -248,7 +255,7 @@ func _rom_row(sha1: String, rom_title: String, cover_file: String, caption: Stri
 			shell.play_ctl._open_slots()})
 	actions.append({"text": Lang.t("Delete"), "kind": "danger", "name": "DeleteRom", "on": on_delete})
 	actions.append({"text": Lang.t("Cancel"), "cancel": true})
-	trailing.add_child(shell.play_ctl._overflow_button(Lang.t("More"), func(): UI.choice(rom_title, "", actions, {"name": "rom_menu"})))
+	trailing.add_child(shell.play_ctl._overflow_button(Lang.t("More"), func(): UI.choice(rom_title, "", actions, {"name": "rom_menu", "menu": true})))
 	var row := UI.list_row(rom_title, caption, func():
 		if usable and sha1 != shell.selected_rom:
 			_select_rom(sha1)

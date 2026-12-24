@@ -211,17 +211,17 @@ static func format_date(unix: int) -> String:
 
 ## [portal] confirm_quit: ask before leaving a game
 static func confirm_quit() -> bool:
-	return read_in("portal", "confirm_quit", true) != false
+	return not is_same(read_in("portal", "confirm_quit", true), false)
 
 
 ## [portal] clipboard_code: the Join row offers a room code found on the clipboard
 static func clipboard_code() -> bool:
-	return read_in("portal", "clipboard_code", true) != false
+	return not is_same(read_in("portal", "clipboard_code", true), false)
 
 
 ## [achievements] toasts: the notice when an achievement is earned (the record is kept either way)
 static func achievement_toasts() -> bool:
-	return read_in("achievements", "toasts", true) != false
+	return not is_same(read_in("achievements", "toasts", true), false)
 
 
 # ---- the rows of the settings pages  ---------------------------------------------------------------------------------------

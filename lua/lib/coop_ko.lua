@@ -16,7 +16,8 @@
 --   * mid pair battle the stub (patches/coop.c, pool_count) gives a fainted battler no replacement when its player has none of
 --     their own left, and with the last-Pokémon-in-turns rule off by default (lib/rules.lua last_mon_turns) that player only
 --     watches: the partner chooses for its own Pokémon every turn.
--- A party with a Pokémon marked fallen (permadeath, lib/challenge.lua) is the challenge's to handle: no whiteout here.
+-- A Pokémon marked fallen (permadeath, lib/challenge.lua) that still has HP (Soul Link's linked one, kept as the last)
+-- fights alone as the game has it, so no whiteout; it never joins a pair battle. With 0 HP it is one more fainted one.
 -- State (self.ko): nil, or { state = "white" | "whiting" | "heal" | "healing", wf = the routine's first frame, money0, bld }.
 local pair = require("lib.pair")
 local mailbox = require("lib.mailbox")
@@ -33,7 +34,7 @@ return function(Coop, D)
 
   Coop.KO_SETTLE = 8 -- frames the party must stay with nothing standing (a heal, a revive or a party write just ran) before the whiteout
 
-  --- Whether the party has Pokémon and none of them can fight (no egg, some HP), and none is marked fallen by the challenge.
+  --- Whether the party has Pokémon and none of them can fight (no egg, some HP).
   ---@return boolean
   function Coop:_ko_none()
     local m = self.env.mem
@@ -44,7 +45,6 @@ return function(Coop, D)
     for i = 1, n do
       local p = party:sub((i - 1) * pair.MON_BYTES + 1, i * pair.MON_BYTES)
       if mon.has(p) then
-        if mon.marked(p) then return false end
         if not mon.egg(p) and mon.hp(p) > 0 then return false end
         any = any or not mon.egg(p)
       end
@@ -52,9 +52,23 @@ return function(Coop, D)
     return any
   end
 
+  --- Whether this player has Pokémon and none for a pair battle: fainted, or marked fallen (lib/pair.lua eligible).
+  ---@return boolean
+  function Coop:_none_to_pair()
+    local m = self.env.mem
+    local n = math.min(m.read8(A.gPlayerPartyCount), K.PARTY_SIZE)
+    return n > 0 and #pair.eligible(pair.party_bytes(m), n) == 0
+  end
+
   --- Every frame (Coop:on_frame): watches for a party with nothing standing and runs the whiteout or the heal.
   function Coop:_ko_tick()
     local k, m = self.ko, self.env.mem
+    -- a reset: the mailbox is gone, so what was under way belongs to the life before. The loaded game is in the world before the
+    -- patch is in again (Coop:_new_life), and its money is its save's own.
+    if k and self.box:u32("MAGIC") ~= mailbox.MAGIC then
+      self.ko = nil
+      return
+    end
     if not k then
       if not self.ingame or not self.save:overworld() or not loader.installed(self.env) then self.ko_since = nil return end
       local still = not self.pair:busy() and not self.pb_request and not self.pending and not self.lend and not self.bp

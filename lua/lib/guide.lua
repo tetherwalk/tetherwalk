@@ -82,7 +82,7 @@ local function clean(s) return ((s or ""):gsub("%c", ""):sub(1, M.MAX_NAME)) end
 ---@param sp integer species id
 ---@return string? name
 function M.species_name(mem, sp)
-  if not (M.NAME_BASE and mem and type(sp) == "number" and sp > 0) then return nil end
+  if not (M.NAME_BASE and mem and math.type(sp) == "integer" and sp > 0 and sp < 0x10000) then return nil end
   local n = clean(invite.title(trade.untext(mem.readRange(M.NAME_BASE + sp * M.NAME_ROW, M.NAME_LEN))))
   return n ~= "" and n or nil
 end

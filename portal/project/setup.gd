@@ -7,56 +7,47 @@
 ##   - Shown once, at the first launch, over the lobby (main.gd _show_setup). Never inside Play, Create a room, Join or a Local game,
 ##     and never to a guest who is joining: due is false for a guest and for a game that is open. A headless run shows nothing unless
 ##     it asks (force_headless / COOP_SETUP).
-##   - Four steps: Welcome (language, theme), Your ROM (the ROM), Your controls (UI size, what this device has) and How you play (the
-##     starting settings of the next new game). "Skip setup" is on every step, always visible and focusable: it ends the assistant at
+##   - Three steps: Welcome (language, theme), Your ROM (the ROM) and Your controls (UI size, what this device has). "Skip setup" is on every step, always visible and focusable: it ends the assistant at
 ##     once and keeps what was chosen so far; whatever was not chosen stays at its default. Esc, a controller's B and the Android back
 ##     button go back a step (on the first step they skip).
 ##   - A skipped setup leaves a deferred banner on the lobby, once (banner_due / mark_banner): "Finish setup" or "Not now".
-##   - The profile picked on the last step is stored as [portal] `default_profile`: the slot screen's create card starts with it, so the
-##     game the player creates next is seeded with that profile (Profiles.seed_slot). A profile is a template for a slot nobody has
-##     started: it is never applied to a save that exists.
 ##   - Settings > About > "Run setup again" opens it again (a new run never clears a flag by itself).
 ##   - An existing player (tutorial_seen or first_run_seen set before this build) reads as "done": migrate() writes it once.
 ## 
 ## The explanation of a choice is in its "i" button (UI.info_button), never inline text.
 extends Control
 
-signal finished(outcome: String) # SKIPPED or DONE; main.gd stores the flag and the profile
+signal finished(outcome: String) # SKIPPED or DONE; main.gd stores the flag
 signal browse_requested # "Add a ROM": main.gd opens its file picker and tells back with set_rom
 signal ui_size_changed # the UI size was picked: main.gd re-fits the window at once
 
 const Lang := preload("res://lang.gd")
 const UI := preload("res://ui.gd")
-const UITheme := preload("res://ui_theme.gd")
 const UIScale := preload("res://ui_scale.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
 const Settings := preload("res://settings.gd")
-const Profiles := preload("res://profiles.gd")
 const Tutorial := preload("res://tutorial.gd")
 
 const KEY := "setup"
-const PROFILE_KEY := "default_profile"
 const DONE := "done"
 const SKIPPED := "skipped"
 const WIDTH := 640 # the card; the text wraps inside
 const BANNER_KEY := "setup_banner" # "seen" once the deferred banner was shown
-const STEPS := 4
+const STEPS := 3
 const STEP_WELCOME := 0
 const STEP_ROM := 1
 const STEP_CONTROLS := 2
-const STEP_PLAY := 3
-const PROFILES: Array[String] = ["", "recommended", "relaxed", "challenge"] # "" = the default settings; the others are Profiles.LIST ids
 
 static var force_headless := false # the checks that show the assistant on purpose set this (a headless run shows none otherwise)
 
 var kinds: Array = ["keyboard"]
 var keys: Dictionary = {}
 var index := 0
-var profile := "" # the starting profile picked (a Profiles id, "" = the default settings)
-var lacks: Array = [] # options the game lacks (Profiles.available hides a profile made only of those)
 var cfg: ConfigFile # the portal's cfg: language, theme and UI size are stored as they are picked
 var config_path := ""
 var rom_name := "" # the game already in the library ("" = none yet)
+var advance_s := 1.0 # after a first ROM is added, its name stays this long before the next step
+var _shown := 0 # counts the steps drawn: a pending move on is for one of them only
 var language_touched := false # main.gd redraws the lobby in the new language when it ends
 var rom_label: Label
 var title_label: Label
@@ -67,6 +58,7 @@ var next_button: Button
 var skip_button: Button
 var frame_v: VBoxContainer
 var page_box: VBoxContainer
+var _below: Control # takes the height a short step leaves, so Back and Next stay under its card
 
 
 # ---- the flag ----------------------------------------------------------------------------------------------------------------
@@ -90,7 +82,7 @@ static func reset(cfg: ConfigFile) -> void:
 static func migrate(cfg: ConfigFile) -> bool:
 	if state(cfg) != "":
 		return false
-	if cfg.get_value("portal", "tutorial_seen", false) == true or cfg.get_value("portal", "first_run_seen", false) == true:
+	if is_same(cfg.get_value("portal", "tutorial_seen", false), true) or is_same(cfg.get_value("portal", "first_run_seen", false), true):
 		mark(cfg, DONE)
 		return true
 	return false
@@ -105,14 +97,6 @@ static func mark_banner(c: ConfigFile) -> void:
 	c.set_value("portal", BANNER_KEY, "seen")
 
 
-static func default_profile(cfg: ConfigFile) -> String:
-	return str(cfg.get_value("portal", PROFILE_KEY, ""))
-
-
-static func set_default_profile(cfg: ConfigFile, id: String) -> void:
-	cfg.set_value("portal", PROFILE_KEY, id)
-
-
 ## Whether to open it now: not set up yet, the player is not a guest joining a room and no game is open. A headless run only on request.
 static func due(cfg: ConfigFile, guest := false, in_game := false) -> bool:
 	if guest or in_game or state(cfg) != "":
@@ -124,14 +108,12 @@ static func due(cfg: ConfigFile, guest := false, in_game := false) -> bool:
 
 # ---- the screen --------------------------------------------------------------------------------------------------------------
 
-func setup(device_kinds: Array, key_map: Dictionary, start_profile := "", start := 0, p_lacks: Array = [], p_cfg: ConfigFile = null, p_path := "", p_rom := "") -> void:
+func setup(device_kinds: Array, key_map: Dictionary, start := 0, p_cfg: ConfigFile = null, p_path := "", p_rom := "") -> void:
 	cfg = p_cfg if p_cfg != null else ConfigFile.new()
 	config_path = p_path
 	rom_name = p_rom
 	kinds = device_kinds
 	keys = key_map
-	lacks = p_lacks
-	profile = start_profile if start_profile in _profile_ids() else ""
 	index = clampi(start, 0, STEPS - 1)
 	name = "setup_assistant"
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -151,10 +133,12 @@ func setup(device_kinds: Array, key_map: Dictionary, start_profile := "", start 
 	skip_button.name = "setup_skip"
 	skip_button.flat = true
 	skip_button.size_flags_horizontal = Control.SIZE_SHRINK_END
-	skip_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long translation wraps to two lines instead of widening the page
-	skip_button.custom_minimum_size.x = 168.0
+	UI.on_class(skip_button, func(cls: Dictionary): # on a phone a long translation wraps to two lines instead of widening the page; a wide window has room for one
+		var narrow: bool = cls.width == UIScale.COMPACT
+		skip_button.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART if narrow else TextServer.AUTOWRAP_OFF
+		skip_button.custom_minimum_size.x = 168.0 if narrow else 0.0)
 	top.add_child(skip_button)
-	frame_v.add_child(top)
+	frame_v.add_child(UI.centred(top, WIDTH + 40)) # on a wide window the steps and their buttons stay together
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	frame_v.add_child(scroll)
 	var nav := HBoxContainer.new()
@@ -167,7 +151,20 @@ func setup(device_kinds: Array, key_map: Dictionary, start_profile := "", start 
 	next_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	nav.add_child(back_button)
 	nav.add_child(next_button)
-	frame_v.add_child(nav)
+	var nav_row := UI.centred(nav, WIDTH + 40)
+	frame_v.add_child(nav_row)
+	_below = Control.new()
+	_below.name = "setup_below"
+	_below.hide()
+	frame_v.add_child(_below)
+	var content := scroll.get_child(0) as Control
+	var fit := func(): _fit_nav.call_deferred(top, content, nav_row)
+	frame_v.resized.connect(fit)
+	content.minimum_size_changed.connect(fit)
+	tree_entered.connect(func():
+		# the view changed: the spare height is let go first, or it would hold the page taller than a smaller window
+		get_viewport().size_changed.connect(_view_changed.bind(fit))
+		fit.call())
 	pg[0].add_child(frame_v)
 	add_child(pg[0])
 	page_box = pg[1]
@@ -179,15 +176,27 @@ func setup(device_kinds: Array, key_map: Dictionary, start_profile := "", start 
 	body = VBoxContainer.new()
 	body.add_theme_constant_override("separation", 12)
 	c.add_child(body)
+	tree_entered.connect(func(): _focus_way_on.call_deferred()) # the first opening builds the step before the screen is in the tree
 	_show()
 
 
-func _profile_ids() -> Array:
-	var out: Array = [""]
-	for id in PROFILES:
-		if id != "" and not Profiles.find(id).is_empty() and Profiles.available(false, lacks).any(func(p): return p.id == id):
-			out.append(id)
-	return out
+func _view_changed(fit: Callable) -> void:
+	_below.hide()
+	_below.custom_minimum_size.y = 0.0
+	fit.call()
+
+
+# Where the step is shorter than the view (a tablet, a monitor) Back and Next sit under the card. A step that scrolls, and a phone,
+# keep them at the bottom of the screen.
+func _fit_nav(top: Control, content: Control, nav_row: Control) -> void:
+	if not is_inside_tree() or not is_instance_valid(_below):
+		return
+	var spare := 0.0
+	if not UI.is_bar(UI.class_of(self)):
+		var gap := float(frame_v.get_theme_constant("separation"))
+		spare = frame_v.size.y - top.size.y - content.get_combined_minimum_size().y - nav_row.size.y - 3.0 * gap
+	_below.visible = spare >= 1.0
+	_below.custom_minimum_size.y = floorf(maxf(0.0, spare))
 
 
 func _go(i: int) -> void:
@@ -211,6 +220,7 @@ func back() -> void:
 
 
 func _show() -> void:
+	_shown += 1
 	step_label.text = Lang.t("Step %d of %d") % [index + 1, STEPS]
 	skip_button.text = Lang.t("Skip setup")
 	back_button.text = Lang.t("Back")
@@ -234,8 +244,8 @@ func _show() -> void:
 			var add := UI.button(Lang.t("Add a ROM"), func(): browse_requested.emit())
 			add.name = "setup_add_rom"
 			body.add_child(add)
-			set_rom(rom_name)
-		STEP_CONTROLS:
+			rom_label.text = rom_name if rom_name != "" else Lang.t("No ROM added yet")
+		_:
 			title_label.text = Lang.t("Your controls")
 			body.add_child(_ui_size_row())
 			for id in ["menu", "keys"]:
@@ -244,23 +254,47 @@ func _show() -> void:
 						body.add_child(UI.label(s.title, "DimLabel"))
 						for line in s.lines:
 							body.add_child(UI.label(line))
-		_:
-			title_label.text = Lang.t("How you play")
-			body.add_child(UI.label(Lang.t("Starting settings"), "DimLabel"))
-			var group := ButtonGroup.new()
-			for id: String in _profile_ids():
-				body.add_child(_profile_row(id, group))
 	back_button.visible = index > 0
 	next_button.text = Lang.t("Done") if index == STEPS - 1 else Lang.t("Next")
-	if next_button.is_inside_tree():
-		next_button.grab_focus.call_deferred() # Enter / A press the way on; Tab reaches Skip setup
+	_point_the_way()
+
+
+## One primary button, and the focus on it (Enter / A press it; Tab reaches Skip setup): Next, except on the ROM step while there is no ROM,
+## where the way on is adding one
+func _point_the_way() -> void:
+	var add := body.find_child("setup_add_rom", true, false) as Button
+	var lacking := add != null and rom_name == ""
+	next_button.theme_type_variation = "" if lacking else "PrimaryButton"
+	if add != null:
+		add.theme_type_variation = "PrimaryButton" if lacking else ""
+	_focus_way_on.call_deferred()
+
+
+func _focus_way_on() -> void:
+	if not is_inside_tree():
+		return
+	var add := body.find_child("setup_add_rom", true, false) as Button
+	var b: Button = add if add != null and rom_name == "" else next_button
+	b.grab_focus()
 
 
 ## The game of the ROM step: its name once there is one in the library (main.gd tells after the picker), else what is missing
 func set_rom(p_name: String) -> void:
+	var first := rom_name == "" and p_name != ""
 	rom_name = p_name
+	if first and index == STEP_ROM and is_inside_tree():
+		# a method, not a lambda: Godot drops its connection when the assistant is freed before the timer fires
+		get_tree().create_timer(advance_s).timeout.connect(_move_on.bind(_shown))
 	if is_instance_valid(rom_label):
 		rom_label.text = p_name if p_name != "" else Lang.t("No ROM added yet")
+		if body.find_child("setup_add_rom", true, false) != null:
+			_point_the_way()
+
+
+# The first ROM was added on the step still showing: on to the next one. Back returns and nothing jumps again (there is a ROM by then).
+func _move_on(shown: int) -> void:
+	if shown == _shown and is_visible_in_tree():
+		_go(index + 1)
 
 
 # The portal language, live: the assistant redraws in it and main.gd redraws the lobby when it ends
@@ -333,30 +367,9 @@ func _labelled(caption: String, pick: Control) -> Control:
 	col.add_theme_constant_override("separation", 4)
 	col.add_child(UI.label(caption, "DimLabel"))
 	col.add_child(pick)
+	if pick is OptionButton:
+		UI.speak_option(pick, caption)
 	return col
-
-
-# One starting-settings choice: the pick (a toggle in a group) and its "i" with the explanation
-func _profile_row(id: String, group: ButtonGroup) -> Control:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	var title: String = Lang.t("The default settings") if id == "" else Lang.t(str(Profiles.find(id).name))
-	var pick := UI.button(title, func(): profile = id)
-	pick.name = "setup_profile_%s" % (id if id != "" else "default")
-	pick.toggle_mode = true
-	pick.button_group = group
-	pick.button_pressed = id == profile
-	pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pick.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long translated name wraps inside the button, never widens the page
-	pick.custom_minimum_size.x = 120.0
-	row.add_child(pick)
-	pick.tree_entered.connect(func(): UI.keep_words_whole(pick, 120.0)) # no word of the name breaks, in any style
-	UITheme.bind(pick, func(_n): UI.keep_words_whole(pick, 120.0))
-	var text: String = Lang.t(str(Profiles.find("original").desc)) if id == "" else Profiles.text_of(id)
-	var info := UI.info_button(title, text)
-	info.name = "setup_info_%s" % (id if id != "" else "default")
-	row.add_child(info)
-	return row
 
 
 func _unhandled_key_input(event: InputEvent) -> void:

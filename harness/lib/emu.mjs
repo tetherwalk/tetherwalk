@@ -24,6 +24,12 @@ export const LUA_MAIN = join(ROOT, 'lua', 'coop_main.lua');
 // player's mGBA never loads it.
 export const BENCH_UNLOCK = /^\w+$/.test(process.env.COOP_BENCH_UNLOCK ?? '') ? process.env.COOP_BENCH_UNLOCK : null;
 
+// A modified copy of a supported game: COOP_BENCH_ROM_AS=<record id> runs COOP_ROM, a modified image, the way the app does once its
+// check accepts it: a script loaded before the scenario's scripts names the record in COOP_ROM_BASE (lua/lib/romselect.lua find()).
+// The bench does not check the image first; the loader's own checks (site bytes, free ROM) stay on.
+export const BENCH_ROM_AS = /^\w+$/.test(process.env.COOP_BENCH_ROM_AS ?? '') ? process.env.COOP_BENCH_ROM_AS : null;
+const romAsScript = (id) => `COOP_ROM_BASE = "${id}"\n`;
+
 // Between two chunks the harness drains the in-process relay until it is idle (Duo.settle) instead of sleeping, the default
 // off Windows. It needs the host's `nodelay` (harness/host/coophost.c: the game's sockets send at once instead of waiting for an ACK
 // that comes a wall-clock time later); a host built before it answers =ERR and the pair sleeps as before (Duo.start says so).
@@ -92,6 +98,11 @@ export class Emu {
       const unlock = join(e.dir, 'bench-unlock.lua');
       writeFileSync(unlock, `COOP_BENCH_UNLOCK = "${BENCH_UNLOCK}"\n`);
       scripts = [unlock, ...scripts];
+    }
+    if (BENCH_ROM_AS && scripts.length) {
+      const as = join(e.dir, 'bench-rom-as.lua');
+      writeFileSync(as, romAsScript(BENCH_ROM_AS));
+      scripts = [as, ...scripts];
     }
     e.proc = spawn(HOST_EXE, [image ? '-' : rom, e.sav, ...scripts], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     live.add(e);

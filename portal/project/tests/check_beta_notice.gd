@@ -16,12 +16,13 @@ const ChoiceDialog := preload("res://choice_dialog.gd")
 
 const ROOT := "user://f5_beta_notice_check"
 const ONLINE_WORDS := ["online", "create a room", "crear una sala", "salle"]
+# per language: the alpha word, the word for deleting, the path to the report zip, the line about playing together
 const EXPECT := {
-	"en": ["alpha", "erased", "Settings > About > Send the report", "Online games are being built and will be switched on soon"],
-	"es": ["alfa", "se borran tus partidas", "Ajustes > Acerca de > Enviar el informe", "Las partidas online se están preparando y llegarán pronto"],
-	"de": ["Alpha", "Spiele weg", "Einstellungen > Info > Bericht senden", "Online-Spiele sind in Arbeit und werden bald freigeschaltet"],
-	"fr": ["alpha", "supprimées", "Réglages > À propos > Envoyer le rapport", "Les parties en ligne sont en préparation et seront bientôt activées"],
-	"it": ["alpha", "cancellate", "Impostazioni > Informazioni > Invia il rapporto", "Le partite online sono in preparazione e saranno attivate presto"],
+	"en": ["alpha", "deletes your games", "Settings > About > Send the report", "Playing together works on the same Wi-Fi or over a virtual network."],
+	"es": ["alfa", "se borran tus partidas", "Ajustes > Acerca de > Enviar el informe", "Se puede jugar juntos en la misma wifi o por una red virtual."],
+	"de": ["Alpha", "deine Spiele", "Einstellungen > Info > Bericht senden", "Zusammen spielen geht im selben WLAN oder über ein virtuelles Netzwerk."],
+	"fr": ["alpha", "supprime tes parties", "Réglages > À propos > Envoyer le rapport", "Jouer à deux fonctionne sur le même Wi-Fi ou via un réseau virtuel."],
+	"it": ["alpha", "cancella le tue partite", "Impostazioni > Informazioni > Invia il rapporto", "Si può giocare insieme sulla stessa rete Wi-Fi o tramite una rete virtuale."],
 }
 
 var failed := 0
@@ -95,7 +96,14 @@ func _run() -> void:
 			if not body.contains(w) and not Lang.t("This is an alpha").contains(w):
 				miss.append(w)
 		ok("words_" + code, miss.is_empty(), str(miss))
-	# the shipped scope (no report zip in the UI): no word of "Send the report", the online line stays, feedback goes to GitHub Issues
+	# three short sentences after the title, in both variants, and no promise of anything to come
+	for shipped_scope: bool in [false, true]:
+		BetaScope.active = shipped_scope
+		Lang.set_code("en")
+		var plain_body := BetaNotice.body()
+		ok("three_sentences_%s" % ("shipped" if shipped_scope else "full"), plain_body.split("\n\n").size() == 3 and plain_body.length() < 300
+			and not plain_body.contains("soon") and not plain_body.contains("being built"), "%d %s" % [plain_body.length(), plain_body])
+	# the shipped scope (no report zip in the UI): no word of "Send the report"
 	BetaScope.active = true
 	for code in EXPECT:
 		Lang.set_code(code)
@@ -104,10 +112,19 @@ func _run() -> void:
 		if shipped.contains(EXPECT[code][2]) or shipped.contains(Lang.t("Send the report")):
 			wrong.append("still sends the player to the report zip")
 		if not shipped.contains(EXPECT[code][3]):
-			wrong.append("online line")
-		if not shipped.contains("GitHub-Issues" if code == "de" else "GitHub Issues"):
-			wrong.append("GitHub Issues")
+			wrong.append("playing together line")
+		if not shipped.contains(Lang.t("Save files")) or not shipped.contains(Lang.t("Export this save (.sav)")):
+			wrong.append("how to keep a game outside the app")
 		ok("shipped_words_" + code, wrong.is_empty(), str(wrong))
+	Lang.set_code("en")
+	BetaNotice.open(root, func(): pass)
+	await process_frame
+	var plain := dlg("beta_notice_dialog")
+	ok("shipped_has_no_button_to_the_zip", plain != null and plain.find_child("ok", true, false) != null and plain.find_child("backup", true, false) == null)
+	if plain != null:
+		plain.confirm()
+	await process_frame
+	await process_frame
 	# the Voice section carries the Experimental mark while voice is offered only on the Wi-Fi rule
 	var vsc := SettingsScreen.new()
 	root.add_child(vsc)

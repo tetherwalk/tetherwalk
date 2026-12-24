@@ -55,6 +55,7 @@ func _initialize() -> void:
 	# the calls built from typed text
 	ok("connect_call_escapes_host", Portal.connect_call('h"); os.exit() --', 1, "") == 'coop.host("h\\"); os.exit() --", 1)', Portal.connect_call('h"); os.exit() --', 1, ""))
 	ok("connect_call_trio_room", Portal.connect_call("h", 1, "", 3) == 'coop.host("h", 1, 3)' and Portal.connect_call("h", 1, "", 2) == 'coop.host("h", 1)' and Portal.connect_call("h", 1, "ab12", 3) == 'coop.join("AB12", "h", 1)')
+	ok("connect_call_known_seat", Portal.connect_call("h", 1, "ab12", 2, 2) == 'coop.join("AB12", "h", 1, 2)' and Portal.connect_call("h", 1, "ab12~kk", 2, 0) == 'coop.join("AB12~KK", "h", 1, 0)')
 	ok("connect_call_plain", Portal.connect_call("h", 1, "ab12") == 'coop.join("AB12", "h", 1)')
 	print("TL done (%d checks, %d failed)" % [checks, failed])
 	quit(1 if failed > 0 else 0)

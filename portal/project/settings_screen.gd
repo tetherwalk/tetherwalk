@@ -14,6 +14,7 @@
 extends VBoxContainer
 
 signal closed
+signal shortcuts_requested                  # Settings > Controls > Controller > Keys and buttons list (main.gd opens it)
 signal requested(id: String, value: Variant) # a guest asks the host for a shared setting
 signal changed(id: String, value: Variant)   # in a game: a setting of this player was changed (id "" = cheat mode was enabled)
 signal touch_changed                         # an option of the on-screen controls changed (main.gd applies it to the pad)
@@ -136,6 +137,7 @@ var tabs: TabContainer # the pages (its own tab row hidden: the rail or the drop
 var head: Control # Back and the title (a wide view), or Back and the page drop-down (a compact one): one 56-unit bar
 var back_button: Button
 var title_label: Label
+var rail_scroll: ScrollContainer # the categories and, under them, the pages
 var rail_sep: HSeparator # between the category buttons and the page buttons of the rail
 var page_label: Label # "Pages", in front of the compact page drop-down
 var page_pick: OptionButton # a compact width (a phone upright): the pages as a drop-down in the header bar
@@ -191,6 +193,7 @@ var return_home := false # the search was started from the category list: emptyi
 var rail_search: VBoxContainer # where the search field sits on a wide view (above the categories)
 var _booting := true
 var _compact := false # the size class of the last layout (_lay)
+var _short := false # a rail in a short view (a phone sideways)
 var _rules_head_on := false # the Rules header has something to show for the category shown
 var search_field: LineEdit
 var level_pick: OptionButton
@@ -256,7 +259,7 @@ func setup(s: Settings, c: ConfigFile, path: String, game_view: Dictionary = {},
 	rail_search = VBoxContainer.new() # the search field sits here on a wide view (_lay)
 	rail_search.name = "rail_search"
 	rail.add_child(rail_search)
-	var rail_scroll := ScrollContainer.new()
+	rail_scroll = ScrollContainer.new()
 	rail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	rail_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rail_scroll.follow_focus = true
@@ -331,7 +334,7 @@ func setup(s: Settings, c: ConfigFile, path: String, game_view: Dictionary = {},
 			rail.add_child(obs_note) # under the page buttons, not one of them (the rail's buttons are one per page)
 			continue
 		var at := page_buttons.get_child_count()
-		var b := UI.button(Lang.t(page), func(): tabs.current_tab = at)
+		var b := UI.button(Lang.t(SoundPrefs.page_text(page)), func(): tabs.current_tab = at)
 		b.toggle_mode = true
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long name wraps inside the rail instead of widening it
@@ -370,7 +373,7 @@ func setup(s: Settings, c: ConfigFile, path: String, game_view: Dictionary = {},
 	pad_conf.focus.call_deferred(back_button) # a controller starts on Back
 
 
-# The row above the page: on a compact width the category and the page as drop-downs, always the global search and the level
+# The row above the page: on a compact width the page as a drop-down, the global search (its list of categories and its results) and the level
 func _build_tools() -> Control:
 	tools = HFlowContainer.new()
 	tools.name = "tools"
@@ -382,6 +385,7 @@ func _build_tools() -> Control:
 	page_pick = OptionButton.new()
 	UI.scroll_popup(page_pick)
 	page_pick.name = "page_pick"
+	UI.speak_option(page_pick, page_label.text)
 	page_pick.custom_minimum_size = Vector2(220, UITheme.MIN_BUTTON)
 	page_pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	page_pick.clip_text = true
@@ -390,6 +394,7 @@ func _build_tools() -> Control:
 	tools.add_child(page_pick)
 	search_field = UI.edit(Lang.t("Search settings"))
 	search_field.name = "search"
+	UI.speak(search_field, Lang.t("Search settings"))
 	search_field.clear_button_enabled = true
 	search_field.custom_minimum_size.x = 200
 	search_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -398,6 +403,7 @@ func _build_tools() -> Control:
 	level_pick = OptionButton.new()
 	UI.scroll_popup(level_pick)
 	level_pick.name = "level_pick"
+	UI.speak_option(level_pick, Lang.t("Level of detail"))
 	level_pick.set_meta("opt_id", "ui/settings_level")
 	level_pick.custom_minimum_size = Vector2(150, UITheme.MIN_BUTTON)
 	for i in OptionMeta.LEVELS.size():
@@ -468,20 +474,56 @@ func _on_page(i: int) -> void:
 		cb.theme_type_variation = "RailButtonOn" if on else "RailButton"
 	# the pages of this category only: the rail's page buttons and the compact page drop-down
 	var mine: Array = CAT_PAGES.get(cat, [])
-	rail_sep.visible = mine.size() > 1
 	page_pick.clear()
 	for b: Button in page_buttons.get_children():
 		var in_cat: bool = b.name in mine
-		b.visible = in_cat and mine.size() > 1
 		if in_cat:
-			page_pick.add_item(Lang.t(str(b.name)), b.get_index())
+			page_pick.add_item(Lang.t(SoundPrefs.page_text(str(b.name))), b.get_index())
 			if b.get_index() == i:
 				page_pick.select(page_pick.item_count - 1)
-	page_title.text = Lang.t(name) if i != search_page else Lang.t("Search results")
+	_sync_pages()
+	page_title.text = Lang.t(SoundPrefs.page_text(name)) if i != search_page else Lang.t("Search results")
 	_fill_rules_head(cat)
 	if not _booting:
 		at_home = false # a page was opened (the category list is the first screen of a compact view only)
 	_sync_home()
+
+
+# The pages of the chosen category: buttons in the rail, except where the rail is too short to show them under the categories (they would
+# start out of sight, with nothing to say they are there): the drop-down above the page has them, and the rail shows the chosen category.
+func _sync_pages() -> void:
+	var cat := _nav._cat_of(_nav._page_at(tabs.current_tab))
+	var mine: Array = CAT_PAGES.get(cat, [])
+	rail_sep.visible = mine.size() > 1 and not _short
+	for b: Button in page_buttons.get_children():
+		b.visible = b.name in mine and rail_sep.visible
+	var on := cat_buttons.get_node_or_null(NodePath("cat_" + cat)) as Control
+	if _short and on != null and is_inside_tree():
+		_show_in_rail.call_deferred(on)
+	if rail_sep.visible and is_inside_tree(): # the chosen category's pages come whole into view, the last one too
+		_show_in_rail.call_deferred(page_buttons)
+	if on != null and cat == "Help and about":
+		_wire_about.call_deferred(on)
+
+
+# Right from the Help and about category goes to the page's first button. The page begins with long text, so by geometry alone the
+# key went to the level picker at the top, and no arrow or D-pad led down from there.
+func _wire_about(cat_button: Control) -> void:
+	if not is_instance_valid(cat_button) or not cat_button.is_inside_tree():
+		return
+	cat_button.focus_neighbor_right = NodePath()
+	if about_box == null or not about_box.is_visible_in_tree():
+		return
+	for b: BaseButton in about_box.find_children("*", "BaseButton", true, false):
+		if b.is_visible_in_tree() and not b.disabled and b.focus_mode == Control.FOCUS_ALL:
+			cat_button.focus_neighbor_right = cat_button.get_path_to(b)
+			return
+
+
+func _show_in_rail(b: Control) -> void:
+	await get_tree().process_frame # its place is known once the rail is laid out
+	if is_instance_valid(b) and b.is_visible_in_tree():
+		rail_scroll.ensure_control_visible(b)
 
 
 # The first screen of a compact view is the list of categories; opening one shows its page. Everything the home screen hides or shows
@@ -492,8 +534,9 @@ func _sync_home() -> void:
 	cat_scroll.visible = home
 	tabs.visible = not home
 	rules_head.visible = _rules_head_on and not home
-	page_pick.visible = _compact and not home and page_pick.item_count > 1
-	page_label.visible = page_pick.visible
+	page_pick.visible = (_compact or _short) and not home and page_pick.item_count > 1
+	page_label.visible = page_pick.visible and _compact # a short row has no room for it: the drop-down says the page
+	search_field.visible = not _compact or home or query != "" # a phone: inside a page the options get its row; the list one step back has it
 	var name := _nav._page_at(tabs.current_tab)
 	if not _compact or home:
 		title_label.text = Lang.t("Settings")
@@ -532,6 +575,7 @@ func _fill_rules_head(cat: String) -> void:
 	var pick := OptionButton.new()
 	UI.scroll_popup(pick)
 	pick.name = "save_pick"
+	UI.speak_option(pick, Lang.t("Settings for"))
 	pick.custom_minimum_size = Vector2(220, UITheme.MIN_BUTTON)
 	pick.clip_text = true
 	pick.fit_to_longest_item = false
@@ -677,6 +721,8 @@ func _fit() -> void:
 func _lay(cls: Dictionary) -> void:
 	var focus := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
 	_compact = cls.width == UIScale.COMPACT
+	_short = not _compact and cls.short
+	page_pick.custom_minimum_size.x = 185.0 if _short else 220.0 # short: "Touch controls" in whole, before the search's hint
 	var side_back: bool = not _compact and cls.short
 	head.visible = not side_back
 	rail.visible = not _compact
@@ -694,11 +740,12 @@ func _lay(cls: Dictionary) -> void:
 		search_field.reparent(slot, false)
 		if not in_rail:
 			tools.move_child(search_field, 1)
-		search_field.custom_minimum_size.x = 0.0 if in_rail else 200.0
 		if focus == search_field:
 			search_field.grab_focus.call_deferred()
+	search_field.custom_minimum_size.x = 0.0 if in_rail else (85.0 if _short else 200.0) # short: one row with the drop-down and the level
 	# Up from the first category reaches the search box above it (left to the geometry, the rail's scroll made it skip to Back)
 	_wire_search_focus(in_rail)
+	_sync_pages()
 	_sync_home()
 	if focus != null and focus != back_button and focus != search_field and not focus.is_visible_in_tree(): # its twin in the other layout takes the focus
 		var twin: Control = cat_list.get_child(0) as Control if _compact else cat_buttons.get_child(0) as Control
@@ -717,6 +764,7 @@ func _wire_search_focus(in_rail: bool) -> void:
 			tree_entered.connect(_wire_search_focus_later.bind(in_rail), CONNECT_ONE_SHOT | CONNECT_DEFERRED)
 		return
 	first_cat.focus_neighbor_top = first_cat.get_path_to(search_field) if in_rail else NodePath()
+	search_field.focus_neighbor_bottom = search_field.get_path_to(first_cat) if in_rail else NodePath() # the rail may be scrolled down
 
 
 func _wire_search_focus_later(in_rail: bool) -> void:
@@ -779,7 +827,7 @@ func _fill(page: String, box: VBoxContainer) -> void:
 				box.add_child(_rows._note(Lang.t("These rules belong to this save file only. Every change is saved at once.") if not read_only \
 					else Lang.t("This save file already holds a save: its rules are shown but cannot be changed here. Delete the save file or start a new one with the same rules to change them.")))
 			else:
-				box.add_child(UI.label(Lang.t("They apply when a game starts. The room's host decides the shared rules."), "DimLabel"))
+				box.add_child(UI.label(Lang.t("These rules apply when a game starts. The room's host decides the shared ones."), "DimLabel"))
 			if not read_only:
 				box.add_child(_cheats._profiles_card())
 			var hack := _cheats._hack_card()
@@ -806,9 +854,10 @@ func _fill(page: String, box: VBoxContainer) -> void:
 		PAGE_TOUCH:
 			_controls._fill_touch(box)
 		PAGE_SOUND:
+			box.add_child(_rows._note(Lang.t("These settings are kept on this device only.")))
 			_controls._pref_rows(box, SoundPrefs.catalog(), sound.value, _controls._change_sound, "sound/", PAGE_SOUND)
-			_controls._pref_rows(box, VideoPrefs.catalog(), VideoPrefs.value, VideoPrefs.set_value, "video/", PAGE_SOUND)
-			_controls._pref_rows(box, AudioPrefs.catalog(), AudioPrefs.value, AudioPrefs.set_value, "audio/", PAGE_SOUND)
+			_controls._pref_rows(box, SoundPrefs.for_device(VideoPrefs.catalog()), VideoPrefs.value, VideoPrefs.set_value, "video/", PAGE_SOUND)
+			_controls._pref_rows(box, SoundPrefs.for_device(AudioPrefs.catalog()), AudioPrefs.value, AudioPrefs.set_value, "audio/", PAGE_SOUND)
 		PAGE_CONTROLLER:
 			box.add_child(_controls._experimental("controller"))
 			_controls._fill_controller(box)

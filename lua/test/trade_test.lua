@@ -35,6 +35,7 @@ local function side(party, opts)
     together = true, free = true, online = true, duel = opts.duel, rv = opts.reunite }
   x.t = trade.new(env, guard(function(msg) x.out[#x.out + 1] = json.decode(json.encode(msg)) end),
     { ok = function() return x.together end, online = function() return x.online end, free = function() return x.free end,
+      synced = function() return x.together end, peer_n = function() return 0 end,
       duel = function() return x.duel end, duel_go = function(f) x.go = f end, duel_allow = function(f) x.allow = f end,
       reunite = function() return x.rv and x.rv.view end,
       reunite_state = function() return x.rv.f, x.rv.v end,
@@ -305,6 +306,57 @@ function T.a_busy_partner_is_answered_with_what_it_does()
   assert(a.steps[1].ui == TR.MENU, "a free partner gets the usual menu")
 end
 
+-- neither game has a joint save yet: both save before the commit, then again after the trade
+local function unsaved_pair()
+  local a = side({ MINE, THEIRS2 }, { answers = { [TR.MENU] = { 0 }, [TR.PARTY_MENU] = { 0 }, [TR.ASK] = { 1 } } })
+  local b = side({ SHINY, THEIRS2 }, { answers = { [TR.ASK] = { 1 }, [TR.PARTY_MENU] = { 0 } } })
+  a.t.peer.unsaved = function() return true end
+  return a, b
+end
+local function first_of(x, ui)
+  for i, st in ipairs(x.steps) do if st.ui == ui then return i end end
+end
+
+function T.a_first_trade_saves_both_games_before_the_commit()
+  local a, b = unsaved_pair()
+  talk(a)
+  local committed_at
+  run(a, b, 120, function(msg) if msg.t == "tc" then committed_at = { a.saves, b.saves } end end)
+  assert(ended(a) and ended(b), "both closed")
+  assert(committed_at and committed_at[1] == 1 and committed_at[2] == 1, "both saved before the commit")
+  assert(a.saves == 2 and b.saves == 2 and first_of(a, TR.SAVE) < first_of(a, TR.SCENE))
+  assert(first_of(b, TR.SAVE) < first_of(b, TR.SCENE) and a.t.last.result == "done" and b.t.last.result == "done")
+end
+
+function T.no_save_before_the_commit_no_trade()
+  local a, b = unsaved_pair()
+  talk(a)
+  run(a, b, 2000, function(msg) return msg.t == "sr" end) -- the partner's "ready" never arrives
+  assert(ended(a) and ended(b), "both closed")
+  assert(party(a)[1] == MINE and party(b)[1] == SHINY, "nothing moved")
+  assert(next(a.t.committed) == nil and next(b.t.doubts) == nil)
+end
+
+function T.an_older_partner_is_not_asked_to_save_first()
+  local a, b = unsaved_pair()
+  talk(a)
+  run(a, b, 120, function(msg) if msg.t == "ta" then msg.js = nil end end)
+  assert(ended(a) and a.saves == 1 and b.saves == 1 and a.t.last.result == "done")
+end
+
+function T.a_partner_that_started_over_during_the_scene_gets_no_save_ask()
+  local a = side({ MINE, THEIRS2 }, { answers = { [TR.MENU] = { 0 }, [TR.PARTY_MENU] = { 0 }, [TR.ASK] = { 1 } } })
+  local b = side({ SHINY, THEIRS2 }, { answers = { [TR.ASK] = { 1 }, [TR.PARTY_MENU] = { 0 } } })
+  b.hold_at = TR.SCENE
+  talk(a)
+  run(a, b, 60)
+  b.t:lost() -- coop: the partner's game was loaded again
+  b.hold_at = nil
+  local asked
+  run(a, b, 60, function(msg) if msg.t == "sv" then asked = true end end)
+  assert(not asked and (b.saves or 0) == 0 and ended(b), "no joint save with a new life")
+end
+
 -- The commit ("tc") is lost: the partner gives up, keeps its doubt and asks; the answer redoes its side
 function T.lost_commit_is_redone_on_reconcile()
   local a = side({ MINE, THEIRS2 }, { answers = { [TR.MENU] = { 0 }, [TR.PARTY_MENU] = { 0 }, [TR.ASK] = { 1 } } })
@@ -319,6 +371,34 @@ function T.lost_commit_is_redone_on_reconcile()
   run(a, b, trade.RECONCILE_EVERY + 60)
   assert(party(b)[1]:sub(1, 8) == MINE:sub(1, 8), "redone after tz -> tc")
   assert(next(b.t.doubts) == nil and next(a.t.committed) == nil)
+end
+
+-- I's game stands still (a phone put away) after "tp": P votes, gives up and asks "tz"; the vote and the question reach I
+-- together. The "no" it answers is binding: the vote still queued never commits.
+function T.the_vote_and_the_question_arrive_together()
+  local a = side({ MINE, THEIRS2 }, { answers = { [TR.MENU] = { 0 }, [TR.PARTY_MENU] = { 0 }, [TR.ASK] = { 1 } } })
+  local b = side({ SHINY, THEIRS2 }, { answers = { [TR.ASK] = { 1 }, [TR.PARTY_MENU] = { 0 } } })
+  talk(a)
+  local queued, sent_tp = {}, false
+  local function keep(msg, from)
+    if msg.t == "tp" then sent_tp = true end
+    if from == b and sent_tp then queued[#queued + 1] = msg; return true end
+  end
+  for _ = 1, 100 do run(a, b, 1, keep); if sent_tp then break end end
+  run(a, b, 1, keep) -- "tp" delivered
+  assert(sent_tp, "tp went")
+  for _ = 1, 2 * trade.REPLY_TIMEOUT + 2 * trade.RECONCILE_EVERY do -- only P's game runs
+    for _, msg in ipairs(b.out) do queued[#queued + 1] = msg end
+    b.out = {}
+    b.t:tick(); stub(b)
+  end
+  local types = {}
+  for _, msg in ipairs(queued) do types[#types + 1] = msg.t end
+  assert(table.concat(types, " "):find("tr.-tz"), "queued: " .. table.concat(types, " "))
+  for _, msg in ipairs(queued) do a.t:on_msg(msg) end
+  run(a, b, 1500)
+  assert(party(a)[1] == MINE and party(b)[1] == SHINY, "nothing moved on either side")
+  assert(next(a.t.committed) == nil and next(b.t.doubts) == nil, "nothing left open")
 end
 
 -- The vote ("tr") is lost: the initiator never commits, tells the partner, and nothing moves

@@ -7,17 +7,15 @@
 ##   ROMS_OFFERED     "<game code>:<revision>" of the original dumps the portal accepts: all 17 records of rom_library.gd's SUPPORTED
 ##                    after a bench of the 15 translated dumps and the portal in French, German and Italian): Emerald and FireRed in English, Spanish, French, German and Italian, LeafGreen the
 ##                    same, plus FireRed rev 1 and LeafGreen rev 1. The portal marks French, German and Italian as machine translations.
-##                    What a dump lacks comes from its record in lua/data/roms.lua (per-dump decisions): every translation of Emerald
-##                    (BPES, BPEF, BPED, BPEI) lacks ai_plus, so Extreme+ is not listed for it; every FireRed and LeafGreen dump except
-##                    English FireRed rev 0 (BPRE:0) lacks ai_plus and both_bikes (BPRS, BPRF, BPRD, BPRI, BPRE:1, BPGE:0/1, BPGS, BPGF,
-##                    BPGD, BPGI), so neither Extreme+ nor the bike switch is listed for them. English Emerald (BPEE:0) is a Beta-label game, not an experimental one. The bench pins which dumps the record accepts; an id missing
+##                    What a dump lacks comes from its record in lua/data/roms.lua (per-dump decisions): every FireRed and LeafGreen
+##                    dump lacks both_bikes, so the bike switch is not listed for them; Extreme+ is listed on every vanilla dump.
+##                    English Emerald (BPEE:0) is a Beta-label game, not an experimental one. The bench pins which dumps the record accepts; an id missing
 ##                    from this list is recognised but not offered.
 ##   HACKS_OFFERED    ids (rom_hacks.gd) of the ROM hacks the portal accepts a patch for. Hacks the project does not support are hidden here and are `playable: false`.
 ##   ONLINE_ROOMS_OFFERED  the online room entry of the lobby and the in-game menu (main.gd `online_rooms`); off, the one way in is Play locally.
 ##   OPTIONS_HIDDEN   settings the portal does not list and sends as their defaults (ai_plus would go out off, settings.gd HIDDEN_AS);
 ##                    the mod's own randomizer (every rnd_* key) is hidden on a ROM hack through RND_HIDDEN_ON_HACKS (shown on the
-##                    original Emerald, FireRed and LeafGreen, where it is automated end to end), see hides_option. Extreme+ is offered, marked Experimental, in pair battles only, on English Emerald and FireRed
-##                    (every other game's record lacks it).
+##                    original Emerald, FireRed and LeafGreen, where it is automated end to end), see hides_option. Extreme+ is offered, marked Experimental, in pair battles only.
 ## 
 ##   THREE_PLAYERS_OFFERED  the third seat on one window.
 ##   REPORT_BUNDLE_OFFERED  the report zip with saves.

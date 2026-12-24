@@ -4,11 +4,13 @@
 # host on the network. Created by local_game.gd, which keeps the state and delegates here.
 extends RefCounted
 
+const InviteLink := preload("res://invite_link.gd")
 const CrashLog := preload("res://crash_log.gd")
 const JoinGame := preload("res://join_game.gd")
 const LanFind := preload("res://lan_find.gd")
 const Lang := preload("res://lang.gd")
 const Portal := preload("res://portal.gd")
+const UI := preload("res://ui.gd")
 
 var scr # the screen this helper works for
 
@@ -39,6 +41,7 @@ func _begin_continue() -> void:
 	scr.look_again.hide()
 	scr.scan_button.hide()
 	scr.code_button.hide()
+	_address_row().hide()
 	if scr.hotspot != null and bool(scr.continue_plan.get("hotspot", false)):
 		scr.wait_title.text = JoinGame.scan_title(partner)
 		scr.wait_note.text = JoinGame.scan_text(partner)
@@ -49,11 +52,46 @@ func _begin_continue() -> void:
 			CrashLog.note("local game", "continue: join the saved Wi-Fi")
 			scr.hotspot.join_wifi(str(scr.pairing.ssid), str(scr.pairing.get("password", "")), str(scr.pairing.get("security", "")))
 	if scr.find_port > 0 and pair != "":
-		scr._find = LanFind.new(scr.find_port, scr.join_port, scr.find_to if not scr.find_to.is_empty() else LanFind.targets(Portal.lan_addresses()), "", pair)
+		var to: PackedStringArray = scr.find_to if not scr.find_to.is_empty() else LanFind.targets(Portal.lan_addresses())
+		var last := str(scr.continue_plan.get("addr", "")).get_slice(":", 0) # also asked directly: a virtual network carries no broadcast
+		if (Portal.is_private_ipv4(last) or Portal.is_virtual_ipv4(last)) and not last in to:
+			to.append(last)
+		scr._find = LanFind.new(scr.find_port, scr.join_port, to, "", pair)
+		var saved := Portal.parse_server(str(scr.continue_plan.get("addr", "")))
+		if not saved.has("error") and str(saved.host).is_valid_ip_address():
+			scr._find.direct = str(saved.host) # asked over TCP too when UDP stays quiet
+			scr._find.direct_port = int(saved.port)
 	else: # no pair id (an old save file): there is no beacon ask to make
 		scr._search_ms -= int(scr.find_limit_s * 1000.0) + 1 # nothing to look with: the answer is the card below
 	CrashLog.note("local game", "continue: looking for the host")
 	scr.set_process(true)
+
+
+# The field for a host whose address changed, above Try again; made when first needed
+func _address_row() -> Control:
+	var row: Control = scr.wait_box.find_child("address_row", true, false)
+	if row != null:
+		return row
+	row = VBoxContainer.new()
+	row.name = "address_row"
+	row.add_theme_constant_override("separation", 12)
+	var edit := UI.edit(Lang.t("Host's address"))
+	edit.name = "new_address"
+	UI.speak(edit, Lang.t("Host's address"))
+	var go := func() -> void:
+		var srv := Portal.parse_server(InviteLink.parse_far(edit.text).get("addr", edit.text)) # the host may send the whole link
+		if srv.has("error"):
+			scr.wait_note.text = str(srv.error)
+			return
+		scr.continue_plan["addr"] = "%s:%d" % [srv.host, srv.port]
+		_begin_continue()
+	edit.text_submitted.connect(func(_t): go.call())
+	row.add_child(UI.capped(edit, scr.TEXT_MAX))
+	row.add_child(UI.capped(UI.button(Lang.t("Look at this address"), go), scr.TEXT_MAX))
+	var column: Node = scr.look_again.get_parent() # not wait_box: the card draws its children on top of each other
+	column.add_child(row)
+	column.move_child(row, scr.look_again.get_index())
+	return row
 
 
 ## The saved pairing (cfg local_pair) is the one of this game when it holds a Wi-Fi and the same server as the game's saved address
@@ -67,7 +105,7 @@ func _poll_continue() -> void:
 	if scr._find != null:
 		var at = scr._find.poll(now)
 		if at != "":
-			_continue_found("%s:%d" % [at, scr.join_port], scr._find.found_room, scr._find.found_key, scr._find.found_gname)
+			_continue_found("%s:%d" % [at, scr._find.found_port], scr._find.found_room, scr._find.found_key, scr._find.found_gname)
 			return
 	if now - scr._search_ms > int(scr.find_limit_s * 1000.0):
 		scr._continue_failed()
@@ -84,6 +122,7 @@ func _continue_found(server: String, room: String, key := "", gname := "") -> vo
 func _continue_failed() -> void:
 	scr.continuing = false
 	scr._cont_probe = null
+	var seen: String = scr._find.tcp_state if scr._find != null else ""
 	scr._stop_finding()
 	var partner = str(scr.continue_plan.get("partner", ""))
 	scr.wait_dots.hide()
@@ -93,6 +132,13 @@ func _continue_failed() -> void:
 	else:
 		scr.wait_title.text = JoinGame.not_found_title(partner)
 		scr.wait_note.text = JoinGame.not_found_text(partner)
+	var saved := Portal.parse_server(str(scr.continue_plan.get("addr", "")))
+	if not saved.has("error") and scr.is_far(str(saved.host), scr.ifaces_of.call()):
+		# the last host was on a virtual network: say why, and ask for nothing but its address in case it changed
+		scr.wait_note.text = Portal.far_fail_text(str(saved.host), seen, scr.ifaces_of.call(), true)
+		if seen == "":
+			scr.wait_note.text += " " + Lang.t("If the host's address has changed, type the new one.")
+			_address_row().show()
 	scr.scan_button.visible = scr.hotspot != null
 	scr.code_button.show()
 	scr.look_again.text = Lang.t("Try again")

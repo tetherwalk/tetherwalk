@@ -68,6 +68,7 @@ var controls := {}            # name -> Control: "Dpad" and the six keys
 var _layer: Control
 var _defaults := {}           # name -> Rect2: where the default layout puts each control (follow_picture), refreshed by layout
 var _cross: Control
+var card_rect := Rect2() # a card over the picture that takes its own taps (the watch card): a tap there opens no menu
 var _handle: Label
 var _handle_until := 0
 var _keys := {}               # Label -> key bit
@@ -94,7 +95,7 @@ func _ready() -> void:
 	for b in KEYS:
 		var key := Label.new()
 		key.name = b[0]
-		key.text = b[0]
+		key.text = b[0] if b[0] != "Speed" else "x1" # as show_speed says it: the other keys carry the console's own names, in every language
 		key.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		key.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		key.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -425,7 +426,7 @@ func press(finger: int, p: Vector2, now: int) -> void:
 		_touches[finger] = null
 		if _handle.visible and _handle.modulate.a > 0.3 and _handle.get_global_rect().has_point(p):
 			menu_requested.emit()
-		elif picture.has_point(p):
+		elif picture.has_point(p) and not card_rect.has_point(p):
 			_tap(p, now)
 	_recompute()
 

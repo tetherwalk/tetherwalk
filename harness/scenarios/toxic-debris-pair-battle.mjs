@@ -65,7 +65,7 @@ export default async function (t, states) {
     for (const b of [1, 3]) await d.A.w16(A.gBattleMons + b * BM.bytes + ABILITY, TOXIC_DEBRIS);
     await d.A.w8(SIDE_TIMERS + 11 + 10, LAYERS);
     await d.A.w16(SIDE_STATUS + 2, (await d.A.r16(SIDE_STATUS + 2)) | 0x10);
-    await d.A.lua('toxic-debris-pair-battle.on = true; return "ok"');
+    await d.A.lua('p424.on = true; return "ok"');
     await chooseMove(d, d.A, 0, 1); // Tackle
     await chooseMove(d, d.B, 2, 0); // Growl
     const back = await waitTurn(d, { fresh: true, max: 3000 });
@@ -73,7 +73,7 @@ export default async function (t, states) {
     t.check(`(1) the Toxic Debris command ran (${seen} frames) and the script never sat on it for ${STALL} frames`,
       seen > 0 && max < STALL,
       `command frames ${seen}, longest stay ${max} (the turn is back: ${back}; the strong team may end the battle in one hit)`);
-    await d.A.lua('toxic-debris-pair-battle.on = false; return "ok"');
+    await d.A.lua('p424.on = false; return "ok"');
     const n = await fightToEnd(d, { max: 3000 });
     const owA = await inOverworld(d.A), owB = await inOverworld(d.B), sA = await pairState(d.A), sB = await pairState(d.B);
     t.check('(2) both back in the overworld with the pair closed', owA && owB && sA === 'nil' && sB === 'nil',

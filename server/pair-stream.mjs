@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Test helper: a scripted session on a plain (two-seat) room, recorded as the raw bytes each client receives.
-// The golden file (server/golden/pair-stream.json) holds the stream of each relay implementation as captured before trio rooms
-// existed (the Godot relay sorts keys and forwards the original line); trio.test.mjs replays the script and checks that a
-// two-seat room stays byte for byte identical.
 import net from 'node:net';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

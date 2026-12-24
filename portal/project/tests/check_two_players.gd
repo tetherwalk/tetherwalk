@@ -144,6 +144,31 @@ func pads() -> void:
 	shell.router.pad_seat[0] = 1
 	shell.sync_pads()
 	ok("current_seat_clean_after_sync", Seats.current == 0)
+	# both controllers unplugged, player 2's plugged in first: each one goes back to its player
+	r.pad_seat.clear()
+	shell.auto_assign()
+	shell.drop_pad(0)
+	shell.drop_pad(1)
+	shell.add_pad(0, "Pad B", "11111111111111111111111111111111")
+	shell.auto_assign()
+	ok("a_pad_that_comes_back_keeps_its_player", r.pad_seat == {0: 1}, str(r.pad_seat))
+	shell.add_pad(1, "Pad A", "00000000000000000000000000000000")
+	shell.auto_assign()
+	ok("so_does_the_other", r.pad_seat == {0: 1, 1: 0}, str(r.pad_seat))
+	# two of the same model: nothing tells them apart, they go in order as before
+	shell.pads[1].guid = shell.pads[0].guid
+	shell.drop_pad(0)
+	shell.drop_pad(1)
+	shell.add_pad(0, "Pad B", "11111111111111111111111111111111")
+	shell.auto_assign()
+	ok("two_of_a_model_go_in_order", r.pad_seat == {0: 0}, str(r.pad_seat))
+	shell.pads.clear()
+	r.pad_seat.clear()
+	shell.add_pad(0, "Pad A", "00000000000000000000000000000000")
+	shell.add_pad(1, "Pad B", "11111111111111111111111111111111")
+	r.pad_seat[0] = 1
+	r.pad_seat[1] = 0
+	shell.sync_pads()
 
 
 func keyboard() -> void:

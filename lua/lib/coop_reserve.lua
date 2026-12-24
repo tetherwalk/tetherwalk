@@ -10,8 +10,10 @@
 --   bc {s, q, b, kind, mons, foes, ally, cant, bad}  the beaten fighter's game -> the reserve (addressed): one choice to make
 --   bk {s, q, c}                                     the reserve -> that game: the choice ({a, m, tg, p}, lib/reserve.lua)
 --   bk {s, go = true}                                the other fighter -> that game: "Go on without them"
---   bw {s, who, why}                                 that game -> both others (broadcast): "choosing" or "away"; who "" ends it
+--   bw {s, who, why}                                 that game -> both others (broadcast): "choosing", "slow" or "away"; who "" ends it
 --   rf {s, b}                                        the master -> the slave (addressed): the claim, battler b
+--   bi {s, q, i, ok}                                 that game -> the reserve: its item of choice q applied, or did not
+-- After SLOW frames without an answer the fighters may go on without the reserve ("slow"): their choice, it can still answer.
 -- No time limit: the battle waits, the parked battler is busy in `pk.x` so the stuck cut never fires. A reserve that drops
 -- holds the battle (`bw` "away"); on its rejoin the pending `bc` goes again and its controls are held again. Only its `quit`, or
 -- a fighter's "Go on without them" while it is away, hands its Pokemon to the beaten fighter to the end of the battle (unparked).
@@ -37,6 +39,7 @@ return function(Coop, D)
   local int = D.int
 
   Coop.RC_TYPES = { rf = true, bc = true, bk = true, bw = true, bi = true }
+  local SLOW = 60 * 60 -- a minute of battle with one choice unanswered
   local CTRL_BUFFER_SIZE = 0x200 -- one controller buffer (pret: gBattleBufferA[MAX_BATTLERS_COUNT][0x200])
   -- Only the master runs the battle engine: the slave's gBattleMons stays empty in a link battle, so both games read the parties,
   -- which every controller's SETMONDATA keeps current (HP, PP), and gBattlerPartyIndexes, which both keep
@@ -109,6 +112,14 @@ return function(Coop, D)
     self.env.log(string.format("trio battle: the reserve takes battler %d's place%s", b, rc.mine and " (this game)" or ""))
   end
 
+  -- gMain.inBattle (bit 1 of one byte) on or off: an item's effect, in battle, also sends a GETMONDATA over the cable, which here
+  -- would land behind the answer. The stub has no room to switch it itself.
+  local function in_battle(self, on)
+    local m, at = self.env.mem, A.gMain + tune.GMAIN_INBATTLE
+    local v = m.read8(at)
+    m.write8(at, on and (v | tune.INBATTLE_BIT) or (v & ~tune.INBATTLE_BIT))
+  end
+
   -- The beaten fighter commands from now on (the reserve quit, or "Go on without them")
   function Coop:_rc_give_up(why)
     local rc = self.rc
@@ -117,6 +128,11 @@ return function(Coop, D)
     if rc.mine then
       self.box:set_u8("RC_B", 0)
       self.box:set_u8("RC_KIND", 0)
+      if rc.used then -- an item was on its way: nothing reads its result any more, the battle flag goes back here
+        rc.used = nil
+        in_battle(self, true)
+        self.box:set_u8("RC_RES", 0)
+      end
     end
     self.env.log("trio battle: the beaten fighter commands the reserve's Pokemon: " .. why)
     if rc.rf ~= 0 and rc.mine then self:_rc_bw("", "") end
@@ -165,14 +181,6 @@ return function(Coop, D)
       cant = cmd_at and reserve.CANT_SWITCH[m.read8(cmd_at + 1) & 0xF] or rc.cant, items = can_items() }
   end
 
-  -- gMain.inBattle (bit 1 of one byte) on or off: an item's effect, in battle, also sends a GETMONDATA over the cable, which here
-  -- would land behind the answer. The stub has no room to switch it itself.
-  local function in_battle(self, on)
-    local m, at = self.env.mem, A.gMain + tune.GMAIN_INBATTLE
-    local v = m.read8(at)
-    m.write8(at, on and (v | tune.INBATTLE_BIT) or (v & ~tune.INBATTLE_BIT))
-  end
-
   -- The answer goes into the mailbox; reserve_ctrl replies with it as the native handler would
   local function answer(self, req, v)
     if req.kind == "item" then
@@ -218,7 +226,9 @@ return function(Coop, D)
       box:set_u8("RC_RES", 0)
       in_battle(self, true)
       if rc.used then
-        self:send({ t = "bi", s = rc.sid, to = rc.rs, i = rc.used, ok = res == 1 })
+        -- the relay keeps nothing for a seat that is away: told again at every return (Coop:_rc_joined) until the next item
+        self.rc_owed = { t = "bi", s = rc.sid, to = rc.rs, q = rc.used_q, i = rc.used, ok = res == 1 }
+        self:send(self.rc_owed)
         if res ~= 1 then rc.refused = true end
         rc.used = nil
       end
@@ -231,6 +241,9 @@ return function(Coop, D)
         rc.req = nil
         box:set_u8("RC_KIND", 0)
         self:_rc_bw("", "")
+      elseif req.at and self.frame - req.at >= SLOW and present(self, rc.rs) then
+        req.at = nil
+        self:_rc_bw(rc.rs, "slow")
       end
       self.pair.rc_park = rc.req and (1 << b) or nil
       return
@@ -263,6 +276,7 @@ return function(Coop, D)
     local rc = self.rc
     local req = rc and rc.req
     if not (req and req.msg and not req.answered) then return end
+    req.at = self.frame
     if present(self, rc.rs) then
       self:send(req.msg)
       self:_rc_bw(rc.rs, "choosing")
@@ -297,6 +311,9 @@ return function(Coop, D)
       req.msg.bad = true
       return self:_rc_ask()
     end
+    if type(msg.c) == "table" and msg.c.i ~= nil then
+      rc.used_q, self.rc_owed = req.q, nil -- "bi" names the choice it answers: a copy told again spends no later one
+    end
     rc.next = nx
     answer(self, req, v)
     self:_rc_bw("", "")
@@ -316,9 +333,12 @@ return function(Coop, D)
     elseif t == "bi" then
       -- the fighter's game ran the item I chose: one leaves my bag only if it applied (once per item I sent)
       local sent = self.rc_item
-      self.rc_item = nil
       local i = int(msg.i)
-      if sent and sent.from == f and sent.i == i and reserve.ITEMS[i] and msg.ok == true then self.save:remove_item(i) end
+      if not (sent and sent.from == f and sent.i == i and sent.s == msg.s and (msg.q == nil or sent.q == int(msg.q))) then return true end -- no q: an older build
+      self.rc_item = nil
+      if reserve.ITEMS[i] and msg.ok == true and self.save:remove_item(i) and self.lent_out then
+        table.insert(self.lent_out.items, i) -- back in the bag if the battle is cancelled (Coop:_lend_items)
+      end
       self:event("bi", { i = i, ok = msg.ok == true })
     elseif t == "bc" then
       if self.pair:busy() then return true end -- a fighter is never the reserve of a battle
@@ -349,19 +369,20 @@ return function(Coop, D)
     if c.i ~= nil then -- an item: the reserve's own bag has to hold it (the answer's item is spent once it is confirmed, "bi")
       local i = math.tointeger(c.i)
       if not (i and reserve.ITEMS[i] and (self.save:item_count(i) or 0) > 0) then return false end
-      self.rc_item = { i = i, from = r.from }
+      self.rc_item = { i = i, from = r.from, s = r.s, q = r.q }
     end
     self:send({ t = "bk", s = r.s, q = r.q, to = r.from, c = c })
     self.rc_req = nil
     return true
   end
 
-  --- "Go on without them": a fighter's portal, for the dropped reserve `seat` that holds the battle.
+  --- "Go on without them": a fighter's portal, for the reserve `seat` that holds the battle: dropped, or a minute without an answer.
   ---@param seat integer
   ---@return boolean ok
   function Coop:reserve_go_on(seat)
     local rc = self.rc
-    if not (rc and rc.rs == int(seat) and not rc.gone and not present(self, rc.rs)) then return false end
+    if not (rc and rc.rs == int(seat) and not rc.gone) then return false end
+    if present(self, rc.rs) and not (self.rc_bw and self.rc_bw.why == "slow") then return false end
     if rc.mine then
       self:_rc_give_up("the fighters go on without the reserve")
     else
@@ -407,10 +428,11 @@ return function(Coop, D)
     end
   end
 
-  --- Seat `s` is back (Coop:_trio_peer_joined): the pending choice goes to it again.
+  --- Seat `s` is back (Coop:_trio_peer_joined): the word on its last item and the pending choice go to it again.
   ---@param s integer
   function Coop:_rc_joined(s)
     local rc = self.rc
+    if self.rc_owed and self.rc_owed.to == s then self:send(self.rc_owed) end
     if rc and rc.rs == s and rc.mine and not rc.gone then self:_rc_ask() end
   end
 end

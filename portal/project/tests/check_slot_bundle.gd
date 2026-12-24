@@ -34,6 +34,7 @@ func _initialize() -> void:
 	roundtrip()
 	conflict()
 	format2()
+	disk_fails()
 	d40()
 	d41()
 	_wipe(ROOT)
@@ -310,6 +311,63 @@ func conflict() -> void:
 	var bundle_only := _bundle_with(d, {"saves/%s.slots.json" % SHA: _text(JSON.stringify({"format": 1, "sha1": SHA, "slots": {"1": {"slot": 1, "kind": "together", "preset": "bundle"}}}))}, 3)
 	var pl: Dictionary = d.b.plan_restore(bundle_only)
 	ok("cf_record_alone_never_overwrites_a_run", pl.get("ok") == true and pl.slots.get(1, {}).get("restore") == false, str(pl.get("slots")))
+
+
+# A ReportBundle whose undo record cannot be written: a folder sits where its temporary file goes
+class NoUndoRecord extends "res://report_bundle.gd":
+	func _new_backup() -> String:
+		var path := super._new_backup()
+		DirAccess.make_dir_recursive_absolute(path.path_join("undo.json" + preload("res://seats.gd").tmp_suffix()))
+		return path
+
+
+# Disk trouble. A backup that cannot be completed aborts the restore with nothing touched; a restore or an undo that cannot write
+# keeps the backup, so that the undo can be asked again. A folder where a temporary file goes stands for the full disk.
+func disk_fails() -> void:
+	var a := played()
+	var built: Dictionary = a.b.build()
+	var tmp: String = preload("res://seats.gd").tmp_suffix()
+	var d := device("disk")
+	var lib: RomLibrary = d.lib
+	var cp: String = lib.checkpoints_path(SHA)
+	_put(lib.save_path(SHA), _sav(70))
+	_put(cp.path_join("index.json"), _text('{"slots":["mine"]}'))
+	_put(cp.path_join("mine.ss"), _text("my state"))
+	_put(d.b.config_path, _text('[portal]\nlang="en"\n'))
+	var before := snapshot(d)
+	var plan: Dictionary = d.b.plan_restore(built.path)
+	for unreadable: String in [cp.path_join("mine.ss"), d.b.config_path, lib.save_path(SHA)]:
+		FileAccess.set_unix_permissions(unreadable, 0)
+		var r: Dictionary = d.b.apply_restore(plan)
+		FileAccess.set_unix_permissions(unreadable, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+		ok("disk_backup_failure_aborts_" + unreadable.get_file().get_extension(), r.has("error") and not r.has("backup") and snapshot(d) == before and d.b.latest_backup() == ""
+			and DirAccess.get_directories_at(d.b.backups_dir).is_empty(), "%s %s" % [r, _diff(before, snapshot(d))])
+	var broken := NoUndoRecord.new(lib, d.hl)
+	for k in ["config_path", "selected", "reports_dir", "backups_dir", "platform", "clock"]:
+		broken.set(k, d.b.get(k))
+	var nr: Dictionary = broken.apply_restore(plan)
+	ok("disk_undo_record_failure_aborts", nr.has("error") and not nr.has("backup") and snapshot(d) == before, str(nr))
+	# a restore that stops partway keeps its backup
+	DirAccess.make_dir_recursive_absolute(d.b.config_path + tmp)
+	var half: Dictionary = d.b.apply_restore(plan)
+	ok("disk_restore_stops_with_a_backup", half.has("error") and half.get("backup", "") == d.b.latest_backup() and snapshot(d) != before, str(half))
+	DirAccess.remove_absolute(d.b.config_path + tmp)
+	# an undo that cannot write keeps the backup and says so, at each kind of file
+	for dest: String in [lib.save_path(SHA), cp.path_join("mine.ss"), d.b.config_path]:
+		DirAccess.make_dir_recursive_absolute(dest + tmp)
+		var u: Dictionary = d.b.undo_last()
+		DirAccess.remove_absolute(dest + tmp)
+		ok("disk_undo_failure_keeps_backup_" + dest.get_file().get_extension(), u.has("error") and d.b.latest_backup() == half.backup
+			and FileAccess.get_file_as_string(d.b.backups_dir.path_join(half.backup).path_join("checkpoints/mine.ss")) == "my state", str(u))
+	# an unreadable copy in the backup: nothing is written and nothing removed
+	var kept: String = d.b.backups_dir.path_join(half.backup).path_join("checkpoints/mine.ss")
+	var mid := snapshot(d)
+	FileAccess.set_unix_permissions(kept, 0)
+	var ur: Dictionary = d.b.undo_last()
+	FileAccess.set_unix_permissions(kept, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
+	ok("disk_undo_unreadable_copy_touches_nothing", ur.has("error") and snapshot(d) == mid and d.b.latest_backup() == half.backup, str(ur))
+	var last: Dictionary = d.b.undo_last()
+	ok("disk_undo_when_room_again", not last.has("error") and snapshot(d) == before and d.b.latest_backup() == "", "%s %s %s" % [last, _diff(before, snapshot(d)), _only(snapshot(d), before)])
 
 
 # A bundle zip written by hand (the other formats, or a hand-made file set): path -> bytes, plus the manifest's format

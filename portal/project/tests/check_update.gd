@@ -21,10 +21,11 @@ class FakeHost:
 class FakePlugin:
 	extends RefCounted
 	var calls: Array = []
+	var says := "" # what the phone answers
 
 	func install_apk(path: String) -> String:
 		calls.append(path)
-		return ""
+		return says
 
 
 func ok(name: String, cond: bool, detail := "") -> void:
@@ -52,7 +53,27 @@ func dialogs() -> int:
 	return (1 if ChoiceDialog.current() != null else 0) + ChoiceDialog.pending().size()
 
 
+## The app at launch: main.gd starts the check from its own _ready, while the root window is still adding its children
+class BootHost:
+	extends FakeHost
+	var flow: RefCounted
+
+	func _ready() -> void:
+		flow = UpdateFlow.new(self)
+		flow.build_override = 5
+		flow.platform_override = "android"
+		flow.start()
+
+
+var boot := BootHost.new()
+
+
 func _initialize() -> void:
+	UC.public_key_override = arg("pub")
+	boot.running = true # the answer is kept, no dialog is drawn
+	boot.cfg.set_value("portal", "update_source", "local")
+	boot.cfg.set_value("portal", "update_url", arg("base") + "/good/manifest.json")
+	root.add_child(boot)
 	_run.call_deferred()
 
 
@@ -137,6 +158,10 @@ func _run() -> void:
 	var other_files := {"tag_name": "relay-99", "assets": [{"name": "relay.zip", "digest": "sha256:" + "c".repeat(64)}]}
 	ok("github_other_files_ignored", UC.parse_github(JSON.stringify([other_files, a1])).version == "11" and not UC.parse_github(JSON.stringify([other_files])).ok)
 	ok("github_no_release", not UC.parse_github("[]").ok and not UC.parse_github("<html>").ok)
+	var told := gh_release("v0.1.0-alpha.2", 12, true, false, "Play from **two homes**.\r\nUpdate both devices.\r\n\r\n---\r\n\r\nTetherwalk, build 12\r\n**Install:** open this page")
+	var told_notes := str(UC.parse_github(JSON.stringify(told)).get("notes", "?"))
+	ok("github_notes_are_the_summary", told_notes == "Play from two homes.\nUpdate both devices.", told_notes)
+	ok("github_notes_without_a_summary_stay_out", UC.parse_github(JSON.stringify(a2)).get("notes", "?") == "")
 	var no_digest := gh_release("v0.1.0-alpha.3", 13)
 	no_digest.assets[1].erase("digest")
 	ok("github_no_digest_not_offered", not UC.parse_github(JSON.stringify([no_digest])).files.has("windows"))
@@ -218,6 +243,14 @@ func _run() -> void:
 	d = await UC.download(self, {"url": base + "/nothing", "sha256": sha}, "none.apk")
 	ok("download_404", not d.ok and d.error == "download", str(d))
 
+	# ---- the check main.gd starts while the window is still being set up does go out
+	for i in 300:
+		if not boot.flow.pending.is_empty():
+			break
+		await create_timer(0.02).timeout
+	ok("launch_check_goes_out", str(boot.flow.pending.get("version", "")) == "99999", str(boot.flow.pending))
+	boot.queue_free()
+
 	# ---- the flow: quiet cases draw nothing, an offer never appears during a game, a bad sha installs nothing
 	var host := FakeHost.new()
 	root.add_child(host)
@@ -279,6 +312,59 @@ func _run() -> void:
 	ok("flow_good_installs_once", plugin.calls.size() == 1 and UC.verify(plugin.calls[0].replace(ProjectSettings.globalize_path("user://"), "user://"), sha) == "", str(plugin.calls))
 	ChoiceDialog.reset()
 
+	# the first time, Android asks whether this app may install: the notice has the Update button its text speaks of, and pressing it hands
+	# over the same file. After the app is closed and opened again nothing is downloaded twice (the address here answers nothing)
+	plugin.calls.clear()
+	plugin.says = "need_permission"
+	await flow._download()
+	var again: Button = null if ChoiceDialog.current() == null else ChoiceDialog.current().find_child("update_again", true, false)
+	ok("flow_permission_notice_has_update", plugin.calls.size() == 1 and again != null, str(ChoiceDialog.current()))
+	plugin.says = ""
+	if again != null:
+		again.pressed.emit()
+	await process_frame
+	ok("flow_update_again_same_file", plugin.calls.size() == 2 and plugin.calls[0] == plugin.calls[-1] and dialogs() == 0, "%s dialogs=%d" % [plugin.calls, dialogs()])
+	var kept: String = str(plugin.calls[-1]).replace(ProjectSettings.globalize_path("user://"), "user://")
+	d = await UC.download(self, {"url": closed + "/none.apk", "sha256": sha, "size": 28}, kept.get_file())
+	ok("download_not_twice", d.ok and d.path == kept, str(d))
+	d = await UC.download(self, {"url": closed + "/none.apk", "sha256": "e".repeat(64), "size": 28}, kept.get_file())
+	ok("download_other_file_is_not_taken", not d.ok and d.path == "", str(d))
+	DirAccess.remove_absolute(kept)
+	ChoiceDialog.reset()
+
+	# ---- a slow line finishes, a stalled one gives up, and the dialog shows how far it is (the limit is on silence, not on length)
+	UC.stall_s = 1.0
+	var t0 := Time.get_ticks_msec()
+	d = await UC.download(self, {"url": base + "/slow/file.apk", "sha256": sha, "size": 28}, "slow.apk")
+	ok("download_slow_line_finishes", d.ok and Time.get_ticks_msec() - t0 > 2000, str(d))
+	t0 = Time.get_ticks_msec()
+	d = await UC.download(self, {"url": base + "/stall/file.apk", "sha256": sha, "size": 28}, "stall.apk")
+	ok("download_stall_gives_up", not d.ok and d.error == "download" and Time.get_ticks_msec() - t0 < 10000 and not FileAccess.file_exists(UC.dir().path_join("stall.apk.part")), str(d))
+	UC.stall_s = 30.0
+	host.cfg.set_value("portal", "update_url", base + "/slow/manifest.json")
+	flow = UpdateFlow.new(host)
+	flow.build_override = 5
+	flow.platform_override = "android"
+	flow.plugin = plugin
+	await flow.start()
+	ChoiceDialog.reset()
+	plugin.calls.clear()
+	flow._download() # not awaited: the dialog is read while it runs
+	var shown := ""
+	for i in 600:
+		await create_timer(0.02).timeout
+		var sizes: Node = ChoiceDialog.current().find_child("update_size", true, false) if ChoiceDialog.current() != null else null
+		if sizes != null and (sizes as Label).text.contains("MB"):
+			shown = (sizes as Label).text
+			break
+	ok("flow_download_shows_progress", shown.contains(" of ") and ChoiceDialog.current().find_child("update_bar", true, false) != null, shown)
+	if ChoiceDialog.current() != null:
+		ChoiceDialog.current().cancel()
+	for i in 20:
+		await process_frame
+	ok("flow_cancel_is_quiet", not flow.busy and dialogs() == 0 and plugin.calls.is_empty(), "busy=%s dialogs=%d" % [flow.busy, dialogs()])
+	ChoiceDialog.reset()
+
 	var fl := UC.flatten(["Tetherwalk/", "Tetherwalk/Tetherwalk.exe", "Tetherwalk/data/a.bin"])
 	ok("flatten_strips_one_folder", fl["Tetherwalk/Tetherwalk.exe"] == "Tetherwalk.exe" and fl["Tetherwalk/data/a.bin"] == "data/a.bin", str(fl))
 	fl = UC.flatten(["Tetherwalk.exe", "data/a.bin"])
@@ -286,6 +372,7 @@ func _run() -> void:
 	ok("safe_entry", UC.safe_entry("data/a.bin") and not UC.safe_entry("../x") and not UC.safe_entry("/x") and not UC.safe_entry("a\\b") and not UC.safe_entry("C:x"))
 	var script := UC.windows_script(4242, "C:\\u\\staged", "C:\\Games\\Tw's", "Tetherwalk.exe")
 	ok("windows_script", script.contains("Wait-Process -Id 4242") and script.contains("'C:\\Games\\Tw''s'") and script.contains("Start-Process"), script)
+	ok("windows_script_tries_again_and_always_starts", script.contains("catch { Start-Sleep") and script.count("{") == script.count("}") and script.strip_edges().get_slice("\n", script.strip_edges().count("\n")).begins_with("Start-Process"), script)
 
 	print("UPD done failed=%d" % failed)
 	quit(1 if failed > 0 else 0)

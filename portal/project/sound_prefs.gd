@@ -7,8 +7,12 @@
 ## the settings screen on every change. Same row format as touch_prefs.gd, drawn by the same code (settings_screen.gd _option_rows).
 extends RefCounted
 
+## The words a phone shows where a computer says "window" (read by portal/lang.mjs)
+const PHONE_WORDS := {"mute": "Mute the sound", "mute_background": "Mute the game while the app is in the background", "scale_fit": "Fit: as large as the screen allows"}
 const Lang := preload("res://lang.gd")
 const VoicePerm := preload("res://voice_perm.gd")
+const Seats := preload("res://seats.gd")
+const UIScale := preload("res://ui_scale.gd")
 
 const SECTION := "sound"
 const DEFAULT_DEVICE := "Default" # the name Godot gives the system's default output
@@ -38,7 +42,14 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "fullscreen", "kind": "bool", "default": false, "label": "Full screen (F11 toggles it)"},
 ]
 
+# Where the window was left ([sound] key "place", written when the app closes): {"x", "y", "w", "h", "max"}, the rectangle being the
+# windowed one. Not a setting: no row on the page.
+const PLACE_KEY := "place"
+const PLACE_MIN := Vector2i(320, 240) # smaller than this is not a window anybody left
+const CASCADE := 48 # how far a second window opens from the default place, per seat, so it never covers the first exactly
+
 var values := {}
+var place := {} # empty: the default place
 
 
 func _init() -> void:
@@ -46,25 +57,56 @@ func _init() -> void:
 		values[e.id] = e.default
 
 
+## A phone or a tablet: one window that is the whole screen (Seats.force_mobile and UIScale.handheld_forced are the test seams)
+static func on_phone() -> bool:
+	return Seats.force_mobile or UIScale.is_handheld()
+
+
 ## Full screen is a desktop thing: a phone's window is already the whole screen
 static func has_window() -> bool:
-	return OS.has_feature("pc")
+	return OS.has_feature("pc") and not on_phone()
 
 
-## The rows of the page: the device list is the audio server's, the full screen row is left out where there is no window to change and the
+## The rows of the page: the device list is the audio server's, the full screen row is left out where there is no window to change (on a phone
+## the output device row too, and the mute row names no window) and the
 ## voice chat volume where the build cannot record (voice_perm.gd)
 static func catalog() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for e in CATALOG:
 		if e.id == "fullscreen" and not has_window():
 			continue
+		if e.id == "device" and on_phone(): # the system picks a phone's output (speaker, headphones): a list of one choice does nothing
+			continue
 		if e.id == "volume_voice" and not VoicePerm.available():
 			continue
 		var row := e.duplicate(true)
 		if e.id == "device":
 			row["values"] = device_values()
+		if e.id == "mute" and on_phone():
+			row["label"] = PHONE_WORDS["mute"]
 		out.append(row)
 	return out
+
+
+## The other rows drawn on the same page (picture and alerts), with the words of this device: a phone has a screen and an app, no window
+static func for_device(rows: Array[Dictionary]) -> Array[Dictionary]:
+	if not on_phone():
+		return rows
+	var out: Array[Dictionary] = []
+	for e in rows:
+		var row := e.duplicate(true)
+		match str(e.get("id", "")):
+			"mute_background":
+				row["label"] = PHONE_WORDS["mute_background"]
+			"scale":
+				row["values"] = row["values"].map(func(v): return [v[0], PHONE_WORDS["scale_fit"] if v[0] == "fit" else v[1]])
+		out.append(row)
+	return out
+
+
+## The name the page shows (its node name stays)
+static func page_text(page: String) -> String:
+	return "Sound" if on_phone() and page == "Sound and window" else page
 
 
 ## [[name, label], ...] of the outputs the system offers, "Default" first. The names are the system's own: the row is "raw" (not translated).
@@ -135,6 +177,77 @@ func toggle_fullscreen() -> bool:
 	return true
 
 
+## Does this process remember its window? Only the first window of a real desktop run: not a phone, a headless run, a script-driven run
+## (the screenshot tool and the checks), a faked screen size, or the window opened by "Open another window" (another seat).
+static func remembers(pc: bool, display: String, args: PackedStringArray, faked: bool, seat: int) -> bool:
+	return pc and display != "headless" and not args.has("--script") and not args.has("-s") and not faked and seat == 1
+
+
+## Where to put a saved window, given the usable rectangle of every connected screen: {"rect": Rect2i, "max": bool}, or {} for the
+## default place (nothing saved, a broken record, or the screen it was on is gone). Never larger than its screen, never off it.
+## frame: how far the window's frame reaches above and left of the picture area (the title bar must stay reachable).
+static func fit_place(saved: Dictionary, screens: Array, frame := Vector2i.ZERO) -> Dictionary:
+	for k in ["x", "y", "w", "h"]:
+		if not (saved.get(k) is int or saved.get(k) is float):
+			return {}
+	var rect := Rect2i(int(saved.x), int(saved.y), int(saved.w), int(saved.h))
+	if rect.size.x < PLACE_MIN.x or rect.size.y < PLACE_MIN.y:
+		return {}
+	for s: Rect2i in screens:
+		if not s.has_point(rect.get_center()):
+			continue
+		var room := Rect2i(s.position + frame, s.size - frame)
+		rect.size = rect.size.min(room.size)
+		rect.position = rect.position.clamp(room.position, room.end - rect.size)
+		return {"rect": rect, "max": saved.get("max") == true}
+	return {}
+
+
+## The record to keep for a window closed as it is now. Maximised, full screen or minimised say nothing about the windowed rectangle:
+## the one kept before stays, unless the window was maximised on another screen (then a centred one on that screen).
+static func place_of(mode: int, rect: Rect2i, screen: Rect2i, kept: Dictionary) -> Dictionary:
+	if mode == DisplayServer.WINDOW_MODE_WINDOWED:
+		return {"x": rect.position.x, "y": rect.position.y, "w": rect.size.x, "h": rect.size.y, "max": false}
+	if mode != DisplayServer.WINDOW_MODE_MAXIMIZED:
+		return kept
+	var before := fit_place(kept, [screen])
+	var r: Rect2i = before.rect if not before.is_empty() else Rect2i(screen.position + screen.size / 8, screen.size * 3 / 4)
+	return {"x": r.position.x, "y": r.position.y, "w": r.size.x, "h": r.size.y, "max": true}
+
+
+## Where another seat's window opens: a step down and right of the default place, back up and left where the screen has no room
+static func cascade(at: Vector2i, size: Vector2i, screen: Rect2i, seat: int) -> Vector2i:
+	var step := Vector2i(CASCADE, CASCADE) * (seat - 1)
+	return at + step if screen.encloses(Rect2i(at + step, size)) else at - step
+
+
+func restore_place() -> void:
+	var screens: Array = []
+	for i in DisplayServer.get_screen_count():
+		screens.append(DisplayServer.screen_get_usable_rect(i))
+	var frame := (DisplayServer.window_get_position() - DisplayServer.window_get_position_with_decorations()).max(Vector2i.ZERO)
+	var to := fit_place(place, screens, frame)
+	if to.is_empty():
+		return
+	DisplayServer.window_set_size(to.rect.size)
+	DisplayServer.window_set_position(to.rect.position)
+	if to.max:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
+
+
+func offset_second_window(seat: int) -> void:
+	var screen := DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen())
+	DisplayServer.window_set_position(cascade(DisplayServer.window_get_position(), DisplayServer.window_get_size(), screen, seat))
+
+
+## Reads the window as it is and puts the record in the cfg (the caller saves the file)
+func keep_place(cfg: ConfigFile) -> void:
+	place = place_of(DisplayServer.window_get_mode(), Rect2i(DisplayServer.window_get_position(), DisplayServer.window_get_size()),
+		DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen()), place)
+	if not place.is_empty():
+		cfg.set_value(SECTION, PLACE_KEY, place)
+
+
 ## The first start with full screen saved goes straight to it
 func apply_at_start() -> void:
 	apply(values.fullscreen == true)
@@ -147,6 +260,8 @@ func toggle_mute() -> void:
 
 ## A hand-edited cfg: an unknown value is replaced by the default, a number is clamped
 func load_from(cfg: ConfigFile) -> void:
+	var p: Variant = cfg.get_value(SECTION, PLACE_KEY, {})
+	place = p if p is Dictionary else {}
 	for e in CATALOG:
 		values[e.id] = _clean(e, cfg.get_value(SECTION, e.id, e.default))
 

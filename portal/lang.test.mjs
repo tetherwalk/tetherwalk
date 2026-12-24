@@ -74,25 +74,35 @@ for (const code of CODES) {
 }
 
 // Font coverage: a character the pixel font lacks is reported (negative control), and every shipped table is fully drawable
-import { fontProblems, glyphShapeProblems, fontGlyphs } from './lang.mjs';
+import { fontProblems, glyphShapeProblems, fontGlyphs, readingFontProblems, languageNames, ttfLine } from './lang.mjs';
 test('a character without a pixel glyph is reported', () => {
   const ps = fontProblems('xx', { a: 'café 中' });
   assert.deepEqual(ps.map((p) => p.key), ['中']);
 });
 test('every shipped table is drawable with the pixel font', () => {
-  for (const code of ['es', 'fr', 'de', 'it']) assert.deepEqual(fontProblems(code, readTable(code)), [], code);
+  for (const code of CODES) assert.deepEqual(fontProblems(code, readTable(code)), [], code);
 });
-test('the pixel face draws every accent and mark a title in the five languages may carry (brand study B0)', () => {
-  const missing = [...'ÀÂÄÈÉÊËÌÍÎÏÒÓÔÖÙÚÛÜÇÑßŒàâäèéêëìíîïòóôöùúûüçñœ¿¡’–—…€°«»'].filter((ch) => !(ch in fontGlyphs()));
+test('the pixel face draws every accent and mark a title in the app languages may carry (brand study B0)', () => {
+  const missing = [...'ÀÂÄÈÉÊËÌÍÎÏÒÓÔÖÙÚÛÜÇÑßŒàâäèéêëìíîïòóôöùúûüçñœ¿¡’–—…€°«»ĄĆĘŁŃŚŹŻąćęłńśźżĞİŞğışÃÕãõЁёЙйЖжЩщЭэЮюЯя№'].filter((ch) => !(ch in fontGlyphs()));
   assert.deepEqual(missing, []);
 });
-test('the leash setting is called Tether in the five languages', () => {
-  for (const code of ['en', 'es', 'fr', 'de', 'it']) {
+test('the leash setting is called Tether in every language', () => {
+  for (const code of ['en', ...CODES]) {
     const t = readTable(code);
     assert.equal(t.Tether, 'Tether', code);
     assert.ok(!('Leash' in t) && !('Leash shape' in t), code + ' still has the old key');
     assert.match(t['Tether shape'], /Tether/, code);
   }
+});
+test('a letter the reading face lacks is reported', () => {
+  assert.deepEqual(readingFontProblems({ a: 'Жşİ 中' }).map((p) => p.key), ['中', '中']);
+});
+test('every table and every language name is drawable with the reading face and, the names, with the pixel font', () => {
+  const names = languageNames();
+  assert.deepEqual(Object.keys(names), ['en', ...CODES]);
+  assert.deepEqual(readingFontProblems(names), []);
+  assert.deepEqual(fontProblems('names', names), []);
+  for (const code of ['en', ...CODES]) assert.deepEqual(readingFontProblems(readTable(code)), [], code);
 });
 test('pixel font glyph rows are rectangular', () => {
   assert.deepEqual(glyphShapeProblems(), []);
@@ -102,6 +112,11 @@ test('pixel font glyph rows are rectangular', () => {
 test('English source strings use American spelling and no jargon', () => {
   const bad = Object.keys(readTable('en') ?? {}).filter((k) => /colour|centre|favour|recognis|popularis|fibre|behaviour|honour|\bdupes?\b|later phase/i.test(k));
   assert.deepEqual(bad, []);
+});
+
+// Godot gives a line the tallest of the font and its fallbacks: a taller fallback stretches every line in every language
+test('the Cyrillic fallback does not make the lines of the app taller', () => {
+  for (const w of ['Regular', 'Bold']) assert.deepEqual(ttfLine(`NotoSansCyrillic-${w}.ttf`), ttfLine(`AtkinsonHyperlegibleNext-${w}.ttf`), w);
 });
 
 import fs from 'node:fs';

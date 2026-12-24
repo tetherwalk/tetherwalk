@@ -305,7 +305,7 @@ func checks() -> void:
 	ok("page_has_the_prepare_section", info is Button and wsp is SpinBox and pw is LineEdit and cam is OptionButton and pos is OptionButton and fmt is OptionButton and th is LineEdit and go is Button and find is Button)
 	if not (info is Button and wsp is SpinBox and pw is LineEdit and cam is OptionButton and pos is OptionButton and fmt is OptionButton and th is LineEdit and go is Button and find is Button):
 		return
-	ok("page_info_button_and_no_inline_explanation", info.text == "ⓘ" and box.find_child("ObsAutoHead", true, false) is HBoxContainer and go.text == L.auto_button and not (box.find_children("*", "Label", true, false).any(func(l): return l.text == L.auto_info)))
+	ok("page_info_button_and_no_inline_explanation", info.text == "i" and box.find_child("ObsAutoHead", true, false) is HBoxContainer and go.text == L.auto_button and not (box.find_children("*", "Label", true, false).any(func(l): return l.text == L.auto_info)))
 	ok("page_password_is_secret_and_default_port", pw.secret and pw.text == "" and wsp.value == 4455 and wsp.min_value == 1 and wsp.max_value == 65535)
 	ok("page_camera_starts_with_no_camera", cam.item_count == 1 and cam.get_item_text(0) == L.auto_no_camera and cam.selected == 0)
 	ok("page_position_has_the_five_presets", pos.item_count == 5 and pos.get_item_text(0) == Lang_t("Beside the game") and pos.get_item_text(4) == Lang_t("Over the game, bottom right") and pos.selected == 0)

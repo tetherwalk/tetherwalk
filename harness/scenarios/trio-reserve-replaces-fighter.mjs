@@ -69,6 +69,8 @@ const choose = (C, c) => lua(C, `coop.reserve_choose(${c})`);
 const TANK = { level: 50, exp: 117360, hp: 250, stat: 300, moves: [[45, 40]], ...(PLACE.pair?.tank ?? {}) }; // Growl only: B stands and deals no damage
 const STRONG = { level: 50, exp: 117360, hp: 200, stat: 300, moves: [[1, 35], [33, 35]], ...(PLACE.pair?.strong ?? {}) };
 const WEAK = { level: 2, exp: 8, hp: 1, stat: 1, moves: [[1, 35]] };
+// Case 5 needs a loss whatever the dice say: a party that deals no damage (Growl, Tail Whip). With Tackle the reserve could win alone.
+const HARMLESS = { ...WEAK, moves: [[45, 40], [39, 30]] };
 const MOVE = 1; // the reserve's choice: its second move (Tackle), never the first, so the PP shows which one was played
 const PARTY_MENU = sym('gPartyMenu'), CB2_PARTY_MENU = fn('CB2_UpdatePartyMenu'); // bench only: the cursor's slot at +9 (as ko-own-half)
 
@@ -405,15 +407,17 @@ export default async function (t, states) {
 
   // ---- (5) a loss after the replacement
   if (run(5)) {
-    const d = await start(states, { a: WEAK, b: WEAK, c: WEAK });
+    const d = await start(states, { a: HARMLESS, b: HARMLESS, c: HARMLESS });
     try {
       const { A, B, C } = d;
       if ((await toBattle(t, d, 5)) < 0) return;
       const pl = reservePlayer(C);
       let rf = 0;
       const back = await fight(d, [A, B], async () => { rf ||= await box(A, 'RESERVE_FOR'); await pl.serve(); }, 1500);
+      const outcome = await A.r8(SYM.gBattleOutcome);
+      t.check('(5) nobody can deal damage: the battle is lost', outcome === 2, `outcome ${outcome}`);
       t.check('(5) the reserve came in before the loss (a claim, C asked)', rf !== 0 && pl.log.length > 0, `RESERVE_FOR ${rf}; ${summary(pl.log)}`);
-      t.note(`(5) the fighters ${back ? 'are back in the world' : 'did not return'}: A pair ${await pairState(A)} outcome ${await A.r8(SYM.gBattleOutcome)}`);
+      t.note(`(5) the fighters ${back ? 'are back in the world' : 'did not return'}: A pair ${await pairState(A)} outcome ${outcome}`);
       const white = await d.until(async () => (await lendState(C)) === 'nil' && (await inOverworld(C)), { max: 1200 });
       await d.step(200);
       const away = (p) => p && (p.group !== T.group || p.map !== T.map);

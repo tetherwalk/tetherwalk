@@ -12,6 +12,7 @@ local invite = require("lib.invite")
 local follow = require("lib.follow")
 local peers = require("lib.peers")
 local leash = require("lib.leash")
+local again = require("lib.again")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int, FACE = C.say, C.M, C.Coop, C.int, C.FACE
@@ -66,8 +67,14 @@ function Coop:_moment_keys(pos)
     if self.trio then return self:_trio_toward(pos, d) end
     return away and d.g == r.group and d.m == r.map
   end
+  -- a duo stopped twice: the partner waits at a story moment on another map (their invitation is in), so neither would ever
+  -- reach the other. An arrival with no scene opens (a lost battle sent one home from Route 103, the other at Oldale's exit).
+  -- The same under "ask" (apart, a Go opens nothing: the partner must come near first) and in a trio, by the seat that invites.
+  local i = self.invite_in
+  local from = i and not i.ask and (not self.trio and r or self.trio and i.from and self.peers[i.from].remote)
+  local apart = from and (from.group ~= pos.group or from.map ~= pos.map)
   local function take(key, d)
-    if d and not toward(d) and not (ask and o and o.p == d.p and o.ok) then
+    if d and not toward(d) and not (apart and d.quiet) and not (ask and o and o.p == d.p and o.ok) then
       mask, moment = mask | key, d.p
     end
   end
@@ -449,7 +456,13 @@ function Coop:go_partner()
   end
   if why then
     self.env.log("go to my partner: refused, " .. why)
-    self:notify(say("note.go_partner_cant", self:_partner_name()))
+    local note = "note.go_partner_cant"
+    if why == "already on the way" or why == "not in the overworld" then note = "note.go_partner_busy"
+    elseif why == "no partner in the room" then
+      if self.partner_present and self.peer_silent then note = "note.go_partner_silent"
+      elseif self.seen then note = "note.go_partner_lost" end
+    end
+    self:notify(say(note, self:_partner_name()))
     return false, why
   end
   local dw, ew = self:_warp_bytes(self.save:sb1())
@@ -497,12 +510,15 @@ function Coop:_wait_tick(pos, lock, status)
     if w.locked then self.env.log(w.lh and "leash: the partner arrived" or "story follow: the partner arrived") end
     return
   end
+  if w.locked and again.due(w.again, self.frame) and self:_partner_ok() then self:notify(w.text) end
   if not w.locked and lock == 0 and status == 2 then
     w.locked = true
     local left = {}
     for s in pairs(w.seats or {}) do left[#left + 1] = s end
     table.sort(left)
-    self:notify(say("note.wait_through", w.seats and self:_trio_names(left) or self:_partner_name()))
+    w.text = say("note.wait_through", w.seats and self:_trio_names(left) or self:_partner_name())
+    w.again = again.new(self.frame, again.FIRST, again.EVERY)
+    self:notify(w.text)
   end
 end
 

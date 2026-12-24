@@ -404,6 +404,24 @@ function T.the_voiding_bits_survive_a_load()
   end)
 end
 
+-- the save that was open and the one loaded can be two runs (a slot kept from before a NEW GAME): the trainer id tells them
+function T.the_marks_of_one_run_are_not_carried_into_another()
+  each(function(w, rec)
+    local function tid(x, v) for i = 0, 3 do x.mem.write8(SB2 + 0x0A + i, (v >> (8 * i)) & 0xFF) end end
+    tid(w, 0x11223344)
+    w:starter(false); w:run({ ai_level = "extreme" })
+    w.rr.battle(w.save, { ai_level = "easy" })
+    local before = w.rr.before_load(w.save)
+    before.loads = 4
+    local other = world(rec)
+    tid(other, 0x55667788)
+    other:starter(false); other:run({ ai_level = "extreme" })
+    eq(other.rr.after_load(other.save, before, false), 0, rec.fam .. " another run keeps its own count")
+    assert(not other:ledger().level_lowered, rec.fam .. " and its own marks")
+    eq(other.rr.after_load(other.save, before, true), 1, rec.fam .. " the pick itself is still counted")
+  end)
+end
+
 -- the setters: preset_broken, preset, measured options, leaders
 function T.the_ledger_setters_write_their_fields()
   each(function(w, rec)

@@ -159,7 +159,7 @@ func voice_game(online: bool, local: bool, players := 2) -> Node:
 # Per language: the text fits the page width and the bar does not move.
 func voice_test_status_checks(s: Node) -> void:
 	var code_before: String = Lang.code
-	for code in ["en", "es", "fr", "de", "it"]:
+	for code in Lang.CODES:
 		Lang.set_code(code)
 		var tag := "fe6c_test_status_%s_" % code
 		VoicePerm.test_answer = "granted"
@@ -434,7 +434,7 @@ func screens_in_language(logical: Vector2) -> Array:
 	await settle_layout()
 	found.append(["local_game", clipped(lg), too_wide(lg, logical.x, logical.x, logical.x)])
 	lg.main_box.hide()
-	lg.wait_title.text = Lang.t("Waiting for player 1 to enter the game")
+	lg.wait_title.text = Lang.t("Waiting for your partner to enter the game")
 	lg.wait_box.show()
 	await settle_layout()
 	found.append(["local_game_wait", clipped(lg.wait_box), too_wide(lg.wait_box, logical.x, logical.x, logical.x)])
@@ -474,11 +474,27 @@ func more_screens_in_language(main: Node, host: Control, logical: Vector2) -> Ar
 		add.call("slot_screen_create", slots)
 	slots.queue_free()
 	await process_frame
+	# the same screen as "Save files": a free place there holds two buttons, which must not squeeze its title into a column of letters
+	var files = SlotScreenForLang.new()
+	fill.call(files)
+	files.setup(main._slot_store(), sha, "Any kind", main.settings, main.cfg)
+	await settle_layout()
+	var squeezed := []
+	for n in range(1, 7):
+		var words: Label = files.find_child("slot_title_%d" % n, true, false)
+		if words != null and words.get_line_count() > 2:
+			squeezed.append(["squeezed", words.size.x, words.text])
+		for b: Button in find_all(files.find_child("slot_%d" % n, true, false), "Button", []):
+			if b.autowrap_mode != TextServer.AUTOWRAP_OFF:
+				squeezed.append(["wrapped button", b.size.x, b.text])
+	found.append(["save_files", clipped(files), too_wide(files, logical.x, logical.x, logical.x) + squeezed])
+	files.queue_free()
+	await process_frame
 	# the saves screen with a joint checkpoint, an automatic one and a slot, as a host playing together
 	var saves := SavesScreen.new()
 	fill.call(saves)
-	saves.setup({"host": true, "together": true, "can_solo": true, "req": {"id": "0a1b2c3d-3", "label": "slot 1"},
-		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot 1", "both": true},
+	saves.setup({"host": true, "together": true, "can_solo": true, "req": {"id": "0a1b2c3d-3", "label": "slot:1"},
+		"auto": [{"id": "0a1b2c3d-6", "t": 1791636740, "zone": "Littleroot Town", "from": "slot:1", "both": true},
 			{"id": "0a1b2c3d-2", "t": 1791634000, "zone": "Littleroot Town", "both": false}],
 		"slots": [{"id": "0a1b2c3d-3", "t": 1791634500, "zone": "Oldale Town", "both": true}, false, false], "solo": false})
 	await settle_layout()
@@ -601,14 +617,14 @@ func language_setting() -> void:
 	root.add_child(main)
 	await process_frame
 	ok("lang_automatic_follows_the_system", Lang.code == "fr" and Lang.t("Create a room") != "Create a room", Lang.code)
-	OS.set_environment("COOP_PORTAL_LANG", "pt") # a language the portal does not have: English
+	OS.set_environment("COOP_PORTAL_LANG", "ja") # a language the portal does not have: English
 	ok("lang_unknown_system_language_is_english", Lang.system_code() == "en")
 	OS.set_environment("COOP_PORTAL_LANG", "fr")
 	main._open_slot_settings()
 	await process_frame
 	var s: Node = settings_screen_of(main)
 	var pick: OptionButton = s.find_child("LanguagePick", true, false)
-	ok("lang_setting_exists", pick != null and pick.item_count == 6, str(pick.item_count if pick else -1))
+	ok("lang_setting_exists", pick != null and pick.item_count == Lang.CODES.size() + 1, str(pick.item_count if pick else -1))
 	var page_before: String = s.current_page()
 	pick.item_selected.emit(2) # Spanish
 	await process_frame
@@ -644,20 +660,20 @@ func translation_marks() -> void:
 		root.add_child(sc)
 		sc.setup(Settings.new(), ConfigFile.new(), "user://check_marks.cfg", {}, false)
 		await process_frame
-		var machine: bool = code in ["fr", "de", "it"]
+		var machine: bool = code in Lang.MACHINE
 		var about: Node = sc.about_box
 		var tag: Node = about.find_child("machine_tag", true, false) if about else null
 		ok("marks_%s_about_tag" % code, (tag != null) == machine, "%s tag=%s" % [code, tag != null])
 		if tag != null:
 			ok("marks_%s_about_tag_says_it" % code, tag.find_child("machine_label", true, false).text == Lang.t("Machine translation"))
 		var pick: OptionButton = sc.find_child("LanguagePick", true, false)
-		ok("marks_%s_picker_items" % code, pick != null and pick.item_count == 6)
+		ok("marks_%s_picker_items" % code, pick != null and pick.item_count == Lang.CODES.size() + 1)
 		if pick != null:
 			var marked := 0
 			for i in pick.item_count:
 				if pick.get_item_text(i).contains(" · "):
 					marked += 1
-			ok("marks_%s_picker_marks_fr_de_it_only" % code, marked == 3 and not pick.get_item_text(2).contains(" · ") and pick.get_item_text(3).contains(Lang.t("Machine translation")), str(marked))
+			ok("marks_%s_picker_marks_the_machine_ones_only" % code, marked == Lang.MACHINE.size() and not pick.get_item_text(2).contains(" · ") and pick.get_item_text(3).contains(Lang.t("Machine translation")), str(marked))
 			ok("marks_%s_picker_button_stays_short" % code, not pick.text.contains(" · "), pick.text)
 		ok("marks_%s_language_note" % code, sc.find_child("language_head", true, false) != null and sc.find_child("language_head", true, false).get_child_count() == 2)
 		var rep: Button = about.find_child("about_report_translation", true, false) if about else null
@@ -1204,7 +1220,15 @@ func settings_per_class() -> void:
 		ok("settings_turn_%s_same_nodes" % tag, screen.page_pick == pick and screen.rail == rail and edit.is_inside_tree() and screen.is_inside_tree())
 		ok("settings_turn_%s_keeps_page_text_focus" % tag, screen.current_page() == Settings.PAGE_CHEATS and edit.text == "typed here" and edit.has_focus() and edit.caret_column == 4,
 			"%s '%s' focus %s caret %d" % [screen.current_page(), edit.text, edit.has_focus(), edit.caret_column])
-		ok("settings_turn_%s_layout" % tag, pick.is_visible_in_tree() == compact and rail.is_visible_in_tree() == not compact and pick.selected == 2 and screen.page_buttons.get_child(2).button_pressed,
+		var sideways: bool = not compact and pr[2].y < 480
+		if sideways: # the rail has no room for the pages: the drop-down has them, and the rail shows which category they are of
+			await settle_layout()
+			var cat: Control = screen.cat_buttons.get_node("cat_Rules")
+			ok("settings_turn_%s_pages_in_reach" % tag, not screen.rail_sep.is_visible_in_tree() and pick.item_count == 3 and pick.text == Lang.t(Settings.PAGE_CHEATS)
+				and screen.rail_scroll.get_global_rect().grow(1).encloses(cat.get_global_rect()), "%s in %s" % [cat.get_global_rect(), screen.rail_scroll.get_global_rect()])
+			ok("settings_turn_%s_one_row_above_the_page" % tag, absf(pick.global_position.y - screen.level_pick.global_position.y) < 2 and absf(pick.global_position.y - screen.search_field.global_position.y) < 2,
+				"%s %s %s" % [pick.global_position, screen.level_pick.global_position, screen.search_field.global_position])
+		ok("settings_turn_%s_layout" % tag, pick.is_visible_in_tree() == (compact or sideways) and rail.is_visible_in_tree() == not compact and pick.selected == 2 and screen.page_buttons.get_child(2).button_pressed,
 			"pick %s rail %s" % [pick.is_visible_in_tree(), rail.is_visible_in_tree()])
 		ok("settings_turn_%s_nothing_too_wide" % tag, too_wide(screen, pr[2].x, 1400.0, 1400.0).is_empty(), str(too_wide(screen, pr[2].x, 1400.0, 1400.0)))
 		var back: Control = screen.back_button
@@ -1242,7 +1266,7 @@ func settings_per_class() -> void:
 	var common: Node = s3.pages[Settings.PAGE_COMMON].box
 	var general: Node = s3.tabs.get_child(12)
 	ok("settings_general_holds_language_and_ui_size", general.find_child("LanguagePick", true, false) != null and general.find_child("UiSizePick", true, false) != null)
-	ok("settings_common_holds_the_intro", find_all(common, "Label", []).any(func(l): return l.text == "They apply when a game starts. The room's host decides the shared rules."))
+	ok("settings_common_holds_the_intro", find_all(common, "Label", []).any(func(l): return l.text == "These rules apply when a game starts. The room's host decides the shared ones."))
 	ok("settings_chrome_is_one_bar", s3.tabs.get_global_rect().position.y <= 16.0 + 56.0 + 12.0 + s3.tools.get_global_rect().size.y + 8.0 + 1.0, str(s3.tabs.get_global_rect()))
 	pv3[0].queue_free()
 	await process_frame
@@ -1405,7 +1429,7 @@ func lobby_server_and_no_rom() -> void:
 	var before := Settings.server(main.cfg)
 	edit.text = "bad host!"
 	edit.text_changed.emit(edit.text)
-	ok("server_field_says_what_is_wrong", err.visible and err.text.contains("Use host or host:port") and Settings.server(main.cfg) == before, err.text)
+	ok("server_field_says_what_is_wrong", err.visible and err.text.contains("That is not an address") and Settings.server(main.cfg) == before, err.text)
 	edit.text = "relay.example.org:99999"
 	edit.text_changed.emit(edit.text)
 	ok("server_field_says_the_port", err.visible and err.text.contains("port") and Settings.server(main.cfg) == before, err.text)

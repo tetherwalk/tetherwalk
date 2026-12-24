@@ -5,6 +5,7 @@
 # state and delegates here.
 extends RefCounted
 
+const LibraryScreen := preload("res://library_screen.gd")
 const Gamepad := preload("res://gamepad.gd")
 const Lang := preload("res://lang.gd")
 const ObsPrefs := preload("res://obs_prefs.gd")
@@ -13,6 +14,7 @@ const OverlayPrefs := preload("res://overlay_prefs.gd")
 const OverlayStyle := preload("res://overlay_style.gd")
 const PhoneRow := preload("res://phone_row.gd")
 const Seats := preload("res://seats.gd")
+const SoundPrefs := preload("res://sound_prefs.gd")
 const StreamPrefs := preload("res://stream_prefs.gd")
 const TouchPrefs := preload("res://touch_prefs.gd")
 const TwoPlayers := preload("res://two_players.gd")
@@ -50,13 +52,18 @@ func _fill_overlays(box: VBoxContainer) -> void:
 	_pref_rows(box, OverlayPrefs.CATALOG, scr.overlay.value, _change_overlay, "overlay/", scr.PAGE_OVERLAYS)
 	box.add_child(UI.button(Lang.t("Place the overlays"), func(): scr.edit_overlays.emit()))
 	box.add_child(scr._rows._note(Lang.t("Drag the invitation, the notice and the partner indicator where you want them.")))
-	var reset := UI.button(Lang.t("Reset to defaults"), func():
-		scr.overlay.reset()
-		_save_overlay()
-		scr._later(scr._fill.bind(scr.PAGE_OVERLAYS, box)), "danger")
+	_fill_stream(box)
+	# last on the page and quiet: it undoes work, it is not what anyone came here to do
+	var reset := UI.button(Lang.t("Reset the overlay look and places"), func(): _ask_reset_overlays(box), "danger_ghost")
 	reset.name = "reset_overlays"
 	box.add_child(reset)
-	_fill_stream(box)
+
+
+func _ask_reset_overlays(box: VBoxContainer) -> void:
+	scr._confirm("reset_overlays_dialog", Lang.t("Reset the overlays?"), Lang.t("The look of the overlays and the places you dragged them to go back to the defaults. Nothing else changes."), [], Lang.t("Reset"), func():
+		scr.overlay.reset()
+		_save_overlay()
+		scr._later(scr._fill.bind(scr.PAGE_OVERLAYS, box)))
 
 
 # The streamer panel, a team box over the game for a phone that streams its own screen. Its own
@@ -87,6 +94,7 @@ func _fill_stream(box: VBoxContainer) -> void:
 		wrap.add_child(scr._rows._note(Lang.t(e.label)))
 		var le := LineEdit.new()
 		le.name = "stream_" + e.id
+		UI.speak(le, Lang.t(e.label))
 		le.max_length = ObsPrefs.TEXT_MAX
 		le.text = sp.value(e.id)
 		var id: String = e.id
@@ -154,15 +162,26 @@ func _sync_heads() -> void:
 	var live: Array = []
 	for h in scr.heads:
 		if is_instance_valid(h.label):
-			h.label.visible = h.nodes.any(func(n): return is_instance_valid(n) and n.visible)
+			h.label.visible = h.nodes.any(func(n): return is_instance_valid(n) and n.visible) != h.get("none", false)
 			live.append(h)
 	scr.heads = live
 
 
+## The scope badge of a prefs row: only on a page that mixes scopes. A page whose every row is this device's says it once at its top
+func _device_badge(page: String) -> String:
+	return "" if page in [scr.PAGE_GENERAL, scr.PAGE_SOUND, scr.PAGE_TOUCH, scr.PAGE_CONTROLLER, scr.PAGE_PARTNER, scr.PAGE_OVERLAYS, scr.PAGE_EXTRAS] else Lang.t("This device")
+
+
 # One row per option of a prefs catalog (touch_prefs.gd, gamepad.gd, partner, overlays, extras, sound, streamer panel): the same
-# option_row.gd as the rules, applied through set_value at once; the badge says it is this device's
+# option_row.gd as the rules, applied through set_value at once
 func _pref_rows(box: VBoxContainer, catalog: Array[Dictionary], get_value: Callable, set_value: Callable, prefix: String, page: String) -> void:
 	var head := {}
+	var none := {"label": scr._rows._none_here("none_here"), "nodes": [], "none": true}
+	if page == scr.PAGE_EXTRAS: # every extra is above the first level: without a word the page looked broken
+		box.add_child(none.label)
+		scr.heads.append(none)
+	else:
+		none.label.free()
 	for e in catalog:
 		if e.has("heading"):
 			head = {"label": UI.label(Lang.t(e.heading), "HeadingLabel"), "nodes": []}
@@ -172,7 +191,7 @@ func _pref_rows(box: VBoxContainer, catalog: Array[Dictionary], get_value: Calla
 			box.add_child(_experimental(e.experimental))
 		var kind: String = "number" if e.kind == "range" else e.kind
 		var raw: bool = e.get("raw", false)
-		var spec := {"id": e.id, "kind": kind, "label": Lang.t(e.label), "default": e.get("default"), "scope": Lang.t("This device")}
+		var spec := {"id": e.id, "kind": kind, "label": Lang.t(e.label), "default": e.get("default"), "scope": _device_badge(page)}
 		if e.get("desc", "") != "":
 			spec.desc = Lang.t(e.desc)
 		if kind == "choice":
@@ -197,13 +216,22 @@ func _pref_rows(box: VBoxContainer, catalog: Array[Dictionary], get_value: Calla
 		h.show.call(get_value.call(e.id))
 		box.add_child(h.node)
 		scr._nav._reg(prefix + str(e.id), h.node, Lang.t(e.label), page)
+		none.nodes.append(h.node)
 		if not head.is_empty():
 			head.nodes.append(h.node)
+	if prefix == "video/": # what the player added to the picture from outside (library_screen.gd)
+		var borders := UI.button(Lang.t("Borders"), func(): LibraryScreen.open(scr))
+		borders.name = "library_button"
+		scr._nav._reg("video/borders", borders, Lang.t("Borders"), page, "border borders frame")
+		box.add_child(borders)
 	_sync_heads()
 
 
 # Game controllers (gamepad.gd): the options, then what every GBA key is assigned to on the controller in use
 func _fill_controller(box: VBoxContainer) -> void:
+	var list := UI.button(Lang.t("Keys and buttons list"), func(): scr.shortcuts_requested.emit())
+	list.name = "shortcuts_button"
+	box.add_child(list)
 	box.add_child(scr._rows._note(Lang.t("Game controllers, by USB or Bluetooth (pair them in the system first). Only this device: nothing here is sent to the game or to your partner.")))
 	if scr.pad_conf.devices.is_empty():
 		box.add_child(scr._rows._note(Lang.t("No controller connected. Connect one and press a button on it.")))
@@ -236,8 +264,8 @@ func _fill_controller(box: VBoxContainer) -> void:
 	var family = scr.pad_conf.active_family()
 	for k in Gamepad.ACTIONS:
 		var row := HBoxContainer.new()
-		if k in Gamepad.PULSES:
-			box.add_child(UI.label(Lang.t(k), "", false)) # a long translated name does not fit the name column
+		if k in Gamepad.PULSES or k == Gamepad.HOLD:
+			box.add_child(UI.label(Gamepad.action_name(k), "", false)) # a long translated name does not fit the name column
 		else:
 			var name_label := UI.label(k, "", false)
 			name_label.custom_minimum_size.x = 90
@@ -249,6 +277,11 @@ func _fill_controller(box: VBoxContainer) -> void:
 		assign.name = "assign_" + k
 		row.add_child(assign)
 		box.add_child(row)
+		var shared: Array = Gamepad.ACTIONS.filter(func(o): return o != k and map[o] != "" and map[o] == map[k])
+		if not shared.is_empty(): # allowed, but never in silence
+			var also: Control = scr._rows._note(Lang.t("The same button also does: %s") % ", ".join(shared.map(func(o): return Gamepad.action_name(o))))
+			also.name = "also_" + k
+			box.add_child(also)
 	var reset = UI.button(Lang.t("Reset to default"), func(): scr.pad_conf.reset_map(scr.pad_conf.active_guid()))
 	reset.name = "reset_map"
 	box.add_child(reset)
@@ -257,7 +290,7 @@ func _fill_controller(box: VBoxContainer) -> void:
 
 # Several players on one PC (desktop only, seats.gd): which controllers this window listens to, and another window for another player
 func _fill_windows(box: VBoxContainer) -> void:
-	if not Seats.supported():
+	if not Seats.supported() or SoundPrefs.on_phone():
 		return
 	box.add_child(UI.label(Lang.t("Players on this computer"), "HeadingLabel"))
 	box.add_child(scr._rows._note(Lang.t("This is window %d. Each player can have a window of their own, with their own controller, settings and saves.") % Seats.cur()))
@@ -299,7 +332,7 @@ func _fill_windows(box: VBoxContainer) -> void:
 
 # Both players in ONE window of this PC (two_players.gd). Only from the lobby's settings, with no other window open and no game running.
 func _fill_two_players(box: VBoxContainer) -> void:
-	if not Seats.supported():
+	if not Seats.supported() or SoundPrefs.on_phone():
 		return
 	box.add_child(UI.label(Lang.t("Two players in one window"), "HeadingLabel"))
 	var go = UI.button(Lang.t("Two players in one window"), func(): scr.two_players_requested.emit())
@@ -349,6 +382,21 @@ func _fill_speed_key(box: VBoxContainer) -> void:
 	reset.name = "reset_speed_key"
 	box.add_child(reset)
 	box.add_child(scr._rows._note(Lang.t("The key that changes the game speed (x1 to x4). The keys the game uses are not allowed.")))
+	box.add_child(UI.label(Gamepad.action_name(Gamepad.HOLD), "", false))
+	var hold_row := HBoxContainer.new()
+	var holding: bool = scr.pad_conf.key_target == Gamepad.HOLD
+	var hold_name: String = scr.pad_conf.hold_key if scr.pad_conf.hold_key != "" else Lang.t("Not assigned")
+	hold_row.add_child(UI.label(Lang.t("Press a key...") if holding else hold_name, "DimLabel"))
+	var hold_assign = UI.button(Lang.t("Cancel") if holding else Lang.t("Assign"), func(): scr.pad_conf.cancel_listen() if holding else scr.pad_conf.listen_key(Gamepad.HOLD))
+	hold_assign.name = "assign_hold_key"
+	hold_row.add_child(hold_assign)
+	box.add_child(hold_row)
+	var hold_reset = UI.button(Lang.t("Reset to default"), func(): scr.pad_conf.reset_hold_key())
+	hold_reset.name = "reset_hold_key"
+	box.add_child(hold_reset)
+	box.add_child(scr._rows._note(Lang.t("The game runs as fast as it can while this key is held down. Your chosen speed stays as it is.")))
+	for i in Gamepad.SIGNAL_ACTIONS.size():
+		_fill_signal_key(box, i)
 
 
 func _change_pad(id: String, v: Variant) -> void:
@@ -390,3 +438,22 @@ func _change_touch(id: String, v: Variant) -> void:
 	scr.prefs.save_to(scr.cfg)
 	preload("res://portal.gd").save_cfg(scr.cfg, scr.config_path) # atomic: a crash never leaves it half-written
 	scr.touch_changed.emit()
+
+
+# The keyboard key of a quick signal (the controller button is one of the assignments below)
+func _fill_signal_key(box: VBoxContainer, i: int) -> void:
+	var id: String = Gamepad.SIGNAL_ACTIONS[i]
+	var title := UI.label(Gamepad.action_name(id), "", false)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(title)
+	var row := HBoxContainer.new()
+	var now: bool = scr.pad_conf.key_target == id
+	var key: String = scr.pad_conf.signal_keys[i] if scr.pad_conf.signal_keys[i] != "" else Lang.t("Not assigned")
+	row.add_child(UI.label(Lang.t("Press a key...") if now else key, "DimLabel"))
+	var assign = UI.button(Lang.t("Cancel") if now else Lang.t("Assign"), func(): scr.pad_conf.cancel_listen() if now else scr.pad_conf.listen_key(id))
+	assign.name = "assign_%s_key" % id
+	row.add_child(assign)
+	box.add_child(row)
+	var reset = UI.button(Lang.t("Reset to default"), func(): scr.pad_conf.reset_signal_key(i))
+	reset.name = "reset_%s_key" % id
+	box.add_child(reset)

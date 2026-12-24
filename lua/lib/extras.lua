@@ -39,13 +39,16 @@ function M.new(save, tbl)
 end
 
 --- The player's own rules; the cheat ones count only if the save is flagged
----@return table rules
+---@return table rules read only
 function Extras:effective()
-  local r = rules.merge(self.tbl())
-  if not cheats.on(self.save) then
+  local own = rules.view(self.tbl())
+  if cheats.on(self.save) then return own end
+  if self.plain_of ~= own then
+    local r = rules.merge(own)
     for k in pairs(CHEAT_RULE) do r[k] = false end
+    self.plain_of, self.plain = own, r
   end
-  return r
+  return self.plain
 end
 
 --- Changes one setting of this player. A cheat setting needs cheat mode (and is logged); the rest never touch the save.
@@ -188,6 +191,17 @@ function Extras:_stock(id, what)
   if n > 0 and not self:_queued("stock", id) then
     self:_queue({ cmd = CMD.GIFT, arg = G.ADD, x = id, y = 0, obj = n, gfx = 0, what = "stock", item = id, kind = what })
   end
+end
+
+--- A command in flight was dropped unanswered (the map reloaded or a save was loaded): what waited for it may ask again
+function Extras:dropped()
+  self.renewing = nil
+end
+
+--- The game they were asked in is gone (a reset, a save was loaded): the commands still waiting are not for the loaded one
+function Extras:forget_orders()
+  self.q, self.renewing = {}, nil
+  self.heal_at = nil -- nor was the heal whose cooldown is running
 end
 
 --- The next command, with the player free (overworld, no script): the stock top-ups first decide whether they are due

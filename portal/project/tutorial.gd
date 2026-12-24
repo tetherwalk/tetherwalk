@@ -18,7 +18,7 @@ const ARROWS := {KEY_RIGHT: 16, KEY_LEFT: 32, KEY_UP: 64, KEY_DOWN: 128} # the a
 
 
 static func seen(cfg: ConfigFile) -> bool:
-	return cfg.get_value("portal", SEEN_KEY, false) == true
+	return is_same(cfg.get_value("portal", SEEN_KEY, false), true)
 
 
 static func mark_seen(cfg: ConfigFile) -> void:

@@ -9,6 +9,7 @@
 --   socket   = function() -> mGBA socket-like object (connect/send/receive/add/close),
 --   again    = the error receive returns when there is no more data (socket.ERRORS.AGAIN),
 --   mem, rom_write8, checksum, game_code = see lib/loader.lua,
+--   time     = function() -> seconds (os.time when absent; the tests set it),
 --   notify   = function(text)  -- notice on top of the game (mGBA console buffer)
 --   log      = function(text) }
 local syms = require("data.symbols")
@@ -59,6 +60,7 @@ function M.new(env)
     last_hb = nil, last_hb_frame = 0, hb_warned = false, want_stub = false, install_err = nil,
     spawn_failures = 0, pb_request = nil, pb_retry_at = nil, pb_fallback = false, pb_release = false, pb_continue = false, flags_held = {}, ql_held = {}, last_peer = 0,
     gift_q = {}, fx_q = {}, host_rules = nil, sent_ru = nil, outq = "",
+    ob = { items = {}, count = 0, on = false }, -- deliveries not yet answered `ga` (coop/outbox.lua)
     peer_sc = nil, sent_sc = nil,
     -- the exclusive pick (story.claim): the host's claim table ({ h, g }; the guest's copy of it), this game's pick screen
     -- ({ slot, want, at }), the partner's per-player steps done per shared scene (sid -> n) and when the partner was lost in one
@@ -69,6 +71,9 @@ function M.new(env)
     life = nil, seen = nil, clean = false, must_reload = false, peer_hi = nil, ingame = false, hi_key = nil,
     fresh_hi = false, peer_n = 0, last_n = 0, was_synced = false, gift_last = 0, native_save = nil,
     target = nil, link = nil, joining = nil, reconnect_at = nil,
+    retries = 0, -- tries to come back since the last answer "joined" (Coop:_retry_delay)
+    told = {}, -- the troubles already said (Coop:first_time)
+    dice = env.seed or (os.time() ~ math.floor(os.clock() * 1e6) ~ (tonumber(tostring({}):match("(%x+)$"), 16) or 0)) & 0x7FFFFFFF,
     -- the real "partner nearby" gate (the one in the mailbox is open in free mode), free
     -- mode (this game's decision, the partner's, what was sent), a cheat flag that came from the partner
     real_gate = nil, free = false, ck_in = nil,
@@ -133,7 +138,7 @@ function M.new(env)
     -- coordinates and the seat that coordinates each one it follows, the one seat a hello goes to, the host's guests' checkpoint
     -- hellos, the seat of each settings request and of a checkpoint request
     trio = false, seat = nil, peers = nil, peers_room = nil, sid_seat = {}, sid_n = 0, ally = nil, sv_lead = nil, sv_from = {},
-    svf_n = 0, hello_to = nil, cp_guests = {}, rq_from = {}, cp_kw_from = nil,
+    svf_n = 0, hello_to = nil, cp_guests = {}, cp_kw_from = nil,
   }, Coop)
   self.geo = invite.new(env.mem)
   self.geo_rel = function(a, b) return self.geo:rel(a, b) end -- the partner's ghost across a map connection
@@ -145,16 +150,25 @@ function M.new(env)
   self.gamerules = gamerules.new(env.mem, self.save, self.extras)
   self.challenge = challenge.new(env.mem, self.save)
   self.pair = pair.new(env, function(msg) self:send(msg) end, self.save)
+  self.pair.partner_name = function() return self:_partner_name() end
+  self.pair.party_back = function() self.challenge:faints(self:_rules()) end
   self.trade = trade.new(env, function(msg) self:send(msg) end, {
-    ok = function() return self:_partner_ok() and self.real_gate == 0 end,
+    ok = function() return self:_partner_ok() and self.real_gate == 0 and not self.cp_hold end,
     online = function() return self:_partner_ok() end,
+    synced = function() return self:_synced() and not self.cp_expect end,
+    peer_n = function() return self.peer_n end,
     free = function() return self:_free_for_pair() end,
     n = function() return self:_n() end,
-    next_n = function() return math.max(self:_n(), self.peer_n) + 1 end,
+    next_n = function() return self:_next_n() end,
+    turn = function() return self.trio and self.seat or 0 end,
+    trio = function() return self.trio end,
     set_n = function(n) self:_set_n(n) end,
+    unsaved = function() return self:_n() == 0 or (self.peer_n or 0) == 0 end,
     saved = function(n) self:_saved(n) end,
     duel = function() return self:_duel_offer() end,
     talk = function(slot) self:_trio_talked(slot) end,
+    seats = function() return self:_trio_seats() end,
+    ingame = function() return self.life ~= nil end,
     busy = function() return self:_peer_busy() end, -- partner bubbles: what the one talked to is busy with, and their name
     watch = function() return self:_watch_offer() end, -- their solo battle may be watched: "yes", "no" (they refuse) or nil
     watch_open = function() self:_watch_open() end,
@@ -296,8 +310,18 @@ function Coop:cp_refused(op, why)
   self:event("not_possible", { op = op, why = nothing and "no_save" or "busy" }, op == "save" and "note.cp_no_save" or "note.cp_no_load")
 end
 
+--- Whether this frame ends while the engine is moving the save blocks (Save:moving): nothing of the game is read or written in it. The
+--- move takes about two frames; past MOVING_MAX in a row it is something else (a game that uses its heap another way) and the client goes on.
+---@return boolean
+function Coop:_blocks_moving()
+  return (self.moving_n or 0) < M.MOVING_MAX and self.save:moving()
+end
+
 --- Call once per frame (callbacks:add("frame", ...)).
+---@return boolean? ran false when the frame was let pass (the save blocks were on the move)
 function Coop:on_frame()
+  if self:_blocks_moving() then self.moving_n = (self.moving_n or 0) + 1; return false end
+  if self.moving_n and not self.save:moving() then self.moving_n = nil end
   self.frame = self.frame + 1
   self.keys_off, self.leash_off = 0, 0 -- worked out again below, in the overworld
   if self.keys_added ~= 0 and self.env.keys then
@@ -306,15 +330,21 @@ function Coop:on_frame()
   end
   local l = self.link or self.joining
   if not self.sock and l and self.reconnect_at and self.frame >= self.reconnect_at and self:_may_reconnect() then
-    self.reconnect_at = self.frame + M.RECONNECT_EVERY
+    self.retries = self.retries + 1
+    self.reconnect_at = self.frame + self:_retry_delay() -- should this one not even connect
     self.reach_at = nil -- one verdict, one attempt
-    if self:connect(l.addr, l.port) then self:send({ t = "join", room = l.room, seat = l.seat }) end
+    if self:connect(l.addr, l.port) then
+      if l.create then self:send({ t = "create", n = l.n, v = M.PROTO, ga = true })
+      else self:send({ t = "join", room = l.room, seat = l.seat, was = l.was, k = l.k, v = M.PROTO, ga = true }) end
+    end
   end
   if self.sock and #self.outq > 0 then self:_flush() end
   if self.sock and self.frame % M.PING_EVERY == 0 then self:send({ t = "ping" }) end
+  if self.sock then self:_quiet_tick() end
+  self:_ob_tick()
   if self.in_room and self.partner_present and self.frame % M.KEEPALIVE_EVERY == 0 then self:send(self.pair:keepalive()) end
   if (self.pair:busy() or self.pb_request or self.trade:trading()) and self.frame - self.last_peer > M.PEER_SILENCE then
-    self:_pair_lost("your partner is not responding (10 s with no news from them)", true, true)
+    self:_pair_lost("your partner is not responding (10 s with no news from them)", true, true, "note.pair_cancelled_silent")
   end
   self:_rc_tick() -- the reserve replaces a beaten fighter (lib/coop_reserve.lua); its claim goes before the cable's command
   self:_pump_pair() -- also in battle: it is the cable
@@ -327,6 +357,7 @@ function Coop:on_frame()
   self.trade:scene_strings()
   self.trade:tick() -- also in the party, bag and trade screens
   self:_x_trade_note()
+  self:_away_tick()
   self:_gbox_tick()
   self:_ov_tick()
   self:_bz_tick()
@@ -336,6 +367,7 @@ function Coop:on_frame()
   if self.frame % 8 == 0 then self:_rnd_tick() end -- before _tune: a started game's randomizer is in force from its first frame
   if self.frame % 8 == 0 and self.ingame then self:_challenge_tick(); self:_run_tick() end
   if self.frame % 8 == 0 and loader.installed(self.env) then self:_tune() end -- the settings change seldom
+  if self.frame % 8 == 0 and self.ingame then self:_cap_tick() end -- in battle, where the field stub does not run
   if self.frame % 8 == 0 then self.gamerules:watch() end -- a battle: _tune does not run in it (held_restore)
   self:_link_frame()
   if self:_snap_tick() then return end -- the state from before a shared scene was loaded: a new frame first
@@ -379,6 +411,7 @@ function Coop:on_frame()
     -- waits for a press on a seat that reads free (the trio's beaten fighter). A hold still wanted is written again by
     -- _hold_controls on the first overworld frame.
     self.holding = false
+    self:_ls_gone() -- a partner who leaves while this game is here takes their requests along
     -- REJOIN-IN-BATTLE: the position is only read in the overworld, so a game in a battle that was asked for its position again
     -- (a rejoin, the partner's hello: last_sent cleared) sent nothing and the partner's map showed no avatar until the battle
     -- ended. The last overworld position is the spot the battle was fought from.
@@ -399,13 +432,22 @@ function Coop:on_frame()
   pos.ma = require("lib.partner").step_watch(self.step_w, self.save:object(self.save:player_object_id()), pos, self.geo_rel)
   self.last_ow_pos = { group = pos.group, map = pos.map, x = pos.x, y = pos.y, dir = pos.dir, elev = pos.elev, gender = pos.gender, v = pos.v, f = pos.f }
   self:_scene_tick()
-  self:_invite_tick(pos)
-  self:_follow_tick(pos)
+  -- the game of this life is gone (a reset) and the loaded one has no patch, or plays its recap: its map is no crossing yet
+  if self.ingame or not self.life then
+    self:_invite_tick(pos)
+    self:_follow_tick(pos)
+  end
   self:_view_tick(pos)
   local ql = self:_ql_replaying() -- no story state leaves this game during the Quest Log recap
-  if self.state_due and self.in_room and self.partner_present and not ql then
+  local undoing = self.rbf and not self.rbf.loaded -- going back to before a shared scene: the story told is the one after it
+  if self.state_due and self.in_room and self.partner_present and not ql and not undoing then
     local f, v = self.save:flags_raw(), self.save:vars_raw()
-    if f and v then self:send(flagsync.snapshot_message(f, v)); self.state_due = false end
+    if f and v then
+      local msg = flagsync.snapshot_message(f, v)
+      msg.zb, self.state_zb = self.state_zb, nil -- the answer to the partner's "zb"
+      self:send(msg)
+      self.state_due = false
+    end
   end
 
   if self.in_room and self.partner_present and (pos.ma or pos_changed(self.last_sent, pos)
@@ -414,13 +456,17 @@ function Coop:on_frame()
   end
 
   self:_rules_tick() -- before merging state: "ru" arrives before "state" and decides whether legendaries are merged
-  if self.pending_state and not ql then self:_apply_state() end
+  -- not before a loaded game is taken in, nor while the partner may be going back to before a shared scene as this game did
+  if not self:_rb_waits() and self.pending_state and not ql and self.ingame then self:_apply_state() end
   self.extras:tick()
   self:_options_tick()
 
   if self.in_room and self.frame % M.SYNC_EVERY == 0 then
     local f, v = self.save:flags_raw(), self.save:vars_raw()
-    if f and v and not ql then -- the baseline of the scan stays the saved values the recap restores
+    -- restarted: the game this client was in is gone (a reset) until the patch is in again, and the save loaded meanwhile
+    -- is not a write to send
+    local restarted = self.life and not self.ingame
+    if f and v and not ql and not restarted then -- the baseline of the scan stays the saved values the recap restores
       local fch, vch = self.sync:scan(f, v)
       if self.partner_present and (#fch > 0 or #vch > 0) then self:send({ t = "flags", f = fch, v = vch }) end
       if policy.individual and self.partner_present then -- "individual": the partner learns whether the stories differ
@@ -433,7 +479,7 @@ function Coop:on_frame()
     end
     self:_dex_tick()
     if self.partner_present then
-      local cl = self.challenge:message(self:_rules())
+      local cl = self.challenge:message(self:_rules(), self.life)
       if cl then self:send(cl) end
     end
   end
@@ -451,12 +497,22 @@ function Coop:on_frame()
     local p = self.pending
     if p and not p.extra and (p.cmd == mailbox.CMD.GIFT or p.cmd == mailbox.CMD.REMOVE_OBJ) then self:_applied(table.remove(self.gift_q, 1)) end
     if p and p.cmd == mailbox.CMD.TRADE_OPEN then self.trade:opened(self.box:u8("TR_ACTIVE") == 1) end
+    if p and p.extra then
+      -- same for a convenience command: its bookkeeping (the renewed repel's steps, the cheat mark) must not be lost with it
+      if self.box:idle() then
+        local text = self.extras:done(p, self.box:u8("CMD_RESULT"), self.frame)
+        if text then self:notify(text) end
+      else
+        self.extras:dropped()
+      end
+    end
     self.obj_id, self.pending, self.last_gate, self.last_hb = nil, nil, nil, nil
     self:_try_install()
   end
 end
 
 require("lib.coop.net")
+require("lib.coop.outbox")
 require("lib.coop.messages")
 require("lib.coop.pair_battle")
 require("lib.coop.own")
@@ -474,7 +530,7 @@ require("lib.coop.ui")
 require("lib.coop.ticks")
 -- the trio paths (lib/coop_trio.lua)
 require("lib.coop_trio")(Coop, { int = int, say = say, random_pair = random_pair, CP_TYPES = CP_TYPES, CP_THROUGH = CP_THROUGH,
-  IDENT = IDENT })
+  IDENT = IDENT, RB_ANSWER = M.RB_ANSWER })
 -- the trainer pick of a trio (lib/coop_pick.lua)
 require("lib.coop_pick")(Coop, { int = int, say = say })
 -- a player with no Pokémon that can fight (lib/coop_ko.lua)

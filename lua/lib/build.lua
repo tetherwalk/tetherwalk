@@ -54,7 +54,15 @@ end
 local function fnv(h, s)
   local n = #s
   s = s .. string.rep("\0", (8 - n % 8) % 8)
-  for i = 1, #s, 8 do h = (h ~ string.unpack("<i8", s, i)) * 0x100000001B3 end
+  local unpack, whole = string.unpack, #s - #s % 64
+  for i = 1, whole, 64 do -- eight words a call: the calls, not the arithmetic, are the cost
+    local a, b, c, d, e, f, g, k = unpack("<i8i8i8i8i8i8i8i8", s, i)
+    h = (((h ~ a) * 0x100000001B3) ~ b) * 0x100000001B3
+    h = (((h ~ c) * 0x100000001B3) ~ d) * 0x100000001B3
+    h = (((h ~ e) * 0x100000001B3) ~ f) * 0x100000001B3
+    h = (((h ~ g) * 0x100000001B3) ~ k) * 0x100000001B3
+  end
+  for i = whole + 1, #s, 8 do h = (h ~ unpack("<i8", s, i)) * 0x100000001B3 end
   return (h ~ n) * 0x100000001B3
 end
 
@@ -87,24 +95,25 @@ function M.bundle_hash(root, dir)
   root = root or M.ROOT
   if not root then return "0000000000000000", 0 end
   local h, seen, queue, n = 0xCBF29CE484222325, {}, { "coop_main" }, 0
-  local function path_of(mod)
+  local function text_of(mod)
     local x = mod:match("^data%.([%w_]+)$")
-    if x and dir then
-      local p = root .. "data/" .. dir .. "/" .. x .. ".lua"
-      if read(p) then return p end
-    end
-    return root .. mod:gsub("%.", "/") .. ".lua"
+    local own = x and dir and read(root .. "data/" .. dir .. "/" .. x .. ".lua")
+    return own or read(root .. mod:gsub("%.", "/") .. ".lua")
   end
   while #queue > 0 do
     local mod = table.remove(queue, 1)
     if not seen[mod] then
       seen[mod] = true
-      local text = read(path_of(mod))
+      local text = text_of(mod)
       if text then
         n = n + 1
         h = fnv(fnv(h, mod), text)
         local found = {}
-        for m in text:gmatch("require%s*%(?%s*[\"']([%w_%.]+)[\"']") do found[#found + 1] = m end
+        local at = text:find("require", 1, true) -- a plain search first: the pattern over a megabyte costs as much as the hash
+        while at do
+          found[#found + 1] = text:match("^require%s*%(?%s*[\"']([%w_%.]+)[\"']", at)
+          at = text:find("require", at + 7, true)
+        end
         table.sort(found)
         for _, m in ipairs(found) do if not seen[m] then queue[#queue + 1] = m end end
       end

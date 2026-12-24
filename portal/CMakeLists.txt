@@ -74,7 +74,7 @@ endif()
 
 add_subdirectory("${GODOTCPP_DIR}" godot-cpp)
 
-add_library(mgba_godot SHARED src/mgba_core.cpp src/sync_file.c src/voice_codec.cpp src/voice_crypto.cpp src/voice_echo.cpp src/voice_echo_bench.cpp "${MONOCYPHER_SRC}/monocypher.c" "${MONOCYPHER_SRC}/optional/monocypher-ed25519.c")
+add_library(mgba_godot SHARED src/mgba_core.cpp src/game_clip.cpp src/sync_file.c src/voice_codec.cpp src/voice_crypto.cpp src/voice_echo.cpp src/voice_echo_bench.cpp "${MONOCYPHER_SRC}/monocypher.c" "${MONOCYPHER_SRC}/optional/monocypher-ed25519.c")
 target_include_directories(mgba_godot PRIVATE "${MGBA_SRC}/include" "${MGBA_BUILD}/include" "${MGBA_SRC}/src" "${LUA_SRC}" "${OPUS_INCLUDE}" "${MONOCYPHER_SRC}")
 # the same feature defines libmgba was compiled with (its headers change shape with them)
 target_compile_definitions(mgba_godot PRIVATE BUILD_STATIC ENABLE_SCRIPTING M_CORE_GB M_CORE_GBA USE_DEBUGGERS USE_LUA)

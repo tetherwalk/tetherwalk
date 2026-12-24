@@ -32,7 +32,7 @@ const FILES := {"/": ["index.html", "text/html; charset=utf-8"], "/phone.js": ["
 	"/icon-512.png": ["icon-512.png.bin", "image/png"]}
 const MAX_HEADER := 8192
 const TIMEOUT_MS := 5000 # a client that has not finished its request by then is dropped
-const HELLO_MS := 10000 # a socket that has not said hello by then is dropped
+const HELLO_MS := 10000 # a socket that has not said hello this long after it took the slot is dropped, whatever else it sends
 const MAX_CLIENTS := 16
 const STALE_MS := 1500 # a phone socket silent this long is a dead one: the same address may take its place (Wi-Fi came back)
 const REMEMBER_MS := 7200000 # 2 h: a phone that joined may rejoin with its key (the Home Screen icon) without a new scan
@@ -72,6 +72,7 @@ var _out := PackedByteArray()
 var _live := false
 var _from := ""
 var _seen := 0
+var _adopted := 0 # when the socket took the slot
 var _last_keys_ms := 0
 var _frag := PackedByteArray()
 var _frag_op := 0
@@ -207,6 +208,9 @@ func handle(request: String, peer_addr: String) -> Dictionary:
 		return _upgrade(h, parts[0], peer_addr)
 	if parts[0] != "GET" and parts[0] != "HEAD":
 		return _no(405, "Method not allowed", "method %s" % parts[0])
+	if path == "/seat": # the page asks why its socket was refused: a browser cannot read the 503. It says no more than the 503 does
+		var busy := _peer != null and not _replaceable(peer_addr)
+		return {"code": 200, "bytes": WsFraming.response(200, "text/plain", ("busy" if busy else "free").to_utf8_buffer(), _csp(), parts[0] == "HEAD"), "upgrade": false, "key": ""}
 	if not FILES.has(path):
 		return _no(404, "Not found", "")
 	var f: Array = FILES[path]
@@ -232,11 +236,16 @@ func _upgrade(h: Dictionary, method: String, peer_addr := "") -> Dictionary:
 		return _no(400, "Bad request", "not a WebSocket handshake")
 	if str(h.get("origin", "")) != "http://%s:%d" % [ip, port]:
 		return _no(403, "Forbidden", "Origin %s" % h.get("origin", "none"))
-	if _peer != null and _from == peer_addr and Time.get_ticks_msec() - _seen > STALE_MS:
+	if _replaceable(peer_addr):
 		drop_phone("replaced by a new connection from the same address")
 	if _peer != null:
 		return _no(503, "A phone is already connected", "a second phone (one phone per seat)")
 	return {"code": 101, "bytes": WsFraming.switching(key), "upgrade": true, "key": key}
+
+
+## The seat's socket is this same address and has been silent long enough to be a dead one
+func _replaceable(peer_addr: String) -> bool:
+	return _peer != null and _from == peer_addr and Time.get_ticks_msec() - _seen > STALE_MS
 
 
 ## The page's first message {"t": "hello", "token": ..., "code": ...}: true when it may join. A wrong code counts; after two free ones the address waits 1, 2, 4... s; the third wrong one renews the code.
@@ -268,6 +277,11 @@ func hello_ok(d: Dictionary, from := "") -> bool:
 			last_event = "Three wrong codes: the code was renewed"
 			changed.emit()
 	return false
+
+
+## Whole seconds before this address's codes count again (0: now)
+func lock_left(from: String) -> int:
+	return maxi(0, ceili((int(_misses.get(from, {}).get("until", 0)) - Time.get_ticks_msec()) / 1000.0))
 
 
 ## The keys message [1][mask u16][seq u16] -> {"mask", "seq"}, {} when it is not one
@@ -313,6 +327,10 @@ func _poll_http() -> void:
 		peer.poll()
 		if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 			continue
+		if c.has("out"): # answered: what is left of the answer goes out as the device takes it, then the line closes
+			if _send_answer(c):
+				keep.append(c)
+			continue
 		var buf: PackedByteArray = c.buf
 		var n := peer.get_available_bytes()
 		if n > 0:
@@ -321,20 +339,41 @@ func _poll_http() -> void:
 		var end := WsFraming.head_end(buf)
 		if end < 0:
 			if buf.size() > MAX_HEADER:
-				peer.put_data(WsFraming.response(431, "text/plain", "Request too large".to_utf8_buffer(), _csp()))
-				peer.disconnect_from_host()
+				c["out"] = WsFraming.response(431, "text/plain", "Request too large".to_utf8_buffer(), _csp())
+				c.t0 = Time.get_ticks_msec()
+				if _send_answer(c):
+					keep.append(c)
 			elif Time.get_ticks_msec() - int(c.t0) > TIMEOUT_MS:
 				peer.disconnect_from_host()
 			else:
 				keep.append(c)
 			continue
 		var r := handle(buf.slice(0, end + 4).get_string_from_utf8(), peer.get_connected_host())
-		peer.put_data(r.bytes)
 		if r.upgrade:
 			_adopt(peer, buf.slice(end + 4))
+			_out = r.bytes # the handshake goes first, then whatever is queued behind it
+			_flush()
 		else:
-			peer.disconnect_from_host()
+			c["out"] = r.bytes
+			c.t0 = Time.get_ticks_msec()
+			if _send_answer(c):
+				keep.append(c)
 	_http = keep
+
+
+# One non-blocking write of an HTTP answer. True while some is left; the line is closed when it is all out, or after TIMEOUT_MS with no progress
+func _send_answer(c: Dictionary) -> bool:
+	var peer: StreamPeerTCP = c.peer
+	var out: PackedByteArray = c.out
+	var r: Array = peer.put_partial_data(out)
+	if r[0] == OK and int(r[1]) > 0:
+		out = out.slice(int(r[1]))
+		c.out = out
+		c.t0 = Time.get_ticks_msec()
+	if r[0] != OK or out.is_empty() or Time.get_ticks_msec() - int(c.t0) > TIMEOUT_MS:
+		peer.disconnect_from_host()
+		return false
+	return true
 
 
 func _adopt(peer: StreamPeerTCP, rest: PackedByteArray) -> void:
@@ -347,6 +386,7 @@ func _adopt(peer: StreamPeerTCP, rest: PackedByteArray) -> void:
 	_av_reset()
 	_from = peer.get_connected_host()
 	_seen = Time.get_ticks_msec()
+	_adopted = _seen
 
 
 func drop_phone(why: String) -> void:
@@ -388,7 +428,7 @@ func _poll_phone() -> void:
 	if not _read_frames():
 		drop_phone("closed by the page")
 		return
-	if not _live and Time.get_ticks_msec() - _seen > HELLO_MS:
+	if not _live and Time.get_ticks_msec() - _adopted > HELLO_MS:
 		drop_phone("no hello")
 		return
 	_flush()
@@ -400,7 +440,8 @@ func _read_frames() -> bool:
 		if f.has("need"):
 			return true
 		if f.has("error"):
-			_peer.put_data(WsFraming.close_frame(int(f.error), "protocol error" if int(f.error) == 1002 else "message too big"))
+			_out.append_array(WsFraming.close_frame(int(f.error), "protocol error" if int(f.error) == 1002 else "message too big"))
+			_flush() # best effort: the socket is closed right after
 			return false
 		_buf = _buf.slice(int(f.used))
 		var op := int(f.op)
@@ -429,6 +470,12 @@ func _read_frames() -> bool:
 
 
 
+# A number of the page's message, or `def` when that field holds anything else
+static func _num(d: Dictionary, key: String, def := 0.0) -> float:
+	var v: Variant = d.get(key)
+	return float(v) if v is int or v is float else def
+
+
 func _on_text(s: String) -> bool:
 	var j: Variant = JSON.parse_string(s)
 	if not j is Dictionary:
@@ -439,7 +486,9 @@ func _on_text(s: String) -> bool:
 			if _live:
 				return true
 			if not hello_ok(d):
-				send_text({"t": "refused"})
+				# a code from an address that must wait is told to wait: the same answer whether it was the right one or not
+				var wait := lock_left(_from) if str(d.get("code", "")) != "" else 0
+				send_text({"t": "refused", "wait": wait} if wait > 0 else {"t": "refused"})
 				return true
 			_live = true
 			_last_keys_ms = Time.get_ticks_msec()
@@ -456,16 +505,16 @@ func _on_text(s: String) -> bool:
 		"ping":
 			send_text({"t": "pong", "c": d.get("c", 0)})
 		"cfg":
-			if _live and int(d.get("fps", fps)) in FPS_CHOICES:
-				fps = int(d.get("fps", fps))
+			if _live and int(_num(d, "fps", fps)) in FPS_CHOICES:
+				fps = int(_num(d, "fps", fps))
 				changed.emit()
 		"audio":
-			if _live and sound_on != bool(d.get("on", false)):
-				sound_on = bool(d.get("on", false))
+			if _live and sound_on != is_same(d.get("on"), true):
+				sound_on = not sound_on
 				changed.emit()
 		"stats":
 			if _live:
-				page_stats = {"shown": int(d.get("shown", 0)), "skipped": int(d.get("skipped", 0)), "underruns": int(d.get("underruns", 0)), "dropped": int(d.get("dropped", 0)), "latency_ms": float(d.get("latency_ms", 0.0))}
+				page_stats = {"shown": int(_num(d, "shown")), "skipped": int(_num(d, "skipped")), "underruns": int(_num(d, "underruns")), "dropped": int(_num(d, "dropped")), "latency_ms": _num(d, "latency_ms")}
 		"bye":
 			return false
 	return true

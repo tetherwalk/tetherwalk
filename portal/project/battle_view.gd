@@ -15,8 +15,10 @@ var host := ""
 var port := 0
 var room := ""
 var seat := 0
+var key := "" # the seat's secret the relay gave with `joined`, if it gave one
 var pub := false
 var live := false # `viewing` was answered
+var on_refused := Callable() # called once with the relay's error code
 var error_code := "" # the relay's last refusal (a closed room, a bad seat...); no retry after one
 var frames_in := 0
 var frames_out := 0
@@ -31,7 +33,8 @@ var _stopped := true
 var _asked := false
 
 
-func start(h: String, p: int, room_code: String, seat_no: int, publish: bool) -> void:
+func start(h: String, p: int, room_code: String, seat_no: int, publish: bool, secret := "") -> void:
+	key = secret
 	host = h
 	port = p
 	room = room_code
@@ -93,6 +96,8 @@ func _io(now: int) -> void:
 		var m := {"t": "view", "room": room, "seat": seat}
 		if pub:
 			m["pub"] = true
+		if key != "":
+			m["k"] = key
 		_out = (JSON.stringify(m) + "\n").to_utf8_buffer()
 	if live and now - _last_io > PING_MS and _out.is_empty():
 		_out = '{"t":"ping"}\n'.to_utf8_buffer()
@@ -144,6 +149,8 @@ func _lines() -> void:
 			"error":
 				error_code = str(m.get("code", "error"))
 				live = false
+				if on_refused.is_valid():
+					on_refused.call(error_code)
 
 
 func _drop() -> void:

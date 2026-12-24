@@ -20,6 +20,7 @@ export const unlocked = true;
 const PLAN = () => new Map([['A', { menu: 0, party: [0], ask: [true] }], ['B', { ask: [true], party: [0] }]]);
 const plans = (d, o = {}) => { const p = PLAN(); return new Map([[d.A, { ...p.get('A'), ...o.A }], [d.B, { ...p.get('B'), ...o.B }]]); };
 const lua = (e, x) => e.lua(`return tostring(${x})`);
+const clock = (e, f) => e.lua(`coop.client.env.time = ${f}; return "ok"`);
 // B's late side starts on its own (a session of its own): until it shows up, or there is nothing left to do
 const pending = (d) => d.until(async () => !!(await step(d.B)) || (await journals(d.B)) === 0, { max: 1800 });
 // Both see each other again, and B's avatar is back in A's game (A talks to it)
@@ -75,9 +76,12 @@ export default async function (t, states) {
 
     // (4) A's commit is held on the way to B, and arrives when the network comes back
     let sent = [await readMon(d.A, 0), await readMon(d.B, 0)];
+    // B's clock stands still while the server is held: 10 s of a loaded machine would be a silent server, and B would go back by itself
+    await clock(d.B, '(function() local n = os.time(); return function() return n end end)()');
     trap = d.net.trap(d.B, 'down', /"t":"tc"/);
     await start(d);
     used = await drive(d, plans(d));
+    await clock(d.B, 'nil');
     let mid = [await last(d.A), await last(d.B)];
     d.net.heal(d.B, 'down');
     let back = await together(d);

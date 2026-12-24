@@ -10,6 +10,8 @@ const SOURCES := ["off", "local", "github", "supabase"]
 const BAKED := "res://update.txt"
 const MAX_MANIFEST := 262144
 const TIMEOUT_S := 8.0
+const STALL_S := 30.0 # a download with nothing new for this long has stopped; there is no limit on its whole length
+static var stall_s := STALL_S # the checks shorten it
 const PLATFORMS := ["android", "windows"]
 
 # Signed updates: an update is offered only when the manifest carries an Ed25519 signature that verifies
@@ -112,7 +114,7 @@ static func _from_dict(data: Dictionary, base: String, https_only: bool) -> Dict
 			return _bad("bad file address for %s" % p)
 		if not is_sha256(sha):
 			return _bad("no valid sha256 for %s" % p) # a file with no checksum is never offered
-		files[p] = {"url": url, "sha256": sha, "size": maxi(0, int(e.get("size", 0)))}
+		files[p] = {"url": url, "sha256": sha, "size": maxi(0, _whole(e.get("size", 0)))}
 	return {"ok": true, "error": "", "version": version_text(data.version), "name": str(data.get("name", "")).left(80),
 		"notes": str(data.get("notes", "")).left(600), "files": files}
 
@@ -194,10 +196,20 @@ static func _github_asset(a: Variant) -> Dictionary:
 	return {"platform": "android" if m.get_string(2) == ".apk" else "windows", "build": int(m.get_string(1))}
 
 
+# What a wrong answer may hold in these places is another type: a value that is not what it should be counts as absent
+static func _assets(rel: Dictionary) -> Array:
+	var a: Variant = rel.get("assets", [])
+	return (a as Array).filter(func(x): return x is Dictionary) if a is Array else []
+
+
+static func _whole(v: Variant) -> int:
+	return int(v) if v is int or v is float or v is String else 0
+
+
 ## The build number a release carries in its file names; 0 when it carries none
 static func github_build(rel: Dictionary) -> int:
 	var best := 0
-	for a in rel.get("assets", []):
+	for a in _assets(rel):
 		best = maxi(best, int(_github_asset(a).get("build", 0)))
 	return best
 
@@ -207,11 +219,11 @@ static func github_build(rel: Dictionary) -> int:
 static func github_release(text: String) -> Dictionary:
 	var data: Variant = JSON.parse_string(text)
 	if data is Dictionary:
-		return {} if bool(data.get("draft", false)) else data
+		return data if is_same(data.get("draft", false), false) else {}
 	var best := {}
 	if data is Array:
 		for rel in data:
-			if rel is Dictionary and not bool(rel.get("draft", false)) and github_build(rel) > github_build(best):
+			if rel is Dictionary and is_same(rel.get("draft", false), false) and github_build(rel) > github_build(best):
 				best = rel
 	return best
 
@@ -225,11 +237,21 @@ static func parse_github(text: String) -> Dictionary:
 	if build <= 0:
 		return _bad("no release")
 	var files := {}
-	for a in rel.get("assets", []):
+	for a in _assets(rel):
 		var info := _github_asset(a)
 		if info.get("build", 0) == build and str(a.get("digest", "")).begins_with("sha256:"):
-			files[info.platform] = {"url": str(a.get("browser_download_url", "")), "sha256": str(a.get("digest", "")).trim_prefix("sha256:"), "size": int(a.get("size", 0))}
-	return _from_dict({"version": build, "name": str(rel.get("name", "")), "notes": str(rel.get("body", "")), "files": files}, "", true)
+			files[info.platform] = {"url": str(a.get("browser_download_url", "")), "sha256": str(a.get("digest", "")).trim_prefix("sha256:"), "size": _whole(a.get("size", 0))}
+	return _from_dict({"version": build, "name": str(rel.get("name", "")), "notes": release_summary(str(rel.get("body", ""))), "files": files}, "", true)
+
+
+## What the update question shows of a release's text: the summary release.sh puts before the first "---" line, without its Markdown marks.
+## A release with no such line has only install steps there, which nobody needs here: nothing is shown.
+static func release_summary(body: String) -> String:
+	var lines := body.replace("\r\n", "\n").split("\n")
+	var end := lines.find("---")
+	if end < 0:
+		return ""
+	return "\n".join(lines.slice(0, end)).replace("**", "").replace("`", "").strip_edges()
 
 
 # ---- which source ----------------------------------------------------------------------------------------------------------------------
@@ -294,6 +316,8 @@ static func decide(answer: Dictionary, current_build: int, platform: String) -> 
 
 ## GET a small text. {"ok": bool, "code": int, "body": String}; ok only for a 2xx. Awaits, so call it with `await`.
 static func fetch_text(tree: SceneTree, url: String, headers: Array) -> Dictionary:
+	if not tree.root.is_node_ready(): # the check of a launch starts inside main.gd's _ready: the root takes no child until its own children are up
+		await tree.process_frame
 	var req := HTTPRequest.new()
 	req.timeout = TIMEOUT_S
 	req.body_size_limit = MAX_MANIFEST
@@ -354,13 +378,15 @@ static func verify(path: String, sha256: String, size := 0) -> String:
 
 
 ## Downloads `file` ({url, sha256, size}) to dir/<name> and checks it. {"ok", "path", "error": "" | "download" | "missing" | "size" | "bad_sha"}.
-## A file that fails the check is deleted: nothing unverified stays on disk. Awaits.
-static func download(tree: SceneTree, file: Dictionary, name: String, cancel_holder: Dictionary = {}) -> Dictionary:
+## A file that fails the check is deleted: nothing unverified stays on disk. One already here that passes it is not downloaded again. Awaits.
+## `on_progress(received, total)` is called as bytes arrive (total 0 when nobody says it).
+static func download(tree: SceneTree, file: Dictionary, name: String, cancel_holder: Dictionary = {}, on_progress := Callable()) -> Dictionary:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir()))
 	var path := dir().path_join(name.get_file())
+	if verify(path, str(file.sha256), int(file.get("size", 0))) == "":
+		return {"ok": true, "path": path, "error": ""} # downloaded before and never installed: Android may close the app when the player allows installs
 	var tmp := path + ".part"
 	var req := HTTPRequest.new()
-	req.timeout = 120.0
 	req.max_redirects = 6
 	req.download_file = tmp
 	tree.root.add_child(req)
@@ -368,7 +394,7 @@ static func download(tree: SceneTree, file: Dictionary, name: String, cancel_hol
 	if req.request(str(file.url)) != OK:
 		req.queue_free()
 		return {"ok": false, "path": "", "error": "download"}
-	var r: Array = await req.request_completed
+	var r: Array = await _await_unless_stalled(tree, req, int(file.get("size", 0)), on_progress)
 	cancel_holder.erase("request")
 	req.queue_free()
 	if int(r[0]) != HTTPRequest.RESULT_SUCCESS or int(r[1]) < 200 or int(r[1]) >= 300:
@@ -382,6 +408,26 @@ static func download(tree: SceneTree, file: Dictionary, name: String, cancel_hol
 		DirAccess.remove_absolute(path)
 	DirAccess.rename_absolute(tmp, path)
 	return {"ok": true, "path": path, "error": ""}
+
+
+## [result, code] of a running download; a stall ends it. The request also completes when the dialog's Cancel emits the signal.
+static func _await_unless_stalled(tree: SceneTree, req: HTTPRequest, size: int, on_progress: Callable) -> Array:
+	var done := []
+	req.request_completed.connect(func(result: int, code: int, _headers: PackedStringArray, _body: PackedByteArray): done.assign([result, code]))
+	var got := -1
+	var since := Time.get_ticks_msec()
+	while done.is_empty():
+		await tree.process_frame
+		var n := req.get_downloaded_bytes()
+		if n != got:
+			got = n
+			since = Time.get_ticks_msec()
+			if on_progress.is_valid():
+				on_progress.call(n, size if size > 0 else maxi(0, req.get_body_size()))
+		elif done.is_empty() and Time.get_ticks_msec() - since > stall_s * 1000.0:
+			req.cancel_request()
+			return [HTTPRequest.RESULT_TIMEOUT, 0]
+	return done
 
 
 # ---- hand-offs ---------------------------------------------------------------------------------------------------------------------------
@@ -437,12 +483,9 @@ static func stage_windows(zip_path: String) -> Dictionary:
 			return {"ok": false, "count": 0, "error": "unsafe entry"}
 		var to := root.path_join(rel)
 		DirAccess.make_dir_recursive_absolute(to.get_base_dir())
-		var f := FileAccess.open(to, FileAccess.WRITE)
-		if f == null:
+		if preload("res://portal.gd").write_whole(to, z.read_file(entry)) != OK: # a cut file would replace a good one of the app
 			z.close()
 			return {"ok": false, "count": 0, "error": "cannot write"}
-		f.store_buffer(z.read_file(entry))
-		f.close()
 		n += 1
 	z.close()
 	if n == 0 or not FileAccess.file_exists(root.path_join(exe_name())):
@@ -465,7 +508,8 @@ static func _wipe(path: String) -> void:
 		DirAccess.remove_absolute(path.path_join(f))
 
 
-## The PowerShell that swaps the staged files in once the app has exited, then starts the app again. Pure text (tests read it).
+## The PowerShell that swaps the staged files in once the app has exited, then starts the app again, copied or not: a
+## copy that failed must not leave the player without the app. Pure text (tests read it; no PowerShell runs it on Linux).
 static func windows_script(pid: int, staged: String, install_dir: String, exe: String) -> String:
 	var q := func(s: String) -> String: return "'" + s.replace("'", "''") + "'"
 	return "\n".join([
@@ -473,8 +517,12 @@ static func windows_script(pid: int, staged: String, install_dir: String, exe: S
 		"$ErrorActionPreference = 'Stop'",
 		"try { Wait-Process -Id %d -Timeout 60 -ErrorAction SilentlyContinue } catch {}" % pid,
 		"Start-Sleep -Milliseconds 500",
-		"Copy-Item -Path (Join-Path %s '*') -Destination %s -Recurse -Force" % [q.call(staged), q.call(install_dir)],
-		"Remove-Item -Path %s -Recurse -Force -ErrorAction SilentlyContinue" % q.call(staged),
+		"$done = $false",
+		"for ($i = 0; ($i -lt 20) -and (-not $done); $i++) {", # a file still in use (another window closing, an antivirus): again, for 30 s
+		"  try { Copy-Item -Path (Join-Path %s '*') -Destination %s -Recurse -Force; $done = $true }" % [q.call(staged), q.call(install_dir)],
+		"  catch { Start-Sleep -Milliseconds 1500 }",
+		"}",
+		"if ($done) { Remove-Item -Path %s -Recurse -Force -ErrorAction SilentlyContinue }" % q.call(staged),
 		"Start-Process -FilePath (Join-Path %s %s)" % [q.call(install_dir), q.call(exe)],
 		""])
 
@@ -486,10 +534,8 @@ static func apply_windows() -> String:
 	if not FileAccess.file_exists(staged.path_join(exe_name())):
 		return "nothing staged"
 	var script := base.path_join("apply-update.ps1")
-	var f := FileAccess.open(script, FileAccess.WRITE)
-	if f == null:
+	var text := windows_script(OS.get_process_id(), staged, OS.get_executable_path().get_base_dir(), exe_name())
+	if preload("res://portal.gd").write_whole(script, text.to_utf8_buffer()) != OK:
 		return "cannot write the script"
-	f.store_string(windows_script(OS.get_process_id(), staged, OS.get_executable_path().get_base_dir(), exe_name()))
-	f.close()
 	var pid := OS.create_process("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", script])
 	return "" if pid > 0 else "cannot start the script"

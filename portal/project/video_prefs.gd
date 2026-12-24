@@ -17,9 +17,14 @@ const CATALOG: Array[Dictionary] = [
 		"values": [["fit", "Fit: as large as the window allows"], ["integer", "Sharp: whole multiples of the original size, with bars around"]]},
 	{"id": "filter", "kind": "choice", "default": "sharp", "label": "Picture edges",
 		"values": [["sharp", "Sharp pixels"], ["smooth", "Smooth"]]},
+	{"id": "screen_filter", "kind": "choice", "default": "none", "label": "Screen filter",
+		"values": [["none", "None"], ["lcd", "LCD grid"], ["scanlines", "Scanlines"], ["soft", "Softer pixels"], ["gba", "GBA screen colors"], ["warm", "Warmer light"]]},
+	{"id": "filter_strength", "kind": "range", "default": 60, "min": 20, "max": 100, "step": 10, "unit": "%", "label": "Screen filter strength"},
 	{"id": "position", "kind": "choice", "default": "top", "label": "Picture position on a tall screen",
 		"values": [["top", "At the top, over the keys"], ["centre", "In the middle of the room above the keys"]]},
 	{"id": "keep_screen_on", "kind": "bool", "default": true, "label": "Keep the screen on while playing"},
+	{"id": "clips", "kind": "choice", "default": "15", "label": "Clips of the last moments, without sound",
+		"values": [["off", "No clips"], ["15", "15 seconds"], ["30", "30 seconds"]]},
 ]
 
 static var _on_changes := {} # seat -> callback (each seat of a shell reacts to its own change)
@@ -35,12 +40,24 @@ static func default_scale() -> String:
 	return "integer" if OS.has_feature("pc") else "fit"
 
 
+## Clips keep their frames in memory (23 MB for 15 seconds): a phone starts with them off
+static func default_clips() -> String:
+	return "off" if OS.has_feature("mobile") else "15"
+
+
+## The length of the clips to keep, 0 while they are off
+static func clip_seconds() -> int:
+	return int(str(value("clips"))) # "off" reads as 0
+
+
 static func catalog() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for e in CATALOG:
 		var row := e.duplicate(true)
 		if e.id == "scale":
 			row["default"] = default_scale()
+		elif e.id == "clips":
+			row["default"] = default_clips()
 		out.append(row)
 	return out
 
@@ -83,6 +100,28 @@ static func set_wanted(playing: bool) -> bool:
 	return _wants.values().has(true)
 
 
+# Outside a game the screen is drawn again only when something on it changed (a still lobby cost as much as a game: the engine repaints every
+# frame otherwise), and a window behind others wakes up 30 times a second. A game keeps the engine's own rhythm, whichever seat plays it.
+# Not in a headless run: it has no screen, and the pause between frames would only slow the checks down.
+const LOBBY_SLEEP_USEC := 6900 # the engine's default: up to 144 frames a second
+const BEHIND_SLEEP_USEC := 33000
+static var _playing := {}
+
+
+static func saves_power() -> bool:
+	return not _playing.values().has(true)
+
+
+static func sync_power(playing: bool, behind: bool) -> void:
+	_playing[Seats.cur()] = playing
+	if DisplayServer.get_name() == "headless":
+		return
+	if Engine.get_main_loop().get_script() != null:
+		return # a check drives the app (--script): the ones that take pictures wait for the next drawn frame
+	OS.low_processor_usage_mode = saves_power()
+	OS.low_processor_usage_mode_sleep_usec = BEHIND_SLEEP_USEC if behind else LOBBY_SLEEP_USEC
+
+
 static func set_value(id: String, v: Variant) -> void:
 	var e := entry(id)
 	if e.is_empty():
@@ -95,6 +134,8 @@ static func set_value(id: String, v: Variant) -> void:
 static func _clean(e: Dictionary, v: Variant) -> Variant:
 	if e.kind == "bool":
 		return v if v is bool else e.default
+	if e.kind == "range":
+		return clampi(roundi(v), e.min, e.max) if v is int or v is float else e.default
 	for pair in e.values:
 		if v is String and pair[0] == v:
 			return v

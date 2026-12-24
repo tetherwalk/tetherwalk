@@ -173,12 +173,13 @@ export function flatMon({ species, level, exp, hp, stat, moves, item, friendship
   for (let i = 0; i < 5; i++) mon.writeUInt16LE(stat, 66 + i * 2);
   return mon;
 }
+// `base`: another party (gEnemyParty): the party count is then left alone
 export async function givePokemon(e, { species = SPECIES.TREECKO, level = 5, exp = 135, hp = 20, stat = 10, moves = [[10, 35], [45, 40]],
-  slot = 0, count = slot + 1, item = 0, friendship = 70 } = {}) {
+  slot = 0, count = slot + 1, item = 0, friendship = 70, base = PLAYER_PARTY } = {}) {
   if (MON.flat) {
     const mon = flatMon({ species, level, exp: await expInBand(e, species, level, exp), hp, stat, moves, item, friendship });
-    for (let i = 0; i < MON.bytes; i += 4) await e.w32(PLAYER_PARTY + slot * MON.bytes + i, mon.readUInt32LE(i));
-    await e.w8(PLAYER_PARTY_COUNT, count);
+    for (let i = 0; i < MON.bytes; i += 4) await e.w32(base + slot * MON.bytes + i, mon.readUInt32LE(i));
+    if (base === PLAYER_PARTY) await e.w8(PLAYER_PARTY_COUNT, count);
     return species;
   }
   const mon = Buffer.alloc(100);
@@ -192,8 +193,8 @@ export async function givePokemon(e, { species = SPECIES.TREECKO, level = 5, exp
   mon.writeUInt16LE(sum, 28); sec.copy(mon, 32);
   mon[84] = level; mon.writeUInt16LE(hp, 86); mon.writeUInt16LE(hp, 88);
   for (let i = 0; i < 5; i++) mon.writeUInt16LE(stat, 90 + i * 2);
-  for (let i = 0; i < 100; i += 4) await e.w32(PLAYER_PARTY + slot * 100 + i, mon.readUInt32LE(i));
-  await e.w8(PLAYER_PARTY_COUNT, count);
+  for (let i = 0; i < 100; i += 4) await e.w32(base + slot * 100 + i, mon.readUInt32LE(i));
+  if (base === PLAYER_PARTY) await e.w8(PLAYER_PARTY_COUNT, count);
   return species;
 }
 
@@ -268,6 +269,15 @@ export async function bagAt(e, pocket = 'items') {
 }
 export const bagSlots = (pocket = 'items') => BAG_SLOTS[pocket];
 async function bagKey(e) { return (await e.r32((await e.r32(A.gSaveBlock2Ptr)) + K.SB2_KEY)) & 0xffff; }
+// every slot of every pocket that holds something, as [pocket, item id, quantity]
+export async function bagAll(e) {
+  const key = await bagKey(e), out = [];
+  for (const pocket of POCKET_ORDER) {
+    const b = await e.rr(await bagAt(e, pocket), 4 * BAG_SLOTS[pocket]);
+    for (let i = 0; i < b.length; i += 4) if (b.readUInt16LE(i)) out.push([pocket, b.readUInt16LE(i), b.readUInt16LE(i + 2) ^ key]);
+  }
+  return out;
+}
 export async function bagCount(e, id) {
   const key = await bagKey(e);
   let n = 0;
@@ -347,7 +357,8 @@ export async function partyMon(e, slot, base = PLAYER_PARTY) {
   if (MON.flat) {
     const f = await e.rr(base + slot * MON.bytes, MON.bytes);
     return { pid: f.readUInt32LE(0), ot: f.readUInt32LE(4), otName: f.subarray(31, 38).toString('hex'), species: f.readUInt16LE(16),
-      exp: f.readUInt32LE(8) >>> 11, level: f[60] };
+      exp: f.readUInt32LE(8) >>> 11, level: f[60],
+      item: f.readUInt32LE(20) & 0x3FF, hp: f.readUInt16LE(62) };
   }
   const b = await e.rr(base + slot * 100, 100);
   const pid = b.readUInt32LE(0), ot = b.readUInt32LE(4);
@@ -355,7 +366,8 @@ export async function partyMon(e, slot, base = PLAYER_PARTY) {
   const g = K.MON_PLAIN ? 0 : SUB_ORDER[pid % 24].indexOf('G') * 12, key = K.MON_PLAIN ? 0 : pid ^ ot;
   const species = (b.readUInt32LE(32 + g) ^ key) & (K.MON_SPECIES_MASK ?? 0xffff);
   const exp = ((b.readUInt32LE(36 + g) ^ key) & (K.MON_EXP_MASK ?? 0xffffffff)) >>> 0;
-  return { pid, ot, otName: b.subarray(20, 27).toString('hex'), species, exp, level: b[84] };
+  const item = ((b.readUInt32LE(32 + g) ^ key) >>> 16) & 0xffff;
+  return { pid, ot, otName: b.subarray(20, 27).toString('hex'), species, exp, level: b[84], item, hp: b.readUInt16LE(86) };
 }
 // Trainer id (SaveBlock2+0x0A) and name (+0, 7 bytes, in hex) of this game's player
 export async function trainer(e) {

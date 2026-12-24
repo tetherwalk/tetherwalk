@@ -20,7 +20,7 @@ import { KEY } from '../lib/emu.mjs';
 import { A, MON, pos, posStr, inOverworld, givePokemon, flag, flagSet, bagAt, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
 import { readFileSync } from 'node:fs';
 import { sym, fn, REC, K, PLACE, dataFile } from '../lib/addr.mjs';
-import { msgRe } from '../lib/msg.mjs';
+import { msgRe, msgAny } from '../lib/msg.mjs';
 import { teleport } from '../lib/story-case.mjs';
 
 export const title = 'disconnections: at the choice, in a turn, at the end, in the wait and mute network; nobody blocked and it repeats';
@@ -148,7 +148,7 @@ async function retrigger(d, { walk = true, from = d.A.logs.length } = {}) {
   rtDiag = ok ? '' : `; B client ${bst}; A at ${posStr(await pos(d.A))}, B at ${posStr(await pos(d.B))}; A log: ${tailOf(d.A)}; B log: ${tailOf(d.B)}`;
   return ok;
 }
-const notice = (e, from) => e.logs.slice(from).find((l) => msgRe('note.pair_cancelled').test(l));
+const notice = (e, from) => e.logs.slice(from).find((l) => msgAny(['note.pair_cancelled', 'note.pair_cancelled_lost', 'note.pair_cancelled_silent']).test(l));
 // the cause is debug detail now: the client log line "pair battle cancelled: <why>", never a notice
 const why = (e, from) => e.logs.slice(from).find((l) => /pair battle cancelled: /.test(l));
 

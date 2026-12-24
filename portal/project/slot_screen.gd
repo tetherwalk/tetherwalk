@@ -14,6 +14,7 @@ extends ColorRect
 # The lobby's one play entry lists every game of the selected ROM, together and alone: the game picked decides how it is played (the alone one by
 # the player on their own, the together one with the partner). The kinds of `for_play` are "together" and "alone" (a way of playing that is
 # only one of them: Create a room, Join, the old buttons) and FOR_ANY.
+const DiaryPage := preload("res://diary_page.gd")
 const FOR_ANY := "any"
 
 const UI := preload("res://ui.gd")
@@ -26,17 +27,22 @@ const Profiles := preload("res://profiles.gd")
 const HackCfg := preload("res://hack_cfg.gd")
 const Notices := preload("res://notices.gd")
 const SavesScreen := preload("res://saves_screen.gd")
+const PlayTime := preload("res://play_time.gd")
+const SavePeek := preload("res://save_peek.gd")
+const ReportBundle := preload("res://report_bundle.gd")
+const CrashLog := preload("res://crash_log.gd")
 const UITheme := preload("res://ui_theme.gd")
 
 signal closed
 signal play_slot(slot: int, kind: String) # "Play" on a slot (a new game when it holds none)
 signal open_settings(slot: int)
-signal changed # a slot was created, deleted, reset or copied: the library card redraws
+signal changed # a slot was created, deleted, reset, copied or restored: the library card redraws
 
 var store: SlotStore
 var lib: RomLibrary
 var sha1 := ""
 var game_name := ""
+var _peeked := {} # "slot:time written" -> what the save says (SavePeek.peek)
 var settings: Settings # for the profile templates; the caller has set its lacks, scopes and game_name for this game
 var cfg: ConfigFile
 var hack_id := ""
@@ -53,6 +59,9 @@ var message := "" # the last thing refused, said at the top
 var for_play := "" # "together" / "alone" / FOR_ANY while the player picks the game the lobby's button plays; "" = the "Games..." list
 var extra_acts: Array = [] # Actions a caller adds to a save file's menu (the lobby's partner rename)
 var chosen := 0 # The slot marked as the one to play (preselect)
+var _lead := 0 # The one slot whose button is the main action (refresh)
+var save_picker: Callable # where an exported save goes, (file_name, on_path); unset = the system's dialog (the checks set their own)
+var open_picker: Callable # which save file is imported, (filter text, on_path); unset = the system's dialog
 
 
 func setup(p_store: SlotStore, p_sha1: String, p_name: String, p_settings: Settings, p_cfg: ConfigFile, p_hack_id := "") -> void:
@@ -146,7 +155,19 @@ func refresh() -> void:
 		m.name = "slot_message"
 		box.add_child(m)
 	var rows := store.list(sha1, cfg)
+	if SlotStore.damaged.has(sha1):
+		var bad := VBoxContainer.new()
+		bad.name = "slots_damaged"
+		bad.add_theme_constant_override("separation", 8)
+		bad.add_child(UI.label(Lang.t("The names and settings of these save files could not be read, so they are back to the defaults. The saved games are still here."), "DimLabel"))
+		var seen := UI.button(Lang.t("Dismiss"), func():
+			SlotStore.damaged.erase(sha1)
+			refresh())
+		seen.name = "slots_damaged_dismiss"
+		bad.add_child(seen)
+		box.add_child(bad)
 	var shown := 0
+	_lead = _lead_slot(rows)
 	for r: Dictionary in rows:
 		if not _listed(r):
 			continue
@@ -197,28 +218,69 @@ func _focus_chosen() -> void:
 		b.grab_focus()
 
 
+# What the save says (play time, badges, party), read once while this screen is open (and again only when the file was written meanwhile)
+func _peek(n: int, written: int) -> Dictionary:
+	var key := "%d:%d" % [n, written]
+	if not _peeked.has(key):
+		_peeked[key] = SavePeek.of_file(store.lib.save_path(sha1, n), SavePeek.game_of(sha1, hack_id))
+	return _peeked[key]
+
+
+# The save file the player would open: the chosen one when picking; else the chosen or the last played, else the first one set up,
+# else the first free place
+func _lead_slot(rows: Array) -> int:
+	if for_play != "":
+		return chosen
+	var best := 0
+	var newest := -1
+	var first := 0
+	for r: Dictionary in rows:
+		if not _listed(r):
+			continue
+		if int(r.slot) == chosen and r.configured:
+			return chosen
+		if r.has_game and int(r.time) > newest:
+			best = int(r.slot)
+			newest = int(r.time)
+		if first == 0 and r.configured:
+			first = int(r.slot)
+	if best == 0:
+		best = first
+	if best == 0:
+		for r: Dictionary in rows:
+			if _listed(r):
+				return int(r.slot)
+	return best
+
+
 # One save file = one list row: its title, when it was last played, and the action it is for (Continue / Start, or New save file for a
 # free place) at the end. In the "Save files" list the overflow (⋯) holds the rest: Rules..., Copy rules..., New game with the same
 # rules, Delete. Picking a save file to play keeps to the action and Rules....
 func _slot_card(r: Dictionary, rows: Array) -> Control:
 	var n := int(r.slot)
 	var marked := for_play != "" and n == chosen
-	var lead := "primary" if for_play == "" or marked else ""
+	var lead := "primary" if n == _lead else "" # one yellow button on the screen
 	var caption: String
+	var team := "" # the badges and the team, a line of its own under the row
 	if r.has_game:
-		var when: String = SavesScreen.date_text(int(r.time)) if int(r.time) > 0 else Lang.t("unknown date")
-		caption = Lang.t("Has a save · last played %s") % when
+		caption = Lang.t("Has a save · last played %s") % SavesScreen.date_text(int(r.time)) if int(r.time) > 0 else Lang.t("Has a save")
+		var saved := _peek(n, int(r.time))
+		if saved.minutes >= 0:
+			caption += " · " + PlayTime.text(saved.minutes)
+		team = SavePeek.text(saved)
 	elif r.configured:
 		caption = Lang.t("Empty: no game started yet. Every rule can still be changed.")
 	else:
 		caption = Lang.t("Free save file")
+	if store.lib.damaged_save_offer(sha1, n) != "":
+		caption = Lang.t("Your saved game is damaged")
+		team = ""
 	var title := title_of(n, str(r.kind)) if r.configured else Lang.t("Save file %d") % n
 	if r.configured and str(r.get("name", "")) != "": # The slot's own name leads; its number and kind move to the caption
 		caption = title + " · " + caption
 		title = str(r.name)
-	var tail := HBoxContainer.new()
+	var tail := HFlowContainer.new()
 	tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tail.add_theme_constant_override("separation", 8)
 	var act: Callable
 	if marked:
 		var sel := UI.badge(Lang.t("Selected"), "info")
@@ -229,6 +291,14 @@ func _slot_card(r: Dictionary, rows: Array) -> Control:
 		var new_game := UI.button(Lang.t("New save file..."), act, lead)
 		new_game.name = "slot_new_%d" % n
 		tail.add_child(new_game)
+		if for_play == "" and not _restorable(n).is_empty(): # the place of a game deleted by mistake has no ⋯ menu
+			var get_back := UI.button(Lang.t("Get a save back"), func(): _ask_restore(n), "ghost")
+			get_back.name = "slot_restore_%d" % n
+			tail.add_child(get_back)
+		if for_play == "":
+			var bring := UI.button(Lang.t("Import a save (.sav)..."), func(): import_save(n), "ghost")
+			bring.name = "slot_import_%d" % n
+			tail.add_child(bring)
 	else:
 		act = func(): play_slot.emit(n, str(r.kind))
 		var play := UI.button(Lang.t("Continue") if r.has_game else Lang.t("Start"), act, lead)
@@ -240,14 +310,18 @@ func _slot_card(r: Dictionary, rows: Array) -> Control:
 			tail.add_child(rules)
 		else:
 			var more := UI.button("⋯", func(): _open_menu(n, r, rows), "ghost")
+			more.custom_minimum_size.x = UITheme.MIN_BUTTON # as wide as a touch target, like the "..." of the lobby
 			more.name = "slot_more_%d" % n
 			more.tooltip_text = Lang.t("More")
 			tail.add_child(more)
-	var row := SavesScreen.fit_row(UI.list_row(title, caption, act, tail))
+	var row := SavesScreen.fit_row(UI.list_row(title, caption, act, tail, team))
+	SavesScreen.stack_row(row, tail)
 	row.name = "slot_%d" % n
 	row.focus_mode = Control.FOCUS_NONE # the buttons at its end take the focus
 	row.find_child("title", true, false).name = "slot_title_%d" % n
 	row.find_child("caption", true, false).name = "slot_state_%d" % n
+	if team != "":
+		row.find_child("footer", true, false).name = "slot_team_%d" % n
 	return row
 
 
@@ -264,14 +338,21 @@ func _open_menu(n: int, r: Dictionary, rows: Array) -> void:
 	if _targets(n, rows).is_empty():
 		copy["disabled"] = true
 	acts.append(copy)
+	if not _restorable(n).is_empty():
+		acts.append({"text": Lang.t("Get a save back"), "kind": "", "cancel": false, "name": "slot_restore_%d" % n, "on": func(): _ask_restore(n)})
+	if store.lib.save_info(sha1, n).saved:
+		acts.append({"text": Lang.t("Export this save (.sav)"), "kind": "", "cancel": false, "name": "slot_export_%d" % n, "on": func(): export_save(n)})
+	acts.append({"text": Lang.t("Import a save (.sav)..."), "kind": "", "cancel": false, "name": "slot_import_%d" % n, "on": func(): import_save(n)})
 	if r.has_game:
 		acts.append({"text": Lang.t("New game with the same rules"), "kind": "", "cancel": false, "name": "slot_reset_%d" % n, "on": func(): _ask_reset(n, str(r.kind))})
-	acts.append({"text": Lang.t("Delete save file") if r.has_game else Lang.t("Delete this save file"), "kind": "danger", "cancel": false, "name": "slot_delete_%d" % n, "on": func(): _ask_delete(n, str(r.kind), r.has_game)})
+	acts.append({"text": Lang.t("Delete save file (save and rules)") if r.has_game else Lang.t("Delete save file (rules only)"), "kind": "danger", "cancel": false, "name": "slot_delete_%d" % n, "on": func(): _ask_delete(n, str(r.kind), r.has_game)})
+	if r.has_game:
+		acts.append({"text": Lang.t("Diary"), "kind": "", "cancel": false, "name": "slot_diary_%d" % n, "on": func(): DiaryPage.open(self, lib.diary_path(sha1, n), lib.save_path(sha1, n), str(r.name) if str(r.get("name", "")) != "" else title_of(n, str(r.kind)))})
 	for extra: Dictionary in extra_acts:
 		acts.append(extra)
 	acts.append({"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"})
 	UI.choice(str(r.name) if str(r.get("name", "")) != "" else title_of(n, str(r.kind)), Lang.t("Only the host can rename this game. Its name reaches this device when you are connected.") if guest else "", acts,
-		{"name": "slot_menu", "owner": self})
+		{"name": "slot_menu", "menu": true, "owner": self})
 
 
 ## The same menu for a save file listed outside this screen (the lobby's My games cards): a screen set up for that game, never shown
@@ -344,6 +425,7 @@ func _create_card(n: int) -> Control:
 		b.add_child(UI.label(Lang.t("How will you play?"), "DimLabel"))
 		var kind := OptionButton.new()
 		kind.name = "ctl_kind"
+		UI.speak_option(kind, Lang.t("How will you play?"))
 		UI.fit_option(kind)
 		kind.add_item(Lang.t("Together with a partner"))
 		kind.add_item(Lang.t("Alone"))
@@ -378,6 +460,7 @@ func _create_card(n: int) -> Control:
 	b.add_child(UI.label(Lang.t("Starting settings"), "DimLabel"))
 	var tpl := OptionButton.new()
 	tpl.name = "ctl_template"
+	UI.speak_option(tpl, Lang.t("Starting settings"))
 	UI.fit_option(tpl)
 	tpl.add_item(Lang.t("The default settings"))
 	var ids: Array = [""]
@@ -393,6 +476,7 @@ func _create_card(n: int) -> Control:
 		b.add_child(UI.label(Lang.t("Configuration"), "DimLabel"))
 		var conf := OptionButton.new()
 		conf.name = "ctl_hack_config"
+		UI.speak_option(conf, Lang.t("Configuration"))
 		UI.fit_option(conf)
 		conf.add_item(Lang.t("Portal configuration"))
 		conf.add_item(Lang.t("Hack configuration"))
@@ -405,6 +489,7 @@ func _create_card(n: int) -> Control:
 			b.add_child(UI.label(Lang.t("Hack difficulty mode"), "DimLabel"))
 			var mode := OptionButton.new()
 			mode.name = "ctl_hack_mode"
+			UI.speak_option(mode, Lang.t("Hack difficulty mode"))
 			UI.fit_option(mode)
 			mode.add_item(Lang.t("Ask in the game"))
 			var mids: Array = [HackCfg.MODE_ASK]
@@ -571,6 +656,212 @@ func _do_copy(from: int, to: int) -> void:
 	if why == "":
 		changed.emit()
 	refresh()
+
+
+# ---- get a save back ----------------------------------------------------------------------------------------------------------
+
+# What slot `n` can get back, newest first: its rotating copies (not one equal to the save it holds now) and its deleted games
+func _restorable(n: int) -> Array:
+	var out: Array = []
+	var now := FileAccess.get_file_as_bytes(lib.save_path(sha1, n)) if FileAccess.file_exists(lib.save_path(sha1, n)) else PackedByteArray()
+	for f: String in lib.list_backups(sha1, n):
+		if FileAccess.get_file_as_bytes(lib.slot_backups_dir(sha1, n).path_join(f)) != now:
+			out.append({"name": f, "deleted": false, "time": int(f.get_slice("-", 0)), "order": f.get_basename()})
+	for d: String in lib.list_deleted(sha1, n):
+		out.append({"name": d, "deleted": true, "time": int(d.get_slice("-", 1)), "order": d.trim_prefix("deleted-")})
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a.order) > str(b.order))
+	return out
+
+
+static func _what(item: Dictionary) -> String:
+	return Lang.t("Deleted game") if item.deleted else Lang.t("Copy made when the game started")
+
+
+func _ask_restore(n: int) -> void:
+	if busy.call():
+		_info("restore_busy_dialog", Lang.t("Close the game first"), Lang.t("A save cannot be put back while a game or a room is open on this device."))
+		return
+	var acts: Array = []
+	var items := _restorable(n)
+	for i in items.size():
+		var item: Dictionary = items[i]
+		acts.append({"text": "%s · %s" % [SavesScreen.date_text(int(item.time)), _what(item)], "kind": "", "cancel": false, "name": "restore_%d" % i,
+			"on": func(): _confirm_restore(n, item)})
+	acts.append({"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"})
+	UI.choice(Lang.t("Get a save back"), "", acts, {"name": "restore_list", "owner": self})
+
+
+# A copy put back into a game played together: the checkpoints it keeps with the partner are what both load when they meet. A deleted
+# game comes back with its own checkpoints, so nothing newer than it is left there.
+func _shared_saves_win(n: int, item: Dictionary) -> bool:
+	if item.deleted or str(store.get_slot(sha1, n, cfg).get("kind", "")) != SlotStore.KIND_TOGETHER:
+		return false
+	var v := SavesScreen.disk_view(lib.checkpoints_path(sha1, n))
+	return [v.get("auto", []), v.get("slots", [])].any(func(l: Array) -> bool: return l.any(func(e: Variant) -> bool: return e is Dictionary))
+
+
+func _confirm_restore(n: int, item: Dictionary) -> void:
+	Notices.open("D52", self, {"slot": n, "name": game_name, "when": SavesScreen.date_text(int(item.time)), "what": _what(item), "game": lib.slot_has_game(sha1, n), "shared": _shared_saves_win(n, item)},
+		{"restore": func(): _restore(n, item)})
+
+
+# `kind` "" and a free place with no record to bring back: asked as "New save file" does, then back here
+func _restore(n: int, item: Dictionary, kind := "") -> void:
+	if busy.call():
+		_ask_restore(n)
+		return
+	var deleted_name := str(item.name) if item.deleted else ""
+	if kind == "" and store.restore_needs_kind(sha1, n, deleted_name, cfg):
+		UI.choice(Lang.t("How will you play?"), "", [
+			{"text": Lang.t("Together with a partner"), "kind": "", "cancel": false, "name": "restore_together", "on": func(): _restore(n, item, SlotStore.KIND_TOGETHER)},
+			{"text": Lang.t("Alone"), "kind": "", "cancel": false, "name": "restore_alone", "on": func(): _restore(n, item, SlotStore.KIND_ALONE)},
+			{"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"}], {"name": "restore_kind", "owner": self})
+		return
+	var why := store.restore_deleted(sha1, n, str(item.name), kind, cfg) if item.deleted else store.restore_backup(sha1, n, str(item.name), kind, cfg)
+	message = _why(why) if why != "" else ""
+	if why == "":
+		changed.emit()
+	refresh()
+	if why == "":
+		_info("restore_done_dialog", Lang.t("Get a save back"), Lang.t("The save is back in save file %d.") % n)
+	else:
+		_info("restore_error_dialog", Lang.t("Get a save back"), message)
+
+
+# A dialog rather than the line at the top: the menu also opens from the lobby's cards, where this screen is never shown
+func _info(node_name: String, title: String, text: String) -> void:
+	UI.choice(title, text, [{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok"}], {"name": node_name, "owner": self})
+
+
+# ---- export -------------------------------------------------------------------------------------------------------------------
+
+func export_save(n: int) -> void:
+	var picker := save_picker if save_picker.is_valid() else _native_save
+	var base := SlotStore.clean_name(str(store.get_slot(sha1, n, cfg).get("name", "")))
+	if base == "":
+		base = SlotStore.clean_name(game_name)
+	base = base.replace("?", "").replace(":", "").strip_edges()
+	picker.call("%s %d.sav" % [base if base != "" else "save", n], func(path: String): write_save(n, path))
+
+
+## The slot's battery save, byte for byte, into the picked path (a path, or a content:// URI on Android). The save itself is only read.
+func write_save(n: int, path: String) -> void:
+	var data := FileAccess.get_file_as_bytes(lib.save_path(sha1, n))
+	# never open one of the app's own saves or copies for writing
+	if not data.is_empty() and not _inside_library(path) and _write_export(path, data) == OK:
+		_info("export_done_dialog", Lang.t("Export this save (.sav)"), Lang.t("Saved as %s.") % _shown_path(path))
+	else:
+		_info("export_error_dialog", Lang.t("Export this save (.sav)"), Lang.t("Could not save the file there. Try another location."))
+
+
+# Written beside its place and renamed over it: an export that is cut short leaves the previous one of that name whole. Android's
+# content:// places have no "beside" and are written straight.
+func _write_export(path: String, data: PackedByteArray) -> Error:
+	var portal := preload("res://portal.gd")
+	return portal.write_whole(path, data) if path.begins_with("content://") else portal.write_atomic(path, data)
+
+
+# Where the export went, folder and all; a content:// address says nothing to a player beyond the name it ends in
+func _shown_path(path: String) -> String:
+	return path.uri_decode().get_file() if path.begins_with("content://") else ProjectSettings.globalize_path(path)
+
+
+func _inside_library(path: String) -> bool:
+	if path.begins_with("content://"):
+		return false
+	var real := ProjectSettings.globalize_path(path).simplify_path()
+	return [lib.saves_dir, lib.backups_dir, lib.checkpoints_dir].any(func(d: String) -> bool:
+		return real.begins_with(ProjectSettings.globalize_path(d).simplify_path() + "/"))
+
+
+# The system's save dialog (on Android, the document picker), as the achievements export uses
+func _native_save(file_name: String, on_path: Callable) -> void:
+	var d := FileDialog.new()
+	d.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.current_file = file_name
+	d.use_native_dialog = true
+	d.file_selected.connect(on_path)
+	add_child(d)
+	d.popup_centered_ratio(0.7)
+
+
+# ---- import -------------------------------------------------------------------------------------------------------------------
+
+## A .sav (or .srm, the same file under the name other emulators give it) picked by the player into slot `n` (the way back of "Export this save (.sav)", or a save from another emulator)
+func import_save(n: int) -> void:
+	if _import_busy():
+		return
+	var picker := open_picker if open_picker.is_valid() else func(filter_text: String, on_path: Callable): UI.native_open(self, filter_text, on_path)
+	picker.call("*.sav, *.srm ; " + Lang.t("Save file"), func(path: String): import_from(n, path))
+
+
+func _import_busy() -> bool:
+	if not busy.call():
+		return false
+	_info("restore_busy_dialog", Lang.t("Close the game first"), Lang.t("A save cannot be put back while a game or a room is open on this device."))
+	return true
+
+
+## The picked file is checked (report_bundle.gd plan_sav, the one set of rules for a .sav from outside), then a new place asks who plays
+## it (`kind`), then the confirmation says what is replaced. Nothing changes before that.
+func import_from(n: int, path: String, kind := "") -> void:
+	if _import_busy():
+		return
+	var checker := ReportBundle.new(lib)
+	checker.selected = sha1
+	var p := checker.plan_sav(path, n, kind)
+	if p.has("error"):
+		CrashLog.note("saves", "sav refused: " + str(p.get("raw", "")))
+		_info("import_refused_dialog", Lang.t("Import a save (.sav)"), p.error)
+		return
+	var rec := store.get_slot(sha1, n, cfg)
+	if rec.is_empty() and kind == "":
+		UI.choice(Lang.t("How will you play?"), "", [
+			{"text": Lang.t("Together with a partner"), "kind": "", "cancel": false, "name": "import_together", "on": func(): import_from(n, path, SlotStore.KIND_TOGETHER)},
+			{"text": Lang.t("Alone"), "kind": "", "cancel": false, "name": "import_alone", "on": func(): import_from(n, path, SlotStore.KIND_ALONE)},
+			{"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"}], {"name": "import_kind", "owner": self})
+		return
+	var slot_kind := str(rec.get("kind", kind))
+	var has_game := lib.slot_has_game(sha1, n)
+	var together := slot_kind == SlotStore.KIND_TOGETHER
+	if not has_game and not together: # nothing is replaced and nobody else has to do anything
+		_import(n, p.data, slot_kind)
+		return
+	var lines: Array = []
+	if has_game:
+		lines.append(str(rec.name) if str(rec.get("name", "")) != "" else title_of(n, slot_kind))
+	lines.append((Lang.t("Together: the save of %s.") if together else Lang.t("Alone: the save of %s.")) % game_name)
+	if has_game:
+		lines.append(Lang.t("The current one is kept in a copy, so you can undo it."))
+	if together:
+		lines.append("")
+		lines.append(Lang.t("If you play with a partner, your partner must import their save too, or the two stories will not match."))
+	UI.choice(Lang.t("Import a save (.sav)"), Lang.t("This replaces, on this device:") if has_game else "", [
+		{"text": Lang.t("Import"), "kind": "primary", "cancel": false, "name": "ok", "on": func(): _import(n, p.data, slot_kind)},
+		{"text": Lang.t("Cancel"), "kind": "", "cancel": true, "name": "cancel"}], {"name": "import_plan_dialog", "content": UI.label("\n".join(lines)), "owner": self})
+
+
+func _import(n: int, data: PackedByteArray, kind: String) -> void:
+	if _import_busy():
+		return
+	var replaced := lib.slot_has_game(sha1, n)
+	var why := store.import_save(sha1, n, data, kind, cfg)
+	if why == "":
+		message = ""
+		_peeked.clear() # a write of the same second would show what the old save said
+		CrashLog.note("saves", "imported a save (slot %d, %s)" % [n, kind])
+		changed.emit()
+	else:
+		message = Lang.t("Could not keep a backup, so nothing was changed.") if why == "cannot_keep" else _why(why)
+	refresh()
+	if why != "":
+		_info("import_error_dialog", Lang.t("Import a save (.sav)"), message)
+		return
+	var done := Lang.t("The save is now in save file %d.") % n
+	if replaced:
+		done += " " + Lang.t("What was there before is kept: see Get a save back.")
+	_info("import_done_dialog", Lang.t("Import a save (.sav)"), done)
 
 
 func _why(code: String) -> String:

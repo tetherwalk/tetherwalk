@@ -24,7 +24,7 @@ import { REC, PLACE } from './lib/addr.mjs';
 const dir = join(dirname(fileURLToPath(import.meta.url)), 'scenarios');
 // "all" skips what is not a scenario of its own: the loader check, the check.sh smoke test, the helper modules scenarios import
 // (the *-keys files) and the Radical Red variants, which run only when named (COOP_ROM set to that hack)
-const NOT_IN_ALL = new Set(['install', 'smoke', 'difficulty-ladder-keys', 'hack-modes-keys', 'extreme-plus-hook-rr41', 'damage-oracle-rr41', 'extreme-plus-pilot-rr41']);
+const NOT_IN_ALL = new Set(['install', 'smoke', 'difficulty-ladder-keys', 'hack-modes-keys', 'extreme-plus-hook-rr41', 'damage-oracle-rr41', 'extreme-plus-pilot-rr41', 'connection-storm', 'trio-connection-storm', 'soak']);
 const all = readdirSync(dir).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).filter((n) => !NOT_IN_ALL.has(n)).sort();
 const args = process.argv.slice(2);
 let jobs = Number(process.env.COOP_JOBS ?? 1);

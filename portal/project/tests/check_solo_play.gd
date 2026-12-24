@@ -162,6 +162,22 @@ func _run() -> void:
 			break
 	ok("notice_comes_back", _open(root))
 
+	# Join refused (the game being played is not the slot the host's pair belongs to): said, and the game goes on alone
+	shell.playing_slot += 1
+	_button(root.find_child("D51", true, false), "Join").pressed.emit()
+	await process_frame
+	ok("refused_join_is_said", shell.panels_ctl.said.size() == 1 and "Could not join" in str(shell.panels_ctl.said[0]) and shell.play_ctl.switched == 0, str(shell.panels_ctl.said))
+	shell.playing_slot -= 1
+	var again: int = Time.get_ticks_msec() + SoloPlay.LATER_MS + 1000
+	ok("refused_join_offers_again_later", s.decide(st, "1.2.3.4", "R", again) == "offer")
+	s._quiet_until = 0
+	for i in 30:
+		beacon.poll()
+		s.poll(st)
+		await create_timer(0.1).timeout
+		if _open(root):
+			break
+
 	# Join: the same slot learns the host, the running core is told to switch, nothing restarts
 	var core: Variant = shell.core
 	_button(root.find_child("D51", true, false), "Join").pressed.emit()

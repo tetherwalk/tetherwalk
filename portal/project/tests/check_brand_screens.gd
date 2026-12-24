@@ -63,7 +63,7 @@ func _init() -> void:
 	plain.free()
 	prim.free()
 
-	for code in ["en", "es", "fr", "de", "it"]:
+	for code in Lang.CODES:
 		Lang.set_code(code)
 		var names := UiPrefs.STYLES.map(func(s): return UiPrefs.style_label(s))
 		ok("labels_%s_distinct" % code, names.size() == 3 and names[0] != names[1] and names[1] != names[2] and names[0] != names[2], str(names))
@@ -86,7 +86,7 @@ func _cards_keep_words(t: Theme, style: String) -> void:
 	holder.theme = t
 	await process_frame # the root is busy while the script is being created
 	root.add_child(holder)
-	for code in ["en", "es", "fr", "de", "it"]:
+	for code in Lang.CODES:
 		Lang.set_code(code)
 		for id in ["original", "recommended", "relaxed", "challenge"]:
 			var name: String = Lang.t(str(Profiles.find(id).name))
