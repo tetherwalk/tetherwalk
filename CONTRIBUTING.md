@@ -44,7 +44,7 @@ sh portal/build.sh                    # builds the extension into portal/project
 godot --path portal/project           # runs the portal
 ```
 
-`sh portal/build.sh --linux` builds for Linux; the other targets are `--windows` and `--android` (`portal/export.sh` makes the packages). `portal/build.sh` documents the targets and their toolchains at the top of the file. The first run of the project imports its assets, which takes a moment.
+`sh portal/build.sh --linux` builds for Linux and `--macos`, on a Mac, for that Mac's own architecture (experimental, no package; it needs the Xcode command line tools and `brew install cmake ninja`); the other targets are `--windows` and `--android` (`portal/export.sh` makes the packages). `portal/build.sh` documents the targets and their toolchains at the top of the file. The first run of the project imports its assets, which takes a moment.
 
 ## Security problems
 

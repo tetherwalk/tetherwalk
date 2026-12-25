@@ -20,7 +20,8 @@ const PROJECT = join(ROOT, 'portal', 'project');
 const ROM = process.env.COOP_ROM ?? DEFAULT_ROM;
 const GODOT = findGodot();
 const OUT = join(ROOT, '.local', 'portal-check');
-const DLL = join(PROJECT, 'bin', process.platform === 'win32' ? 'libmgba_godot.windows.template_release.x86_64.dll' : 'libmgba_godot.linux.template_release.x86_64.so');
+const DLL = join(PROJECT, 'bin', { win32: 'libmgba_godot.windows.template_release.x86_64.dll',
+  darwin: `libmgba_godot.macos.template_release.${process.arch === 'arm64' ? 'arm64' : 'x86_64'}.dylib` }[process.platform] ?? 'libmgba_godot.linux.template_release.x86_64.so');
 
 process.env.COOP_PORTAL_LANG = 'en'; // the checks find controls by their English text; the UI checks switch language themselves for the per-language pass
 const UI_ONLY = process.argv[2] === 'ui'; // node portal/check.mjs ui: only the UI logic check, no ROM, no emulation, no lock

@@ -14,7 +14,8 @@ import { readConf } from '../tools/local-paths.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
 const GODOT = findGodot();
-const haveExt = existsSync(join(PROJECT, 'bin', 'libmgba_godot.linux.template_release.x86_64.so')) || existsSync(join(PROJECT, 'bin', 'libmgba_godot.windows.template_release.x86_64.dll'));
+const haveExt = existsSync(join(PROJECT, 'bin', 'libmgba_godot.linux.template_release.x86_64.so')) || existsSync(join(PROJECT, 'bin', 'libmgba_godot.windows.template_release.x86_64.dll'))
+  || ['arm64', 'x86_64'].some((a) => existsSync(join(PROJECT, 'bin', `libmgba_godot.macos.template_release.${a}.dylib`)));
 const skip = !process.env.COOP_PATCH ? 'no COOP_PATCH: run it in the bench environment of one hack' : !existsSync(GODOT) ? 'no Godot' : !haveExt ? 'the portal extension is not built' : false;
 const tmp = mkdtempSync(join(tmpdir(), 'bt6a-d40-'));
 test.after(() => rmSync(tmp, { recursive: true, force: true }));

@@ -16,7 +16,7 @@ const GODOT = findGodot();
 const scratch = scratchEnv('modified');
 test.after(() => scratch.cleanup());
 const BIN = join(PROJECT, 'bin');
-const built = existsSync(BIN) && readdirSync(BIN).some((f) => /mgba_godot.*\.(so|dll)$/.test(f));
+const built = existsSync(BIN) && readdirSync(BIN).some((f) => /mgba_godot.*\.(so|dll|dylib)$/.test(f));
 const skip = !existsSync(GODOT) ? 'no Godot' : !built ? 'the portal extension is not built (sh portal/build.sh)' : false;
 
 test('modified games: what is taken and refused, own saves, the plain core (check_modified.gd)', { skip, timeout: 240000 }, () => {
