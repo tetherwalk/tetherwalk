@@ -36,20 +36,24 @@ export function ensureWorktreePrepared() {
   if (r.status !== 0) throw new Error(`worktree preparation failed (sh tools/gate-prep.sh):\n${r.stdout}${r.stderr}`);
 }
 
+// On macOS Godot ignores XDG_DATA_HOME: godot-macos.sh runs the same binary with its user:// inside that folder.
+const isolated = (godot) => process.platform === 'darwin' && existsSync(godot)
+  ? join(dirname(fileURLToPath(import.meta.url)), 'godot-macos.sh') : godot;
+
 // Godot (console build): $GODOT, else `godot` on the PATH, else the Windows WinGet install.
 // Under `node --test` the worktree is prepared first (every Godot-driving test asks for the binary at load time).
 export function findGodot() {
   if (process.env.NODE_TEST_CONTEXT) ensureWorktreePrepared();
-  if (process.env.GODOT) return process.env.GODOT;
+  if (process.env.GODOT) return isolated(process.env.GODOT);
   const exts = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
   for (const dir of (process.env.PATH ?? '').split(delimiter)) {
-    for (const ext of exts) { const p = join(dir, `godot${ext}`); if (dir && existsSync(p)) return p; }
+    for (const ext of exts) { const p = join(dir, `godot${ext}`); if (dir && existsSync(p)) return isolated(p); }
   }
   return join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'WinGet', 'Packages',
     'GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe', 'Godot_v4.7.2-stable_win64_console.exe');
 }
 
-// A private Godot user:// for one headless check. Godot resolves user:// from XDG_DATA_HOME (Linux) or APPDATA (Windows)
+// A private Godot user:// for one headless check. Godot resolves user:// from XDG_DATA_HOME (Linux; macOS through godot-macos.sh) or APPDATA (Windows)
 // and the portal config from COOP_PORTAL_CFG; without them every check writes to the real shared folder, so two test files (or two
 // runs, or two worktrees) running at once overwrite each other's saves, settings and slot files. The app speaks English
 // unless the caller says otherwise: the checks look for its texts, and the machine's own language would hide them. Call cleanup() in test.after.

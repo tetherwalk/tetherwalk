@@ -16,7 +16,7 @@ Every setting is explained in [settings.md](settings.md).
 
 ## What you need
 
-- **Two devices** with the app, to play together: Android phones or tablets (Android 10 or newer), Windows PCs or Linux PCs (64-bit), in any mix. Android and Windows are experimental. There is no macOS version. Both need the same app version.
+- **Two devices** with the app, to play together: Android phones or tablets (Android 10 or newer), Windows PCs or Linux PCs (64-bit), in any mix. Android and Windows are experimental. There is no macOS download; on a Mac the app can be [built from source](../CONTRIBUTING.md#run-the-portal) (experimental). Both need the same app version.
 - **Your own copy of the game.** Tetherwalk contains no game and does not provide, host or point to ROMs. You must own a legal copy and
   dump it yourself from your cartridge. The app never changes your ROM file: it applies everything while the game runs.
 - **The same game on both devices**, in the same language and version. FireRed does not play with LeafGreen, nor an English copy with a Spanish one.

@@ -8,8 +8,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGodot } from '../harness/lib/platform.mjs';
 
-const GODOT = process.env.GODOT || 'godot';
+const GODOT = findGodot();
 const PROJECT = join(dirname(fileURLToPath(import.meta.url)), 'project');
 const skip = spawnSync(GODOT, ['--version']).status === 0 ? false : 'no Godot';
 
