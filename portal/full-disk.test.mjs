@@ -8,8 +8,9 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGodot } from '../harness/lib/platform.mjs';
 
-const GODOT = process.env.GODOT || 'godot';
+const GODOT = findGodot();
 const PROJECT = join(dirname(fileURLToPath(import.meta.url)), 'project');
 const MOUNT = 'mount -t tmpfs -o size=64k none "$1"';
 const small = (dir, script, ...args) => spawnSync('unshare', ['-rm', 'sh', '-c', `${MOUNT} && ${script}`, 'sh', dir, ...args],
