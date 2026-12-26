@@ -74,8 +74,9 @@ Each player needs a device and their own ROM of the game.
 |---|---|
 | Games | Emerald, FireRed, LeafGreen, and the ROM hack Radical Red 4.1 |
 | Game languages | English (Beta); Spanish, French, German, Italian (Experimental). Radical Red: English only |
-| Devices | Android 10 or newer, Windows, Linux, in any mix. Android and Windows are Experimental. iPhone and iPad only as a controller for a PC (experimental). No macOS |
-| Same Wi-Fi or a phone's hotspot | Works. This is the usual way |
+| Devices | Android 10 or newer, Windows, Linux, in any mix. Android and Windows are Experimental. iPhone and iPad only as a controller for a PC (experimental) |
+| macOS on Apple silicon | Experimental: [build from source](CONTRIBUTING.md#macos-on-apple-silicon). No prebuilt Mac app. Tested only on M1. Multiplayer between devices is untested on Mac |
+| Same Wi-Fi or a phone's hotspot | The usual way to play together on Android, Windows and Linux |
 | Virtual network (VPN) between two homes | From the release after 0.1.0-alpha.1, set up by you: see [the guide](docs/guide.md#playing-from-two-different-homes). Experimental: connection tested on Linux with Tailscale, WireGuard and Hamachi, and on one Android tablet with Tailscale; not yet with a phone, on Windows or with other programs |
 | Online rooms | Not offered yet |
 | Other ROM hacks, Japanese games | Not supported |

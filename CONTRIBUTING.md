@@ -46,6 +46,25 @@ godot --path portal/project           # runs the portal
 
 `sh portal/build.sh --linux` builds for Linux; the other targets are `--windows` and `--android` (`portal/export.sh` makes the packages). `portal/build.sh` documents the targets and their toolchains at the top of the file. The first run of the project imports its assets, which takes a moment.
 
+### macOS on Apple silicon
+
+Build from source in a native ARM64 shell with Xcode Command Line Tools (including the macOS SDK), CMake, Ninja, Python 3, curl and `shasum` or `sha256sum`. Use native ARM64 builds of Node.js and Godot 4.7. Set `GODOT` to the executable inside the app:
+
+```sh
+export GODOT="/Applications/Godot.app/Contents/MacOS/Godot"
+sh portal/build.sh
+sh portal/native-stamp.sh --check macos
+"$GODOT" --headless --path portal/project --import
+node --test portal/run-lua.test.mjs    # exercises the extension without a game ROM
+"$GODOT" --path portal/project         # opens the portal without a ROM
+```
+
+Each checkout caches dependencies and build files under `~/Library/Caches/coop-portal` (override with `COOP_PORTAL_CACHE`). Intel Macs and Rosetta are not supported. No macOS `.app` is distributed.
+
+**What was tested.** The portal built and its UI opened natively on an M1 Mac. M2, M3, M4 and newer chips are untested. The tested binary listed macOS 26.0 as its minimum, not necessarily the minimum for other builds. Earlier macOS versions are untested.
+
+Gameplay checks used a temporary copy with the relay bound only to `127.0.0.1`. That restriction is not in the shipped code. A solo game was saved and resumed, and an automated test connected two mGBA instances to the same room on that Mac. These checks did not cover extended play by two people, LAN play or cross-platform play.
+
 ## Security problems
 
 Do not post details in a public issue. Use GitHub's private vulnerability report (the repository's Security tab) if it is enabled; otherwise open an issue that only says you have a security problem, and what it concerns, without the details.
