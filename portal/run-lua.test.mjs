@@ -5,18 +5,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findGodot, scratchEnv } from '../harness/lib/platform.mjs';
+import { findGodot, portalExtensionProblem, scratchEnv } from '../harness/lib/platform.mjs';
 
 const PROJECT = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'portal', 'project');
 const GODOT = findGodot();
 const scratch = scratchEnv('run-lua');
 test.after(() => scratch.cleanup());
-const BIN = join(PROJECT, 'bin');
-const built = existsSync(BIN) && readdirSync(BIN).some((f) => /mgba_godot.*\.(so|dll)$/.test(f));
-const skip = !existsSync(GODOT) ? 'no Godot' : !built ? 'the portal extension is not built (sh portal/build.sh)' : false;
+const skip = !existsSync(GODOT) ? 'no Godot' : portalExtensionProblem(PROJECT);
 
 test('code sent to a running game leaves nothing in memory', { skip }, () => {
   const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_run_lua.gd'],

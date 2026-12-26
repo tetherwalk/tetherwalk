@@ -5,19 +5,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findGodot, scratchEnv } from '../harness/lib/platform.mjs';
+import { findGodot, portalExtensionProblem, scratchEnv } from '../harness/lib/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
 const GODOT = findGodot();
 const scratch = scratchEnv('modified');
 test.after(() => scratch.cleanup());
-const BIN = join(PROJECT, 'bin');
-const built = existsSync(BIN) && readdirSync(BIN).some((f) => /mgba_godot.*\.(so|dll)$/.test(f));
-const skip = !existsSync(GODOT) ? 'no Godot' : !built ? 'the portal extension is not built (sh portal/build.sh)' : false;
+const skip = !existsSync(GODOT) ? 'no Godot' : portalExtensionProblem(PROJECT);
 
 test('modified games: what is taken and refused, own saves, the plain core (check_modified.gd)', { skip, timeout: 240000 }, () => {
   const env = scratch.env;

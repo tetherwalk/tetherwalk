@@ -5,19 +5,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findGodot, scratchEnv } from '../harness/lib/platform.mjs';
+import { findGodot, portalExtensionProblem, scratchEnv } from '../harness/lib/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
 const GODOT = findGodot();
 const scratch = scratchEnv('clip');
 test.after(() => scratch.cleanup());
-const BIN = join(PROJECT, 'bin');
-const built = existsSync(BIN) && readdirSync(BIN).some((f) => /mgba_godot.*\.(so|dll)$/.test(f));
-const skip = !existsSync(GODOT) ? 'no Godot' : !built ? 'the portal extension is not built (sh portal/build.sh)' : false;
+const skip = !existsSync(GODOT) ? 'no Godot' : portalExtensionProblem(PROJECT);
 
 // The image data of one frame: LZW codes packed low bit first, in sub-blocks already joined
 function unlzw(data, minSize, pixels) {

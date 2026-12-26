@@ -12,22 +12,24 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../server/server.mjs';
-import { DEFAULT_ROM, findGodot } from '../harness/lib/platform.mjs';
+import { DEFAULT_ROM, findGodot, godotHome, portalExtensionProblem } from '../harness/lib/platform.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
 const ROM = process.env.COOP_ROM ?? DEFAULT_ROM;
 const GODOT = findGodot();
 const OUT = join(ROOT, '.local', 'portal-check');
-const DLL = join(PROJECT, 'bin', process.platform === 'win32' ? 'libmgba_godot.windows.template_release.x86_64.dll' : 'libmgba_godot.linux.template_release.x86_64.so');
 
 process.env.COOP_PORTAL_LANG = 'en'; // the checks find controls by their English text; the UI checks switch language themselves for the per-language pass
 const UI_ONLY = process.argv[2] === 'ui'; // node portal/check.mjs ui: only the UI logic check, no ROM, no emulation, no lock
 // node portal/check.mjs pages draws under a virtual screen: without xvfb-run it is skipped before anything else is asked for
 const PAGES = process.argv[2] === 'pages';
 if (PAGES && spawnSync('which', ['xvfb-run'], { windowsHide: true }).status !== 0) { console.log('SKIP  settings pages audit (needs xvfb-run)'); process.exit(0); }
-for (const [what, p, fix] of [['Godot', GODOT, 'set GODOT'], ...(UI_ONLY ? [] : [['ROM', ROM, 'set COOP_ROM'], ['extension', DLL, 'run sh portal/build.sh']])]) {
-  if (!existsSync(p)) { console.error(`missing ${what}: ${p} (${fix})`); process.exit(2); }
+if (!existsSync(GODOT)) { console.error(`missing Godot: ${GODOT} (set GODOT)`); process.exit(2); }
+if (!UI_ONLY) {
+  if (!existsSync(ROM)) { console.error(`missing ROM: ${ROM} (set COOP_ROM)`); process.exit(2); }
+  const problem = portalExtensionProblem(PROJECT);
+  if (problem) { console.error(problem); process.exit(2); }
 }
 mkdirSync(OUT, { recursive: true });
 const save = join(OUT, 'game.sav');
@@ -35,7 +37,7 @@ rmSync(save, { force: true }); // a blank flash every run
 // Each run gets its own Godot user://. Godot keeps user:// per app name ("Tetherwalk"), so every worktree,
 // every check run and the real portal on this machine shared one folder: two checks at once (two worktrees' pre-push,
 // check.sh beside a bench run) wiped each other's scratch ROMs, crash markers and settings, and the UI check failed once and
-// passed on the rerun. Godot builds user:// from XDG_DATA_HOME (Linux) or APPDATA (Windows); this folder is new each run
+// passed on the rerun. Godot builds user:// from XDG_DATA_HOME (Linux), APPDATA (Windows) or the home (macOS); this folder is new each run
 // and removed at the end, and the scratch cfgs live in it too, so nothing is shared and real user data is never touched.
 const RUN = join(OUT, `run-${process.pid}`);
 rmSync(RUN, { recursive: true, force: true });
@@ -43,10 +45,11 @@ mkdirSync(join(RUN, 'data'), { recursive: true });
 process.env.XDG_DATA_HOME = join(RUN, 'data');
 process.env.APPDATA = join(RUN, 'data');
 process.on('exit', () => rmSync(RUN, { recursive: true, force: true }));
+const godotEnv = { ...process.env, ...godotHome(process.env.XDG_DATA_HOME) };
 
 // async spawn so the relay in this process keeps serving; windowsHide: no window opens
 const godot = (args) => new Promise((res) => {
-  const p = spawn(GODOT, ['--headless', '--path', PROJECT, ...args], { windowsHide: true });
+  const p = spawn(GODOT, ['--headless', '--path', PROJECT, ...args], { windowsHide: true, env: godotEnv });
   let out = '';
   p.stdout.on('data', (d) => { out += d; });
   p.stderr.on('data', (d) => { out += d; });
@@ -56,7 +59,7 @@ const godot = (args) => new Promise((res) => {
 
 // Godot registers GDExtensions during the project import (.godot/extension_list.cfg): import once if needed
 if (!existsSync(join(PROJECT, '.godot', 'extension_list.cfg'))) {
-  const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--import'], { windowsHide: true, encoding: 'utf8', timeout: 180_000 });
+  const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--import'], { windowsHide: true, encoding: 'utf8', timeout: 180_000, env: godotEnv });
   if (!existsSync(join(PROJECT, '.godot', 'extension_list.cfg'))) { console.error(r.stdout, r.stderr); console.error('FAIL: the import did not register the extension'); process.exit(1); }
 }
 
@@ -182,7 +185,7 @@ async function audit2Check() {
     const file = join(dir, `list-${n}.json`);
     writeFileSync(file, JSON.stringify(list));
     const args = ['--headless', '--path', PROJECT, '--script', 'res://tests/check_options_matrix.gd', '--', `--list=${file}`, `--dir=${join(dir, `lane-${n}`)}`, ...(n === 0 ? ['--records=1'] : [])];
-    const p = spawn(GODOT, args, { windowsHide: true });
+    const p = spawn(GODOT, args, { windowsHide: true, env: godotEnv });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { out += d; });
@@ -213,7 +216,7 @@ if (process.argv[2] === 'audit2') process.exit((await audit2Check()) ? 0 : 1);
 
 function profilesCheck(games) {
   const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_profiles_path.gd'],
-    { windowsHide: true, encoding: 'utf8', timeout: 600_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-profiles.cfg'), PROFILE_GAMES: games ?? '' } });
+    { windowsHide: true, encoding: 'utf8', timeout: 600_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-profiles.cfg'), PROFILE_GAMES: games ?? '' } });
   const lines = (r.stdout ?? '').split('\n').filter((l) => l.startsWith('UI '));
   const bad = [...lines.filter((l) => /=FAIL/.test(l)), ...`${r.stdout ?? ''}\n${r.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
   const good = bad.length === 0 && lines.some((l) => l.startsWith('UI done'));
@@ -227,10 +230,12 @@ function profilesCheck(games) {
 // a reduced set (a narrow phone, a tablet, a monitor). The runs share user:// with every other Godot check: callers hold the lock.
 function measuresGate(only, langs = ['en', 'es']) {
   if (spawnSync('which', ['xvfb-run'], { windowsHide: true }).status !== 0) { console.log('SKIP  measures gate (needs xvfb-run)'); return true; }
+  // On macOS the private home hides the paths.conf that supplied the parent's ROM.
+  const env = process.platform === 'darwin' ? { ...godotEnv, COOP_ROM: ROM } : godotEnv;
   let good = true;
   for (const lang of langs) {
     const r = spawnSync('node', [join(ROOT, 'portal', 'shots.mjs'), ...(only ?? []), `--lang=${lang}`, '--theme=both', '--gate'],
-      { windowsHide: true, encoding: 'utf8', timeout: 3_600_000, env: process.env });
+      { windowsHide: true, encoding: 'utf8', timeout: 3_600_000, env });
     const lines = (r.stdout ?? '').split('\n').filter((l) => /^(FAIL|PASS)  sweep/.test(l));
     const bad = lines.filter((l) => l.startsWith('FAIL'));
     const ok = r.status === 0 && lines.length > 0 && bad.length === 0;
@@ -249,7 +254,7 @@ if (process.argv[2] === 'gate') process.exit(measuresGate(['phone-720', 'tablet-
 if (PAGES) {
   let good = true;
   for (const profile of ['phone', 'desktop']) {
-    const r = spawnSync('node', [join(ROOT, 'portal', 'audp.mjs'), ROM, 'bpee', profile], { windowsHide: true, encoding: 'utf8', timeout: 900_000 });
+    const r = spawnSync('node', [join(ROOT, 'portal', 'audp.mjs'), ROM, 'bpee', profile], { windowsHide: true, encoding: 'utf8', timeout: 900_000, env: godotEnv });
     const lines = (r.stdout ?? '').split('\n');
     if (r.status !== 0) { good = false; console.log(lines.filter((l) => /FAIL|SCRIPT ERROR|^AUDP done/.test(l)).join('\n'), r.stderr ?? ''); }
     console.log(`${r.status === 0 ? 'PASS' : 'FAIL'}  settings pages audit ${profile}  (${lines.filter((l) => /^AUDP \S+=ok/.test(l)).length} checks ok)`);
@@ -265,7 +270,7 @@ const ui = { stdout: '', stderr: '', error: null, signal: null };
 let uiDone = uiGroups.length > 0;
 for (const g of uiGroups) {
   const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', `res://tests/ui/${g}`],
-    { windowsHide: true, encoding: 'utf8', timeout: 1_800_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, `portal-${g}.cfg`) } }); // 900 s was cut short on a loaded machine since the languages went from five to ten
+    { windowsHide: true, encoding: 'utf8', timeout: 1_800_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, `portal-${g}.cfg`) } }); // 900 s was cut short on a loaded machine since the languages went from five to ten
   ui.stdout += r.stdout ?? ''; ui.stderr += r.stderr ?? '';
   if (!(r.stdout ?? '').split('\n').some((l) => l.startsWith('UI done'))) uiDone = false;
   if (r.error?.code === 'ETIMEDOUT' || r.signal) { ui.error = r.error; ui.signal = r.signal; console.log(`FAIL portal UI logic ${g}: killed (${r.error?.code ?? r.signal}) after the 1800 s limit, no "UI done" line; the machine was probably overloaded, run it again`); }
@@ -276,7 +281,7 @@ console.log(`${uiBad.length === 0 && uiDone ? 'PASS' : 'FAIL'}  portal UI logic 
 if (uiBad.length || !uiDone) { console.log(uiLines.join('\n')); console.log(`${ui.stdout ?? ''}\n${ui.stderr ?? ''}`.split('\n').filter((l) => /ERROR|SCRIPT/.test(l)).join('\n')); }
 // UI4 (check_ui_size.gd): the UI size default and its steps, the drop-down maximum size, the story panel's placement. No ROM.
 const ui4 = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_ui_size.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-ui4.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-ui4.cfg') } });
 const ui4Lines = (ui4.stdout ?? '').split('\n').filter((l) => l.startsWith('UI4 '));
 const ui4Bad = [...ui4Lines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${ui4.stdout ?? ''}\n${ui4.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const ui4Ok = ui4Bad.length === 0 && ui4Lines.some((l) => l.startsWith('UI4 done'));
@@ -287,7 +292,7 @@ if (!ui4Ok) { console.log(ui4Lines.join('\n')); console.log(`${ui4.stdout ?? ''}
 // multiples in real pixels, the screen lock holds only while a game runs. Own user:// folder: the shell seats write real cfg files. No ROM.
 const n9Data = join(RUN, 'n9-data');
 mkdirSync(n9Data, { recursive: true });
-const n9Env = { ...process.env, XDG_DATA_HOME: n9Data };
+const n9Env = { ...process.env, ...godotHome(n9Data), XDG_DATA_HOME: n9Data };
 delete n9Env.COOP_PORTAL_CFG;
 const n9 = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_seat_prefs.gd'],
   { windowsHide: true, encoding: 'utf8', timeout: 180_000, env: n9Env });
@@ -300,7 +305,7 @@ if (!n9Ok) { console.log(n9Lines.join('\n')); console.log((n9.stdout ?? '').spli
 // the rail's up key reaches the search box.
 const n10Data = join(RUN, 'n10-data');
 mkdirSync(n10Data, { recursive: true });
-const n10Env = { ...process.env, XDG_DATA_HOME: n10Data };
+const n10Env = { ...process.env, ...godotHome(n10Data), XDG_DATA_HOME: n10Data };
 delete n10Env.COOP_PORTAL_CFG;
 const n10 = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_seat_controller_settings.gd'],
   { windowsHide: true, encoding: 'utf8', timeout: 180_000, env: n10Env });
@@ -317,7 +322,7 @@ if (spawnSync('which', ['xvfb-run'], { windowsHide: true }).status === 0) {
   for (const look of ['dark', 'light']) {
     const th = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 800x600x24', GODOT, '--path', PROJECT, '--script', 'res://tests/check_theme.gd',
       '--display-driver', 'x11', '--rendering-driver', 'opengl3', '--resolution', '800x600', '--position', '0,0'],
-    { windowsHide: true, encoding: 'utf8', timeout: 240_000, env: { ...process.env, COOP_UI_THEME: look, COOP_PORTAL_CFG: join(RUN, `portal-theme-${look}.cfg`) } });
+    { windowsHide: true, encoding: 'utf8', timeout: 240_000, env: { ...godotEnv, COOP_UI_THEME: look, COOP_PORTAL_CFG: join(RUN, `portal-theme-${look}.cfg`) } });
     const lines = (th.stdout ?? '').split('\n').filter((l) => l.startsWith('THEME '));
     const bad = [...lines.filter((l) => l.startsWith('THEME FAIL')), ...`${th.stdout ?? ''}\n${th.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
     const ok = bad.length === 0 && th.status === 0 && lines.some((l) => l.startsWith('THEME done'));
@@ -331,7 +336,7 @@ if (spawnSync('which', ['xvfb-run'], { windowsHide: true }).status === 0) {
 let lobbyOk = true;
 for (const look of ['dark', 'light']) {
   const lb = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_lobby.gd'],
-    { windowsHide: true, encoding: 'utf8', timeout: 240_000, env: { ...process.env, COOP_UI_THEME: look, COOP_PORTAL_CFG: join(RUN, `portal-lobby-${look}.cfg`) } });
+    { windowsHide: true, encoding: 'utf8', timeout: 240_000, env: { ...godotEnv, COOP_UI_THEME: look, COOP_PORTAL_CFG: join(RUN, `portal-lobby-${look}.cfg`) } });
   const lbLines = (lb.stdout ?? '').split('\n').filter((l) => l.startsWith('LOBBY '));
   const lbBad = [...lbLines.filter((l) => l.startsWith('LOBBY FAIL')), ...`${lb.stdout ?? ''}\n${lb.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
   const lbOk = lbBad.length === 0 && lb.status === 0 && lbLines.some((l) => l.startsWith('LOBBY done'));
@@ -341,7 +346,7 @@ for (const look of ['dark', 'light']) {
 }
 // REACH (check_reach.gd): every option has a place in option_meta.gd and back; the option row's steppers. No ROM.
 const reach = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_reach.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-reach.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-reach.cfg') } });
 const reachLines = (reach.stdout ?? '').split('\n').filter((l) => l.startsWith('REACH '));
 const reachBad = [...reachLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${reach.stdout ?? ''}\n${reach.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const reachOk = reachBad.length === 0 && reachLines.some((l) => l.startsWith('REACH done failed=0'));
@@ -349,7 +354,7 @@ console.log(`${reachOk ? 'PASS' : 'FAIL'}  option reach and steppers  (${reachLi
 if (!reachOk) { console.log(reachLines.join('\n')); console.log((reach.stdout ?? '').split('\n').filter((l) => /ERROR|SCRIPT/.test(l)).join('\n')); }
 // Trio reserve picture (check_battle_picture.gd): the battle picture of a trio's reserve, its status card when the frames stop, the frame codec, the link's roles. No ROM.
 const tg9 = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_battle_picture.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-tg9.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-tg9.cfg') } });
 const tg9Lines = (tg9.stdout ?? '').split('\n').filter((l) => l.startsWith('BATTLEPIC '));
 const tg9Bad = [...tg9Lines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${tg9.stdout ?? ''}\n${tg9.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const tg9Ok = tg9Bad.length === 0 && tg9Lines.some((l) => l.startsWith('BATTLEPIC done'));
@@ -357,7 +362,7 @@ console.log(`${tg9Ok ? 'PASS' : 'FAIL'}  BATTLEPIC battle picture and status car
 if (!tg9Ok) { console.log(tg9Lines.join('\n')); console.log((tg9.stdout ?? '').split('\n').filter((l) => /ERROR|SCRIPT/.test(l)).join('\n')); }
 // Reserve command card (check_reserve_command_card.gd): the reserve's command card (reserve_cmd.gd, command_card.gd), recorded bc / bw messages, the room card's two controls. No ROM.
 const tg8c = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_reserve_command_card.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 200_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-tg8c.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 200_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-tg8c.cfg') } });
 const tg8cLines = (tg8c.stdout ?? '').split('\n').filter((l) => l.startsWith('RESERVE '));
 const tg8cBad = [...tg8cLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${tg8c.stdout ?? ''}\n${tg8c.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const tg8cOk = tg8cBad.length === 0 && tg8cLines.some((l) => l.startsWith('RESERVE done'));
@@ -368,7 +373,7 @@ if (!tg8cOk) { console.log(tg8cLines.join('\n')); console.log((tg8c.stdout ?? ''
 const pfData = join(RUN, 'padfix-data');
 mkdirSync(pfData, { recursive: true });
 const pf = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_pad_navigation.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-padfix.cfg'), XDG_DATA_HOME: pfData, APPDATA: pfData } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, ...godotHome(pfData), COOP_PORTAL_CFG: join(RUN, 'portal-padfix.cfg'), XDG_DATA_HOME: pfData, APPDATA: pfData } });
 const pfLines = (pf.stdout ?? '').split('\n').filter((l) => l.startsWith('PADFIX '));
 const pfBad = [...pfLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${pf.stdout ?? ''}\n${pf.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const pfOk = pfBad.length === 0 && pfLines.some((l) => l.startsWith('PADFIX done'));
@@ -376,7 +381,7 @@ console.log(`${pfOk ? 'PASS' : 'FAIL'}  PADFIX lobby pad, slider wheel, Controll
 if (!pfOk) { console.log(pfLines.join('\n')); console.log((pf.stdout ?? '').split('\n').filter((l) => /ERROR|SCRIPT/.test(l)).join('\n')); }
 // Drop-down (check_dropdown.gd): a drop-down's list on a touch screen scrolls with a drag, picks only on a tap. No ROM.
 const dd = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_dropdown.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-dd.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-dd.cfg') } });
 const ddLines = (dd.stdout ?? '').split('\n').filter((l) => l.startsWith('DD '));
 const ddBad = [...ddLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${dd.stdout ?? ''}\n${dd.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const ddOk = ddBad.length === 0 && ddLines.some((l) => l.startsWith('DD done'));
@@ -385,14 +390,14 @@ if (!ddOk) { console.log(ddLines.join('\n')); console.log((dd.stdout ?? '').spli
 // Android touches (check_touch_android.gd): the event order Android sends (emulated mouse, then touch) inside a scroll list: a drop-down
 // opens, a slider drags, -/+ step, and a lost lift freezes nothing. No ROM.
 const ta = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_touch_android.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-ta.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-ta.cfg') } });
 const taLines = (ta.stdout ?? '').split('\n').filter((l) => l.startsWith('TA '));
 const taBad = [...taLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${ta.stdout ?? ''}\n${ta.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const taOk = taBad.length === 0 && taLines.some((l) => l.startsWith('TA done'));
 console.log(`${taOk ? 'PASS' : 'FAIL'}  Android touches in a scroll list: drop-down, slider, -/+  (${taLines.length - 1} checks)`);
 if (!taOk) console.log(taLines.join('\n'));
 const snd = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_sound.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-snd.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-snd.cfg') } });
 const sndLines = (snd.stdout ?? '').split('\n').filter((l) => l.startsWith('SND '));
 const sndBad = [...sndLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${snd.stdout ?? ''}\n${snd.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const sndOk = sndBad.length === 0 && sndLines.some((l) => l.startsWith('SND done'));
@@ -406,7 +411,7 @@ if (langs.status !== 0) { console.log(langs.stdout, langs.stderr); }
 // The OBS view (check_obs.gd): the loopback server, its routes, the feed and the Settings page. No ROM, no emulation; it binds a
 // port on 127.0.0.1 for a moment and frees it. Its own scratch cfg: it never touches the real portal.cfg.
 const obs = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_obs.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-obs.cfg') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-obs.cfg') } });
 const obsLines = (obs.stdout ?? '').split('\n').filter((l) => l.startsWith('OBS '));
 const obsBad = [...obsLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${obs.stdout ?? ''}\n${obs.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const obsDone = obsLines.some((l) => l.startsWith('OBS done'));
@@ -416,7 +421,7 @@ if (!obsOk) { console.log(obsLines.join('\n')); console.log((obs.stdout ?? '').s
 // The phone pad server (check_phone.gd): token and code pairing, Host/Origin/private-peer checks, one phone per seat, the QR screen and the
 // Settings row. No ROM; its sockets bind 127.0.0.1 only for a moment. Its own scratch cfg: it never touches the real portal.cfg.
 const phone = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_phone.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-phone.cfg'), COOP_PORTAL_LANG: 'en' } });
+  { windowsHide: true, encoding: 'utf8', timeout: 120_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-phone.cfg'), COOP_PORTAL_LANG: 'en' } });
 const phoneLines = (phone.stdout ?? '').split('\n').filter((l) => l.startsWith('PHONE '));
 const phoneBad = [...phoneLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${phone.stdout ?? ''}\n${phone.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const phoneOk = phoneBad.length === 0 && phoneLines.some((l) => l.startsWith('PHONE done failed=0'));
@@ -425,7 +430,7 @@ if (!phoneOk) { console.log(phoneLines.join('\n')); console.log((phone.stdout ??
 // The Setup assistant (check_setup.gd): each step x {Skip, Esc, Android back, controller B}, the flag, the defaults, the next launch, a guest,
 // the deferred banner, the pickers, the Help page and the migration. No ROM; its own scratch cfg and library: it never touches the real portal.cfg.
 const setup = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_setup.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 280_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-setup.cfg'), COOP_PORTAL_LANG: 'en' } });
+  { windowsHide: true, encoding: 'utf8', timeout: 280_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-setup.cfg'), COOP_PORTAL_LANG: 'en' } });
 const setupLines = (setup.stdout ?? '').split('\n').filter((l) => l.startsWith('UI '));
 const setupBad = [...setupLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${setup.stdout ?? ''}\n${setup.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const setupOk = setupBad.length === 0 && setupLines.length > 60 && setupLines.some((l) => l.startsWith('UI done (0 failed)'));
@@ -433,8 +438,9 @@ console.log(`${setupOk ? 'PASS' : 'FAIL'}  Setup assistant  (${setupLines.length
 if (!setupOk) { console.log(setupLines.join('\n')); console.log((setup.stdout ?? '').split('\n').filter((l) => /ERROR|SCRIPT/.test(l)).join('\n')); }
 // Prepare OBS (check_obs_ws.gd): the plan's rectangles, the obs-websocket client's pure parts and the Settings > OBS widgets. The
 // fake-server scenarios run in portal/obs-ws.test.mjs. Its own scratch cfg and data folder; no network beyond a refused loopback connection.
+const obswsData = join(RUN, 'obsws-data');
 const obsws = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_obs_ws.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 180_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-obsws.cfg'), COOP_PORTAL_LANG: 'en', XDG_DATA_HOME: join(RUN, 'obsws-data'), APPDATA: join(RUN, 'obsws-data') } });
+  { windowsHide: true, encoding: 'utf8', timeout: 180_000, env: { ...process.env, ...godotHome(obswsData), COOP_PORTAL_CFG: join(RUN, 'portal-obsws.cfg'), COOP_PORTAL_LANG: 'en', XDG_DATA_HOME: obswsData, APPDATA: obswsData } });
 const obswsLines = (obsws.stdout ?? '').split('\n').filter((l) => l.startsWith('OBSWS ') && !l.startsWith('OBSWS_RESULT'));
 const obswsBad = [...obswsLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${obsws.stdout ?? ''}\n${obsws.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const obswsOk = obswsBad.length === 0 && obswsLines.some((l) => l.startsWith('OBSWS done'));
@@ -443,7 +449,7 @@ if (!obswsOk) { console.log(obswsLines.join('\n')); console.log((obsws.stdout ??
 // ROM hacks (check_patch.gd): IPS/UPS/BPS appliers and the portal flow on synthetic ROMs and patches; no real ROM, nothing outside OUT.
 const patchTmp = join(RUN, 'patch-tmp');
 const pat = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_patch.gd'],
-  { windowsHide: true, encoding: 'utf8', timeout: 240_000, env: { ...process.env, COOP_PORTAL_CFG: join(RUN, 'portal-patch.cfg'), COOP_PATCH_TMP: patchTmp } });
+  { windowsHide: true, encoding: 'utf8', timeout: 240_000, env: { ...godotEnv, COOP_PORTAL_CFG: join(RUN, 'portal-patch.cfg'), COOP_PATCH_TMP: patchTmp } });
 const patLines = (pat.stdout ?? '').split('\n').filter((l) => l.startsWith('PATCH '));
 const patBad = [...patLines.filter((l) => / FAIL|=FAIL/.test(l)), ...`${pat.stdout ?? ''}\n${pat.stderr ?? ''}`.split('\n').filter((l) => /SCRIPT ERROR/.test(l))];
 const patOk = patBad.length === 0 && patLines.some((l) => l.startsWith('PATCH done'));

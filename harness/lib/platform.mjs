@@ -3,7 +3,7 @@
 // Per-platform lookups shared by the bench, the portal check and the tools (one place, no copies).
 import { join, delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statfsSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, statfsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { defaultRom } from '../../tools/local-paths.mjs';
@@ -49,15 +49,36 @@ export function findGodot() {
     'GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe', 'Godot_v4.7.2-stable_win64_console.exe');
 }
 
-// A private Godot user:// for one headless check. Godot resolves user:// from XDG_DATA_HOME (Linux) or APPDATA (Windows)
+// Only the desktop library for this process can run the checks (portal/project/mgba.gdextension).
+// Return a test skip reason, or false if the host library is present.
+export function portalExtensionProblem(project, platform = process.platform, arch = process.arch) {
+  const name = {
+    'linux-x64': 'libmgba_godot.linux.template_release.x86_64.so',
+    'win32-x64': 'libmgba_godot.windows.template_release.x86_64.dll',
+    'darwin-arm64': 'libmgba_godot.macos.template_release.arm64.dylib',
+  }[`${platform}-${arch}`];
+  if (!name) return `unsupported portal extension host: ${platform}/${arch}`;
+  const file = join(project, 'bin', name);
+  return statSync(file, { throwIfNoEntry: false })?.isFile() ? false : `missing extension: ${file} (run sh portal/build.sh)`;
+}
+
+// On macOS Godot uses Application Support via Foundation, not XDG_DATA_HOME.
+// Override the home only in the child so the harness still resolves the user's configured paths.
+export function godotHome(data, platform = process.platform) {
+  if (platform !== 'darwin') return {};
+  mkdirSync(join(data, 'Library', 'Application Support'), { recursive: true });
+  return { HOME: data, CFFIXED_USER_HOME: data };
+}
+
+// A private Godot user:// for one headless check. Godot resolves user:// from XDG_DATA_HOME (Linux), APPDATA (Windows) or the home (macOS)
 // and the portal config from COOP_PORTAL_CFG; without them every check writes to the real shared folder, so two test files (or two
 // runs, or two worktrees) running at once overwrite each other's saves, settings and slot files. Call cleanup() in test.after.
-export function scratchEnv(prefix) {
+export function scratchEnv(prefix, platform = process.platform) {
   const tmp = mkdtempSync(join(tmpdir(), `${prefix}-`));
   const data = join(tmp, 'data');
   mkdirSync(data, { recursive: true });
   return {
-    env: { ...process.env, XDG_DATA_HOME: data, APPDATA: data, COOP_PORTAL_CFG: join(tmp, 'portal.cfg') },
+    env: { ...process.env, ...godotHome(data, platform), XDG_DATA_HOME: data, APPDATA: data, COOP_PORTAL_CFG: join(tmp, 'portal.cfg') },
     cleanup: () => rmSync(tmp, { recursive: true, force: true }),
   };
 }
