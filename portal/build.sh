@@ -1,22 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# shellcheck disable=SC2034 # LUA_CC and LUA_CFLAGS are read through an eval (the path-map flags hold escaped spaces)
 # Builds the portal's native part: libmgba 0.10.5 (with its Lua scripting engine and sockets) statically linked into a
 # Godot 4 GDExtension (portal/src/), output in portal/project/bin/. Silent, no windows.
 # Usage: sh portal/build.sh            (Linux: the --linux target; Windows x86_64: first time: a few minutes; later runs only rebuild what changed)
 #        sh portal/build.sh --linux    (Linux x86_64, the default on Linux: system gcc/g++, CMake, Ninja, Python 3, curl; the
 #                                       sources and the build go to ${XDG_CACHE_HOME:-$HOME/.cache}/coop-portal, a path without spaces)
 #        sh portal/build.sh --android  (Android arm64-v8a with the NDK: the same sources and the same CMake flow)
-#        sh portal/build.sh --fetch    (only downloads and verifies the sources)
-#        sh portal/build.sh --clean    (deletes the target's build tree first; the downloads are kept)
+#        sh portal/build.sh --fetch    (downloads, verifies and unpacks sources only; takes precedence over --clean)
+#        sh portal/build.sh --clean    (removes the target's build directories after source verification; keeps downloads)
 # On Linux runs are serialised by flock on ${BUILD_LOCK_FILE:-<cache>/build.lock} (waits up to BUILD_LOCK_WAIT s, default 3600): they
 # all share one cache. It is not the Godot lock, which gate-prep.sh already holds around this script.
+# Native macOS arm64: no target flag; xcrun, CMake, Ninja, Python 3 and curl build the template_release dylib.
+# Each clone has its own tree under ${COOP_PORTAL_CACHE:-$HOME/Library/Caches/coop-portal}.
+# Archive verification and native stamps use sha256sum or shasum -a 256.
 # On a Linux host (F11T) --windows and --android cross-build: LLVM_BIN (LLVM-MinGW, default ~/.local/opt/llvm-mingw-*-ucrt-*/bin),
 # ANDROID_HOME (default ~/Android/Sdk) and ANDROID_NDK; their build trees go to the cache dir like --linux.
 # Toolchain (absolute paths, overridable): LLVM-MinGW UCRT (clang), CMake, Ninja and Python 3 (godot-cpp's generator);
 # --android also needs the NDK (ANDROID_NDK; default: NDK 28.1 inside ANDROID_HOME or %LOCALAPPDATA%\Android\Sdk).
-# Sources go into portal/.deps/ and the build into portal/.build/ (both git-ignored, never committed). Every tarball is
+# On Windows sources go into portal/.deps/ and the build into portal/.build/ (both git-ignored, never committed). Every tarball is
 # verified with the SHA-256 below. mGBA is MPL-2.0, Lua and godot-cpp are MIT: see the license files of each dependency. libopus (the
 # voice chat's codec) is BSD-3-Clause.
 # WebRTC's AEC3 (the echo canceller) and NS (the noise suppressor) are BSD-3-Clause with a patent grant.
@@ -50,10 +52,14 @@ APM_URL="https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing/-/arc
 APM_SHA256=2358883a8551711f3b6169f6799c003dc1a6efd37bdb24a135a015cc9e3d7713
 
 P=$(cd "$(dirname "$0")" && pwd)
+HOST_OS=$(uname -s)
 DEPS="$P/.deps"
-[ "$(uname -s)" = Linux ] && DEPS="${COOP_PORTAL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/coop-portal}/deps"
-TARGET=windows
-[ "$(uname -s)" = Linux ] && TARGET=linux
+[ "$HOST_OS" = Linux ] && DEPS="${COOP_PORTAL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/coop-portal}/deps"
+case $HOST_OS in
+  Linux) TARGET=linux ;;
+  Darwin) TARGET=macos ;;
+  *) TARGET=windows ;;
+esac
 FETCH=
 CLEAN=
 for a in "$@"; do
@@ -66,11 +72,43 @@ for a in "$@"; do
     *) echo "usage: sh portal/build.sh [--linux|--windows|--android] [--fetch] [--clean]" >&2; exit 2 ;;
   esac
 done
+
+if [ "$HOST_OS" = Darwin ]; then
+  HOST_ARCH=$(uname -m)
+  if [ "$HOST_ARCH" != arm64 ]; then
+    echo "portal build: macOS requires native arm64 (detected $HOST_ARCH); Intel Macs and Rosetta are not supported" >&2
+    exit 1
+  fi
+  if [ "$TARGET" != macos ]; then
+    echo "portal build: cross-compiling from macOS to $TARGET is not supported" >&2
+    exit 1
+  fi
+  # The default lock creates its parent. Check the root entry first, not its
+  # ancestors (e.g. /var), and don't let a trailing slash hide a symlink.
+  cache_entry=${COOP_PORTAL_CACHE:-$HOME/Library/Caches/coop-portal}
+  # Command substitution strips trailing newlines from the lock's cache root.
+  case $cache_entry in
+    *'
+') echo "portal build: unusable macOS cache directory: trailing newline" >&2; exit 1 ;;
+  esac
+  while :; do
+    case $cache_entry in
+      */) cache_entry=${cache_entry%/} ;;
+      */.) cache_entry=${cache_entry%/.} ;;
+      *) break ;;
+    esac
+  done
+  if [ -L "$cache_entry" ]; then
+    echo "portal build: unusable macOS cache directory: $cache_entry is a symlink" >&2
+    exit 1
+  fi
+fi
+
 BUILD="$P/.build" # Windows: .build/{lua,mgba,ext}; Android: .build/android/{lua,mgba,ext}
 [ "$TARGET" = android ] && BUILD="$P/.build/android"
 [ "$TARGET" = linux ] && BUILD="${COOP_PORTAL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/coop-portal}/build-linux" # no spaces in the path
 # A Linux host cross-building Windows or Android: its own build trees in the cache too (the worktree path may hold spaces)
-if [ "$(uname -s)" = Linux ] && [ "$TARGET" != linux ]; then
+if [ "$HOST_OS" = Linux ] && [ "$TARGET" != linux ]; then
   BUILD="${COOP_PORTAL_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/coop-portal}/build-$TARGET"
 fi
 
@@ -80,17 +118,78 @@ fi
 build_lock_acquire "$P/build.sh" "$@"
 
 # ---- toolchain -----------------------------------------------------------------------------------------------------
-if [ "$TARGET" = linux ]; then
-  for t in gcc g++ ar cmake ninja python3 curl sha256sum; do
+if [ "$TARGET" = macos ]; then
+  # CMake records absolute source paths. Aliases of one checkout share a tree, distinct clones do not.
+  CLONE_KEY=$(python3 -IB -c 'import hashlib, os, sys; print(hashlib.sha256(os.fsencode(os.path.realpath(sys.argv[1]))).hexdigest())' "$P")
+  CACHE_ROOT=$(macos_cache_root)
+  CACHE="$CACHE_ROOT/by-clone/$CLONE_KEY"
+  DEPS="$CACHE/deps"
+  BUILD="$CACHE/build-macos-arm64"
+  # With a custom lock even the cache root may be missing. Only climb past absent
+  # components: a dangling symlink is an existing entry, not a directory we can create.
+  python3 -IB - "$CACHE_ROOT" "$CACHE_ROOT/by-clone" "$CACHE" "$DEPS" "$BUILD" "$FETCH" <<'PY'
+import os, sys
+from pathlib import Path
+
+*paths, fetch = sys.argv[1:]
+for path in map(Path, paths):
+    for directory in (path, *path.parents):
+        try:
+            directory.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            sys.exit(f"portal build: unusable macOS cache directory: {directory}: {error.strerror}")
+        if (directory == path and directory.is_symlink()) or not os.path.isdir(directory) or not os.access(directory, os.W_OK | os.X_OK):
+            sys.exit(f"portal build: unusable macOS cache directory: {directory}")
+        break
+
+# Do not redirect build logs, object files or cleanup through cached symlinks.
+build = paths[-1]
+if not fetch and os.path.isdir(build):
+    for root, dirs, files in os.walk(build, onerror=sys.exit):
+        for name in dirs + files:
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                sys.exit(f"portal build: refusing symlink in macOS build tree: {path}")
+PY
+
+  # Python 3 was already checked by the lock helper.
+  for t in xcrun cmake ninja curl; do
+    tool=$(command -v "$t") && [ -f "$tool" ] && [ -x "$tool" ] || { echo "missing tool: $t" >&2; exit 1; }
+  done
+  macos_tool() {
+    tool=$(xcrun --sdk macosx --find "$1") && [ "${tool#/}" != "$tool" ] && [ -f "$tool" ] && [ -x "$tool" ] || {
+      echo "portal build: cannot find executable $1 with xcrun --sdk macosx" >&2
+      exit 1
+    }
+    printf '%s\n' "$tool"
+  }
+  LUA_CC=$(macos_tool clang)
+  CXX=$(macos_tool clang++)
+  AR=$(macos_tool ar)
+  RANLIB=$(macos_tool ranlib)
+  SDK=$(xcrun --sdk macosx --show-sdk-path) && [ "${SDK#/}" != "$SDK" ] && [ -d "$SDK" ] || {
+    echo "portal build: cannot find the macOS SDK with xcrun --sdk macosx" >&2
+    exit 1
+  }
+  export SDKROOT="$SDK" # godot-cpp's macos.cmake reads the SDK from the environment
+
+  # Keep SDK and developer paths as individual arguments, never a shell-expanded flag list.
+  macos_lua_cc() {
+    "$LUA_CC" -arch arm64 -isysroot "$SDK" -fPIC "$@"
+  }
+elif [ "$TARGET" = linux ]; then
+  for t in gcc g++ ar cmake ninja python3 curl; do
     command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t (apt install build-essential cmake ninja-build python3 curl)" >&2; exit 1; }
   done
   LUA_CC=gcc
   LUA_CFLAGS=-fPIC
   AR=$(command -v ar)
   CROSS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_POSITION_INDEPENDENT_CODE=ON"
-elif [ "$(uname -s)" = Linux ]; then
+elif [ "$HOST_OS" = Linux ]; then
   # Linux host cross-building: LLVM-MinGW for the Windows DLL, the NDK's linux-x86_64 prebuilt for Android.
-  for t in cmake ninja python3 curl sha256sum; do
+  for t in cmake ninja python3 curl; do
     command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t" >&2; exit 1; }
   done
   if [ "$TARGET" = windows ]; then
@@ -124,7 +223,7 @@ else
   NINJA_DIR=${NINJA_DIR:-$W/Ninja-build.Ninja_Microsoft.Winget.Source_8wekyb3d8bbwe}
   PATH="$LLVM_BIN:$CMAKE_BIN:$NINJA_DIR:$PATH"
   export PATH
-  for t in clang clang++ llvm-ar cmake ninja python curl sha256sum; do
+  for t in clang clang++ llvm-ar cmake ninja python curl; do
     command -v "$t" >/dev/null 2>&1 || { echo "missing tool: $t (set LLVM_BIN, CMAKE_BIN or NINJA_DIR)" >&2; exit 1; }
   done
   # Lua's compiler and archiver, and how CMake cross-compiles (on Windows: clang from the PATH, nothing to cross).
@@ -146,42 +245,51 @@ else
   fi
 fi
 
-esc_flag() { printf %s "$1" | sed 's/[ \\]/\\&/g'; }
-PATHMAP=
-add_map() { # $1 = absolute prefix, $2 = what replaces it
-  [ -n "$1" ] || return 0
-  PATHMAP="$PATHMAP -ffile-prefix-map=$(esc_flag "$1")=$2 -fdebug-prefix-map=$(esc_flag "$1")=$2"
+configure() {
+  if [ "$TARGET" = macos ]; then
+    cmake "-DCMAKE_C_COMPILER=$LUA_CC" "-DCMAKE_CXX_COMPILER=$CXX" "-DCMAKE_AR=$AR" "-DCMAKE_RANLIB=$RANLIB" \
+      -DCMAKE_OSX_ARCHITECTURES=arm64 "-DCMAKE_OSX_SYSROOT=$SDK" -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@"
+  else
+    # shellcheck disable=SC2086 # CROSS is the existing list of non-Apple toolchain flags.
+    cmake $CROSS "$@"
+  fi
 }
-add_map "${HOME:-}" home
-add_map "${SDK:-}" sdk
-add_map "${NDK:-}" ndk
-[ -z "${LLVM_BIN:-}" ] || add_map "$(dirname "$LLVM_BIN")" llvm-mingw
-add_map "$(dirname "$BUILD")" cache
-add_map "$DEPS" deps
-add_map "$BUILD" build
-add_map "$(dirname "$P")" .
-if command -v cygpath >/dev/null 2>&1; then # Windows host: the compiler sees C:/... paths, not the /c/... ones above
-  add_map "$(cygpath -m "$(dirname "$P")")" .
-  add_map "$(cygpath -m "$DEPS")" deps
-fi
-PATHMAP=${PATHMAP# }
-LINKMAP=
-[ "$TARGET" = windows ] || LINKMAP="-Wl,--build-id=none"
-# a tree configured without the maps is dropped so it is configured again with them (the Lua objects are checked by a marker)
-for d in "$BUILD/opus" "$BUILD/mgba" "$BUILD/ext"; do
-  if [ -f "$d/CMakeCache.txt" ] && ! grep -q 'ffile-prefix-map' "$d/CMakeCache.txt"; then rm -rf "$d"; fi
-done
-if [ -d "$BUILD/lua" ] && [ ! -f "$BUILD/lua/.pathmap" ]; then rm -rf "$BUILD/lua"; fi
 
 # ---- sources -------------------------------------------------------------------------------------------------------
+if tool=$(command -v sha256sum) && [ -f "$tool" ] && [ -x "$tool" ]; then
+  archive_sha256() { sha256sum; }
+elif tool=$(command -v shasum) && [ -f "$tool" ] && [ -x "$tool" ]; then
+  archive_sha256() { shasum -a 256; }
+else
+  echo "missing SHA-256 tool: install sha256sum or shasum" >&2
+  exit 1
+fi
+
+archive_matches() { # file sha256
+  # Hash stdin, never a checksum manifest containing a user-controlled path.
+  digest=$(archive_sha256 < "$1") || { echo "portal build: cannot calculate SHA-256 of $1" >&2; exit 1; }
+  [ "${digest%% *}" = "$2" ]
+}
+
 fetch() { # url sha256 file dir
   f="$DEPS/$3"
-  if [ ! -f "$f" ] || ! echo "$2  $f" | sha256sum -c - >/dev/null 2>&1; then
-    curl -fsSL -o "$f" "$1"
+  if [ -L "$f" ] || [ -L "$DEPS/$4" ]; then
+    echo "portal build: refusing symlink in source cache for $3" >&2
+    exit 1
   fi
-  echo "$2  $f" | sha256sum -c - >/dev/null || { echo "SHA-256 of $3 differs from the expected one" >&2; exit 1; }
+  if [ ! -f "$f" ] || ! archive_matches "$f" "$2"; then
+    curl -fsSL -o "$f" "$1"
+    archive_matches "$f" "$2" || { echo "SHA-256 of $3 differs from the expected one" >&2; exit 1; }
+  fi
   if [ ! -d "$DEPS/$4" ]; then
-    rm -rf "$DEPS/$4.tmp" && mkdir -p "$DEPS/$4.tmp" && tar xzf "$f" -C "$DEPS/$4.tmp" --strip-components=1 && mv "$DEPS/$4.tmp" "$DEPS/$4"
+    tmp=$(mktemp -d "$DEPS/$4.tmp.XXXXXX")
+    if tar xzf "$f" -C "$tmp" --strip-components=1 && mv "$tmp" "$DEPS/$4"; then
+      return 0
+    else
+      rc=$?
+      rm -rf -- "$tmp" || echo "portal build: could not remove $tmp" >&2
+      return "$rc"
+    fi
   fi
 }
 mkdir -p "$DEPS"
@@ -192,9 +300,77 @@ fetch "$OPUS_URL" "$OPUS_SHA256" "opus-$OPUS_VERSION.tar.gz" "opus-$OPUS_VERSION
 fetch "$MONOCYPHER_URL" "$MONOCYPHER_SHA256" "monocypher-$MONOCYPHER_VERSION.tar.gz" "monocypher-$MONOCYPHER_VERSION"
 fetch "$APM_URL" "$APM_SHA256" "webrtc-audio-processing-$APM_VERSION.tar.gz" "webrtc-audio-processing-$APM_VERSION"
 [ -n "$FETCH" ] && { echo "sources ready in $DEPS"; exit 0; }
-[ -n "$CLEAN" ] && rm -rf "$BUILD/lua" "$BUILD/mgba" "$BUILD/opus" "$BUILD/ext"
+
+if [ "$TARGET" = macos ]; then
+  export NATIVE_STAMP_BIN="$P/project/bin"
+  DYLIB="$NATIVE_STAMP_BIN/libmgba_godot.macos.template_release.arm64.dylib"
+  for path in "$P/project" "$NATIVE_STAMP_BIN" "$DYLIB" "$DYLIB.stamp"; do
+    if [ -L "$path" ]; then
+      echo "portal build: refusing symlink in macOS output: $path" >&2
+      exit 1
+    fi
+  done
+  # Ninja may skip linking a newer replacement. Verify the previous binary,
+  # not the source hash: sources and build.sh can legitimately have changed.
+  if [ -e "$DYLIB" ]; then
+    if [ ! -f "$DYLIB" ] || [ ! -s "$DYLIB" ] || [ ! -f "$DYLIB.stamp" ] ||
+       ! proof=$(cat "$DYLIB.stamp") || [ "${#proof}" -ne 129 ] ||
+       ! printf '%s\n' "$proof" | LC_ALL=C grep -Eq '^[0-9a-f]{64} [0-9a-f]{64}$' ||
+       ! archive_matches "$DYLIB" "${proof#* }"; then
+      echo "portal build: cannot verify existing dylib; move $DYLIB aside and rebuild with sh portal/build.sh" >&2
+      exit 1
+    fi
+  fi
+fi
+
+# Lua needs individual arguments; CMake takes a single escaped flags string.
+LLVM_ROOT=
+WIN_ROOT=
+WIN_DEPS=
+[ -z "${LLVM_BIN:-}" ] || LLVM_ROOT=$(dirname "$LLVM_BIN")
+if [ "$TARGET" != macos ] && command -v cygpath >/dev/null 2>&1; then
+  WIN_ROOT=$(cygpath -m "$(dirname "$P")")
+  WIN_DEPS=$(cygpath -m "$DEPS")
+fi
+set --
+PATHMAP=
+for map in "${HOME:-}=home" "${SDK:-}=sdk" "${NDK:-}=ndk" "$LLVM_ROOT=llvm-mingw" "$(dirname "$BUILD")=cache" \
+  "$DEPS=deps" "$BUILD=build" "$(dirname "$P")=." "$WIN_ROOT=." "$WIN_DEPS=deps"; do
+  [ -n "${map%=*}" ] || continue
+  set -- "$@" "-ffile-prefix-map=$map" "-fdebug-prefix-map=$map"
+  escaped=$(printf %s "$map" | sed 's/[ \\]/\\&/g')
+  PATHMAP="$PATHMAP -ffile-prefix-map=$escaped -fdebug-prefix-map=$escaped"
+done
+PATHMAP=${PATHMAP# }
+LINKMAP=
+case $TARGET in
+  linux|android) LINKMAP="-Wl,--build-id=none" ;;
+esac
+
+# Reconfigure trees without path maps. On macOS only an explicit --clean may remove them.
+for component in opus mgba lua ext; do
+  d="$BUILD/$component"
+  if [ -z "$CLEAN" ]; then
+    case $component in
+      lua) if [ ! -d "$d" ] || [ -f "$d/.pathmap" ]; then continue; fi ;;
+      *) if [ ! -f "$d/CMakeCache.txt" ] || grep -q 'ffile-prefix-map' "$d/CMakeCache.txt"; then continue; fi ;;
+    esac
+    if [ "$TARGET" = macos ]; then
+      echo "portal build: missing path maps in $d; rerun with --clean" >&2
+      exit 1
+    fi
+  fi
+  rm -rf "$d"
+done
 mkdir -p "$BUILD"
 echo "sources verified; building for $TARGET"
+
+check_archive() {
+  if [ "$TARGET" = macos ] && ! { [ -f "$1" ] && [ -s "$1" ]; }; then
+    echo "portal build: missing or empty static library: $1" >&2
+    exit 1
+  fi
+}
 
 # ---- Lua 5.4 as a static library: all of src/ except the interpreter and the compiler --------------------------------
 LUA_SRC="$DEPS/lua-$LUA_VERSION/src"
@@ -203,13 +379,18 @@ if [ ! -f "$LUA_LIB" ]; then
   mkdir -p "$BUILD/lua"
   for f in "$LUA_SRC"/*.c; do
     case $f in */lua.c|*/luac.c) continue ;; esac
-    # eval: PATHMAP holds backslash-escaped spaces (see above); LUA_CFLAGS is a list of flags
     o="$BUILD/lua/$(basename "$f" .c).o"
-    eval "\"\$LUA_CC\" \$LUA_CFLAGS $PATHMAP -O2 -std=gnu99 -c \"\$f\" -o \"\$o\""
+    if [ "$TARGET" = macos ]; then
+      macos_lua_cc "$@" -O2 -std=gnu99 -c "$f" -o "$o"
+    else
+      # shellcheck disable=SC2086 # LUA_CFLAGS contains only fixed compiler flags.
+      "$LUA_CC" $LUA_CFLAGS "$@" -O2 -std=gnu99 -c "$f" -o "$o"
+    fi
   done
   "$AR" rcs "$LUA_LIB" "$BUILD"/lua/*.o
   : >"$BUILD/lua/.pathmap"
 fi
+check_archive "$LUA_LIB"
 
 # ---- libopus: static, float API, no programs, no tests, none of the optional neural features (DRED, OSCE, deep PLC) -------
 # The voice chat's codec. Its own CMake build with the same cross flags; NEON/SSE are picked by its configure.
@@ -219,14 +400,15 @@ OPUS_BUILD="$BUILD/opus"
 OPUS_EXTRA=
 [ "$TARGET" = windows ] && OPUS_EXTRA="-DOPUS_STACK_PROTECTOR=OFF -DOPUS_FORTIFY_SOURCE=OFF"
 if [ ! -f "$OPUS_BUILD/build.ninja" ]; then
-  # shellcheck disable=SC2086 # CROSS and OPUS_EXTRA are lists of flags
-  cmake -S "$OPUS_SRC" -B "$OPUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release $CROSS $OPUS_EXTRA -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  # shellcheck disable=SC2086 # OPUS_EXTRA is a list of flags
+  configure -S "$OPUS_SRC" -B "$OPUS_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release $OPUS_EXTRA -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
     "-DCMAKE_C_FLAGS=$PATHMAP" "-DCMAKE_CXX_FLAGS=$PATHMAP" \
     -DOPUS_BUILD_SHARED_LIBRARY=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_DRED=OFF -DOPUS_OSCE=OFF \
     -DOPUS_INSTALL_PKG_CONFIG_MODULE=OFF -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=OFF -Wno-dev >"$BUILD/opus-configure.log" 2>&1 \
     || { tail -30 "$BUILD/opus-configure.log"; exit 1; }
 fi
 cmake --build "$OPUS_BUILD" --target opus >"$BUILD/opus-build.log" 2>&1 || { tail -30 "$BUILD/opus-build.log"; exit 1; }
+check_archive "$OPUS_BUILD/libopus.a"
 echo "libopus: $OPUS_BUILD/libopus.a"
 
 # ---- libmgba: static, with scripting (Lua + sockets), no OpenGL, no frontends --------------------------------------
@@ -235,11 +417,12 @@ echo "libopus: $OPUS_BUILD/libopus.a"
 # change made to mGBA's source). BUILD_LTO=OFF: with LTO the scripting engine fails (see harness/build.sh).
 MGBA_SRC="$DEPS/mgba-$MGBA_VERSION"
 MGBA_BUILD="$BUILD/mgba"
-sed -i 's/message(FATAL_ERROR "Windows requires epoxy module!")/message(STATUS "portal: no epoxy, no OpenGL")/' "$MGBA_SRC/CMakeLists.txt"
+if [ "$TARGET" = windows ]; then
+  sed -i 's/message(FATAL_ERROR "Windows requires epoxy module!")/message(STATUS "portal: no epoxy, no OpenGL")/' "$MGBA_SRC/CMakeLists.txt"
+fi
 if [ ! -f "$MGBA_BUILD/build.ninja" ]; then
-  # shellcheck disable=SC2086 # CROSS is a list of flags
-  cmake -S "$MGBA_SRC" -B "$MGBA_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-    $CROSS "-DCMAKE_C_FLAGS=$PATHMAP" "-DCMAKE_CXX_FLAGS=$PATHMAP" -DBUILD_LTO=OFF \
+  configure -S "$MGBA_SRC" -B "$MGBA_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    "-DCMAKE_C_FLAGS=$PATHMAP" "-DCMAKE_CXX_FLAGS=$PATHMAP" -DBUILD_LTO=OFF \
     -DBUILD_QT=OFF -DBUILD_SDL=OFF -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
     -DBUILD_GL=OFF -DBUILD_GLES2=OFF -DBUILD_GLES3=OFF -DUSE_EPOXY=OFF \
     -DM_CORE_GB=ON -DM_CORE_GBA=ON -DUSE_DEBUGGERS=ON -DENABLE_SCRIPTING=ON -DUSE_LUA=ON \
@@ -248,7 +431,9 @@ if [ ! -f "$MGBA_BUILD/build.ninja" ]; then
     -DLUA_INCLUDE_DIR="$LUA_SRC" -DLUA_LIBRARY="$LUA_LIB" -Wno-dev >"$BUILD/mgba-configure.log" 2>&1 || { tail -30 "$BUILD/mgba-configure.log"; exit 1; }
 fi
 cmake --build "$MGBA_BUILD" --target mgba >"$BUILD/mgba-build.log" 2>&1 || { tail -30 "$BUILD/mgba-build.log"; exit 1; }
-grep -q "define USE_LUA" "$MGBA_BUILD/include/mgba/flags.h" || { echo "libmgba was configured without Lua" >&2; exit 1; }
+check_archive "$MGBA_BUILD/libmgba.a"
+grep -Eq '^[[:space:]]*#[[:space:]]*define[[:space:]]+USE_LUA([[:space:]]+1)?[[:space:]]*$' "$MGBA_BUILD/include/mgba/flags.h" \
+  || { echo "libmgba was configured without Lua" >&2; exit 1; }
 echo "libmgba: $MGBA_BUILD/libmgba.a"
 
 # ---- the GDExtension (godot-cpp + portal/src) -> portal/project/bin/ -----------------------------------------------
@@ -263,15 +448,21 @@ if [ "$(uname -s)" = Linux ] && [ -f "$EXT_BUILD/CMakeCache.txt" ]; then
     rm -rf "$EXT_BUILD"
   fi
 fi
-# a build tree configured before libopus was added has no OPUS_LIB: configured again
-if [ -f "$EXT_BUILD/CMakeCache.txt" ] && ! grep -q '^OPUS_LIB:' "$EXT_BUILD/CMakeCache.txt"; then rm -rf "$EXT_BUILD"; fi
-# and one configured before Monocypher has no MONOCYPHER_SRC
-if [ -f "$EXT_BUILD/CMakeCache.txt" ] && ! grep -q '^MONOCYPHER_SRC:' "$EXT_BUILD/CMakeCache.txt"; then rm -rf "$EXT_BUILD"; fi
-# and one configured before the echo canceller has no APM_SRC
-if [ -f "$EXT_BUILD/CMakeCache.txt" ] && ! grep -q '^APM_SRC:' "$EXT_BUILD/CMakeCache.txt"; then rm -rf "$EXT_BUILD"; fi
+# Older extension trees may predate Opus, Monocypher or the echo canceller.
+if [ -f "$EXT_BUILD/CMakeCache.txt" ]; then
+  for key in OPUS_LIB MONOCYPHER_SRC APM_SRC; do
+    if ! grep -q "^$key:" "$EXT_BUILD/CMakeCache.txt"; then
+      if [ "$TARGET" = macos ]; then
+        echo "portal build: missing $key in the extension cache; rerun with --clean" >&2
+        exit 1
+      fi
+      rm -rf "$EXT_BUILD"
+      break
+    fi
+  done
+fi
 if [ ! -f "$EXT_BUILD/build.ninja" ]; then
-  # shellcheck disable=SC2086 # CROSS is a list of flags
-  cmake -S "$P" -B "$EXT_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release $CROSS \
+  configure -S "$P" -B "$EXT_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     "-DCMAKE_C_FLAGS=$PATHMAP" "-DCMAKE_CXX_FLAGS=$PATHMAP" "-DCMAKE_SHARED_LINKER_FLAGS=$LINKMAP" \
     -DGODOTCPP_TARGET=template_release -DGODOTCPP_DIR="$DEPS/godot-cpp-$GODOTCPP_TAG" -DMGBA_SRC="$MGBA_SRC" \
     -DMGBA_BUILD="$MGBA_BUILD" -DLUA_SRC="$LUA_SRC" -DLUA_LIB="$LUA_LIB" \
@@ -279,9 +470,16 @@ if [ ! -f "$EXT_BUILD/build.ninja" ]; then
     -DAPM_SRC="$DEPS/webrtc-audio-processing-$APM_VERSION/webrtc" -Wno-dev >"$BUILD/ext-configure.log" 2>&1 \
     || { tail -30 "$BUILD/ext-configure.log"; exit 1; }
 fi
-cmake --build "$EXT_BUILD" --target mgba_godot >"$BUILD/ext-build.log" 2>&1 || { grep -E "error|Error" "$BUILD/ext-build.log" | head -30; exit 1; }
+cmake --build "$EXT_BUILD" --target mgba_godot >"$BUILD/ext-build.log" 2>&1 || { grep -E "error|Error|Undefined symbols|referenced from|^ld:" "$BUILD/ext-build.log" | head -30; exit 1; }
+if [ "$TARGET" = macos ]; then
+  if [ ! -f "$DYLIB" ] || [ ! -s "$DYLIB" ] || ! arch=$(lipo -archs "$DYLIB") || [ "$arch" != arm64 ]; then
+    echo "portal build: missing or invalid arm64 dylib: $DYLIB" >&2
+    exit 1
+  fi
+fi
 sh "$P/native-stamp.sh" --write "$TARGET"
 case $TARGET in
+  macos) ls -l "$DYLIB" ;;
   windows) ls -l "$P"/project/bin/*.dll ;;
   linux) ls -l "$P"/project/bin/*.linux.*.so ;;
   android) ls -l "$P"/project/bin/*.android.*.so ;;

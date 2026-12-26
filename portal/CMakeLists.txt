@@ -3,6 +3,15 @@
 cmake_minimum_required(VERSION 3.17)
 project(mgba_godot LANGUAGES C CXX)
 
+# godot-cpp derives the library suffix from the system processor, not just -arch.
+if(APPLE)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin"
+       OR NOT CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "arm64" OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64"
+       OR NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+        message(FATAL_ERROR "The portal supports only native macOS arm64 on Apple platforms (set CMAKE_OSX_ARCHITECTURES=arm64)")
+    endif()
+endif()
+
 set(GODOTCPP_DIR "" CACHE PATH "godot-cpp source")
 set(MGBA_SRC "" CACHE PATH "mGBA source")
 set(MGBA_BUILD "" CACHE PATH "mGBA build tree (libmgba.a and include/mgba/flags.h)")
@@ -65,6 +74,8 @@ if(WIN32)
 elseif(ANDROID)
     target_compile_definitions(aec3 PUBLIC WEBRTC_POSIX WEBRTC_LINUX WEBRTC_ANDROID WEBRTC_ARCH_ARM64 WEBRTC_HAS_NEON)
     target_link_libraries(aec3 PUBLIC log)
+elseif(APPLE)
+    target_compile_definitions(aec3 PUBLIC WEBRTC_POSIX WEBRTC_MAC WEBRTC_ARCH_ARM64 WEBRTC_HAS_NEON)
 else()
     target_compile_definitions(aec3 PUBLIC WEBRTC_POSIX WEBRTC_LINUX)
 endif()
@@ -84,11 +95,14 @@ if(WIN32)
     target_link_libraries(mgba_godot PRIVATE ws2_32 shlwapi ole32 uuid shell32)
     # one self-contained DLL: no libc++/libunwind DLLs next to it
     target_link_options(mgba_godot PRIVATE -static -s)
-elseif(UNIX AND NOT ANDROID AND NOT APPLE)
+elseif(APPLE)
+    # libmgba's mCoreConfigPortablePath uses CFBundle and CFURL.
+    target_link_libraries(mgba_godot PRIVATE "-framework CoreFoundation")
+elseif(UNIX AND NOT ANDROID)
     # Linux: the C++ runtime inside the .so (nothing to install next to Godot); libmgba needs pthreads, dl and libm
     target_link_libraries(mgba_godot PRIVATE pthread dl m)
     target_link_options(mgba_godot PRIVATE -static-libstdc++ -static-libgcc -s)
-else()
+elseif(ANDROID)
     # Android: the NDK links its C++ runtime statically by default (c++_static); bionic has pthreads and sockets
     target_link_options(mgba_godot PRIVATE -s)
 endif()
