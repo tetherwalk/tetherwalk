@@ -7,7 +7,8 @@
 # the host's mic bus and the guest HEARS it (its remote seat's output bus); push to talk gates what is sent (nothing with the key up, packets
 # with the V key down, nothing again after the release); the guest's per-player volume reaches the remote bus; turning voice off leaves the
 # chat; a Local game's main has no voice node and sends no voice line.
-# Args after "--": --rom=PATH [--patch=PATH --id=HACK_ID] --sav=PATH (a native save in the overworld, bench p460) --server=HOST:PORT
+# Args after "--": --rom=PATH [--patch=PATH --id=HACK_ID] --sav=PATH (a native save in the overworld, bench p460) --server=HOST:PORT (tls://HOST with
+# --ca=FILE, the authority that signed a test server's certificate)
 # Prints "VOICE name=ok|FAIL detail" and "VOICE done failed=N".
 extends SceneTree
 
@@ -287,6 +288,9 @@ func run() -> void:
 		m._as_seat()
 		m.selected_rom = sha
 		m.online_rooms = true
+		if args.has("ca"):
+			m.bridge_roots = X509Certificate.new()
+			ok("ca_loaded_seat_%d" % (m.seat + 1), m.bridge_roots.load(args.ca) == OK)
 		m.voice_mic = false # the checks play a fake microphone into the mic bus
 		m.voice_capture = true # and tap each remote output bus
 		ok("server_stored_seat_%d" % (m.seat + 1), Settings.set_server(m.cfg, server) == "")

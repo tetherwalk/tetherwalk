@@ -15,7 +15,7 @@ const TEXTS := ["title", "plate", "cta"]
 # The side and text labels are the OBS page's own, already translated.
 const CATALOG: Array[Dictionary] = [
 	{"id": "on", "kind": "bool", "default": false, "heading": "Streamer panel", "experimental": "stream",
-		"label": "Show a team panel over the game while you play (for streaming the phone's screen; it never shrinks the picture)"},
+		"label": "Team panel over the game", "desc": "While you play, for streaming the phone's screen. It never shrinks the picture."},
 	{"id": "side", "kind": "choice", "default": "both", "label": "Whose game",
 		"values": [["both", "Both players"], ["me", "Only mine"], ["partner", "Only my partner's"]]},
 	{"id": "form", "kind": "choice", "default": "full", "label": "Panel layout",

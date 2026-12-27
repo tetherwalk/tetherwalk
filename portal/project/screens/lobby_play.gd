@@ -7,6 +7,8 @@
 
 extends RefCounted
 
+const BetaScope := preload("res://beta_scope.gd")
+const UiPrefs := preload("res://ui_prefs.gd")
 const CodeCover := preload("res://code_cover.gd")
 const SavePeek := preload("res://save_peek.gd")
 const SavesScreen := preload("res://saves_screen.gd")
@@ -28,6 +30,7 @@ const OnlineBridge := preload("res://online_bridge.gd")
 const InviteLink := preload("res://invite_link.gd")
 const ReachProbe := preload("res://reach_probe.gd")
 const Notices := preload("res://notices.gd")
+const PartnerSafety := preload("res://partner_safety.gd")
 const Portal := preload("res://portal.gd")
 const Relay := preload("res://relay.gd")
 const ReportBundle := preload("res://report_bundle.gd")
@@ -50,17 +53,24 @@ func _init(main) -> void:
 
 
 func _fill_friends() -> void:
+	if not is_instance_valid(shell.friends_box): # a game is running: the lobby is gone, and a call on its freed list crashes the engine
+		return
 	for c in shell.friends_box.get_children():
 		shell.friends_box.remove_child(c)
 		c.queue_free()
-	var shown = shell.friends.list.filter(func(f: Dictionary) -> bool: return shell.online_rooms or f.local)
+	var shown = shell.friends.list.filter(func(f: Dictionary) -> bool: return (shell.online_rooms or f.local) and not f.get("gone", false))
 	if shown.is_empty():
 		shell.friends_box.add_child(UI.label(Lang.t("Nobody yet: partners you play with appear here."), "DimLabel"))
+	var several: bool = shell.friends.list.filter(func(f: Dictionary) -> bool: return f.local).size() > 1
 	for i in shell.friends.list.size():
 		var f: Dictionary = shell.friends.list[i]
-		if not (shell.online_rooms or f.local): # the online rooms are hidden: only the local partners can be played again
+		if not (shell.online_rooms or f.local) or f.get("gone", false): # the online rooms are hidden: only the local partners can be played again
 			continue
 		var detail: String = Lang.t("Local game, no internet (%s)") % f.last if f.local else Lang.t("room %s on %s (%s)") % [f.room, f.server, f.last]
+		if f.local and several: # the same friend may have a row for each game played together
+			var card := _continue_card_of(i)
+			if not card.is_empty():
+				detail = "%s \u00b7 %s" % [card.title, detail]
 		var trailing := HBoxContainer.new() # Play again at the end of the row; Rename and Forget behind the overflow
 		trailing.add_theme_constant_override("separation", 4)
 		var again := UI.button(Lang.t("Play again"), func(): _play_again(i))
@@ -70,6 +80,25 @@ func _fill_friends() -> void:
 		var row := UI.list_row(f.name, detail, func(): _play_again(i), trailing)
 		row.name = "Partner%d" % i
 		shell.friends_box.add_child(row)
+	if shell.online_rooms and not shell.friends.blocked.is_empty():
+		var b := UI.button(Lang.t("Blocked players"), _blocked_list, "ghost")
+		b.name = "BlockedPlayers"
+		shell.friends_box.add_child(b)
+
+func _blocked_list() -> void:
+	PartnerSafety.blocked_list(shell, shell.friends.blocked, func(i: int):
+		shell.friends.unblock(i)
+		shell.roms_ctl._save_cfg()
+		_fill_friends())
+
+# "Block" from the partner's row, away from their room: the code is not joined again, nor, for a guest, the saved game of theirs
+func _block_friend(i: int) -> void:
+	if i >= shell.friends.list.size():
+		return
+	var f: Dictionary = shell.friends.list[i]
+	var guest: bool = f.get("seat", 0) == 1
+	shell.friends.block(f.name, f.server, [f.room, str(f.get("door", ""))], str(f.get("pair", "")) if guest else "")
+	_forget_friend(i)
 
 # The "..." button of a row: a ghost button as wide as a touch target, named for what it opens
 func _overflow_button(tip: String, on_press: Callable) -> Button:
@@ -85,11 +114,16 @@ func _partner_menu(i: int) -> void:
 	if i >= shell.friends.list.size():
 		return
 	var who: String = shell.friends.list[i].name
-	UI.choice(who, "", [
+	var actions: Array = [
 		{"text": Lang.t("Play again"), "name": "PlayAgainPartner", "on": func(): _play_again(i)},
 		{"text": Lang.t("Rename..."), "name": "RenamePartner", "on": func(): _rename_dialog(i)},
-		{"text": Lang.t("Forget"), "kind": "danger", "name": "ForgetPartner", "on": func(): _confirm_forget(i)},
-		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "partner_menu", "menu": true})
+		{"text": Lang.t("Forget"), "kind": "danger", "name": "ForgetPartner", "on": func(): _confirm_forget(i)}]
+	if not shell.friends.list[i].local: # a partner over the internet may be a stranger
+		actions.append({"text": Lang.t("Block %s") % who, "kind": "danger", "name": "BlockPartner", "on": func():
+			PartnerSafety.ask_block(shell, who, false, func(): _block_friend(i))})
+		actions.append({"text": Lang.t("Report this player"), "name": "ReportPartner", "on": func(): PartnerSafety.report(shell)})
+	actions.append({"text": Lang.t("Cancel"), "cancel": true})
+	UI.choice(who, "", actions, {"name": "partner_menu", "menu": true, "owner": shell.lobby}) # a game may start under it
 
 func _rename_dialog(i: int) -> void:
 	if i >= shell.friends.list.size():
@@ -102,7 +136,7 @@ func _confirm_forget(i: int) -> void:
 		return
 	UI.choice(Lang.t("Forget"), Lang.t("Forget %s? You can always play together again.") % shell.friends.list[i].name, [
 		{"text": Lang.t("Forget"), "kind": "danger", "name": "ForgetConfirm", "on": func(): _forget_friend(i)},
-		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "forget_dialog"})
+		{"text": Lang.t("Cancel"), "cancel": true}], {"name": "forget_dialog", "owner": shell.lobby})
 
 func _rename_friend(i: int, text: String) -> void:
 	if i < shell.friends.list.size() and SlotStore.clean_name(text) != "" and shell.friends.list[i].name != SlotStore.clean_name(text):
@@ -117,17 +151,21 @@ func _forget_friend(i: int) -> void:
 func _play_again(i: int) -> void:
 	var f: Dictionary = shell.friends.list[i]
 	var pair := str(f.get("pair", "")) # the game this partner shared is selected
-	if f.local: # the game card of this partner continues; without one, host or join again (a new Wi-Fi, a new relay)
+	if f.local: # the game card of this partner continues, a guest's straight into the room; without one, host or join again
 		var card := _continue_card_of(i)
 		if not card.is_empty():
-			shell.games_ctl._continue_game(card)
+			shell.games_ctl._continue_game(card, true)
 			return
 		_choose_slot(SlotStore.KIND_TOGETHER, _open_local, pair)
 		return
-	_choose_slot(SlotStore.KIND_TOGETHER, func():
-		if f.has("secret"): # no code needed: the pair's key finds the room, or makes it again (_connect_lua)
-			shell.friends.meeting = {"server": _server_text(f.server), "room": f.room}
-		_play(f.room, f.server), pair)
+	_choose_slot(SlotStore.KIND_TOGETHER, func(): play_room_again(f), pair)
+
+## Into the room of an online partner `f`, with the slot already picked
+func play_room_again(f: Dictionary) -> void:
+	if f.has("secret") or f.has("door"): # no code needed: the pair's key finds the room, or the seat's secret opens it (_meet_call)
+		shell.friends.lead(f)
+		shell.friends.meeting = {"server": _server_text(f.server), "room": f.room}
+	_play(f.room, f.server)
 
 # The My games card of the partner in friends row `i` ({} when no card holds that pair)
 func _continue_card_of(i: int) -> Dictionary:
@@ -244,9 +282,7 @@ func _invite_game(inv: Dictionary) -> bool:
 	if mods.lib.exists(game) and not mods.lib.full_coop(game): # here, but it cannot be played together: say why
 		mods.say_not_together(game, func(): _invite_game(inv))
 		return false
-	var base := JoinGame.base_sha1(game)
-	var base_here := base != "" and FileAccess.file_exists(shell.library.rom_path(base))
-	var add: Callable = shell.roms_ctl._browse_patch if (bool(JoinGame.catalog(game).get("hack", false)) and base_here) else shell.roms_ctl._browse
+	var add: Callable = shell.roms_ctl._browse_game if bool(JoinGame.catalog(game).get("hack", false)) else shell.roms_ctl._browse
 	var steps := FailSteps.new()
 	steps.show_steps(JoinGame.missing_steps(game))
 	UI.choice(Lang.t("You do not have this game"), "", [
@@ -394,6 +430,9 @@ func _show_settings(page: String, send: bool, scope: String, slot: int, from: Co
 	s.slot_started = scope == SettingsScreen.SCOPE_SAVE and shell.library.slot_has_game(shell.selected_rom, slot)
 	s.save_choices = _save_choices()
 	s.save_slot = slot if scope == SettingsScreen.SCOPE_SAVE else 0
+	s.game_lib = shell.library
+	s.game_sha1 = shell.selected_rom
+	s.game_busy = shell.roms_ctl._slot_busy()
 	s.allow_update_check = true # the lobby's Settings only: a check is never started from inside a game
 	shell.flow_ctl._voice_wire(s) # before setup(): setup builds the pages, and the Voice section reads voice_offered
 	s.setup(shell.settings, shell.cfg, shell.config_path, {}, false, shell.touch_prefs, shell.gamepad, shell.partner_prefs, shell.overlay_prefs, shell.extras_prefs, shell.sound_prefs)
@@ -416,7 +455,11 @@ func _show_settings(page: String, send: bool, scope: String, slot: int, from: Co
 		shell.ach_on = on
 		shell.roms_ctl._save_cfg()
 		shell.flow_ctl._send_extras())
+	var rooms_were := UiPrefs.online_rooms()
 	var leave := func():
+		if UiPrefs.online_rooms() != rooms_were: # Settings > Network > Play over the internet
+			shell.online_rooms = BetaScope.ONLINE_ROOMS_OFFERED or UiPrefs.online_rooms()
+			shell.lobby_ctl._refresh_play()
 		if bound:
 			shell.settings.unbind(shell.cfg)
 			shell.roms_ctl._save_cfg()
@@ -447,6 +490,14 @@ func _show_settings(page: String, send: bool, scope: String, slot: int, from: Co
 			from.show()
 		else:
 			shell.lobby.show())
+	s.game_switched.connect(func(sha1: String):
+		leave.call()
+		if from != null and is_instance_valid(from): # the slot list of the copy left behind
+			from.queue_free()
+			shell.slots_screen = null
+		shell.roms_ctl._select_rom(sha1)
+		shell.roms_ctl._fill_roms()
+		shell.lobby.show())
 	s.two_players_requested.connect(func():
 		s.closed.emit()
 		shell.open_two_players.call_deferred())
@@ -801,6 +852,11 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 		_free_unplayed(picked)
 		return # the code field only holds letters and digits (Portal.filter_room): nothing the player typed gets here
 	NoticeFilter.remember_room(Portal.room_code(room)) # never the join secret that may follow the code
+	if not local and not solo and shell.friends.blocked_room(text, Portal.room_code(room)) >= 0:
+		shell.slot_pick = 0
+		_free_unplayed(picked)
+		PartnerSafety.refused(shell)
+		return
 	# Play never opens the tutorial or the first-run assistant (setup_assistant.gd is shown at the first launch, once)
 	_remember_server(text, local)
 
@@ -911,7 +967,9 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	var game_pair := ""
 	if not solo and JoinGame.continue_plan(rec_now).role == JoinGame.ROLE_HOST: # the host starts the joint game from the pair its slot holds
 		game_pair = JoinGame.host_pair(shell.roms_ctl._slot_store(), shell.cfg, shell.selected_rom, slot, _has_checkpoints(shell.selected_rom, slot))
-	var cp_call = Portal.checkpoints_call(ProjectSettings.globalize_path(cp_dir), solo, 1 if shell.library.save_info(shell.selected_rom, slot).saved else 0, game_pair) # has a save
+	var cp_call = Portal.checkpoints_call(ProjectSettings.globalize_path(cp_dir), solo, 1 if shell.library.save_info(shell.selected_rom, slot).saved else 0, game_pair, # has a save
+		{"rand": Crypto.new().generate_random_bytes(32).hex_encode(), "known": _known_pairs(rec_now),
+		"same": local and TwoPlayers.active != null and TwoPlayers.active.mains.size() == shell.room_seats})
 	if cp_call != "":
 		shell.core.run_lua(cp_call)
 		if prefer != "":
@@ -926,6 +984,7 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	shell.last_answer_n = 0
 	shell.last_refused_n = 0
 	shell.last_req_key = ""
+	shell.last_who_key = ""
 	shell.had_partner = false
 	shell.link_quality.clear()
 	shell.link_quality.told = false
@@ -1063,11 +1122,26 @@ func _poll_reach() -> void:
 			CrashLog.note("game", "no answer from %s:%d" % [srv.host, srv.port])
 			if shell.notice != null:
 				var why: String = "offline" if ReachProbe.offline(IP.get_local_addresses()) else shell.probe.why
-				Notices.open("D13", shell, {"where": CodeCover.plain("%s:%d" % [srv.host, srv.port]), "online": srv.get("tls", false), "why": why}, {
+				var online: bool = srv.get("tls", false) or (shell.online_rooms and not shell.playing_local)
+				var p := {"where": CodeCover.plain("%s:%d" % [srv.host, srv.port]), "online": online, "why": why}
+				if online and Portal.is_no_server(shell.server_text): # nothing was written in Settings and this build names no server
+					p.merge({"why": "no_server", "hide": ["retry"]}, true)
+				Notices.open("D13", shell, p, {
 					"retry": shell.flow_ctl._retry_connect, "change": shell.flow_ctl._change_address})
 	else:
 		shell.core.run_lua(Portal.reach_call(verdict == "yes"))
 		shell.again_at = now + shell.REACH_EVERY_MS
+
+# The pairs this device has a partner for, with the name the player gave them: those of the friends list, and the save file's own
+func _known_pairs(rec: Dictionary) -> Dictionary:
+	var out := {}
+	var own := str(rec.get("pair", ""))
+	if own != "" and str(rec.get("partner", "")) != "":
+		out[own] = str(rec.partner)
+	for f: Dictionary in shell.friends.list:
+		if str(f.get("pair", "")) != "":
+			out[f.pair] = f.name
+	return out
 
 # An online room: the client is told what this device holds for its partner, and pairs keys from then on (a Local game never does)
 func _pair_have(room: String) -> void:
@@ -1079,9 +1153,15 @@ func _meet_call(host: String, port: int, room: String) -> String:
 	var meeting: Dictionary = shell.friends.meeting
 	if shell.playing_local or meeting.is_empty() or meeting.room != room or meeting.server != shell.server_text:
 		return ""
-	var m: Dictionary = shell.friends.meet_request(shell.friends.find(meeting.server, room), 0)
-	if m.is_empty():
-		return ""
+	var i: int = shell.friends.find(meeting.server, room)
+	var m: Dictionary = shell.friends.meet_request(i, 0)
+	if m.is_empty(): # no pair key since somebody was removed: the room's own code, with the secret of the seat held there
+		var f: Dictionary = shell.friends.list[i] if i >= 0 else {}
+		if not (f.has("door") and f.has("vk")):
+			return ""
+		var was: int = shell.trio_room.seat_in(shell.cfg, room)
+		return "coop.join(%s, %s, %d, %s, %s)" % [Portal.to_lua(room), Portal.to_lua(host), port, str(was) if was >= 0 else "nil",
+			Portal.to_lua(f.vk)]
 	return "coop.client:meet(%s, %s, %s, %s, %s, %d)" % [Portal.to_lua(m.k), str(int(m.seat)) if m.has("seat") else "nil",
 		Portal.to_lua(m.sk) if m.has("sk") else "nil", Portal.to_lua(room), Portal.to_lua(host), port]
 

@@ -236,10 +236,10 @@ function T.flags_and_vars_sync_live()
   w.frames(25)
   local badge = policy.named.FLAG_BADGE01_GET
   F.set_flag(w.envA, badge)
-  F.set_var(w.envA, 73, 3)
+  F.set_var(w.envA, 80, 3)
   F.set_flag(w.envA, 5) -- temporary: not shared
   w.frames(50)
-  assert(F.flag(w.envB, badge) == 1 and F.var(w.envB, 73) == 3)
+  assert(F.flag(w.envB, badge) == 1 and F.var(w.envB, 80) == 3)
   assert(F.flag(w.envB, 5) == 0)
   -- and the other way round; no endless echo
   F.set_flag(w.envB, policy.named.FLAG_RECEIVED_BIKE)
@@ -861,6 +861,58 @@ function T.step_barrier_goes_on_alone_after_the_grace()
   assert(w.envA.mem.read8(A.sGlobalScriptContextStatus) == 0, "gone past the grace: on alone")
 end
 
+-- The ending's door (`special GameClear`: the Hall of Fame, the save, the credits, the reset) with the network cut there. ls_pair, both in the
+-- scene; w.park(env): that game's script comes to the special and parks; w.on(env): it was let through
+local function ending_pair()
+  local w = ls_pair()
+  mem_states(w.envA); mem_states(w.envB)
+  local N, at, idx = require("lib.names"), 0x08F16010, 275
+  local ctx, stand = A.sGlobalScriptContext, mailbox.ADDR + mailbox.OFF.UI_SCRIPT
+  F.field_start(w.envA, P); w.frames(7)
+  assert(w.a.snap and w.b.snap and w.a.scene.state == "shared" and w.b.scene.state == "shared", "the scene runs in both")
+  function w.park(env)
+    local m = env.mem
+    m.write8(at, 0x25); m.write8(at + 1, idx & 0xFF); m.write8(at + 2, idx >> 8)
+    m.write32(N("gSpecials") + 4 * idx, N("GameClear"))
+    m.write8(A.sGlobalScriptContextStatus, 0); m.write32(ctx + 8, at); w.frames(1)
+    assert(m.read32(ctx + 8) == stand, "stopped before the special")
+    m.write32(ctx + 8, stand + 1); m.write8(A.sGlobalScriptContextStatus, 1)
+  end
+  function w.on(env) return env.mem.read8(A.sGlobalScriptContextStatus) == 0 end
+  function w.cut() w.b.link = nil; w.b:disconnect("cut") end
+  return w
+end
+
+-- In together: each game's own save there is a joint one, with the same number, and nothing is kept to go back to: a partner lost in the
+-- credits takes nobody out of them
+function T.a_partner_lost_in_the_credits_takes_nobody_out_of_the_ending()
+  local w = ending_pair()
+  w.park(w.envA); w.park(w.envB); w.frames(4)
+  assert(w.on(w.envA) and w.on(w.envB), "both go in")
+  assert(w.a.end_n and w.a.end_n == w.b.end_n and w.a:_n() == w.a.end_n and w.b:_n() == w.a.end_n, "one number")
+  w.envA.mem.write16(A.gSaveAttemptStatus, 1); w.frames(1)
+  assert(w.a.end_n == nil and w.b.end_n, "A's own save is made")
+  w.cut(); w.frames(Coop.SCENE_GRACE + 60)
+  assert(not w.a.rbf and not w.b.rbf and w.a.rb_told == nil and w.b.rb_told == nil, "nobody goes back")
+end
+
+-- One parked alone and the network gone: it neither goes in alone nor back, whatever the time, until the partner says which
+function T.the_endings_door_waits_for_the_partner_however_long()
+  local w = ending_pair()
+  w.park(w.envA); w.cut(); w.frames(3 * Coop.SCENE_GRACE)
+  assert(not w.on(w.envA) and w.a.snap and not w.a.rbf, "still at the door")
+  w.a:_on_ls("zu", { s = w.a.scene.sid, n = 1, e = 40 }); w.frames(2) -- the partner had gone in, with number 40
+  assert(w.on(w.envA) and w.a.end_n == 40 and w.a:_n() == 40, "in, with the number the partner took")
+  w = ending_pair()
+  w.park(w.envA); w.cut(); w.frames(100)
+  w.a:_partner_game_left(); w.frames(1)
+  assert(w.a.rbf or w.a.rb_told, "the partner's game was reset: back to before the scene, not in alone")
+  w = ending_pair()
+  w.park(w.envA); w.cut(); w.frames(100)
+  w.a:_unpair(); w.frames(1)
+  assert(w.a.rbf or w.a.rb_told, "the room was left: back to before the scene")
+end
+
 -- A game loaded (or reset) while the rule for a party with nothing standing ran: what it remembered belongs to the life before.
 -- It does not put that life's money on the loaded game, and it does not stay half-done for the rest of the session.
 function T.a_load_forgets_the_fainted_party_rule()
@@ -933,6 +985,24 @@ function T.exclusive_pick_claims()
   assert(box(w.b) == "0,0" and w.a.claims.g == 2 and not w.b.pick)
 end
 
+-- A cut in the middle of the choice: the partner's ball stays taken while it lasts, and is free only for a partner who left on purpose
+function T.a_cut_in_the_choice_frees_no_ball()
+  local w = ls_pair()
+  local N = require("lib.names")
+  w.envB.mem.write32(A.gMain + 4, N("CB2_StarterChoose"))
+  w.envB.mem.write32(A.gTasks, N("Task_HandleStarterChooseInput")); w.envB.mem.write8(A.gTasks + 4, 1)
+  w.a.claims.h = 1
+  w.a:_claims_send()
+  w.frames(3)
+  assert(w.b.box:u8("STARTER_TAKEN") == 2, "Torchic is the host's")
+  w.b:_handle({ t = "peer_left" })
+  w.b:on_frame()
+  assert(not w.b:_partner_ok() and w.b.box:u8("STARTER_TAKEN") == 2, "still, with the partner cut off")
+  w.b:_handle({ t = "peer_left", quit = true })
+  w.b:on_frame()
+  assert(w.b.box:u8("STARTER_TAKEN") == 0, "free once the partner left on purpose")
+end
+
 -- The stub refuses the press with a sound only: the player is told why, once per press, on the ball and on its YES
 function T.refused_pick_is_told_once_per_press()
   local w = ls_pair()
@@ -991,6 +1061,40 @@ function T.pick_groups_claims()
   assert(w.a:_pst(2).claims.h == 1 and w.a:_pst(2).claims.g == nil, "released in group 2: the host takes index 1")
 end
 
+-- The host's app opened again has no claim on a field pick (the Fighting Dojo, the fossils: no "sc" tells it): the guest's copy
+-- gives both back. Emerald has no such group, so two stand in for FireRed's; `made`: the host's game took its ball
+local function host_app_again(made)
+  local groups = require("lib.coop.common").FIELD_PICKS
+  assert(#groups == 0, "a game with field picks of its own")
+  local w = ls_pair()
+  local FLAG = 0x20
+  for k = 1, 2 do groups[k] = { roots = {}, confirm = {}, done_flag = FLAG } end
+  local ok, err = pcall(function()
+    w.a:_claim({}, 0, 2); w.b:_claim({}, 1, 2); w.frames(5)
+    assert(w.a:_pst(2).claims.h == 0 and w.b:_pst(2).claims.h == 0 and w.a:_pst(2).claims.g == 1)
+    if made then F.set_flag(w.envA, FLAG) end
+    F.set_flag(w.envB, FLAG)
+    w.a.pgs = nil -- the new app remembers no claim
+    w.b:_claims_hello()
+    w.frames(10)
+  end)
+  groups[1], groups[2] = nil, nil
+  assert(ok, err)
+  return w
+end
+
+function T.a_host_app_opened_again_has_its_field_pick_back()
+  local w = host_app_again(true)
+  local c = w.a:_pst(2).claims
+  assert(c.h == 0 and c.g == 1 and w.b:_pst(2).claims.h == 0, "both claims: " .. tostring(c.h) .. " " .. tostring(c.g))
+end
+
+function T.a_host_app_opened_again_lets_go_of_a_pick_it_never_made()
+  local w = host_app_again(false)
+  local c = w.a:_pst(2).claims
+  assert(c.h == nil and c.g == 1 and w.b:_pst(2).claims.h == nil, "nothing held for the host: " .. tostring(c.h))
+end
+
 -- The out-of-battle legendary rule is the host's
 function T.legend_rule_from_host()
   local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 1, 1 })
@@ -1027,13 +1131,13 @@ function T.join_merges_existing_progress()
   local x, y = policy.named.FLAG_BADGE01_GET, policy.named.FLAG_BADGE02_GET
   F.set_flag(w.envA, x)
   F.set_flag(w.envB, y)
-  F.set_var(w.envA, 73, 8)
-  F.set_var(w.envB, 73, 2)
+  F.set_var(w.envA, 80, 8)
+  F.set_var(w.envB, 80, 2)
   w.connect()
   w.frames(10)
   for _, env in ipairs({ w.envA, w.envB }) do
     assert(F.flag(env, x) == 1 and F.flag(env, y) == 1, "union of the policy 1 flags")
-    assert(F.var(env, 73) == 8, "the host sets the vars")
+    assert(F.var(env, 80) == 8, "the host sets the vars")
   end
 end
 
@@ -1393,6 +1497,26 @@ function T.who_asks_for_the_duel_stands_still_until_the_answer()
   assert(w.a:duel(1) and w.a.ask_held)
   w.a:_cp_forget()
   assert(not w.a.ask_held and not w.a.pb_request and lock(w) == 1, "forgotten without a write")
+end
+
+-- The request lands while this game is still creating a wild Pokemon of its own (public issue 7): nothing in memory says so yet but
+-- the frame's work, which is not done. It is refused, and accepted once the frame is over.
+function T.a_request_half_way_through_a_frame_is_refused()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 2, 1 })
+  w.connect()
+  w.frames(5)
+  local sent, mon, m = {}, string.rep("cd", 100), w.envB.mem
+  w.b.send = function(_, x) table.insert(sent, x); return true end
+  m.write8(A.sGlobalScriptContextStatus, 2) -- no script running
+  local function ask(intr, sid)
+    m.write16(A.gMain + 0x1C, intr)
+    w.b:_on_pair_request({ t = "pb", a = 0, b = 0, tid = 5, s = sid, w = true, wa = mon, wb = mon, lone = false, keep_b = false })
+    return sent[#sent]
+  end
+  local no = ask(1, 31)
+  assert(no.t == "pb_no" and no.why == "busy" and not w.b.pair:busy(), "half way through the frame: asked again later")
+  local yes = ask(0, 31)
+  assert(yes.t == "pb_ok" and w.b.pair:busy(), "the frame's work done: accepted, not " .. tostring(yes.why))
 end
 
 -- The partner is busy when a trainer battle starts: it is asked again every second for ten. The screen stands still meanwhile, so
@@ -1986,9 +2110,9 @@ end
 function T.individual_keeps_the_stories_apart()
   local w = individual()
   assert(not w.a:stories_differ() and not w.b:stories_differ() and w.a.peer_rd and w.b.peer_rd, "equal so far")
-  F.set_flag(w.envA, CUT); F.set_var(w.envA, 73, 5)
+  F.set_flag(w.envA, CUT); F.set_var(w.envA, 80, 5)
   w.frames(30)
-  assert(F.flag(w.envB, CUT) == 0 and F.var(w.envB, 73) == 0, "not live")
+  assert(F.flag(w.envB, CUT) == 0 and F.var(w.envB, 80) == 0, "not live")
   assert(w.a:stories_differ() and w.b:stories_differ(), "both see the difference")
   w.b:_handle({ t = "state", flags = require("lib.flagsync").hex(w.a.save:flags_raw()), vars = require("lib.flagsync").hex(w.a.save:vars_raw()) })
   w.frames(2)
@@ -2743,6 +2867,33 @@ function T.a_scene_request_without_a_y_is_not_an_error()
   assert(w.b.ls_in == nil or w.b.ls_in.go == false, "not the same scene")
 end
 
+-- The script of a request is one this map starts (a trigger, a person, a sign, an ON_FRAME entry): a partner that names any other
+-- address of the ROM gets a no, and nothing runs here.
+function T.a_scene_request_runs_only_a_script_of_this_map()
+  local HEADER, LIST, EVENTS, SCRIPTS, ELSEWHERE = 0x08F20000, 0x08F20100, 0x08F20200, 0x08F20300, 0x081E9999
+  for _, c in ipairs({ { ELSEWHERE, false }, { P, true }, { 0x081E8201, true }, { 0x081E8202, true }, { 0x081E8203, true } }) do
+    local w = ls_pair()
+    local m = w.envB.mem
+    m.write32(require("lib.invite").MAP_GROUPS, LIST); m.write32(LIST + 9 * 4, HEADER)
+    m.write32(HEADER + 4, EVENTS); m.write32(HEADER + 8, SCRIPTS)
+    m.write8(EVENTS, 1); m.write32(EVENTS + 4, EVENTS + 0x20); m.write32(EVENTS + 0x20 + 0x10, 0x081E8201)
+    m.write8(EVENTS + 2, 1); m.write32(EVENTS + 12, EVENTS + 0x40); m.write32(EVENTS + 0x40 + 12, P)
+    m.write8(EVENTS + 3, 1); m.write32(EVENTS + 16, EVENTS + 0x60); m.write32(EVENTS + 0x60 + 8, 0x081E8202)
+    m.write8(SCRIPTS, 2)
+    for k = 0, 3 do m.write8(SCRIPTS + 1 + k, ((SCRIPTS + 0x40) >> (8 * k)) & 0xFF) end
+    m.write16(SCRIPTS + 0x40, 0x4050); m.write32(SCRIPTS + 0x44, 0x081E8203)
+    local said
+    local send = w.b.send
+    w.b.send = function(self, msg) if msg.t == "zn" or msg.t == "zr" then said = msg.t end; return send(self, msg) end
+    w.a:send({ t = "zq", s = 1, p = c[1], g = 0, m = 9, lt = 0, f = 0, x = 10, y = 10, d = 1 })
+    w.frames(6)
+    w.a:send({ t = "zg", s = 1 })
+    w.frames(6)
+    assert(said == (c[2] and "zr" or "zn"), string.format("0x%08X: %s", c[1], tostring(said)))
+    assert((w.envB.scenes or 0) == (c[2] and 1 or 0), string.format("0x%08X: %d scenes", c[1], w.envB.scenes or 0))
+  end
+end
+
 -- A modified game trips the self-test while it waits for the partner: the controls are the player's again, not held for ever.
 function T.a_selftest_failing_during_a_wait_lets_the_controls_go()
   local romselect, loader, mailbox = require("lib.romselect"), require("lib.loader"), require("lib.mailbox")
@@ -3241,6 +3392,24 @@ function T.a_sent_back_game_drops_the_snapshot_of_the_partners_lost_game()
   assert(F.flag(w.envB, met) == 0, "the lost story did not come into B's loaded save")
 end
 
+-- A partner on an older build (no `dr` in its "hi") applies what a sent-back game writes: this game takes it back, as it did
+function T.a_sent_back_game_takes_its_lost_writes_out_of_an_older_partner()
+  local w = linked(3)
+  local V = 0x92
+  w.a._peer_goes_back = function() return false end
+  local send = w.a.send
+  w.a.send = function(self, msg) if msg.t == "hi" then msg.dr = nil end return send(self, msg) end
+  w.b.peer_hi.dr = nil
+  for _, e in ipairs({ w.envA, w.envB }) do F.set_var(e, V, 5) end
+  w.frames(Coop.SYNC_EVERY + 2)
+  reset(w.envA); w.frames(5); continue(w.envA)
+  F.set_var(w.envB, V, 7) -- written before B learns of the load
+  w.frames(70)
+  assert(w.b.must_reload, "B is sent back")
+  reset(w.envB); F.set_var(w.envB, V, 5); w.frames(5); continue(w.envB); w.frames(150)
+  assert(F.var(w.envA, V) == 5, "B's lost var is not left in A: " .. F.var(w.envA, V))
+end
+
 -- The game that is sent back still sends its story when it is asked (a hello): it is the story it has to throw away
 function T.the_snapshot_of_a_game_sent_back_is_not_applied_by_the_one_that_reset()
   local w = linked(3)
@@ -3363,6 +3532,96 @@ function T.a_partner_that_reset_during_a_drop_is_not_waited_for_at_a_step()
     close_clock(w.envB); w.frames(90)
     assert(went_on(w.envB), "the drop of " .. who .. ": B's scene goes on alone")
   end
+end
+
+-- ---- the join merge against live writes (story-flag-while-moving) ---------------------------------------------------------
+
+local TOWER = 0x500 -- a trainer's flag: class 1, one that scripts also clear (the Elite Four's, at each new challenge)
+local STEP = 0x92 -- a shared var
+
+local function cut(w, c) w.relay.drop(c.sock); c:disconnect("lost"); w.frames(3) end
+local function rejoined(w)
+  w.frames(Coop.RECONNECT_EVERY + 60)
+  assert(w.a.in_room and w.b.in_room and w.a.partner_present and w.b.partner_present, "back by itself")
+end
+local function same(w, what)
+  local fa, fb, va, vb = F.flag(w.envA, TOWER), F.flag(w.envB, TOWER), F.var(w.envA, STEP), F.var(w.envB, STEP)
+  assert(fa == fb and va == vb, string.format("%s: the games differ (flag %d/%d, var %d/%d)", what, fa, fb, va, vb))
+  return fa, va
+end
+
+-- What a game wrote while out of the room is told by its snapshot, once, and weighed with the partner's. It also went out as live
+-- writes, which the partner takes as they come, while the partner's older snapshot was merged here: the two games ended swapped, and
+-- each agreed with its own last scan, so nothing put them right.
+function T.what_was_written_during_a_drop_does_not_swap_the_two_games()
+  for case = 0, 9 do
+    local who = case % 2 == 0 and "a" or "b"
+    local w = linked()
+    local c, env, other = w[who], who == "a" and w.envA or w.envB, who == "a" and w.envB or w.envA
+    local function back() -- the scan of the one who returns falls on each frame of the rejoin in turn
+      c.reconnect_at = (c.frame // Coop.SYNC_EVERY + 3) * Coop.SYNC_EVERY - case // 2
+      w.frames(120)
+      assert(w.a.partner_present and w.b.partner_present, "back by itself")
+    end
+    w.frames(30); F.set_flag(w.envA, TOWER); F.set_var(w.envA, STEP, 2); w.frames(30)
+    assert(same(w, "before") == 1)
+    cut(w, c)
+    F.clear_flag(env, TOWER)
+    back()
+    same(w, who .. " cleared a flag while away")
+    cut(w, c)
+    F.set_var(env, STEP, 3); F.set_var(other, STEP, 5) -- both went on, the other one further
+    back()
+    local _, v = same(w, who .. " and its partner moved the same var")
+    assert(v == 5, "the story further on stays: " .. v)
+  end
+end
+
+-- After the rejoin a game goes on writing while the partner's snapshot is still on its way (a slow connection) or waits for the end of a
+-- battle here: the live write is the newer one, whichever of the two made it.
+function T.a_snapshot_older_than_a_live_write_does_not_undo_it()
+  for _, writer in ipairs({ "a", "b" }) do
+    for _, how in ipairs({ "slow", "battle" }) do
+      local w = linked()
+      w.frames(30); F.set_flag(w.envA, TOWER); F.set_var(w.envA, STEP, 5); w.frames(30)
+      same(w, "before")
+      cut(w, w.b)
+      local late, handle, holding = {}, w.b._handle, how == "slow"
+      w.b._handle = function(self, msg) -- all of A's messages to B, in their order
+        if holding and self.in_room and self.partner_present then late[#late + 1] = msg else handle(self, msg) end
+      end
+      if how == "battle" then w.envB.mem.write32(A.gMain + 4, 0x08000001) end
+      rejoined(w)
+      local env = writer == "a" and w.envA or w.envB
+      if not (how == "battle" and writer == "b") then
+        F.clear_flag(env, TOWER); F.set_var(env, STEP, 4)
+      end
+      w.frames(30)
+      if how == "battle" then
+        assert(w.b.pending_state, "A's snapshot waits for the end of B's battle")
+        w.envB.mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+      end
+      holding = false
+      for _, m in ipairs(late) do w.b:_handle(m) end
+      w.frames(60)
+      local f, v = same(w, writer .. " wrote, " .. how)
+      if not (how == "battle" and writer == "b") then assert(f == 0 and v == 4, writer .. "'s write stands (" .. how .. ")") end
+    end
+  end
+end
+
+-- A write the scan has not seen yet (it reads every SYNC_EVERY frames) when the snapshot is merged is a live write too
+function T.a_write_just_before_the_merge_is_not_lost()
+  local w = linked()
+  w.frames(30); F.set_var(w.envA, STEP, 5); w.frames(30)
+  same(w, "before")
+  local old = require("lib.flagsync").snapshot_message(w.a.save:flags_raw(), w.a.save:vars_raw())
+  while w.b.frame % Coop.SYNC_EVERY ~= 2 do w.frames(1) end
+  F.set_var(w.envB, STEP, 4) -- with the same flags the higher var says which story is further on: A's snapshot
+  w.b:_handle(old)
+  w.frames(60)
+  local _, v = same(w, "a write between two scans")
+  assert(v == 4, "it stands: " .. v)
 end
 
 return T

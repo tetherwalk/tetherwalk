@@ -6,6 +6,8 @@ extends SceneTree
 
 const Seats := preload("res://seats.gd")
 const TwoPlayers := preload("res://two_players.gd")
+const SetupAssistant := preload("res://setup.gd")
+const BetaNotice := preload("res://beta_notice.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const BetaScope := preload("res://beta_scope.gd")
 
@@ -62,8 +64,13 @@ func run() -> void:
 	other_window(2, false)
 	other_window(3, false)
 
+	SetupAssistant.force_headless = true
+	BetaNotice.force_headless = true
 	ok("enter_starts", TwoPlayers.enter(first) == "")
 	var shell: Control = TwoPlayers.active
+	SetupAssistant.force_headless = false
+	BetaNotice.force_headless = false
+	ok("player_2_is_not_welcomed_over_the_game", shell.mains[1].setup_screen == null and ChoiceDialog.current() == null, "a first-run page is open")
 	await process_frame
 	await process_frame
 	ok("seat_1_still_held_in_two_players", Seats.taken(1), "seat 1 has no lock: another window would take it and write the same saves")

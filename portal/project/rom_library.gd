@@ -10,6 +10,7 @@ extends RefCounted
 const Lang := preload("res://lang.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const ModCheck := preload("res://mod_check.gd")
+const RomHacks := preload("res://rom_hacks.gd")
 
 const SIZE := 16777216 # 16 MiB, the Emerald cartridge
 # The supported dumps (mirrors lua/data/roms.lua; check.sh does not compare them, so change both together).
@@ -297,6 +298,15 @@ func _record_of(sha1: String) -> Dictionary:
 		if r.sha1 == sha1:
 			return r
 	var record := modified_record(sha1) # a modified game behaves as its clean game does, under its own name
+	if ModCheck.HACK_RECORDS.has(record): # or as the shipped hack it is a changed copy of ("hack" says so)
+		for r in RomHacks.HACKS:
+			if r.id == record:
+				var as_hack: Dictionary = r.duplicate()
+				var entry := ConfigFile.new()
+				if entry.load(mods_root().path_join(sha1 + ".cfg")) == OK:
+					as_hack.name = str(entry.get_value("game", "name", r.name))
+				as_hack.hack = true
+				return as_hack
 	if record != "":
 		for r in SUPPORTED:
 			if str(r.code).to_lower() + ("" if int(r.revision) == 0 else str(r.revision)) == record:

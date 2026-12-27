@@ -19,7 +19,8 @@ import { msgRe } from '../lib/msg.mjs';
 export const title = '"Save now" alone while walking: a press at a busy instant waits for the next free frame; told only when none comes';
 
 const lua = (e, x) => e.lua(`return tostring(${x})`);
-const newest = (e) => lua(e, 'coop.client.cp.idx.solo[1] and coop.client.cp.idx.solo[1].id or ""');
+// "Save now" has an entry of its own (lib/checkpoint.lua hand): the rolling autosave stays as it was
+const newest = (e) => lua(e, 'coop.client.cp.idx.hand[1] and coop.client.cp.idx.hand[1].id or ""');
 const still = async (e) => (await lua(e, 'coop.client:_cp_still()')) === 'true';
 const waiting = async (e) => (await lua(e, 'coop.client.cp_solo_want ~= nil')) === 'true';
 // what the portal runs (main.gd _open_saves: save_solo_pressed); the wrapper tells a refusal itself (coop_main.lua)

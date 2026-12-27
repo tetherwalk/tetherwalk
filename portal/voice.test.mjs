@@ -62,7 +62,7 @@ async function relay() {
 
 // Godot clients a, b (, c): the first creates a room of `seats` seats, the others join it. `peers` is how many other seats each must hold the
 // keys of before the test says GO; `extra(rl, code)` runs once the room exists (an eavesdropper that joins as a seat).
-async function session({ seats = 2, loss = 0, tamper = 0, seconds = 8, encrypt = 1, clients = seats, extra = null }) {
+async function session({ seats = 2, loss = 0, tamper = 0, seconds = 8, encrypt = 1, clients = seats, extra = null, host = '127.0.0.1' }) {
   importOnce();
   const rl = await relay();
   const dir = mkdtempSync(join(tmpdir(), 'voice-'));
@@ -71,7 +71,7 @@ async function session({ seats = 2, loss = 0, tamper = 0, seconds = 8, encrypt =
   const procs = [];
   const logs = {};
   const run = (name, role, room) => {
-    const args = ['--headless', '--path', PROJECT, '--script', 'res://tests/check_voice_net.gd', '--', '--host=127.0.0.1', `--port=${rl.port}`, `--role=${role}`,
+    const args = ['--headless', '--path', PROJECT, '--script', 'res://tests/check_voice_net.gd', '--', `--host=${host}`, `--port=${rl.port}`, `--role=${role}`,
       `--seats=${seats}`, `--peers=${clients - 1}`, `--dir=${dir}`, `--name=${name}`, `--seconds=${seconds}`, `--loss=${loss}`, `--tamper=${tamper}`, `--encrypt=${encrypt}`];
     if (room) args.push(`--room=${room}`);
     const p = spawn(GODOT, args, { env: scratch.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -189,6 +189,12 @@ test('two headless clients without loss: median latency under 150 ms, jitter buf
   checkAll(res, { loss: 0, expectLoss: false });
 });
 
+// A real server is given by its name (tls://relay.example), and the voice socket takes only an address: the client has to resolve it
+test('the relay given by its name: the voice goes through', { skip, timeout: 120000 }, async () => {
+  const res = await session({ seats: 2, host: 'localhost', seconds: 4 });
+  for (const n of ['a', 'b']) assert.equal(res.out[n]?.stats.udp_ok, true, `${n}: ${res.logs[n].slice(-1500)}`);
+});
+
 test('three clients in a trio room each hear the other two (5 % loss)', { skip, timeout: 150000 }, async () => {
   const res = await session({ seats: 3, loss: 5 });
   checkAll(res, { loss: 5 });
@@ -233,7 +239,7 @@ test('a seat outside the key exchange sees ciphertext only, and what it forges i
       await until(() => msgs.some((m) => m.t === 'voice' && m.token), 5000, 'eavesdropper token');
       const v = msgs.find((m) => m.t === 'voice' && m.token);
       const udp = dgram.createSocket('udp4');
-      udp.on('message', (b) => { if (b[1] === T_AUDIO_OUT) seen.payloads.push(b.subarray(5)); });
+      udp.on('message', (b) => { if (b[1] === T_HELLO_ACK && b.length > 5) udp.send(hdr(T_HELLO, 0, b.subarray(5)), rl.vport, '127.0.0.1'); else if (b[1] === T_AUDIO_OUT) seen.payloads.push(b.subarray(5)); });
       const hdr = (type, seq, payload = Buffer.alloc(0)) => Buffer.concat([Buffer.from([VERSION, type]), Buffer.from(v.token, 'hex'), Buffer.from([seq >> 8, seq & 0xff]), payload]);
       udp.send(hdr(T_HELLO, 0), rl.vport, '127.0.0.1');
       // forged audio: the seat has no sending key anybody holds, so the other seats must not play it

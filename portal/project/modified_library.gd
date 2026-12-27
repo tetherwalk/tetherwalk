@@ -20,6 +20,7 @@ const PlayTime := preload("res://play_time.gd")
 const SavePeek := preload("res://save_peek.gd")
 const Lang := preload("res://lang.gd")
 const ModCheck := preload("res://mod_check.gd")
+const FileGuess := preload("res://file_guess.gd")
 const BuildInfo := preload("res://build_info.gd")
 const Self := preload("res://modified_library.gd")
 
@@ -110,6 +111,20 @@ func coop_block(sha1: String) -> String:
 
 ## The sentence under an entry, whatever it may do
 func coop_line(sha1: String) -> String:
+	var line := _coop_line(sha1)
+	# a Radical Red that will not play together: how to get the one that does
+	if is_radical(sha1) and not full_coop(sha1) and not on_trial(sha1) and not checking(sha1):
+		line += "\n\n" + FileGuess.sentence("radical_red")
+	return line
+
+
+## The player's file is a Radical Red that is not the official one (the official one is never an entry here)
+func is_radical(sha1: String) -> bool:
+	var cfg := ConfigFile.new()
+	return cfg.load(_cfg_path(sha1)) == OK and cfg.get_value("game", "radical", false) == true
+
+
+func _coop_line(sha1: String) -> String:
 	if full_coop(sha1) or on_trial(sha1):
 		if try_failed(sha1):
 			return Lang.t("The last try at playing together stopped because this game behaved differently. You can try again.")
@@ -142,7 +157,9 @@ static func judge(path: String, sha1: String, how: Callable) -> Dictionary:
 	var got: Variant = how.call(data)
 	if not (got is Dictionary) or not got.has("level"):
 		return {}
-	return {"level": str(got.level), "why": str(got.get("why", "")), "record": ModCheck.record_of(data)}
+	# the checker names the record it judged against (a hack's, not the header's, for a changed hack)
+	var record := str(got.get("record", ""))
+	return {"level": str(got.level), "why": str(got.get("why", "")), "record": record if record != "" else ModCheck.record_of(data)}
 
 
 ## Asks for the verdict of an entry that has none (or a stale one), off the main thread; `checked` answers
@@ -425,6 +442,8 @@ func keep(data: PackedByteArray, name: String, base: String) -> Dictionary:
 		cfg.set_value("game", "name", _own_name(clean if clean != "" else Lang.t("Modified game"), sha1))
 		cfg.set_value("game", "code", RomLibrary.header(data).code)
 		cfg.set_value("game", "base", base)
+		if FileGuess.radical_red(data):
+			cfg.set_value("game", "radical", true)
 		if Portal.save_cfg(cfg, _cfg_path(sha1)) != OK:
 			if not exists(sha1):
 				DirAccess.remove_absolute(path)

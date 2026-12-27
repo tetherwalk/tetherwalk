@@ -220,6 +220,7 @@ func _pref_rows(box: VBoxContainer, catalog: Array[Dictionary], get_value: Calla
 		h.show.call(get_value.call(e.id))
 		box.add_child(h.node)
 		scr._nav._reg(prefix + str(e.id), h.node, Lang.t(e.label), page)
+		scr.regs[-1].desc = Lang.t(str(e.get("desc", "")))
 		none.nodes.append(h.node)
 		if not head.is_empty():
 			head.nodes.append(h.node)

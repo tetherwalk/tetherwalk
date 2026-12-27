@@ -33,9 +33,11 @@ H.joined = function(self, msg)
   if not self.is_host then self.cp_hold = nil end -- a load held as a host: a guest holds none, and it would never end
   if self.challenge_room ~= msg.room then self.challenge_room = msg.room; self.challenge:forget() end
   self.partner_present = msg.peer == true
+  self.story_apart, self.sync.live = true, {} -- the story written while out of the room (coop.lua, "state")
   self.x.peer_ff = nil -- as the peer's own hello will tell it again
   self.last_peer = self.frame
   self:_trio_joined(msg) -- a trio room's seat and peers
+  self:_pp_reset()
   self.view_key = msg.vk -- nil on a relay that gives none
   if self.target then
     local seat = self.trio and self.seat or (self.is_host and 0 or 1)
@@ -43,7 +45,7 @@ H.joined = function(self, msg)
   end
   self:_ob_joined(msg)
   -- an online duo (the portal called pair_have): the portal keeps this seat with the partner, and both ask for the pair's key
-  if self.pk and self.env.pair and not self.trio then
+  if self.pk and self.env.pair then -- a trio has no pair key: _pk_ask sends none, the portal keeps only the seat
     self.env.pair({ code = "pair_seat", room = msg.room, seat = msg.seat or (self.is_host and 0 or 1), vk = msg.vk, peer = self.partner_present })
     if self.partner_present then self:_pk_ask() end
   end
@@ -67,6 +69,7 @@ end
 H.pairkey = function(self, msg)
   if msg.have ~= nil or self.pk == nil or not self.ob.on then return end
   if type(msg.k) == "string" and self.env.pair then self.env.pair({ code = "pair_key", room = self.room, k = msg.k })
+  elseif msg.ok == true and self.env.pair then self.env.pair({ code = "pair_same", room = self.room })
   elseif int(msg.wait) then self.pk_at = self.frame + int(msg.wait) * 60 end
 end
 
@@ -80,8 +83,18 @@ end
 
 H.promoted = function(self, msg)
   self.is_host, self.host_rules, self.mine = true, nil, {}
+  self:_pp_reset()
   if self.link and not self.trio then self.link.seat = 0 end -- the seat that is now this game's
+  self:_claims_promoted()
   self:_art()
+end
+
+-- The relay took the guest of `seat` out (Coop:remove): from now on the room is joined with `invite`, and its pair key is gone
+H.removed = function(self, msg)
+  if type(msg.invite) ~= "string" or not int(msg.seat) then return end
+  if self.pk then self.pk = "" end -- the removed player holds the old key: a new one is asked for the next partner
+  self.pk_at = nil
+  if self.env.pair then self.env.pair({ code = "removed", room = self.room, seat = msg.seat, invite = msg.invite }) end
 end
 
 -- The relay's error codes (server/server.mjs, docs/protocol.md) a player can meet: the notice each one gets and what the client
@@ -138,7 +151,8 @@ H.pos = function(self, msg)
   if g and m and x and y and d then
     local prev = self.remote
     self.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) or 0,
-      var = art.variant_of(int(msg.v) or 0), fol = int(msg.f) }  -- fol: the partner's follower graphics id, nil when none
+      var = art.variant_of(int(msg.v) or 0), fol = int(msg.f), tone = int(msg.k),
+      clothes = int(msg.c) }  -- fol: the partner's follower graphics id, nil when none; tone and clothes: their look (lib/skin.lua)
     self.remote.trail = partner.trail(prev, self.remote, self.geo_rel)
     self.steps = partner.take_step(self.steps, msg.ma, g, m) -- the partner's step, replayed by the ghost
     local a = type(msg.a) == "table" and msg.a
@@ -285,7 +299,7 @@ end
 -- where the partner's game is: "pre" (before the game), "speech" (a new game's intro), "named" (the
 H.ts = function(self, msg, from)
   -- intro after its name's YES), "game"
-  if screen.where_ok(msg.s) then self.screen:on_ts(msg.s, not self.trio, self.trio and from or nil) end -- "named2": FireRed's second name (the rival's)
+  if screen.where_ok(msg.s) then self.screen:on_ts(msg.s, not self.trio, self.trio and from or nil, msg.lm == true) end -- "named2": FireRed's second name (the rival's)
 end
 
 -- Extreme+ failed in the pair battle just fought (lib/coop/ticks.lua)
@@ -309,6 +323,10 @@ H.te = function(self, msg, from)
 end
 
 -- the partner pressed on a box ("both" dialogue mode)
+H.td = function(self, msg, from)
+  if self.trio then self.screen:on_td(msg.k, msg.e, self.frame, from) end
+end
+
 H.tb = function(self, msg, from)
   self.screen:on_tb(msg.k, int(msg.r), self.frame, int(msg.n), self.trio and from or nil)
 end
@@ -322,6 +340,7 @@ end
 H.zb = function(self, msg)
   if type(msg.k) ~= "string" or #msg.k > 40 then return end
   if self.snap and self.snap.key == msg.k and not self.rbf then self:_rollback("the partner went back") end
+  self.sync.live = {} -- of the story that is undone
   self.state_due, self.state_zb = true, msg.k
 end
 
@@ -461,6 +480,7 @@ H.state = function(self, msg, from)
   if self.peer_hi and self.peer_hi.x == true then return end -- the partner has to load: the story of the game it throws away
   self:_rb_heard(msg, from)
   self.pending_state = msg
+  self.sync:open()
   self.last_sent = nil -- their hello: they may have dropped our avatar (a silence only they noticed), our position again
 end
 
@@ -577,7 +597,10 @@ H.peer_joined = function(self, msg)
   if self.trio then
     self:_trio_peer_joined(msg)
   else
+    if not self.partner_present then self.story_apart = true end
     self.partner_present = true
+    self.sync:close()
+    self:_pp_reset()
     self:_away_drop(0)
     self.x.peer_ff = nil -- it tells its own again; an older build never does
     self.last_peer = self.frame
@@ -593,15 +616,17 @@ H.peer_left = function(self, msg)
     local s = math.tointeger(msg.seat)
     if s and self.peers and self.peers[s] and self.peers[s].present then self:_trio_left(s, msg.quit == true) end
   else
-    self.partner_present, self.remote, self.host_rules, self.peer_sc = false, nil, nil, nil
+    self.partner_present, self.remote, self.peer_sc = false, nil, nil
+    if msg.quit == true then self.host_rules = nil end -- a host that drops leaves the room's rules in force (a trio: _trio_left)
+    self:_pp_reset()
     self:_away_drop(0)
     self:_bz_drop(self.is_host and 1 or peers.HOST_SEAT)
     self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil -- the next partner tells its own build (and its run)
     self.reqs, self.mine, self.lock_batch = {}, {}, nil -- a request does not outlive the pair
     self.rules_rev = self.rules_rev + 1
     self.peer_hi = nil
-    if self.cp_req then self.cp_req, self.cp_rev = nil, self.cp_rev + 1 end -- nobody left to answer (a trio: _trio_left)
     self.pending_state = nil -- its story still waiting (this game at the title, or in a battle): told again if it comes back
+    if self.cp_req then self.cp_req, self.cp_rev = nil, self.cp_rev + 1 end -- nobody left to answer (a trio: _trio_left)
     self.x.peer_ff = nil
     if msg.quit == true then self.x.with = nil end -- they left the room: nothing from now on happened with them (a drop keeps it)
     self.screen.want, self.screen.peer, self.screen.peer_auto = nil, nil, nil
@@ -610,6 +635,7 @@ H.peer_left = function(self, msg)
     self.follow, self.lead, self.follow_in, self.sb_gave = nil, nil, nil, nil -- nor a crossing to follow (a request or a wait lets go next frame)
     local lost
     if msg.quit == true then
+      self:_claims_quit() -- the balls it held in a choice are free
       self.challenge:forget(); self:_unpair() -- they left on purpose: no pause, and nothing waits for them
       self:_ob_drop(function() return true end, "the partner left the room", true)
       -- the story still waits for a partner while this game stays in the room (lib/together.lua), unless it is played freely
@@ -756,6 +782,8 @@ function Coop:_handle(msg)
   end
   -- any later message of a partner that put the game down ends that (an app that comes back without saying so)
   if t ~= "away" and (FROM_PEER[t] or TRIO_SEAT[t]) then self:_away_back(from or 0) end
+  if self.trio and not self.is_host and peers.OF_HOST[t] and from ~= peers.HOST_SEAT then return end
+  if CP_TYPES[t] and self:_pp_refuses(t, msg, from) then return end -- a partner that has not shown to be of the pair
   if from and self:_trio_handle(t, msg, from) then return end
   if CP_TYPES[t] then return self:_cp_on_msg(t, msg) end
   local handler = H[t]

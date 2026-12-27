@@ -6,7 +6,8 @@ local expected = require("data.expected")
 local rom = require("lib.rom")
 
 local M = {}
-M.BASE, M.LIMIT = expected.tableBase + expected.tableMax, rom.ART_END -- after the stub and the one-time table (all 0xFF in the original ROM), up to the game's art end (lib/rom.lua); lib/tweaks.lua uses the top block
+M.SKIN_SIZE = 0x200 -- the end of this room is lib/skin.lua's (the players' skin tones)
+M.BASE, M.LIMIT = expected.tableBase + expected.tableMax, rom.ART_END - M.SKIN_SIZE -- after the stub and the one-time table (all 0xFF in the original ROM), up to the game's art end (lib/rom.lua); lib/tweaks.lua uses the top block
 M.VERSION_RUBY = 2
 M.VERSION_OWN = sprites.own_version or 3 -- this game's own gLinkPlayers version (Emerald 3; data/<rom>/sprites.lua)
 
@@ -310,7 +311,8 @@ function M.apply(env, role)
   if not ok then return false, tostring(blobs) end
   for _, p in ipairs(ptrs) do
     local cur = env.mem.read32(p.addr)
-    if cur ~= p.orig and cur ~= p.host and cur ~= p.guest then
+    local skin = cur >= M.LIMIT and cur < M.LIMIT + M.SKIN_SIZE -- lib/skin.lua's palettes: it puts them back after this
+    if cur ~= p.orig and cur ~= p.host and cur ~= p.guest and not skin then
       return false, string.format("art pointer %08X is not the original", p.addr)
     end
   end

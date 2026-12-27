@@ -87,6 +87,14 @@ const u8 *ally_name(void);
 #else
 #define FR_ALLY_HOOKS(X)
 #endif
+/* CFRU's thunks on the way into a doubles fight (GAME_CFRU_INTRO_TAG_BL, _SENDOUT_TAG_BL): a wild pair is no tag battle to it */
+#if defined(GAME_CFRU_INTRO_TAG_BL) && defined(GAME_CFRU_SENDOUT_TAG_BL)
+#define FR_THROW_HOOKS(X) X(intro_tag) X(sendout_tag)
+u8 intro_tag(void);
+u8 sendout_tag(void);
+#else
+#define FR_THROW_HOOKS(X)
+#endif
 /* the slave draws CFRU's mid-battle trainer slide-in (GAME_CFRU_LINK_SLIDE) */
 #ifdef GAME_CFRU_LINK_SLIDE
 #define FR_LINK_SLIDE_HOOK(X) X(link_opp_slide)
@@ -100,7 +108,7 @@ const u8 *ally_name(void);
 #define FR_POP_HOOK(X)
 #endif
 #ifdef GAME_CFRU
-#define FR_CFRU_HOOKS(X) X(link_opp_exec_completed) X(exp_getter_bank) X(lp_set_mon) FR_RANGE_HOOK(X) FR_SPIKES_HOOK(X) FR_EXP_XFER_HOOK(X) FR_SHARE_HOOKS(X) FR_EXPRULE_HOOKS(X) FR_ITEMS_HOOKS(X) FR_LINK_SLIDE_HOOK(X) FR_POP_HOOK(X) FR_ALLY_HOOKS(X)
+#define FR_CFRU_HOOKS(X) X(link_opp_exec_completed) X(exp_getter_bank) X(lp_set_mon) FR_RANGE_HOOK(X) FR_SPIKES_HOOK(X) FR_EXP_XFER_HOOK(X) FR_SHARE_HOOKS(X) FR_EXPRULE_HOOKS(X) FR_ITEMS_HOOKS(X) FR_LINK_SLIDE_HOOK(X) FR_POP_HOOK(X) FR_ALLY_HOOKS(X) FR_THROW_HOOKS(X)
 #else
 #define FR_CFRU_HOOKS(X)
 #endif
@@ -147,8 +155,15 @@ const u8 *ally_name(void);
 
 #define FR_FLAGS    (*(volatile u32 *)ADDR_gBattleTypeFlags)
 #define FR_OPP_A    (*(volatile u16 *)ADDR_gTrainerBattleOpponent_A)
-#define FR_SHOW_A   (*(volatile u16 *)(MB_ADDR + MB_OFF_PB_SHOW_A)) /* trainer A: battler 3, enemy slots 0-2 */
-#define FR_SHOW_B   (*(volatile u16 *)(MB_ADDR + MB_OFF_PB_SHOW_B)) /* trainer B: battler 1, enemy slots 3-5 */
+#define FR_SHOW_A   (*(volatile u16 *)(MB_ADDR + MB_OFF_PB_SHOW_A)) /* trainer A: battler 3 */
+#define FR_SHOW_B   (*(volatile u16 *)(MB_ADDR + MB_OFF_PB_SHOW_B)) /* trainer B: battler 1 */
+/* The first enemy slot of the half of the opponent on battler b (1 or 3). FireRed's link multi gives battler 1 the slots 3-5 and
+ * battler 3 the slots 0-2; CFRU sends out its first two the other way round, as Emerald does (measured on Radical Red) */
+#ifdef GAME_CFRU
+#define FR_HALF(b)  ((b) == 3 ? 3 : 0)
+#else
+#define FR_HALF(b)  ((b) == 3 ? 0 : 3)
+#endif
 #define FR_ACTIVE   (*(volatile u8 *)ADDR_gActiveBattler)
 #define FR_LP(i)    (ADDR_gLinkPlayers + (i) * 0x1C) /* struct LinkPlayer: name +8, gender +0x13, linkType +0x14, id +0x18 */
 #define FR_MON_HP   86 /* struct Pokemon: hp */
@@ -923,7 +938,7 @@ static void wild_player_name(u8 i, volatile u32 *mon)
     copy_bytes((volatile u8 *)(FR_LP(i) + 8), nick, 8);
 }
 
-/* The master creates both parties: A into slots 0-2 (battler 3), B into slots 3-5 (battler 1). A lone trainer's whole party is
+/* The master creates both parties, each into the half of the battler its trainer stands on (FR_HALF). A lone trainer's whole party is
  * split across both halves (PB_LONE 1, Emerald's spread) or in its order (PB_LONE 2, the rival). */
 static void build_enemy_party(void)
 {
@@ -938,10 +953,10 @@ static void build_enemy_party(void)
             spread_lone_party();
         return;
     }
-    FR_CREATE_PARTY(FR_SHOW_B);
+    FR_CREATE_PARTY(FR_HALF(3) ? FR_SHOW_A : FR_SHOW_B); /* the party of slots 3-5 */
     for (i = 0; i < 3; i++)
         move_mon(tmp + i * (POKEMON_SIZE / 4), ENEMY_MON(i));
-    FR_CREATE_PARTY(FR_SHOW_A);
+    FR_CREATE_PARTY(FR_HALF(3) ? FR_SHOW_B : FR_SHOW_A);
     for (i = 0; i < 3; i++)
         move_mon(ENEMY_MON(3 + i), tmp + i * (POKEMON_SIZE / 4));
 }
@@ -972,7 +987,7 @@ static void vs_foe_counts(volatile u8 *bs)
     volatile u8 *h = bs + FR_BS_LINK_HEADER + 2;
     u16 flags = (u16)(h[0] | h[1] << 8);
 
-    flags = (flags & 0x3F) | (u16)(foe_count(0) << 6) | (u16)(foe_count(3) << 8);
+    flags = (flags & 0x3F) | (u16)(foe_count(FR_HALF(3)) << 6) | (u16)(foe_count(FR_HALF(1)) << 8);
     h[0] = (u8)flags;
     h[1] = (u8)(flags >> 8);
 }
@@ -985,10 +1000,10 @@ static u16 vs_foe_balls(u8 n)
 static void vs_balls(u8 task, u32 recv0, u32 recv1)
 {
     u16 f0 = *(volatile u16 *)(recv0 + 2), f1 = *(volatile u16 *)(recv1 + 2);
-    u8 cntA = (f0 >> 6) & 3, cntB = (f0 >> 8) & 3; /* the master's: slots 0-2 (id 3) and 3-5 (id 1) */
+    u8 cntA = (f0 >> 6) & 3, cntB = (f0 >> 8) & 3; /* the master's: ids 3 and 1 */
 
     TASK_DATA(task, 3) = (f0 & 0x3F) | (f1 & 0x3F) << 6;
-    TASK_DATA(task, 4) = vs_foe_balls(cntB) | vs_foe_balls(cntA) << 6; /* id 1 = slots 3-5, id 3 = slots 0-2 */
+    TASK_DATA(task, 4) = vs_foe_balls(cntB) | vs_foe_balls(cntA) << 6;
 }
 
 /* Pool word in CB2_InitBattleInternal: CB2_HandleStartMultiBattle. For the pair battle, Emerald's
@@ -1318,12 +1333,27 @@ const u8 *ally_name(void)
 }
 #endif
 
+#if defined(GAME_CFRU_INTRO_TAG_BL) && defined(GAME_CFRU_SENDOUT_TAG_BL)
+/* FireRed asks "multi?" before the second player throws and before a ball sends a Pokemon out; CFRU asks "tag battle?" instead, and
+ * a wild pair has no trainer (tools/games/rr41.mjs cfruTagThunk). Both bl hooks answer yes in the pair battle. */
+u8 intro_tag(void)
+{
+    return FR_PAIR_BATTLE ? 1 : ((u8 (*)(void))(GAME_CFRU_TAG_FN | 1))();
+}
+
+u8 sendout_tag(void)
+{
+    return intro_tag();
+}
+#endif
+
 #ifdef GAME_CFRU_PARTY_RANGE
 /* Replaces CFRU's party range loader (entry hook, tools/games/rr41.mjs CFRU_PARTY_RANGE): (battler, *first, *last) -> the
  * battler's party, the slots first..last-1 every CFRU count of "who can come in" walks (its HasNoMonsToSwitch, its jumpifcantswitch's
  * and forcerandomswitch's checks; the battlers on the field are left out by the callers). In a link multi a player's battler gets its
  * own half only, so Baton Pass failed and Roar pulled in nobody with the partner's Pokémon still standing. In the pair battle a player's
- * battler (0 or 2) gets the shared team of six, as the stub's pool hooks give it on the vanilla engines; the opponents keep their half.
+ * battler (0 or 2) gets the shared team of six, as the stub's pool hooks give it on the vanilla engines; an opponent gets the half
+ * of the trainer it stands for (FR_HALF).
  * The trio keeps the six here: getexp's Exp. Share walks this range for every holder, and who may come in is decided by the
  * stub's own hooks first (pool_has_no_mons, the party screen's pool_party_order and pool_is_multi, pool_force_switch; the closed build's
  * pool_cant_switch). A range cannot hold the claimer's pool anyway: slots 2 and 5 are not contiguous. */
@@ -1351,6 +1381,9 @@ void *party_range(u8 battler, u8 *first, u8 *last)
         if ((u32)ra == GAME_CFRU_SHARE_PASS_RET && FR_SHARE_MASTER && !share_half_ready(0))
             *first = 3;
 #endif
+    } else if (FR_PAIR_BATTLE) {
+        *first = FR_HALF(battler); /* CFRU's own range here is FireRed's link multi one: the other trainer's */
+        *last = (u8)(*first + 3);
     }
     return party;
 }
@@ -1647,35 +1680,28 @@ void ai_setup(void)
 {
     u16 saved = FR_OPP_A;
 
-#ifdef GAME_CFRU_AI_SETUP
-    /* CFRU puts trainer A's half (slots 0-2) on battler 1 and trainer B's on battler 3 (measured): the battler's own party
-     * slot says whose it is */
-    if (FR_PAIR_BATTLE)
-        FR_OPP_A = ((volatile u16 *)ADDR_gBattlerPartyIndexes)[FR_ACTIVE] < 3 ? FR_SHOW_A : FR_SHOW_B;
-    orig_ai_setup(score);
-#else
     if (FR_PAIR_BATTLE)
         FR_OPP_A = FR_ACTIVE == 3 ? FR_SHOW_A : FR_SHOW_B;
+#ifdef GAME_CFRU_AI_SETUP
+    orig_ai_setup(score);
+#else
     orig_ai_setup();
 #endif
     FR_OPP_A = saved;
 }
 
-/* The AI of battler 3 switches only to slots 0-2 and battler 1 only to slots 3-5: the other half reads as fainted (HP 0) while
- * the original decides, then gets its HP back. */
+/* Each opponent switches only within its own half (FR_HALF): the other half reads as fainted (HP 0) while the original decides,
+ * then gets its HP back. CFRU needs it too: its choice of a replacement can leave the range party_range gives it. */
 static void own_half_only(VoidFn orig)
 {
+#ifdef GAME_CFRU
+    volatile u16 *hp = (volatile u16 *)(ADDR_gEnemyParty + (FR_ACTIVE == 3 ? 0 : 3) * POKEMON_SIZE + FR_MON_HP);
+#else
     volatile u16 *hp = (volatile u16 *)(ADDR_gEnemyParty + (FR_ACTIVE == 3 ? 3 : 0) * POKEMON_SIZE + FR_MON_HP);
+#endif
     u16 saved[3];
     u8 i;
 
-#ifdef GAME_CFRU
-    /* CFRU's switch AI and OpponentHandleChoosePokemon already keep each opponent to its own half (LoadPartyRange: battler 1
-     * slots 0-2, battler 3 slots 3-5, the same split). Its AI can run for several frames, so zeroing the other half would
-     * show on screen and to the bench. */
-    orig();
-    return;
-#endif
     if (!FR_PAIR_BATTLE) {
         orig();
         return;

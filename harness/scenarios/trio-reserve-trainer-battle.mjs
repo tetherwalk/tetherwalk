@@ -16,35 +16,36 @@ import { Emu, KEY, LUA_MAIN } from '../lib/emu.mjs';
 import { Duo, checkpointsOn } from '../lib/duo.mjs';
 import { A as SYM, MON, pos, posStr, givePokemon, flag, inOverworld, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
 import { PLACE, sym, fn } from '../lib/addr.mjs';
+import { queued } from './trio-reserve-replaces-fighter.mjs';
 
 export const title = 'The reserve lends its two Pokémon to the fighters, gets them back, pays or whites out with them, and gets them on rejoin';
 
 const T = PLACE.trainer;
 const STATUS = SYM.sGlobalScriptContextStatus;
 const lua = (e, x) => e.lua(`return tostring(${x})`);
-const running = async (e) => (await e.r8(STATUS)) !== 2;
-const synced = async (es) => { for (const e of es) if ((await lua(e, 'coop.client:_synced()')) !== 'true') return false; return true; };
-const pairState = (e) => lua(e, 'coop.client.pair.state');
-const hasPick = async (e) => (await lua(e, 'coop.client.bp ~= nil')) === 'true';
-const lendState = (e) => lua(e, 'coop.client.lend and coop.client.lend.state');
-const money = (e) => lua(e, 'coop.client.save:money()').then(Number);
+export const running = async (e) => (await e.r8(STATUS)) !== 2;
+export const synced = async (es) => { for (const e of es) if ((await lua(e, 'coop.client:_synced()')) !== 'true') return false; return true; };
+export const pairState = (e) => lua(e, 'coop.client.pair.state');
+export const hasPick = async (e) => (await lua(e, 'coop.client.bp ~= nil')) === 'true';
+export const lendState = (e) => lua(e, 'coop.client.lend and coop.client.lend.state');
+export const money = (e) => lua(e, 'coop.client.save:money()').then(Number);
 const share = (e) => lua(e, '(function() local r = coop.client.pair.results; r = r[#r]; return r and r.share end)()').then(Number);
 const watch = (e) => lua(e, '(function() local v = coop.client:battle_view(); return v and v.watch end)()');
 const present = (e, s) => lua(e, `coop.client.peers[${s}].present`);
-const party = async (e) => (await e.rr(PLAYER_PARTY, 2 * MON.bytes)).toString('hex');
+export const party = async (e) => (await e.rr(PLAYER_PARTY, 2 * MON.bytes)).toString('hex');
 const noStats = (hex) => { const b = Buffer.from(hex, 'hex'); for (let m = 0; m * MON.bytes < b.length; m++) { b.fill(0, m * MON.bytes + MON.hp + 2, m * MON.bytes + MON.hp + 14); if (PLACE.pair?.expAll) { b.fill(0, m * MON.bytes + 0x24, m * MON.bytes + 0x28); b.fill(0, m * MON.bytes + 0x38, m * MON.bytes + 0x3E); } } return b.toString('hex'); };
-const sameParty = (x, y) => noStats(x) === noStats(y);
+export const sameParty = (x, y) => noStats(x) === noStats(y);
 const slotBytes = async (e, s) => (await e.rr(PLAYER_PARTY + s * MON.bytes, MON.bytes)).toString('hex');
-const hp = async (e, s) => { const b = await e.rr(PLAYER_PARTY + s * MON.bytes, MON.bytes); return [b.readUInt16LE(MON.hp), b.readUInt16LE(MON.hp + 2)]; };
-const lossMoney = (m0) => m0 - Math.floor((m0 - Math.floor(m0 / 2)) * 50 / 100); // lib/pair.lua loss_money, money_loss 50
+export const hp = async (e, s) => { const b = await e.rr(PLAYER_PARTY + s * MON.bytes, MON.bytes); return [b.readUInt16LE(MON.hp), b.readUInt16LE(MON.hp + 2)]; };
+export const lossMoney = (m0) => m0 - Math.floor((m0 - Math.floor(m0 / 2)) * 50 / 100); // lib/pair.lua loss_money, money_loss 50
 async function route(d, who, steps) { let p; for (const [dir, n] of steps) p = await d.walk(who, dir, n); return p; }
 
-const STRONG = { level: 50, exp: 117360, hp: 200, stat: 300, moves: [[1, 35]], ...(PLACE.pair?.strong ?? {}) };
-const WEAK = { level: 2, exp: 8, hp: 1, stat: 1, moves: [[1, 35]] };
-const MONEY0 = 1000;
+export const STRONG = { level: 50, exp: 117360, hp: 200, stat: 300, moves: [[1, 35]], ...(PLACE.pair?.strong ?? {}) };
+export const WEAK = { level: 2, exp: 8, hp: 1, stat: 1, moves: [[1, 35]] };
+export const MONEY0 = 1000;
 const PARTY_MENU = sym('gPartyMenu'), CB2_PARTY_MENU = fn('CB2_UpdatePartyMenu'); // bench only: the cursor's slot at +9 (as ko-own-half)
 
-async function start(states, mons) {
+export async function start(states, mons) {
   const d = await Duo.start({ stateA: states.route102, stateB: states.route102 });
   d.C = await Emu.start({ name: 'C', scripts: [LUA_MAIN] });
   d.ports.set(d.C, await d.net.portFor(d.C));
@@ -88,6 +89,7 @@ async function pressAll(d, order) {
   for (const e of order) {
     const r = await lua(e, 'coop.client:pick_join()');
     if (r !== 'true') throw new Error(`${e.name}'s pick_join gave ${r}`);
+    await queued(d, e);
     await d.step(40);
   }
 }
@@ -111,7 +113,7 @@ async function sendNext(d, e) {
 }
 
 // both fighters press A until back in the world; tick: run every `every` rounds (a check while it lasts, or the reserve's answers)
-async function fight(d, fighters, max = PLACE.pair?.rounds ?? 900, tick = null, every = 10) {
+export async function fight(d, fighters, max = PLACE.pair?.rounds ?? 900, tick = null, every = 10) {
   const back = new Map();
   for (let i = 0; i < max && ![...fighters].every((e) => back.get(e)); i++) {
     if (tick && i % every === 0) await tick();
@@ -129,7 +131,7 @@ async function fight(d, fighters, max = PLACE.pair?.rounds ?? 900, tick = null, 
 
 // (trio-reserve-replaces-fighter): once a fighter's own two are down the reserve's two take its place and the battle waits for C's choices; C answers
 // each with its first move at the first foe, and the first Pokémon that can come in (lib/coop_reserve.lua Coop:reserve_choose)
-async function reserveAnswers(C) {
+export async function reserveAnswers(C) {
   await C.lua(`local r = coop.client.rc_req
     if not r then return "none" end
     if r.kind == "mon" then
@@ -143,7 +145,7 @@ async function reserveAnswers(C) {
 }
 
 // the pick up to the battle: A, B fight with C's two in their parties
-async function toBattle(t, d, n) {
+export async function toBattle(t, d, n) {
   const { A, B, C } = d;
   const open = await openCard(d);
   t.check(`(${n}) A is challenged: the card is open in the three games`, open >= 0, `${open} frames`);
@@ -156,7 +158,7 @@ async function toBattle(t, d, n) {
 // Mom's script) runs over 1000 frames of text, Emerald's none. 20 frames a try
 const FREE_TRIES = 200;
 const PRINTERS = 32, PRINTER_SIZE = 0x24, PRINTER_ACTIVE = 0x1b;
-async function printing(e) {
+export async function printing(e) {
   const b = await e.rr(sym('sTextPrinters'), PRINTERS * PRINTER_SIZE);
   for (let i = 0; i < PRINTERS; i++) if (b[i * PRINTER_SIZE + PRINTER_ACTIVE]) return true;
   return false;

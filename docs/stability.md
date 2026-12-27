@@ -32,7 +32,7 @@ No game or feature is labelled Stable yet.
 |---|---|
 | Challenge rules and profiles, Soul Link, leash (tether) | Beta |
 | Solo games and save slots, new-game flow, comfort options | Beta |
-| Speed x2-x4 | Experimental |
+| Speed x2-x8 | Experimental |
 | Phone as controller | Experimental |
 | Three players | Experimental |
 | Extreme+, randomizer | Experimental |

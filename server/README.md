@@ -44,6 +44,7 @@ relay (`CODE_LENGTH` above 4 or `VIEW_KEY=required`) warns once in its log while
 | `MAX_TOTAL_MB` | 32 | Queued deliveries and unread bytes of all rooms together; past it only a seat already holding over 4 KB (or a reader over 64 KB behind) is turned away. |
 | `STATE_FILE` | unset | The rooms (codes, seat secrets, pending deliveries) are kept in this file (mode 0600, needs a writable directory) and the next start takes them back, after an orderly stop or a crash. It is written within 1 s of a delivery, a confirmation, a new room or a new seat secret, within 15 s of other changes, and on SIGTERM/SIGINT; after a crash delivery ids skip 1,000. A file older than 24 h (`ROOM_TTL_H`) is ignored. |
 | `HEALTH_PORT` / `HEALTH_HOST` | unset / 127.0.0.1 | `GET /health`: counts only. |
+| `ADMIN_SOCKET` | unset (deploy/compose.yml `/state/admin.sock`) | A Unix socket, mode 0600, for the operator on the same machine: `node admin.mjs list` (room code, seats taken, viewers, waiting deliveries, seconds quiet) and `node admin.mjs close <code>`. No network port, no address, name or content. With the container: `relay.sh rooms`, `relay.sh close <code>`. |
 | `MAX_ROOMS` | 1000 | Open rooms (`server_busy` past it). |
 | `MAX_ROOMS_PER_IP` | 64 | Rooms one address may hold (an IPv6 address counts by its /64, here and in the other limits). At the cap, the room empty the longest makes way if it has been empty 10 minutes and no delivery waits in it. |
 | `MAX_CONNS_PER_IP` | 256 | Connections one address may hold. |

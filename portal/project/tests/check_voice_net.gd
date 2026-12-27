@@ -97,7 +97,8 @@ func _init() -> void:
 	line = Line.new()
 	root.add_child.call_deferred(line)
 	line.line_received.connect(_on_line)
-	line.open(host, port)
+	# the line of the checks dials an address; VoiceChat below is given the NAME, as the app gives it
+	line.open(host if host.is_valid_ip_address() else IP.resolve_hostname(host, IP.TYPE_IPV4), port)
 
 
 func _on_line(msg: Dictionary) -> void:

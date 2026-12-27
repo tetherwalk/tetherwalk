@@ -19,6 +19,8 @@ class Shell:
 	var hotspot_lost := false
 	var playing_local := false
 	var connect_started := 0
+	var tracked_room := ""
+	const CONNECT_PATIENCE_MS := 8000
 	var link_quality := LinkQuality.new()
 	var menu := Control.new()
 	var flow_ctl: RefCounted
@@ -56,7 +58,15 @@ func _init() -> void:
 	shell.menu.visible = false # the band over the picture is not changed by it
 	_row("band", flow._status_text(shell.menu.visible), "Room AAAA (you host). Partner: connected")
 	shell.status = {"in_room": false, "reconnecting": true}
-	_row("reconnecting", flow._menu_status_text(), "Connection lost. Reconnecting...")
+	_row("reconnecting", flow._menu_status_text(), "This device lost the connection. Reconnecting by itself...")
+	shell.playing_local = true # a Local game: the host may have closed the app, so nothing is said of this device's own network
+	shell.tracked_room = "AAAA"
+	_row("local_reconnecting", flow._menu_status_text(), "No connection to your partner's device. Trying again by itself...")
+	shell.tracked_room = "" # a first join still being tried has lost nothing
+	shell.connect_started = Time.get_ticks_msec()
+	_row("first_try", flow._menu_status_text(), "Connecting...")
+	shell.playing_local = false
+	shell.connect_started = 0
 	shell.status = room.merged({"host": false, "trio": {}, "quiet": true}, true) # three players: one quiet seat
 	_row("three", flow._menu_status_text(), "Room AAAA. Partner: not responding")
 	shell.status = {"in_room": false}

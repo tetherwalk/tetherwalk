@@ -165,7 +165,27 @@
       var n = parseInt(raw.refresh, 10);
       if (n >= 250 && n <= 10000) out.refresh = n;
     }
+    var pl = plParams(raw);
+    if (pl) out.pl = pl;
     return out;
+  }
+
+  // The Pokelink themes' places, as the app's Prepare OBS computed them (obs_setup.gd page_params): plf_<side> our frame around a theme,
+  // plp_<side> the light plate behind one that writes in black, plo_<side> where our own panel moves,
+  // (all "x,y,w,h" in layout pixels), plcol a theme stands in the side column
+  function plRect(v) {
+    var m = /^(\d{1,4}),(\d{1,4}),(\d{1,4}),(\d{1,4})$/.exec(String(v === undefined ? '' : v));
+    return m ? { x: Number(m[1]), y: Number(m[2]), w: Number(m[3]), h: Number(m[4]) } : null;
+  }
+  function plParams(raw) {
+    var out = { frame: {}, plate: {}, own: {}, column: raw.plcol === 'true' };
+    ['me', 'partner'].forEach(function (side) {
+      var f = plRect(raw['plf_' + side]), p = plRect(raw['plp_' + side]), o = plRect(raw['plo_' + side]);
+      if (f) out.frame[side] = f;
+      if (p) out.plate[side] = p;
+      if (o) out.own[side] = o;
+    });
+    return Object.keys(out.frame).length ? out : null;
   }
 
   // "/view/links" -> "links"; anything else -> "all"
@@ -537,6 +557,42 @@
     return z;
   }
 
+  // Puts `node` on a rectangle of the scene (layout pixels; 16 to the rem)
+  function at(node, r) {
+    // through the style object: the page's content policy refuses a style attribute
+    node.style.left = r.x / 16 + 'rem';
+    node.style.top = r.y / 16 + 'rem';
+    node.style.width = r.w / 16 + 'rem';
+    node.style.height = r.h / 16 + 'rem';
+    return node;
+  }
+
+  // The places a Pokelink theme takes (OBS draws the theme itself above this page): the player's own team strip makes way, we draw our
+  // frame with the name (and the light plate), a theme in the side column hides what stood under the webcam, and in the vertical scene
+  // the other player's panel moves to its band
+  function placeThemes(doc, feed, wrap, team, pl) {
+    var panels = {};
+    Array.prototype.slice.call(team.childNodes).forEach(function (n) {
+      var m = /(^| )(me|partner)( |$)/.exec(n.className || '');
+      if (m) panels[m[2]] = n;
+    });
+    if (Object.keys(pl.frame).length) wrap.className += ' pl-on';
+    if (pl.column) wrap.className += ' pl-column';
+    ['me', 'partner'].forEach(function (side) {
+      var p = panels[side];
+      if (pl.frame[side]) {
+        if (p) p.className += ' pl-gone';
+        var frame = at(el(doc, 'section', 'panel pl-slot ' + side), pl.frame[side]);
+        frame.appendChild(el(doc, 'span', 'pl-name', obj(obj(feed)[side]).label || ''));
+        wrap.appendChild(frame);
+        if (pl.plate[side]) wrap.appendChild(at(el(doc, 'div', 'pl-plate'), pl.plate[side]));
+      } else if (p && pl.own[side]) {
+        p.className += ' pl-own';
+        wrap.appendChild(at(p, pl.own[side]));
+      }
+    });
+  }
+
   // The scene: one 1920x1080 source with every element. The title and logo with the badges on top; the game's zone; beside it the
   // webcam with the name plate (two names for a collab), the second screen (DS layout), the lives and the fallen; the team below;
   // a call-to-action band and the streamer's own decorative pictures when there are any.
@@ -558,6 +614,7 @@
     if (hasArt(feed, 'logo')) logo.appendChild(artImg(doc, 'logo', 'logo-img'));
     if (o.title) logo.appendChild(el(doc, 'span', 'title-text', o.title));
     top.appendChild(logo);
+    var pl = o.pl || null;
     if (me.party && o.pn_progress) add(top, el(doc, 'span', 'badges-k', L(feed, 'badges')), badgeRow(doc, me.badge_mask || 0, o.badges));
     var game = zone(doc, feed, 'game', 'game');
     if (vert) wrap.appendChild(game); // the game's zone is the first row, edge to edge
@@ -592,6 +649,7 @@
     wrap.appendChild(team);
     if (vert && cta) wrap.appendChild(cta);
     ['art1', 'art2'].forEach(function (a) { if (hasArt(feed, a)) wrap.appendChild(artImg(doc, a, 'deco ' + a)); });
+    if (pl) placeThemes(doc, feed, wrap, team, pl);
     return wrap;
   }
 

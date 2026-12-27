@@ -12,12 +12,14 @@ local story = require("lib.story")
 local art = require("lib.art")
 local screen = require("lib.screen")
 local rnd = require("lib.randomizer")
+local peers = require("lib.peers")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, LAST_TALKED, Coop, STARTER_VAR, RIVAL_OWN, starter_name = C.say, C.LAST_TALKED, C.Coop, C.STARTER_VAR, C.RIVAL_OWN, C.starter_name
 
 --- What a script in this game gave or took away (gift_* hooks). In "together" the story happens in both games at once (shared
---- scenes: each game's own script gives its own), so a delivery for both only goes while together, when the partner's game did not run the script (it was
+--- scenes: each game's own script gives its own), so a delivery for both only goes to a partner who was with us when the script began (or is now),
+--- when their game did not run the script (it was
 --- busy and declined the scene, never answered, or the script is not a shared scene, like a Gym Leader's TM after the pair
 --- battle). In "individual" and alone nothing is delivered: each player gets their own in their own game.
 function Coop:_gifts_out()
@@ -37,7 +39,7 @@ function Coop:_gifts_out()
     local m = gifts.share(e, own, once)
     if m and s then
       self.env.log(string.format("shared scene: the partner's game gives its own (type %d, %d)", m.k, m.i))
-    elseif m and not self.free and self:_partner_ok() and self.real_gate == 0 then
+    elseif m and not self.free and (self.with_me or self:_partner_ok() and self.real_gate == 0) then
       m.b = self:_n() -- the joint save it comes after
       self:send(m)
       self.gf_at = self.frame -- no checkpoint until it is surely in the partner's game
@@ -155,8 +157,17 @@ function Coop:_story(pos)
     self.save:write_flag(story.SETTLED_FLAG, 1)
     self:notify(say("note.rival_keeps", starter_name(self.env.mem, c)))
   end
+  if self.skin_paint and free and pos.gender and self.env.mem.read8(A.gPlayerAvatar) & 1 == 1 then -- another skin tone, on foot
+    self.skin_paint = nil
+    return { cmd = mailbox.CMD.SET_GENDER, arg = pos.gender } -- the character it already is: the game loads its palette again
+  end
   -- Player 2 is the small version of Player 1's character: the same gender (the rival is then the same in both games)
+  -- (a trio: self.remote is the nearest player's, which may be the other guest's)
   local r = self.remote
+  if self.trio then
+    local p1 = self.peers and self.peers[peers.HOST_SEAT]
+    r = p1 and p1.present and p1.remote or nil
+  end
   local rr = not self.is_host and self.host_rules or self.pair.rules
   local mixed = rr ~= nil and rr.siblings == "mixed" and screen.mixed_ok() -- Player 2 keeps their own gender
   local sg = r and screen.sibling_gender(r.gender, mixed)

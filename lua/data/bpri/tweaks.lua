@@ -8,6 +8,8 @@ return {
     { 0x08046230, 0x0600, "egg_hatch", { [200] = 0x0640 } },
     { 0x08046232, 0x0E00, "egg_hatch", { [200] = 0x0E40 } },
     { 0x08046234, 0x28FF, "egg_hatch", { [200] = 0x287F } },
+    { 0x08124F36, 0xD803, "tm_reusable", { [true] = 0xE003 } },
+    { 0x08125002, 0xD803, "tm_reusable", { [true] = 0xE003 } },
   },
   counts = { trainers = 743, items = 375, money = 105 },
   dex = { magic = 0x1B },

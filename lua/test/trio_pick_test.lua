@@ -454,6 +454,27 @@ function T.the_first_fighter_leaving_after_the_return_closes_the_order()
   assert(c.lend and c.lend.state == "whiting", "and the reserve still whites out")
 end
 
+-- The order is out and the reserve lent, but the second fighter drops before the battle begins: nothing comes back and the first
+-- fighter says so, in whatever order the drop and the reserve's `rm` reach it. The reserve is not held until LEND_GRACE
+function T.a_battle_that_never_began_frees_the_reserve_at_once()
+  for n = 0, 4 do
+    local w = trio()
+    for s = 0, 2 do set_party(w, s, { mon(10 * s + 1, s, 252, 500, 10), mon(10 * s + 2, s, 255, 500, 10) }) end
+    open_card(w, 0)
+    press(w, 0); press(w, 1)
+    w.c[3]:pick_join(); w.frames(n)
+    local b = w.c[2]
+    w.relay.drop(b.sock); b:disconnect()
+    w.frames(60)
+    local c = w.c[3]
+    if not w.c[1].pair:busy() then -- a battle already under way is cut by the code, which this fake game does not have
+      assert(not c.lend and not c.holding, n .. ": the reserve is held, lend " .. tostring(c.lend and c.lend.state))
+      assert(rbs(w) <= 1, n .. ": told once")
+    end
+    if n == 1 then assert(rbs(w) == 1, "the case itself: lent, and told that nothing comes back") end
+  end
+end
+
 -- a hold taken before the battle is forgotten once the game leaves the
 -- overworld, never released later under the engine's own lock (FireRed's whiteout locks the field and waits for a press)
 function T.a_hold_from_before_the_battle_is_never_released_under_the_engines_lock()

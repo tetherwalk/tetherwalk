@@ -629,6 +629,26 @@ static void same_switch(void)
 }
 #endif
 
+#ifdef ADDR_SetLinkBattleEndCallbacks
+/* The end of a link battle asks once for the cable to be closed (SetCloseLinkCallback) and then only waits. A block still queued
+ * for the partner replaces the request before it goes out (the task that sends them does not look at gLinkCallback), which a slave
+ * that runs behind meets, and both games wait forever: ask again once the cable is idle. Only with BattleMainCB2 running, where
+ * the controllers are this battle's. */
+static void close_again(void)
+{
+    u8 b;
+
+    if (*(volatile u32 *)(ADDR_gMain + 4) != ADDR_BattleMainCB2
+        || !*(volatile u8 *)ADDR_gReceivedRemoteLinkPlayers || !((U8Fn)ADDR_IsLinkTaskFinished)())
+        return;
+    for (b = 0; b < 4; b++)
+        if (((volatile u32 *)ADDR_gBattlerControllerFuncs)[b] == ADDR_SetLinkBattleEndCallbacks) {
+            ((VoidFn)ADDR_SetCloseLinkCallback)();
+            return;
+        }
+}
+#endif
+
 /* From vlink_main1 with the cable active */
 static void battle_frame(u8 me)
 {
@@ -639,6 +659,9 @@ static void battle_frame(u8 me)
     if (*(volatile u32 *)(ADDR_gMain + 4) == ADDR_BattleMainCB2
         && !((u8 (*)(u32))ADDR_FuncIsActiveTask)(ADDR_Task_HandleCopyReceivedLinkBuffersData))
         ((VoidFn)ADDR_CreateTasksForSendRecvLinkBuffers)();
+#ifdef ADDR_SetLinkBattleEndCallbacks
+    close_again();
+#endif
     turn_controllers(me);
 #if !defined(GAME_NO_WILD_PAIR) && !defined(GAME_NO_WILD_BALL)
     ball_controllers();

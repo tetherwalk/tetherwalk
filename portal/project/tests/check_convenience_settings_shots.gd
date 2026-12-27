@@ -129,7 +129,7 @@ func page_shots(s: Node, page: String, prefix: String) -> void:
 func section_shots(s: Node, sec: String) -> void:
 	var page := Settings.PAGE_COMMON
 	s.show_page(page)
-	for id in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]:
+	for id in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "L"]:
 		if s.secs.has("%s|%s" % [page, id]):
 			s.cfg.set_value(s.UI_SECTION, s._ui_key(page, id), id != sec)
 	s._apply_filter(page)
@@ -162,9 +162,9 @@ func together_pages() -> void:
 	await process_frame
 	var s = screen_of(main)
 	rows["lacks"] = s.settings.lacks
-	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS]:
+	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS, Settings.PAGE_MYGAME]:
 		await page_shots(s, page, "together")
-	for sec in ["F", "G", "H", "I", "J"]:
+	for sec in ["F", "G", "H", "I", "J", "L"]:
 		await section_shots(s, sec)
 	await drop(main)
 

@@ -7,6 +7,7 @@ signal closed
 const Lang := preload("res://lang.gd")
 const UI := preload("res://ui.gd")
 const UIScale := preload("res://ui_scale.gd")
+const UITheme := preload("res://ui_theme.gd")
 const Gamepad := preload("res://gamepad.gd")
 const VoicePrefs := preload("res://voice_prefs.gd")
 const Seats := preload("res://seats.gd")
@@ -25,6 +26,11 @@ var _section := ""
 func setup(pad: Gamepad, touch: RefCounted, talk_key: bool) -> void:
 	name = "shortcuts_page"
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var bg := ColorRect.new() # it opens over the lobby, Settings or a game, all still drawn behind it
+	bg.name = "ground"
+	UITheme.ground(bg, 1.0)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
 	var pg := UI.page(WIDTH + 40, 8)
 	var scroll: Node = pg[0].get_child(0)
 	pg[0].remove_child(scroll)

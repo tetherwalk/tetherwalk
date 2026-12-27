@@ -257,6 +257,34 @@ test('settle: a chunk held by the gate keeps the frame its game was at when the 
   } finally { close(); }
 });
 
+test('trap: with a delay, what was already on its way still arrives; the matching chunk and what follows wait for heal', async () => {
+  const cfg = netConfig({ COOP_NET: '200', COOP_NET_STALL: '0' }); // 6 frames a leg
+  const { d, A, B, close } = await relayPair(cfg);
+  const tick = async (n) => { for (let i = 0; i < n; i++) { A.emu.frame++; B.emu.frame++; await d.settle(); } };
+  const got = () => B.lines.filter((m) => m.t === 'pos').map((m) => m.x);
+  try {
+    A.sock.write('{"t":"create"}\n');
+    for (let i = 0; i < 40 && !A.lines.some((m) => m.t === 'joined'); i++) await tick(1);
+    B.sock.write(`{"t":"join","room":"${A.lines.find((m) => m.t === 'joined')?.room}"}\n`);
+    for (let i = 0; i < 40 && !A.lines.some((m) => m.t === 'peer_joined'); i++) await tick(1);
+    const h = d.net.trap(A.emu, 'up', /"x":2/);
+    const up = d.net.byEmu.get(A.emu).legs.find((l) => l.dir === 'up');
+    // no frame passes between the two: the first is still on its way when the second is caught
+    const write = async (x, n) => {
+      A.sock.write(`{"t":"pos","x":${x}}\n`);
+      for (let i = 0; i < 200 && up.q.length < n; i++) await new Promise((r) => setTimeout(r, 5));
+      assert.equal(up.q.length, n, `message ${x} reached the simulated network`);
+    };
+    await write(1, 1);
+    await write(2, 2);
+    await tick(40);
+    assert.deepEqual([h.hit, got()], [true, [1]]);
+    d.net.heal(A.emu, 'up');
+    await tick(20);
+    assert.deepEqual(got(), [1, 2]);
+  } finally { close(); }
+});
+
 // ---- NetSim queue mode: the simulated network moves on the frame clock only, whatever the kernel's timing
 // One run: B joins A's room, A writes one message in `pieces` writes some milliseconds apart during a chunk, then a second one in
 // one write; returns the frames B got each at and the next number of the shared generator (how many draws the run made)

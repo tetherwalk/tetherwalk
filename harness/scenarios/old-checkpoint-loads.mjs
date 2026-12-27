@@ -118,6 +118,24 @@ export async function oldCheckpoint(t, states, commit) {
   return { d, id, atA: await pos(d.A), atB: await pos(d.B) };
 }
 
+// A pair saved before pairs had a secret (lua/lib/coop/pairproof.lua): each player is asked "Is this <name>?" and says yes. Returns how many
+// were asked (0: the pair has its secret already) and whether anything of the pair was in play before both had answered.
+export async function whoIsYes(d) {
+  const asks = async (e) => (await lua(e, 'coop.client:_pp_who() ~= nil')) === 'true';
+  const pairs = async () => (await Promise.all(d.all.map((e) => lua(e, 'coop.client.cp_pair')))).filter((p) => p !== 'nil').length;
+  let asked = 0, early = false;
+  await d.until(async () => {
+    for (const e of d.all) {
+      if (!(await asks(e))) continue;
+      if (asked === 0) early = (await pairs()) > 0;
+      await e.lua('return tostring(coop.cp_who(true))');
+      asked++;
+    }
+    return (await Promise.all(d.all.map((e) => lua(e, 'coop.client:_pp_proved()')))).every((v) => v === 'true');
+  }, { max: 900 });
+  return { asked, early };
+}
+
 // Both apps reopen on this build, continue the game and walk away from the checkpoint (A left, B down); then they join
 export async function bothUpdated(d, states, { editA, editB } = {}) {
   await reopen(d, 'A', { state: states.littleroot, edit: editA });
@@ -128,14 +146,17 @@ export async function bothUpdated(d, states, { editA, editB } = {}) {
   const walkedA = await pos(d.A), walkedB = await pos(d.B);
   const from = { A: d.A.logs.length, B: d.B.logs.length };
   const code = await d.connect();
-  return { code, walkedA, walkedB, from };
+  const who = await whoIsYes(d);
+  return { code, walkedA, walkedB, from, who };
 }
 
 export async function run(t, states, commit) {
   const { d, id, atA, atB } = await oldCheckpoint(t, states, commit);
   try {
     // ---- (2) both updated
-    const { walkedA, walkedB, from } = await bothUpdated(d, states);
+    const { walkedA, walkedB, from, who } = await bothUpdated(d, states);
+    t.check('(2) a pair saved before pairs had a secret: each player is asked once who the partner is, and until then nothing loads',
+      who.asked === 2 && !who.early, `asked ${who.asked}`);
     const back = await d.until(async () => (await inOverworld(d.A)) && (await inOverworld(d.B)) && (await newest(d.A)) === id &&
       (await newest(d.B)) === id && (await quiet(d)), { max: 2400 });
     await d.step(60);

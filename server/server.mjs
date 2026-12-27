@@ -21,8 +21,11 @@ export const MAX_ROOMS = 1000; // rooms held at once
 export const PROTO = 4; // the protocol version a current client names in create and join (`v`)
 const STRIKE_MEMORY_MS = 24 * 3600_000; // how long an address that was locked out keeps its count of lockouts
 const MAX_GUESS_ENTRIES = 100_000; // addresses remembered for wrong codes; past it the oldest is forgotten
+const CLOSED_PAIR_MS = 24 * 3600_000; // how long a pair whose room the operator closed cannot have it made again by its key
 export const ROOM_TTL_MS = 24 * 3600_000; // how long a room with no connected seat is kept for its players to come back
-const RELAY_ONLY = new Set(['joined', 'error', 'promoted', 'peer_joined', 'peer_left', 'trio', 'voice_peer', 'viewing', 'pong', 'removed']); // never forwarded
+const LATER_MAX = 4; // secrets one guest's seat keeps for who took it with the room code after its first holder
+const newSecret = () => randomBytes(12).toString('hex');
+const RELAY_ONLY = new Set(['joined', 'error', 'promoted', 'peer_joined', 'peer_left', 'trio', 'voice_peer', 'viewing', 'pong', 'removed', 'ga', 'looked']); // never forwarded
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I
 
 export const FRAME_MS = 66; // the viewer channel: at most about 15 frames a second from one publisher
@@ -37,7 +40,7 @@ export const LIMITS = {
   roomSpareMs: 10 * 60_000, // at that cap, the address's oldest room with nobody in it for this long and nothing waiting makes way for the new one
   maxConnsPerIp: 256, // connections one address may hold at once (players, their viewers and phones)
   maxMsgPerSec: 400, // messages a connection may send a second, sustained (a burst of twice that is allowed): the game sends a few small lines per frame
-  roomIdleMs: 2 * 3600_000, // a room with a seat connected but no game message for this long: its connections are closed, the room is kept empty for roomTtlMs (pings do not count)
+  roomIdleMs: 2 * 3600_000, // a room with a seat connected but no game message, nor a voice another seat hears, for this long: its connections are closed, the room is kept empty for roomTtlMs (pings do not count)
   badJoinsMax: 20, // wrong room codes one address may try ...
   badJoinsWindowMs: 60_000, // ... in this window; past it every join from that address is refused for the same time,
   badJoinsMaxLockMs: 900_000, // and twice as long each time it happens again within a day, up to this
@@ -97,6 +100,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
   const conns = new Map(); // address -> open connections
   const guesses = new Map(); // address -> { n: wrong codes in the window, since, until: refused until, strikes: lockouts so far }
   const allGuesses = { n: 0, since: 0 }; // wrong codes of all addresses in the current window
+  const closedPairs = new Map(); // hash of a pair key whose room the operator closed -> until when `meet` refuses it
   let closedToNew = !!maintenance;
   // long codes or a required view key mean a public server: a proxy on this machine would hand every player a loopback address
   if (exemptLoopback && (codeLength > 4 || requireViewKey)) log('warning: loopback addresses are exempt from the per-address limits; on a public server set EXEMPT_LOOPBACK=0 (required behind a local proxy)');
@@ -170,10 +174,11 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
   function sweep() {
     const now = Date.now();
     for (const [code, r] of rooms) if (r.empty && now - r.empty > roomTtlMs) { rooms.delete(code); changed(); log('a room expired'); }
+    for (const [pair, until] of closedPairs) if (until <= now) closedPairs.delete(pair);
     for (const [ip, g] of guesses) if (g.until <= now && now - g.since > L.badJoinsWindowMs && (!g.strikes || now - g.until > STRIKE_MEMORY_MS)) guesses.delete(ip);
   }
 
-  // A room whose seats are connected but silent (no game message for roomIdleMs): its players are told and dropped. The room stays,
+  // A room whose seats are connected but silent (no game message nor heard voice for roomIdleMs): its players are told and dropped. The room stays,
   // empty, with its seat secrets and deliveries, like one whose players dropped (roomTtlMs, and it can make way under a cap).
   function sweepIdle() {
     if (!L.roomIdleMs) return;
@@ -210,10 +215,14 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     const r = rooms.get(code);
     if (!r) return;
     r.active = Date.now();
+    // the host's seat taken with the room code alone: its leaving ends nothing, the host is still expected with its secret
+    if (sock.seat === 0 && !sock.owner) quit = false;
+    // nor does it in a guest's seat somebody else held first: only its own secret goes
+    if (quit && sock.seat > 0 && !sock.first) { dropLater(r, sock.seat, sock.key); quit = false; }
     changed(quit); // leaving on purpose forgets secrets and deliveries: soon
     if (r.n === 3) return leaveTrio(sock, code, r, quit);
     r.seats[sock.seat] = null;
-    if (quit) { dropViews(r, r.vk[sock.seat]); r.vk[sock.seat] = null; forget(r, sock.seat); } // whoever left on purpose can watch the room no more
+    if (quit) { dropKeys(r, sock.seat); forget(r, sock.seat); } // whoever left on purpose can watch the room no more
     const other = r.seats[1 - sock.seat];
     if (!other && quit) { rooms.delete(code); log('a room closed'); return; }
     if (!other) { r.empty = Date.now(); return; }
@@ -223,12 +232,46 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     Object.assign(r, { saved: [0, 0], q: [[], []], next: [0, 0] });
     if (sock.seat === 0) {
       r.seats = [other, null];
-      r.vk = [r.vk[1], null, null];
+      if (r.vk[1] !== other.key) dropViews(r, r.vk[1]);
+      r.vk = [other.key, null, null]; // of a seat with several holders, the one who is here
+      r.later = [[], [], []];
       promote(r);
       other.seat = 0;
       other.owner = true;
       send(other, { t: 'promoted' });
     }
+  }
+
+  // A guest's seat has its first holder's secret (`vk`) and, in `later`, one for each who sat there afterwards with the room code alone,
+  // oldest first: none of them is told another's. Whoever comes back with a secret ends the ones given after it, so the code alone never
+  // gets the seat back over somebody who was there before.
+  const seatOf = (r, k) => { const i = r.vk.indexOf(k); return i >= 0 ? i : r.later.findIndex((l) => l.includes(k)); };
+  const dropLater = (r, seat, from) => {
+    const i = r.later[seat].indexOf(from);
+    if (i >= 0) for (const k of r.later[seat].splice(i)) dropViews(r, k);
+  };
+  const dropKeys = (r, seat) => {
+    for (const k of [r.vk[seat], ...r.later[seat]]) dropViews(r, k);
+    r.vk[seat] = null;
+    r.later[seat] = [];
+  };
+
+  // The secret of whoever takes a guest's seat: the one shown (`shown`), the first holder's when the seat has none yet or the pair's key
+  // said who it is (`friend`), else a new one of its own.
+  function guestKey(r, sock, seat, v, shown, friend) {
+    const l = r.later[seat];
+    if (shown && shown !== r.vk[seat]) { dropLater(r, seat, l[l.indexOf(shown) + 1]); sock.first = false; return shown; }
+    sock.first = !!shown || friend || !r.vk[seat];
+    if (sock.first) {
+      dropLater(r, seat, l[0]);
+      if (v && !r.vk[seat]) { r.vk[seat] = newSecret(); changed(true); }
+      return r.vk[seat];
+    }
+    if (!v) return null;
+    if (l.length >= LATER_MAX) dropLater(r, seat, l.at(-1));
+    l.push(newSecret());
+    changed(true);
+    return l.at(-1);
   }
 
   // A seat that leaves a trio room is freed. Nobody is promoted (seat numbers stay: the game layer decides who plays);
@@ -242,8 +285,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
       return;
     }
     if (quit) {
-      // a secret is forgotten only by who holds it: the host's outlives a stranger who sat in its seat and left
-      if (seat !== 0 || sock.owner) { dropViews(r, r.vk[seat]); r.vk[seat] = null; }
+      dropKeys(r, seat);
       r.saved[seat] = 0; r.q[seat] = []; r.next[seat] = 0; forget(r, seat);
     }
     for (const i of occupied(r)) send(r.seats[i], quit ? { t: 'peer_left', quit: true, seat } : { t: 'peer_left', seat });
@@ -253,11 +295,16 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
   // `peer`: what `joined` would say, that another seat of the room is taken. No name, seat number or secret goes with it
   const looked = (sock, r, seat) => send(sock, { t: 'looked', peer: occupied(r).some((i) => i !== seat) });
 
-  // `proven`: the connection showed the seat's secret. Seat 0 of a room that already has a host secret, taken without it (the room
+  // `shown`: the seat's secret the connection showed; `friend`: it showed the pair's key (`meet`). Seat 0 of a room that already has a host secret, taken without it (the room
   // code alone, while the host is away), plays as before but is not the host's: it is not told the secret and cannot remove anybody.
-  function join(sock, code, r, seat, v, proven = false) {
-    sock.owner = seat === 0 && (proven || !r.vk[0]);
-    const mine = seat !== 0 || sock.owner;
+  function join(sock, code, r, seat, v, { shown = null, friend = false } = {}) {
+    sock.owner = seat === 0 && (!!shown || !r.vk[0]);
+    changed();
+    if (seat === 0) {
+      if (v && !r.vk[0]) changed(true); // a new secret soon: its player is about to be given it
+      if (v) r.vk[0] ??= newSecret();
+      sock.key = sock.owner ? r.vk[0] : null;
+    } else sock.key = guestKey(r, sock, seat, v, shown, friend);
     r.seats[seat] = sock;
     if (occupied(r).length > 1) r.met = true; // two have played here: what waits in it is worth keeping
     r.have = null; // whoever was asked about the pair key: both ask again
@@ -268,9 +315,8 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     sock.seat = seat;
     sock.greeted = false; // until its `hi`, its deliveries wait in the queue: a new one sent now would overtake those the `hi` brings
     // a client that names a protocol version gets the seat's secret for the viewer channel (older ones get the answer they know)
-    changed(v && !r.vk[seat]); // a new secret soon: its player is about to be given it
     // `ga: true` in the join: the client keeps and sends again what is not answered `ga`, so it is told that this relay answers
-    const key = { ...(v && mine ? { vk: (r.vk[seat] ??= randomBytes(12).toString('hex')) } : {}), ...(sock.ga ? { ga: true } : {}) };
+    const key = { ...(v && sock.key ? { vk: sock.key } : {}), ...(sock.ga ? { ga: true } : {}) };
     if (r.n === 3) {
       const others = occupied(r).filter((i) => i !== seat);
       send(sock, { t: 'joined', room: code, host: seat === 0, peer: others.length > 0, saved: Math.min(...occupied(r).map((i) => r.saved[i])), n: 3, seat, ...key });
@@ -333,7 +379,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     if (!code) {
       if (lockedOut(sock)) return tooMany(sock);
       code = String(msg.room ?? '').trim().toUpperCase();
-      const own = typeof msg.k === 'string' && msg.k ? rooms.get(code)?.vk.indexOf(msg.k) ?? -1 : -1;
+      const own = typeof msg.k === 'string' && msg.k && rooms.has(code) ? seatOf(rooms.get(code), msg.k) : -1;
       if (own < 0) return wrongCode(sock) ? tooMany(sock) : fail(sock, 'no_such_room', 'that room does not exist');
       if (own !== 0) return fail(sock, 'not_host', 'only the host can remove a player');
     }
@@ -342,7 +388,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     if (seat === null || seat < 1 || seat >= r.n) return fail(sock, 'bad_message', 'seat must be a guest seat of the room');
     const gone = r.seats[seat];
     const had = !!(gone || r.vk[seat]);
-    const stay = r.vk.filter((k, i) => k && i !== seat);
+    const stay = r.vk.flatMap((k, i) => (i === seat ? [] : [k, ...r.later[i]]));
     for (const s of [...r.views]) if (!stay.includes(s.view.key)) { stopView(s); s.destroy(); }
     r.invite = newCode();
     if (gone) {
@@ -353,7 +399,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
       setTimeout(() => gone.destroy(), 2000).unref(); // time to read why, and to close by itself
     }
     r.seats[seat] = null;
-    r.vk[seat] = null;
+    dropKeys(r, seat);
     r.q[seat] = [];
     r.next[seat] = 0;
     forget(r, seat);
@@ -381,7 +427,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
   // past the limit every code from it is refused for a while. No room: the refusal is already sent.
   function findRoom(sock, code, key) {
     if (lockedOut(sock)) return tooMany(sock);
-    const r = rooms.get(typeof key === 'string' && key && rooms.get(code)?.vk.includes(key) ? code : doorOf(code));
+    const r = rooms.get(typeof key === 'string' && key && rooms.has(code) && seatOf(rooms.get(code), key) >= 0 ? code : doorOf(code));
     if (r) return r;
     if (wrongCode(sock)) return tooMany(sock);
     fail(sock, 'no_such_room', 'that room does not exist');
@@ -398,7 +444,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     const seat = int(msg.seat);
     if (seat === null || seat < 0 || seat >= r.n) return fail(sock, 'bad_message', 'seat must be a seat of the room');
     // the seat's own secret to publish its screen, any seat's of the room to watch
-    const mine = typeof msg.k === 'string' && msg.k && (msg.pub === true ? r.vk[seat] === msg.k : r.vk.includes(msg.k));
+    const mine = typeof msg.k === 'string' && msg.k && (msg.pub === true ? seatOf(r, msg.k) === seat : seatOf(r, msg.k) >= 0);
     if (!mine && (msg.k !== undefined || requireViewKey)) return fail(sock, 'view_denied', 'this device is not a player of that room');
     if (r.views.size >= MAX_VIEWS) return fail(sock, 'room_full', 'too many viewers in that room');
     sock.view = { r, key: msg.k, seat, pub: msg.pub === true, last: 0, pending: null, timer: null, next: null };
@@ -472,6 +518,8 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
       if (t === 'meet') {
         if (!isKey(msg.k)) return fail(sock, 'bad_message', 'k must be 64 hex digits');
         pair = pairOfKey(msg.k);
+        // a pair whose room the operator closed does not get it made again by the key
+        if (closedPairs.get(pair) > Date.now()) return fail(sock, 'no_such_room', 'no room with that code');
         met = pairRoom(rooms, pair);
       }
       if (t === 'create' || (t === 'meet' && !met)) {
@@ -498,7 +546,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
           log('a room closed (the server was full)');
         }
         const code = newCode();
-        const common = { ...memory(n === 3 ? 3 : 2), empty: null, views: new Set(), ip, active: Date.now(), vk: [null, null, null] };
+        const common = { ...memory(n === 3 ? 3 : 2), empty: null, views: new Set(), ip, active: Date.now(), vk: [null, null, null], later: [[], [], []] };
         rooms.set(code, n === 3
           ? { n: 3, seats: [null, null, null], saved: [0, 0, 0], q: [[], [], []], next: [0, 0, 0], away: [false, false, false], ...common }
           : { n: 2, seats: [null, null], saved: [0, 0], q: [[], []], next: [0, 0], ...common });
@@ -512,19 +560,19 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
       const secret = met ? msg.sk : msg.k; // in `meet` the pair key is `k`, the seat's secret `sk`
       const k = typeof secret === 'string' ? secret : '';
       const known = k ? rooms.get(code) : null;
-      const own = known ? known.vk.indexOf(k) : -1;
+      const own = known ? seatOf(known, k) : -1;
       if (own >= 0) {
         if (t === 'look') return looked(sock, known, own);
         const held = known.seats[own];
         if (held) { leaveRoom(held, false); held.destroy(); }
-        return join(sock, code, known, own, v, true);
+        return join(sock, code, known, own, v, { shown: k });
       }
       const claimed = int(msg.seat) ?? int(msg.was);
       const at = met ?? doorOf(code); // the room's own code from here on: what `joined` answers
       const held = k ? rooms.get(at) : null;
       const wrong = !met && held?.vk.some(Boolean) // the pair key already says who it is: a stale seat secret is no guess
         && (claimed === null || claimed === undefined || held.vk[claimed]);
-      if (met && lockedOut(sock)) return tooMany(sock);
+      // a pair key cannot be guessed, so the lockout that other people's guesses put on a shared address does not stand in its way
       const r = met ? rooms.get(met) : findRoom(sock, wrong ? '' : code);
       if (!r) return;
       // the seat it asks for (coming back after a drop), otherwise the free one
@@ -546,12 +594,14 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
       if (want === null && was !== null && !r.seats[was] && (r.n === 2 || (r.away && r.away[was]))) seat = was;
       // a join with no seat (an app opened again) into a room with no free seat takes the lowest seat reserved for a dropped player
       if (seat < 0 && r.n === 3 && want === null) seat = r.seats.findIndex((s, i) => !s && r.away && r.away[i]);
-      if (seat < 0 && met && wrongCode(sock)) return tooMany(sock);
+      if (seat < 0 && met && (lockedOut(sock) || wrongCode(sock))) return tooMany(sock);
       if (seat < 0) return fail(sock, 'room_full', r.n === 3 ? 'the room already has three players' : 'the room already has two players');
-      return t === 'look' ? looked(sock, r, seat) : join(sock, at, r, seat, v);
+      return t === 'look' ? looked(sock, r, seat) : join(sock, at, r, seat, v, { friend: !!met });
     }
     if (!sock.room) return fail(sock, 'not_in_room', 'join a room first');
     const r = rooms.get(sock.room);
+    // a guest's seat taken with the code alone in a room that is already a pair's: a new key would end the one the pair meets with
+    if (t === 'pairkey' && r.pair && [sock, r.seats[1]].some((s) => s?.seat === 1 && !s.first)) return undefined;
     if (t === 'pairkey') return askPairKey(sock, r, sock.seat, msg, { gapMs: L.pairKeyGapMs, send, fail, changed, log });
     if (t === 'voice') return voice ? voice.handle(sock, msg, { send, room: r }) : fail(sock, 'no_voice', 'this relay has no voice chat');
     if (RELAY_ONLY.has(t)) return fail(sock, 'bad_message', 'only the relay says that');
@@ -673,6 +723,9 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
   counter?.unref();
   const sweeper = L.roomIdleMs ? setInterval(sweepIdle, Math.max(50, Math.min(60_000, Math.floor(L.roomIdleMs / 2)))) : null;
   sweeper?.unref();
+  // rooms past their time, and old counts of wrong codes, also go on a relay that nobody is asking anything of
+  const expiry = setInterval(sweep, Math.max(50, Math.min(60_000, Math.floor(Math.min(roomTtlMs, L.badJoinsWindowMs || roomTtlMs) / 2))));
+  expiry.unref();
   // One counters line a minute: how many rooms, seats, viewers and voice slots, the bytes moved in the minute and the drops so far. No address, no room code.
   let lastIn = 0;
   let lastOut = 0;
@@ -754,7 +807,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
           continue;
         }
         bad = 0;
-        try { handle(sock, msg); } catch (e) { log(`handler error: ${e?.message}`); fail(sock, 'bad_message', 'the message could not be handled'); }
+        try { handle(sock, msg); } catch (e) { log(`handler error: ${e?.name}`); fail(sock, 'bad_message', 'the message could not be handled'); }
         // a look is one question: whatever the answer, the connection ends with it
         if (msg.t === 'look' && !sock.room && !sock.view) { closing = true; sock.end(); setTimeout(() => sock.destroy(), 2000).unref(); return; }
       }
@@ -776,7 +829,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     });
   };
   const server = net.createServer(onConnection);
-  server.on('close', () => { clearInterval(sweeper); clearInterval(muteSweeper); clearInterval(reporter); });
+  server.on('close', () => { clearInterval(sweeper); clearInterval(expiry); clearInterval(muteSweeper); clearInterval(reporter); });
 
   // refuse new rooms while the running ones carry on (before stopping the server)
   const setMaintenance = (on) => { closedToNew = !!on; log(`maintenance ${closedToNew ? 'on: no new rooms' : 'off'}`); };
@@ -790,6 +843,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
 
   // The state file (restart.mjs): the rooms as they stand, every seat to be taken again. The address that made a room is not kept.
   const record = (code, r) => ({ code, n: r.n, saved: r.saved, next: r.next, q: r.q, vk: r.vk,
+    ...(r.later.some((l) => l.length) ? { later: r.later } : {}),
     ...(r.seen.some((s) => s.length) ? { seen: r.seen } : {}),
     ...(r.met ? { met: true } : {}),
     ...(r.pair ? { pair: r.pair } : {}), // the hash of the pair key's hash, never the key
@@ -813,7 +867,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
       // a crash: ids given out after the last write may already be in a partner's game, which would drop them if given again
       if (unplanned) saved.next = saved.next.map((x) => x + ID_JUMP);
       for (const q of saved.q) for (const item of q) sizes.set(item, cost(JSON.stringify(item)));
-      rooms.set(code, { ...saved, ...memory(saved.n, saved.seen), seats: saved.q.map(() => null), empty: Date.now(), views: new Set(), ip: null, active: Date.now() });
+      rooms.set(code, { later: [[], [], []], ...saved, ...memory(saved.n, saved.seen), seats: saved.q.map(() => null), empty: Date.now(), views: new Set(), ip: null, active: Date.now() });
       n++;
     }
     if (n) log(`${n} rooms back from before the ${unplanned ? 'crash' : 'restart'}`);
@@ -828,6 +882,32 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     return writer;
   }
 
+  // For the operator (admin.mjs, a socket on this machine only): enough to pick a room out and close it, nothing that says who is in it
+  const list = () => [...rooms].map(([code, r]) => ({ room: code, seats: r.n, players: occupied(r).length, viewers: r.views.size,
+    waiting: r.q.reduce((n, q) => n + q.length, 0), quiet_s: Math.max(0, Math.round((Date.now() - r.active) / 1000)) }));
+
+  // Closes a room for good, by its code or its current invitation code: everybody in it is told and dropped, what waited in it is gone,
+  // and its pair key does not make it again for CLOSED_PAIR_MS (in memory: a restart forgets it). False when there is no such room.
+  function closeRoom(asked) {
+    const want = String(asked ?? '').trim().toUpperCase();
+    const code = rooms.has(want) ? want : [...rooms].find(([, r]) => r.invite === want)?.[0];
+    if (!code) return false;
+    const r = rooms.get(code);
+    const gone = [...r.seats, ...r.views].filter(Boolean);
+    if (r.pair) closedPairs.set(r.pair, Date.now() + CLOSED_PAIR_MS);
+    rooms.delete(code);
+    changed();
+    log('a room was closed by the operator');
+    for (const s of gone) {
+      stopView(s);
+      s.room = null;
+      voice?.drop(s);
+      fail(s, 'room_closed', 'the server\'s operator closed this room');
+      setTimeout(() => s.destroy(), 2000).unref(); // time to read why, and to close by itself
+    }
+    return true;
+  }
+
   // the size of everything the relay keeps, for the soak (soak.mjs)
   const kept = () => {
     let views = 0;
@@ -836,5 +916,5 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     return { rooms: rooms.size, views, queued, addresses: conns.size, guesses: guesses.size, sockets: live.size };
   };
 
-  return { server, onConnection, rooms, stats, report, setMaintenance, status, saveState, loadState, persist, kept };
+  return { server, onConnection, rooms, stats, report, setMaintenance, status, saveState, loadState, persist, kept, list, closeRoom };
 }

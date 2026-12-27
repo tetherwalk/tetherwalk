@@ -36,6 +36,8 @@ services:
       HEALTH_PORT: ${HEALTH_PORT:?}
       HEALTH_HOST: 127.0.0.1
       STATE_FILE: /state/rooms.json
+      # `relay.sh rooms` and `relay.sh close` ask through it; a socket file inside the container, no port
+      ADMIN_SOCKET: /state/admin.sock
       MAX_ROOMS: ${MAX_ROOMS:?}
       # Empty means the relay's own default. MAX_CONNS etc. are listed in server/README.md.
       MAX_CONNS: ${MAX_CONNS:-}

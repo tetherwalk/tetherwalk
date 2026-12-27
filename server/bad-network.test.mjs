@@ -3,6 +3,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { startRelay, RELAY } from './relay-under-test.mjs';
 import { createServer } from './server.mjs';
 import { createVoiceForwarder } from './voice.mjs';
@@ -375,10 +378,11 @@ test('voice over a bad UDP path: the forwarder adds and loses nothing; a new add
     socks.push(u);
     const got = [];
     let ack = false;
-    u.on('message', (b) => { if (b[1] === 0x82) ack = true; else got.push(b.readUInt16BE(3)); });
+    let number = Buffer.alloc(0); // what the forwarder asks back before it sends voice here
+    u.on('message', (b) => { if (b[1] === 0x82 && b.length > 5) number = Buffer.from(b.subarray(5)); else if (b[1] === 0x82) ack = true; else got.push(b.readUInt16BE(3)); });
     await new Promise((r) => u.bind(0, '127.0.0.1', r));
     const packet = (type, seq) => { const b = Buffer.alloc(100); b[0] = 1; b[1] = type; b.write(token, 2, 'hex'); b.writeUInt16BE(seq, 18); return b; };
-    for (let i = 0; !ack && i < 120; i++) { u.send(packet(2, 0), udp.port, '127.0.0.1'); await wait(250); } // the hello may be lost too
+    for (let i = 0; !ack && i < 120; i++) { u.send(Buffer.concat([packet(2, 0).subarray(0, 20), number]), udp.port, '127.0.0.1'); await wait(250); } // the hello may be lost too
     assert.ok(ack, 'hello answered');
     return { u, got, packet, token };
   };
@@ -410,3 +414,17 @@ test('voice over a bad UDP path: the forwarder adds and loses nothing; a new add
   measured(t, 'new voice token and hello on the new address', Date.now() - t0);
   assert.notEqual(again.token, a.token);
 });
+
+// long-run.mjs runs for hours with nobody watching: a voice pair that is lost must be said at once and end the run red
+for (const [how, says] of [['closed', /^FAILURE: voice pair 0: voice 0 b was closed/m], ['silent', /^FAILURE: voice pair 0 is not heard/m]]) {
+  test(`the long run ends red when a voice pair is ${how}`, async () => {
+    const env = { ...process.env, BREAK_VOICE: how, SILENT_S: '2', MINUTES: '0.12', ROOMS: '1', VOICE_PAIRS: '2', REPORT_S: '60' };
+    const run = spawn(process.execPath, [fileURLToPath(new URL('./long-run.mjs', import.meta.url))], { env });
+    let out = '';
+    run.stdout.on('data', (d) => { out += d; });
+    const [code] = await once(run, 'close');
+    assert.match(out, says);
+    assert.doesNotMatch(out, /voice pair 1/);
+    assert.equal(code, 1, out);
+  });
+}

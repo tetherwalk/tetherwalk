@@ -44,6 +44,7 @@ body:
         - With a partner in another home, over a virtual network (for example Tailscale or Radmin)
         - Alone
         - Two players in one window on one PC
+        - Two windows on one PC (for example one on each monitor)
         - Phone used as a controller (experimental)
         - Three players (experimental)
     validations:

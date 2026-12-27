@@ -94,7 +94,7 @@ local function all_types()
   return sorted(set)
 end
 -- what only goes to the relay (no client takes it)
-local TO_RELAY = { create = true, join = true, leave = true, ping = true, view = true, meet = true }
+local TO_RELAY = { create = true, join = true, leave = true, ping = true, view = true, meet = true, remove = true }
 
 -- every type the dispatch names, read from its source (the table is local there)
 local function handled_types()
@@ -239,6 +239,7 @@ local WHOLE = {
   { SB1 + save.SB1_VARS, SB1 + save.SB1_VARS + 0x1FF },
   { SB1 + save.SB1_BAG, SB1 + save.SB1_BAG + save.BAG_BYTES - 1 },
   { A.gSelectedOrderFromParty, A.gSelectedOrderFromParty + 3 },
+  { A.gSpecialVar_0x8004, A.gSpecialVar_0x8004 + 1 }, -- which of the two roamers InitRoamer releases (lib/coop/frame.lua)
 }
 
 -- the graphics info of the partner's spare ids (lib/coop/ghost.lua _ghost_style), written once the art is in place: whether it is

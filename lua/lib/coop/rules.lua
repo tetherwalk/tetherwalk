@@ -148,7 +148,10 @@ end
 function Coop:_send_rules()
   local r = self:_rules() -- with a started game's randomizer
   self.sent_ru = r
-  self:send({ t = "ru", r = rules.pick_shared(r) })
+  local shared = rules.pick_shared(r)
+  self.sent_picks = self.picks_off or {}
+  for k, v in pairs(self.sent_picks) do shared[k] = v end
+  self:send({ t = "ru", r = shared })
 end
 
 -- The cheat flag goes to the partner with the life of this game: if this game goes back to a joint save from before the cheat
@@ -193,6 +196,7 @@ function Coop:_rules_tick()
   if ind ~= policy.individual then
     policy.individual = ind
     self.rd_sent = nil
+    self.sync.live = {} -- each story goes its own way from here, or is weighed anew
     -- back to "together": the join merge again (only allowed with equal stories, so it settles the map toggles)
     if not ind and self:_partner_ok() then self.state_due = true end
   end
@@ -207,7 +211,8 @@ function Coop:_rules_tick()
     if r[q.k] == q.v then self:_close_request(i, true) end
   end
   if self:_partner_ok() then
-    if differs(r, self.sent_ru) then self:_send_rules() else self.sent_ru = r end
+    -- a chosen starter dropped for a partner on another version reads the same in `r`: what was chosen is compared too
+    if differs(r, self.sent_ru) or differs(self.picks_off or {}, self.sent_picks or {}) then self:_send_rules() else self.sent_ru = r end
   end
 end
 
@@ -233,6 +238,7 @@ end
 -- The host receives a request: one per setting is kept, the newest (with three players, one per setting and guest)
 function Coop:_on_request(msg)
   local k, v, id = msg.k, msg.v, int(msg.id)
+  if msg.done == true then return self:_on_lock_settled(msg, id) end
   if not self.is_host and msg.lock == true and id and type(msg.items) == "table" then
     -- the host asks for several locked rules at once (a profile): one request lists them, answered as a whole
     local items = {}
@@ -277,6 +283,27 @@ function Coop:_on_request(msg)
   self.rules_rev = self.rules_rev + 1
 end
 
+-- Three players: one guest's word decides a locked rule for the room. The host tells it to the other one, whose copy of the question
+-- closes (left open, it could still be accepted, and that save was marked modified for a change that never came) and whose save is
+-- marked too when the rules did change. `by` is the seat that decided or asked.
+function Coop:_lock_settled(id, by, set, ok)
+  if self.trio and self.is_host then self:send({ t = "rq", done = true, id = id, by = by, set = set, ok = ok }) end
+end
+
+function Coop:_on_lock_settled(msg, id)
+  if self.is_host then return end
+  for i = #self.reqs, 1, -1 do
+    if self.reqs[i].lock and self.reqs[i].id == id then table.remove(self.reqs, i) end
+  end
+  -- the one who asked (no id) counted it when the host said yes; the one who answered the host's question counts it here
+  if msg.ok == true and (id ~= nil or msg.by ~= self.seat) and type(msg.set) == "table" and self:_rnd_started() then
+    for _, it in ipairs(msg.set) do
+      if type(it) == "table" and type(it.k) == "string" and rules.is_locked(it.k) then self:_mark_modified() end
+    end
+  end
+  self.rules_rev = self.rules_rev + 1
+end
+
 -- Closes the host's i-th request (accepted or not) and tells the guest
 function Coop:_close_request(i, accepted)
   local q = table.remove(self.reqs, i)
@@ -292,7 +319,8 @@ function Coop:answer_request(id, accept)
       if accept and self.is_host then
         local ok, why = self:set_rule(q.k, q.v, true) -- the guest asked and the host says yes: both consent
         if not ok then return false, why end
-      elseif accept and q.lock and self:_rnd_started() then
+        if rules.is_locked(q.k) and self:_rnd_started() then self:_lock_settled(nil, q.id % peers.SEATS, { { k = q.k, v = q.v } }, true) end
+      elseif accept and q.lock and not self.trio and self:_rnd_started() then -- in a trio the other guest's "no" may have come first
         for _ = 1, #q_items(q) do self:_mark_modified() end -- the guest says yes to the host's change (the host applies it when it hears the "ra")
       end
       self:_close_request(i, accept == true)
@@ -312,16 +340,18 @@ function Coop:_on_answer(msg)
         self.rules_rev = self.rules_rev + 1
         local many = q.items ~= nil
         if msg.ok == true then
-          local any = false
+          local any, set = false, {}
           for _, it in ipairs(q_items(q)) do
             local ok = self:set_rule(it.k, it.v, true)
             if ok then
-              any = true
+              any, set[#set + 1] = true, { k = it.k, v = it.v }
               self:_refuse({ k = it.k, v = it.v, why = strings.get(M.LOCK_ACCEPTED) }) -- the portal takes the new value
             end
           end
+          self:_lock_settled(id, int(msg.from), set, any)
           self:notify(strings.get(any and (many and M.LOCK_ACCEPTED_N or M.LOCK_ACCEPTED) or M.LOCK_ASKED))
         else
+          self:_lock_settled(id, int(msg.from), nil, false)
           self:notify(strings.get(many and M.LOCK_REJECTED_N or M.LOCK_REJECTED))
         end
         return

@@ -57,6 +57,7 @@ func args_of(t: Dictionary, lang: String, key: String) -> Array:
 		if str(k).begins_with("gift.what_"):
 			gifts.append(t[k])
 	match key.trim_prefix("note."):
+		"npc.busy": return [longest([one, t["note.your_partner"]])]
 		"player": return [2]
 		"players_two": return [2, 3]
 		"room_wait", "room_ready": return ["QK7P"]
@@ -146,7 +147,7 @@ func _initialize() -> void:
 			for lang in LANGS:
 				var t: Dictionary = texts[lang]
 				for key in t:
-					if not str(key).begins_with("note."):
+					if not str(key).begins_with("note.") and key != "npc.busy":
 						continue
 					var raw := filled(t, lang, key)
 					paint(main, raw)

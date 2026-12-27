@@ -5,7 +5,8 @@
 -- files. The protocol that decides when both take or load one lives in lib/coop.lua (Coop:_cp_*).
 --
 -- index.json = { v = 1, pairs = { [pair] = { seq, auto = { newest first, at most AUTO_KEEP }, slots = { ["1"] = e, ... },
---   back (the joint save of the battery save while an older checkpoint is played: Store:set_back), top (Store:top) } },
+--   back (the joint save of the battery save while an older checkpoint is played: Store:set_back), top (Store:top),
+--   keys (the pair's secrets, newest first: Store:keys), nkeys (given and not answered yet), kt (when the last came) } },
 --   solo = { e }, hand = { e }, before = { newest first, at most BEFORE_KEEP }, alone = os.time() of the last native save made with no partner (newer than every checkpoint until a pair makes one) }   with e = { id, t (os.time()), zone, n (the joint save the game had), pre (true: "Autosave of <date>", the
 --   game as it was before a load), from (a load: the KEY of the label it came from: "slot:3", "auto:<t>", "own", "some"; an old index holds the English words, read back by lib/coop.lua M.label_text), fp (the build that took it: lib/build.lua; absent in a
 --   checkpoint of an older build), x (true: refused by this build, never offered or loaded again) }
@@ -25,6 +26,8 @@ M.SLOTS = 3
 M.BEFORE_KEEP = 3 -- copies of this device's game from before a load
 M.MAX_PAIRS = 8 -- pairs announced to a partner (the most recent ones)
 M.MAX_WAIT = 4  -- states a guest keeps while the host's word on them is missing
+M.KEYS = 3      -- secrets a pair keeps: a partner away while a new one was given still shows the one before
+M.BARE_KEYS = 8 -- pairs with a secret and no save that are kept (the newest ones)
 M.PROBE = 20000 -- the highest checkpoint number looked for when the index is rebuilt from the files
 
 --- a checkpoint id: <pair>-<seq> or solo-<seq>. Ids come from the partner and become file names: nothing else gets through.
@@ -37,6 +40,18 @@ end
 ---@param p any
 ---@return boolean
 function M.valid_pair(p) return type(p) == "string" and p:match("^%x%x%x%x%x%x%x%x$") ~= nil end
+--- True for a pair's secret: 32 bytes as lowercase hex.
+---@param k any
+---@return boolean
+function M.valid_key(k) return type(k) == "string" and #k == 64 and k:match("^[0-9a-f]+$") ~= nil end
+-- The valid secrets of a list, KEYS at most (nil: none), with `first` in front
+local function key_list(list, first)
+  local out = { first }
+  for _, k in ipairs(type(list) == "table" and list or {}) do
+    if M.valid_key(k) and k ~= first and #out < M.KEYS then out[#out + 1] = k end
+  end
+  return out[1] and out or nil
+end
 --- Returns the pair part of a checkpoint id, or nil.
 ---@param id any
 ---@return string|nil
@@ -119,7 +134,8 @@ local function clean(idx)
   for p, d in pairs(type(idx.pairs) == "table" and idx.pairs or {}) do
     if M.valid_pair(p) and type(d) == "table" then
       local pd = { seq = math.tointeger(d.seq) or 0, auto = {}, slots = {}, stats = d.stats ~= nil and clean_stats(d.stats) or nil,
-        back = math.tointeger(d.back), top = math.tointeger(d.top) }
+        back = math.tointeger(d.back), top = math.tointeger(d.top), kt = math.tointeger(d.kt),
+        keys = key_list(d.keys), nkeys = key_list(d.nkeys) }
       for _, e in ipairs(type(d.auto) == "table" and d.auto or {}) do
         local c = entry(e)
         if c and #pd.auto < M.AUTO_KEEP then pd.auto[#pd.auto + 1] = c end
@@ -586,9 +602,72 @@ function Store:newest_t(p)
   return t
 end
 
---- What a partner is told: { [pair] = { ids } } for the most recent MAX_PAIRS pairs that have files here
+--- Whether this device holds something of pair p that somebody else must not replace: a save, or a secret both games have.
+---@param p string pair id
+---@return boolean
+function Store:holds(p)
+  local d = self.idx.pairs[p]
+  return d ~= nil and (d.keys ~= nil or #d.auto > 0 or next(d.slots) ~= nil)
+end
+
+--- The secrets of pair p, newest first, and the ones given to a partner whose answer has not come (it may have them). Never to be
+--- sent, logged or put in a report: only lib/coop/pairproof.lua reads them.
+---@param p string pair id
+---@return string[] keys
+---@return string[] waiting
+function Store:keys(p)
+  local d = self.idx.pairs[p]
+  return d and d.keys or {}, d and d.nkeys or {}
+end
+
+--- Host: a new secret for pair p, waiting until the partner says it has it too. False when it could not be written (none is given).
+---@param p string pair id
+---@param k string
+---@return boolean
+function Store:offer_key(p, k)
+  local d = self:pair(p)
+  local old = d.nkeys
+  d.nkeys, d.kt = key_list(old, k), os.time()
+  self:_trim_bare(p)
+  if self:flush() then return true end
+  d.nkeys = old
+  return false
+end
+
+--- Pair p's secret `k`, in both games now. False when it could not be written (it is not kept: the partner is not told it was).
+---@param p string pair id
+---@param k string
+---@return boolean
+function Store:add_key(p, k)
+  local d = self:pair(p)
+  local was, waiting, left = d.keys, d.nkeys, {}
+  for _, o in ipairs(waiting or {}) do if o ~= k then left[#left + 1] = o end end
+  d.keys, d.nkeys, d.kt = key_list(was, k), key_list(left), os.time()
+  self:_trim_bare(p)
+  if self:flush() then return true end
+  d.keys, d.nkeys = was, waiting
+  return false
+end
+
+-- Pairs with a secret and nothing else (met once, no save together): the oldest beyond BARE_KEYS go, never `keep`
+function Store:_trim_bare(keep)
+  local bare = {}
+  for p, d in pairs(self.idx.pairs) do
+    if p ~= keep and (d.keys or d.nkeys) and #d.auto == 0 and not next(d.slots) and not (d.stats or d.top or d.back) then bare[#bare + 1] = p end
+  end
+  table.sort(bare, function(a, b)
+    local ta, tb = self.idx.pairs[a].kt or 0, self.idx.pairs[b].kt or 0
+    if ta ~= tb then return ta > tb end
+    return a < b
+  end)
+  for i = M.BARE_KEYS, #bare do self.idx.pairs[bare[i]] = nil end
+end
+
+--- What a partner is told: { [pair] = { ids } } for the most recent MAX_PAIRS pairs that have files here, then the ones this
+--- device only has a secret of (no ids). `also`: pairs told in any case (the one this game is of).
+---@param also? table<string, boolean>
 ---@return table<string, string[]>
-function Store:announce()
+function Store:announce(also)
   local list = {}
   for p in pairs(self.idx.pairs) do list[#list + 1] = p end
   table.sort(list, function(a, b)
@@ -599,8 +678,9 @@ function Store:announce()
   local out, n = {}, 0
   for _, p in ipairs(list) do
     local ids = self:ids(p)
-    if #ids > 0 and n < M.MAX_PAIRS then out[p], n = ids, n + 1 end
+    if (#ids > 0 or self.idx.pairs[p].keys) and n < M.MAX_PAIRS then out[p], n = ids, n + 1 end
   end
+  for p in pairs(also or {}) do out[p] = out[p] or self:ids(p) end
   return out
 end
 
@@ -667,6 +747,15 @@ end
 ---@return integer
 function Store:now()
   return math.max(os.time(), (self.idx.alone or 0) + 1)
+end
+
+--- The time of a checkpoint of pair p that comes after those of every other pair (one taken this very second, too).
+---@param p string
+---@return integer
+function Store:after(p)
+  local t = self:now()
+  for o in pairs(self.idx.pairs) do if o ~= p then t = math.max(t, self:newest_t(o) + 1) end end
+  return t
 end
 
 --- The game's own save was made alone (START > SAVE with no partner): that game is newer than every checkpoint made so far.

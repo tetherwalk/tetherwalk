@@ -107,4 +107,56 @@ function T.one_var_packs_the_record()
   assert(cell == 0x02FF, "played saturates at a byte")
 end
 
+function T.the_crown_and_the_hint_share_the_wins_var()
+  local cells = {}
+  local fake = { var = function(_, i) return cells[i] or 0 end, write_var = function(_, i, v) assert(v <= 0xFFFF); cells[i] = v end }
+  duel.write(fake, 3, 2)
+  assert(duel.crown(fake) == duel.NOBODY and not duel.hinted(fake))
+  duel.set_hinted(fake)
+  duel.set_crown(fake, duel.THEM)
+  duel.write(fake, 4, 3)
+  local p, w = duel.read(fake)
+  assert(p == 4 and w == 3 and duel.hinted(fake) and duel.crown(fake) == duel.THEM)
+  duel.set_crown(fake, duel.ME)
+  assert(duel.crown(fake) == duel.ME and duel.hinted(fake))
+end
+
+function T.the_save_with_more_duels_says_who_holds_the_crown()
+  local N, ME, THEM = duel.NOBODY, duel.ME, duel.THEM
+  assert(duel.holder(3, ME, 3, THEM) == ME, "both say the same")
+  assert(duel.holder(5, THEM, 3, THEM) == THEM, "mine is newer")
+  assert(duel.holder(3, ME, 5, ME) == THEM, "theirs is newer")
+  assert(duel.holder(3, ME, 3, ME) == N, "equal counts that contradict")
+  assert(duel.holder(0, N, 0, N) == N)
+  assert(duel.holder(2, N, 2, ME) == THEM)
+  assert(duel.crown_after(THEM, duel.WON) == ME)
+  assert(duel.crown_after(ME, 2) == THEM)
+  assert(duel.crown_after(ME, 3) == ME, "a draw changes nothing")
+end
+
+function T.after_the_first_duel_anywhere()
+  local away = { on = true, champion = true, group = duel.HOME.group + 1, map = duel.HOME.map }
+  assert(not duel.eligible(away))
+  away.played = 1
+  assert(duel.eligible(away))
+  away.champion = false
+  assert(not duel.eligible(away))
+end
+
+function T.a_count_from_the_wire_is_bounded()
+  local function two(d, w, c) local a, b = duel.counts(d, w, c); return tostring(a) .. " " .. tostring(b) end
+  assert(two(5, 3, 2) == "3 2" and two(0, 0, 0) == "0 0" and two(0xFFFF, 0x1FFF, 1) == "8191 1")
+  for _, c in ipairs({ 3, -1, "1", 1.5 }) do assert(two(5, 3, c) == "3 0") end
+  for _, v in ipairs({ { 5, 6 }, { 5, -1 }, { 0x10000, 1 }, { 0xFFFF, 0x2000 }, { -1, 0 }, { 5, "3" }, { 5, 2.0 }, { nil, 1 }, { 5 } }) do
+    assert(two(v[1], v[2], 1) == "nil nil", tostring(v[1]) .. " " .. tostring(v[2]))
+  end
+end
+
+function T.the_home_towns_header_is_read_from_its_group_list()
+  local cells = { [0x08000100 + duel.HOME.map * 4] = 0x08000200 }
+  local mem = { read32 = function(a) return cells[a] or 0 end }
+  assert(duel.home_header(mem, 0x08000100) == 0x08000200)
+  assert(duel.home_header(mem, 0x02000000) == nil and duel.home_header(mem, 0x08000300) == nil)
+end
+
 return T

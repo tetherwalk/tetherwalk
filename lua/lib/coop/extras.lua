@@ -17,6 +17,7 @@ local rnd = require("lib.randomizer")
 local runrec = require("lib.runrec")
 local peers = require("lib.peers")
 local partner = require("lib.partner")
+local tune = require("lib.tune")
 local json = require("lib.json")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
@@ -31,7 +32,9 @@ M.X_EVERY = 15      -- frames between two looks at the counters and at what the 
 M.SIGNAL_GAP = 120  -- a player sends a quick signal this often at most (and a received one is shown 60 frames apart)
 M.STAT_STEPS = 5    -- GAME_STAT_STEPS (pret constants/game_stat.h)
 M.FF_CALM = 20      -- frames of calm before the fast-forward is allowed
+M.FF_ASKED = 180    -- frames at normal speed after telling a partner "busy": they ask again (PB_RETRY_EVERY, CP_BUSY_RETRY), so they wait
 M.FF_SIGHT_CALM = 60 -- frames a player out of view still holds the other's fast-forward down, so the edge does not flicker
+M.FF_PAIR_QUIET = 150 -- frames with nothing from a partner after which a fast pair battle drops to x1 (their "pk" comes every 30)
 M.X_FLUSH = 1800    -- frames between two writes of the pair's counters to the checkpoint index
 
 -- The extras state (self.x). Short keys, kept short because they also name fields of the "xw" and "px" messages:
@@ -128,17 +131,53 @@ function Coop:x_view()
   return next(v) and v or nil
 end
 
--- Whether anything that fast-forward must not speed up is under way.
-function Coop:_ff_busy()
-  return not self.save:overworld() or self.scene or self.snap or self.rbf or self.ls_out or self.ls_in or self.cancel_ls
-    or self.holding or self.pair:busy() or self.pb_request or self.trade:trading() or self.native_save or self.cp_out
-    or self.cp_in or self.cp_load_out or self.cp_load_now or self.cp_expect or self.follow or self.lead or self.follow_in
-    or self.wait or self.invite_in or self.invite_out or self.moment or self.back or self.screen.waiting or self.must_reload
-    or (self.in_room and self.partner_present and self.peer_silent) or self.pending ~= nil
+-- A battle this game fights alone: gMain.inBattle, from the battle's start to the way back to the field (its bag and party screens,
+-- an evolution after it), with no pair battle (_ff_busy closes those, a scene's battle and the rest). The title after a reset in a
+-- battle is none.
+function Coop:_own_battle()
+  return self.ingame and self.env.mem.read8(A.gMain + tune.GMAIN_INBATTLE) & tune.INBATTLE_BIT ~= 0
 end
 
--- Fast-forward is allowed (the portal reads x.ff): never in a shared scene, a lock-step, a pair battle, a trade, a checkpoint
--- or a save under way, a story crossing, an invitation, or while the partner is silent; and only after FF_CALM calm frames.
+--- This game told a partner "busy" and they will ask again: until they stop, they are waiting for this player.
+function Coop:_ff_asked() self.x.asked_at = self.frame end
+
+-- Whether anything that fast-forward must not speed up is under way.
+function Coop:_ff_busy()
+  local own = self:_own_battle()
+  return not (own or self.save:overworld()) or self.sv_held
+    or (self.x.asked_at and self.frame - self.x.asked_at < M.FF_ASKED) or self.scene or self.snap or self.rbf or self.ls_out or self.ls_in or self.cancel_ls
+    or self.holding or (self.pair:busy() and not self:_ff_pair()) or self.pb_request or self.trade:trading() or self.native_save or self.cp_out
+    or self.cp_in or self.cp_load_out or self.cp_load_now or self.cp_expect or self.follow or self.lead or self.follow_in
+    or self.wait or self.invite_in or self.invite_out or self.moment or self.back or self.screen.waiting or self.must_reload
+    or (self.in_room and self.partner_present and self.peer_silent)
+    or (self.pending ~= nil and not own) -- a battle keeps the field's last command open to its end: the one that opened it (a trainer's)
+end
+
+-- The speed the partners let a pair battle run at, nil when it stays at x1. It runs faster only while its battle is on and every
+-- partner in the room asked for more than x1 too (chosen or held), with a build that says it can ("pb"), and was heard from lately:
+-- a partner that stops, or a stalled connection, brings x1 back long before the 10 s that call the battle off. The slowest wish wins.
+function Coop:_ff_pair()
+  if self.x.o.ff <= 1 or self.pair.state ~= "battle" or not (self:_own_battle() and self:_partner_ok()) then return nil end
+  local low
+  local function weigh(wish, can, last)
+    if not (wish and can and wish > 1) or self.frame - last > M.FF_PAIR_QUIET then return false end
+    low = math.min(low or wish, wish)
+    return true
+  end
+  if not self.trio then
+    if self.partner_away or not weigh(self.x.peer_ff, self.x.peer_pb, self.last_peer) then return nil end
+  else
+    for _, s in ipairs(self.peers and self.seat and peers.present(self.peers, self.seat, true) or {}) do
+      local p = self.peers[s]
+      if (self.aways and self.aways[s]) or not weigh(p.ff, p.pb, p.last or 0) then return nil end
+    end
+  end
+  return low
+end
+
+-- Fast-forward is allowed (the portal reads x.ff) in the overworld, in a battle fought alone and in a pair battle every partner
+-- wants faster too (_ff_pair): never in a shared scene, a lock-step, a trade, a checkpoint or a save under way, a story crossing, an invitation, while the partner waits for
+-- this player or is silent; and only after FF_CALM calm frames.
 function Coop:ff_ok()
   if self:_ff_busy() then self.x.calm_at = self.frame; return false end
   return self.frame - self.x.calm_at >= M.FF_CALM
@@ -155,8 +194,9 @@ function Coop:_x_on_ff(msg, from)
     if not k or k < 1 or k > 4 then return end
     n = k
   end
-  if not self.trio then self.x.peer_ff = n
-  elseif from and self.peers and self.peers[from] then self.peers[from].ff = n end
+  local pb = int(msg.pb) == 1
+  if not self.trio then self.x.peer_ff, self.x.peer_pb = n, pb
+  elseif from and self.peers and self.peers[from] then self.peers[from].ff, self.peers[from].pb = n, pb end
 end
 
 -- Tells this game's choice when it changed (and again after every hello), and works out the factor the players in view impose.
@@ -164,7 +204,7 @@ function Coop:_x_speed()
   local x = self.x
   local ok = self:_partner_ok()
   if not ok then x.sight = {} -- away: no limit, at once
-  elseif x.ff_sent ~= x.o.ff and self:send({ t = "ff", k = math.min(x.o.ff, 4), kx = x.o.ff > 4 and x.o.ff or nil }) then x.ff_sent = x.o.ff end
+  elseif x.ff_sent ~= x.o.ff and self:send({ t = "ff", k = math.min(x.o.ff, 4), kx = x.o.ff > 4 and x.o.ff or nil, pb = 1 }) then x.ff_sent = x.o.ff end
   local low
   if ok and x.o.ff > 1 then
     local me = self.save:position() -- nil out of the overworld: a battle or a menu shows nobody
@@ -180,6 +220,7 @@ function Coop:_x_speed()
     elseif not peers.refused({ bad = self.peer_bad }) then
       weigh(0, x.peer_ff, self.remote)
     end
+    low = self:_ff_pair() or low -- in a pair battle nobody is "in view": the partners' wishes themselves
     if low and low >= x.o.ff then low = nil end
   end
   if low ~= x.fm then x.fm, x.rev = low, x.rev + 1 end
@@ -431,6 +472,10 @@ function Coop:_x_tick()
     if f ~= x.ff then x.ff, x.rev = f, x.rev + 1 end
   end
   self:_x_speed()
+  if not self.pair:busy() then x.pb_grace = 0
+  elseif x.ff and self.pair.state == "battle" then -- the frames a quiet partner costs while fast: the 10 s cancel stays 10 s
+    x.pb_grace = math.floor(M.FF_PAIR_QUIET * (1 - 1 / (x.fm or x.o.ff)))
+  end
   -- in the Quest Log recap the save's flags and vars are an old scene's: nothing is counted, unlocked or told from them
   if self.frame % M.X_EVERY ~= 0 or self:_ql_replaying() then return end
   local ok = self:_partner_ok()

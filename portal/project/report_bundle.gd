@@ -139,7 +139,48 @@ func gather() -> Dictionary:
 static func _add(files: Dictionary, name: String, path: String) -> void:
 	var data: Variant = _read(path)
 	if data != null:
-		files[name] = data
+		files[name] = without_keys(data) if name.begins_with("checkpoints/") and name.ends_with("/index.json") else data
+
+
+## The list of saves without the pairs' secrets (lua/lib/checkpoint.lua Store:keys): whoever holds one can pass for that partner. Done on
+## the text, so a cut file loses them too and one without any travels byte for byte.
+static func without_keys(index: PackedByteArray) -> PackedByteArray:
+	var text := index.get_string_from_utf8()
+	var re := RegEx.create_from_string("(\"n?keys\"\\s*:\\s*)\\[[^\\]]*\\]?")
+	return re.sub(text, "$1[]", true).to_utf8_buffer() if re.search(text) != null else index
+
+
+## A report's list of saves with this device's own secrets put back, pair by pair: a report carries none, and without them the player would be
+## asked who each partner is
+func _keeping_keys(bytes: PackedByteArray, dir: String) -> PackedByteArray:
+	var mine: Variant = CpIndex.read(dir).get("pairs")
+	var j := JSON.new()
+	if not mine is Dictionary or j.parse(bytes.get_string_from_utf8()) != OK or not j.data is Dictionary or not j.data.get("pairs") is Dictionary:
+		return bytes
+	var changed := false
+	for p: String in mine:
+		if not mine[p] is Dictionary or not (mine[p].get("keys") is Array and not mine[p].keys.is_empty()):
+			continue
+		var d: Variant = j.data.pairs.get(p, {}) # a pair the report has no saves of keeps its secret too
+		if d is Dictionary and (not d.get("keys") is Array or d.keys.is_empty()):
+			d["keys"] = mine[p].keys
+			if mine[p].has("kt"):
+				d["kt"] = mine[p].kt
+			j.data.pairs[p] = d
+			changed = true
+	return JSON.stringify(_whole(j.data)).to_utf8_buffer() if changed else bytes
+
+
+# JSON's numbers as they were written: Godot reads 3 as 3.0, and the game makes names out of these ("<pair>-<n>")
+static func _whole(v: Variant) -> Variant:
+	if v is float and v == floorf(v) and absf(v) < 9e15:
+		return int(v)
+	if v is Array:
+		return v.map(_whole)
+	if v is Dictionary:
+		for k: Variant in v:
+			v[k] = _whole(v[k])
+	return v
 
 
 ## The settings file without the partners' secrets (friends.gd): whoever holds one can enter that pair's room. Nor the find words
@@ -529,11 +570,13 @@ func apply_restore(p: Dictionary) -> Dictionary:
 			if Portal.write_atomic(save_dest, p.files["saves/%s%s.sav" % [sha, tag]]) != OK:
 				return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 		if p.slots[n].checkpoints > 0:
+			var index_name := "checkpoints/%s%s/index.json" % [sha, tag]
+			var index: PackedByteArray = _keeping_keys(p.files.get(index_name, PackedByteArray()), cp_dir)
 			_clear_checkpoints(cp_dir)
 			DirAccess.make_dir_recursive_absolute(cp_dir)
 			for path: String in p.files:
 				if path.begins_with("checkpoints/%s%s/" % [sha, tag]) and (path.ends_with(".ss") or path.ends_with("/index.json")) and path.count("/") == 2:
-					if _id_ok(path.get_file()) and Portal.write_atomic(cp_dir.path_join(path.get_file()), p.files[path]) != OK:
+					if _id_ok(path.get_file()) and Portal.write_atomic(cp_dir.path_join(path.get_file()), index if path == index_name else p.files[path]) != OK:
 						return {"error": Lang.t("Could not write the restored files. Free some space and try again."), "backup": b.get_file()}
 	if side.action == "write":
 		DirAccess.make_dir_recursive_absolute(side_path.get_base_dir())

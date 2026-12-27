@@ -44,6 +44,11 @@ const syms = {
   ResetTasks: true, ResetSpriteData: true, FreeAllWindowBuffers: true, FreeMonSpritesGfx: true, FreeBattleSpritesData: true,
   FreeBattleResources: true, m4aSongNumStop: true, ScriptContext_SetupScript: true, EventScript_EndSmash: false,
   Overworld_PlaySpecialMapMusic: true,
+  // the pair battle's start without the parade of both parties (patches/games/emerald.c pre_init)
+  CB2_PreInitMultiBattle: true, CB2_InitBattleInternal: true, RunTasks: true, AnimateSprites: true, BuildOamBuffer: true,
+  IsLinkTaskFinished: true,
+  // asking again for the cable to be closed when a queued block replaced the request (patches/coop_battle_sync.h)
+  SetCloseLinkCallback: true, SetLinkBattleEndCallbacks: true,
   GetFrontierTrainerName: true, GetFrontierOpponentClass: true, GetFrontierTrainerFrontSpriteId: true,
   CopyFrontierTrainerText: true, StringExpandPlaceholders: true, gTrainers: false, gStringVar4: false,
   // Baton Pass, Roar and Whirlwind with the shared party of 6
@@ -128,6 +133,11 @@ const syms = {
   // the Strength dust under a pushed boulder in the partner's game (patches/coop.c CMD_DUST)
   FldEff_Dust: true,
   FieldAnimateDoorOpen: true, FieldAnimateDoorClose: true, // the door animation for a ghost that walked into one
+  // the Final Duel's opening (lib/duelshow.lua): the portrait the game's mugshot transition puts on top and its banner colours
+  sMugshotsTrainerPicIDsTable: false, sOpponentMugshotsPals: false,
+  // the Final Duel's crown (patches/coop_field.h CMD_CROWN): the game's own item icon, and the sprite tag calls around it
+  AddItemIconSprite: true, GetSpriteTileStartByTag: true, FreeSpriteTilesByTag: true, FreeSpritePaletteByTag: true,
+  IndexOfSpritePaletteTag: true,
 };
 
 const literals = [
@@ -211,6 +221,8 @@ const hooks = [
   // a trainer who battles the pair alone shows one portrait, as in a double battle against one trainer
   { name: 'pic_draw_opp', kind: 'entry', fn: 'OpponentHandleDrawTrainerPic' },
   { name: 'pic_draw_link', kind: 'entry', fn: 'LinkOpponentHandleDrawTrainerPic' },
+  // the pair battle's start without the parade ('word': CB2_InitBattle's one pool word holding CB2_PreInitMultiBattle|1)
+  { name: 'pre_init', kind: 'word', caller: 'CB2_InitBattle', callee: 'CB2_PreInitMultiBattle' },
 ];
 
 // which deliveries are also given to the partner (lua/lib/gifts.lua)
@@ -272,10 +284,13 @@ const legendFlags = [
   'FLAG_HIDE_BIRTH_ISLAND_DEOXYS_TRIANGLE', 'FLAG_HIDE_LUGIA', 'FLAG_HIDE_HO_OH',
 ];
 const notSharedVars = [ // per-player states, minigames or unrelated to the story
+  // a day counter each game moves on from its own clock (src/time_events.c UpdateBirchState): two games never agree on it
+  'VAR_BIRCH_STATE',
   'VAR_FRONTIER_GAMBLER_STATE', 'VAR_CONTEST_HALL_STATE', 'VAR_CABLE_CLUB_STATE',
   'VAR_SAFARI_ZONE_STATE', 'VAR_CYCLING_CHALLENGE_STATE', 'VAR_LILYCOVE_CONTEST_LOBBY_STATE',
   'VAR_DEX_UPGRADE_JOHTO_STARTER_STATE', 'VAR_FOSSIL_RESURRECTION_STATE', 'VAR_CABLE_CLUB_TUTORIAL_STATE',
   'VAR_TRICK_HOUSE_ENTRANCE_STATE', 'VAR_TRICK_HOUSE_BEING_WATCHED_STATE', 'VAR_REGISTER_BIRCH_STATE',
+  'VAR_BIRCH_STATE', // where Birch stands to rate the Pokédex: each game's own clock turns it a day at a time
 ];
 // written by a building's arrival script from this save's own state or as a map mark: synced, the arrival counted as story and a
 // player alone was held at the door or the escalator of a Pokémon Center
@@ -395,16 +410,17 @@ const config = {
   // pairsDoc: the readable pairing table, a file name in the maintainer data folder's notes folder (see maintainer-data.mjs); skipped when that folder is absent
   out: { dir: 'lua/data', header: 'patches/game_syms.h', pairsDoc: 'trainer-pairings.md' },
   // our own regions in the ROM (patches/coop.ld, lua/lib/loader.lua): all must be 0xFF in the original ROM
-  // the stub gets 0x5000 (the damage oracle did not fit in 0x4000; FireRed's gets 0x5000 too), so the
-  // one-time table and the art after it start 0x1000 later
-  layout: { stubBase: 0x08E3D000, tableBase: 0x08E42000, tableMax: 0x2000, stubMax: 0x5000 },
+  // the stub gets 0x6000 (the damage oracle did not fit in 0x4000; the soul starters left 160 bytes in 0x5000), so the
+  // one-time table and the art after it start 0x2000 later than at first. The data end at 0x08E3CF64 in every language, so
+  // the stub cannot move down; the art has room to spare before 0x08FF0000.
+  layout: { stubBase: 0x08E3D000, tableBase: 0x08E43000, tableMax: 0x2000, stubMax: 0x6000 },
   syms, literals, hooks, veneer: 'LinkTestScreen',
   // headers evaluated by the C preprocessor, and the constants the Lua client and the stub read:
   // 'NAME' (key = pret name) or [key, pret expression or number]
   headers: [
     'constants/flags.h', 'constants/vars.h', 'constants/opponents.h', 'constants/event_objects.h',
     'constants/event_object_movement.h', 'constants/trainer_types.h', 'constants/global.h',
-    'constants/battle_setup.h', 'constants/battle.h', 'constants/battle_frontier.h', 'constants/field_weather.h', 'constants/songs.h', 'constants/frontier_util.h', 'constants/items.h', 'constants/battle_script_commands.h',
+    'constants/battle_setup.h', 'constants/battle.h', 'constants/battle_frontier.h', 'constants/field_weather.h', 'constants/songs.h', 'constants/trainers.h', 'constants/frontier_util.h', 'constants/items.h', 'constants/battle_script_commands.h',
     'constants/battle_string_ids.h', 'constants/species.h', 'constants/hold_effects.h', 'constants/item.h', 'constants/game_stat.h', 'constants/event_bg.h',
   ],
   giftConsts, tradeConsts, gifts, giftOnce,
@@ -464,6 +480,8 @@ const config = {
     'FRONTIER_PLAYER_WON_TEXT',
     'PLAYER_NAME_LENGTH',
     'ITEM_AMULET_COIN',
+    // the Final Duel: its music and crown (the stub), and the two pictures a partner can have (lib/duelshow.lua)
+    'MUS_VS_CHAMPION', 'ITEM_KINGS_ROCK', ['TRAINER_PIC_PARTNER_M', 'TRAINER_PIC_BRENDAN'], ['TRAINER_PIC_PARTNER_F', 'TRAINER_PIC_MAY'],
     'STATUS2_FOCUS_ENERGY',
     'SWITCH_IGNORE_ESCAPE_PREVENTION',
     'STATUS2_WRAPPED',

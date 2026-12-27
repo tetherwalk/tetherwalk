@@ -20,6 +20,7 @@ const NewGame := preload("res://new_game.gd")
 const JoinGame := preload("res://join_game.gd")
 const RomHacks := preload("res://rom_hacks.gd")
 const QR := preload("res://qr.gd")
+const OptionSheet := preload("res://option_sheet.gd")
 const RouteGuideData := preload("res://route_guide_data.gd")
 const Lang := preload("res://lang.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
@@ -542,6 +543,13 @@ func new_game_states(main: Node, store: SlotStore, other: String) -> void:
 	ng.find_child("ng_kind_together", true, false).pressed.emit()
 	await snap("new-game-how-together", ng)
 	ng.queue_free()
+	if not UIScale.is_handheld(): # a PC whose game has no save together yet: one window is offered too
+		var pc := NewGame.new()
+		pc.one_window = true
+		pc.setup(store, main.cfg, main.settings, [{"sha1": other, "name": "Pokemon Emerald"}], main._prepare_new_game)
+		main.add_child(pc)
+		await snap("new-game-how-one-window", pc)
+		pc.queue_free()
 	var sha: String = main.selected_rom
 	for n in range(1, RomLibrary.MAX_SLOTS + 1):
 		if not store.exists(other, n, main.cfg):
@@ -1175,6 +1183,16 @@ func settings_dialogs() -> void:
 	s._ask_profile("relaxed")
 	await snap("dialog-apply-profile", s, dialog_measure)
 	await close_dialogs(s)
+	main.settings.set_value("own_skin", "brown", "t") # the row with the sample of the tone in use, then its list on a touch screen
+	s._rows._sync_row(s.rows.own_skin)
+	s._nav._go_to("own_skin")
+	await snap("settings-skin-tone", s)
+	if info.get("touch", false):
+		var list := OptionSheet.open(s.rows.own_skin.ctl)
+		await create_timer(0.4).timeout
+		await snap("dialog-skin-tone-list", list)
+		list.close()
+		await create_timer(0.4).timeout
 	s._export_dialog()
 	await snap("dialog-export", s, dialog_measure)
 	await close_dialogs(s)
@@ -1314,7 +1332,7 @@ func sheet() -> void:
 
 const SAMPLES := {"D2": {"details": "log line"}, "D3": {"port": 7777}, "D12": {"name": "Pokemon Emerald"}, "D13": {"where": "192.168.1.20:7777"},
 	"D14": {"room": "AB12"}, "D15": {"room": "AB12"}, "D19": {"why": "The save could not be read"}, "D21": {"mine": 3, "theirs": 4},
-	"D22": {"who": "Your partner", "label": "Slot 2"}, "D40": {"from": "Radical Red 4.0", "to": "Radical Red 4.1"}, "D42": {"slot": 1, "name": "Radical Red 4.1"}, "D52": {"slot": 1, "name": "Radical Red 4.1", "when": "Dec 22 10:00", "what": "Deleted game", "game": true}, "D28": {"rejoin": true, "code": "declined"}, "D34": {}, "D35": {"warning": Settings.CHEAT_WARNING},
+	"D22": {"who": "Your partner", "label": "Slot 2"}, "D57": {"who": "Maximiliano"}, "D40": {"from": "Radical Red 4.0", "to": "Radical Red 4.1"}, "D42": {"slot": 1, "name": "Radical Red 4.1"}, "D52": {"slot": 1, "name": "Radical Red 4.1", "when": "Dec 22 10:00", "what": "Deleted game", "game": true}, "D28": {"rejoin": true, "code": "declined"}, "D34": {}, "D35": {"warning": Settings.CHEAT_WARNING},
 	"D36": {"page": "Common"}, "D37": {"name": "Relaxed", "count": 12}, "N1": {"text": "This hack or version is not supported. Choose a patch of a hack the app lists."},
 	"N3": {"text": "That is not an address. It looks like 192.168.1.20:7777."}}
 
@@ -1328,6 +1346,10 @@ func notices_sheet() -> void:
 				p[k] = Lang.t(p[k])
 		Notices.open(id, main, p, {})
 		await snap("dialog-%s" % id, null, dialog_measure)
+		await close_dialogs(main)
+	for v: Array in [["risk", true, false], ["back", false, true], ["back-risk", true, true]]: # the other forms of "Is this <name>?"
+		Notices.open("D57", main, {"who": "Maximiliano", "risk": v[1], "back": v[2]}, {})
+		await snap("dialog-D57-%s" % v[0], null, dialog_measure)
 		await close_dialogs(main)
 	await add_game_dialogs(main)
 	await drop(main)

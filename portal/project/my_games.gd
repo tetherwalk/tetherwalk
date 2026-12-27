@@ -32,7 +32,7 @@ static func collect(store: SlotStore, games: Array, cfg: ConfigFile, friends: Ar
 			var index := -1
 			if kind == SlotStore.KIND_TOGETHER:
 				partner = str(r.get("partner", ""))
-				var pairs := pairs_of(store.lib, sha1, n)
+				var pairs := all_pairs(store.lib, sha1, n, r)
 				for i in friends.size():
 					var f: Dictionary = friends[i]
 					if str(f.get("pair", "")) != "" and pairs.has(str(f.pair)):
@@ -43,6 +43,15 @@ static func collect(store: SlotStore, games: Array, cfg: ConfigFile, friends: Ar
 				"title": SlotStore.display_name(str(r.get("name", "")), str(g.name), n), "partner": partner, "partner_index": index,
 				"last": maxi(int(r.get("played", 0)), int(r.get("time", 0)))})
 	out.sort_custom(newer_first)
+	return out
+
+
+## The pairs a together save file belongs to: those of its joint checkpoints and, before the first of them, the one its record was given at the join
+static func all_pairs(lib: RomLibrary, sha1: String, slot: int, rec: Dictionary) -> Array:
+	var out: Array = pairs_of(lib, sha1, slot).keys()
+	var own := str(rec.get("pair", ""))
+	if own != "" and not out.has(own):
+		out.append(own)
 	return out
 
 

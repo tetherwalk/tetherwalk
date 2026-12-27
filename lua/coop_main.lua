@@ -153,7 +153,8 @@ callbacks:add("shutdown", function() c:uninstall(); c:disconnect() end)
 
 coop = {
   host = function(addr, port, n) return c:host(addr, port, n) end, -- n = 3: a trio room
-  join = function(code, addr, port, was) return c:join(code, addr, port, was) end,
+  join = function(code, addr, port, was, sk) return c:join(code, addr, port, was, sk) end,
+  remove = function(seat) return c:remove(seat) end, -- the host of an online room: "Remove ... from the game"
   switch = function(code, addr, port) return c:switch(code, addr, port) end, -- live, from this device's own room to the host's
   leave = function() c:leave() end,
   pick_join = function() return c:pick_join() end, -- X on the trainer card
@@ -188,6 +189,8 @@ coop = {
   cp_save_solo = function() local ok, why = c:cp_save_solo(); if not ok then c:cp_refused("save", why) end; return ok end, -- "Save now" alone
   cp_load = function(id) local ok, why = c:cp_load(id); if not ok then c:cp_refused("load", why) end; return ok end,
   cp_answer = function(yes) return c:cp_answer(yes) end, -- host: the answer to the guest's load request
+  cp_who = function(yes, q) return c:cp_who(yes == true, q) end, -- the player's answer to "Is this <name>?" (the status line's saves.who)
+  cp_back = function(p) local ok, why = c:cp_back(p); if not ok then c:cp_refused("back", why) end; return ok end, -- the player asks to go back to the saves of an older pair (the status line's saves.backs)
   cp_prefer = function(id) c:cp_prefer_id(id) end,       -- a save picked before entering (the Local screen)
   go_partner = function() return c:go_partner() end,      -- The Menu's "Go to my partner" (a warp to the partner's tile)
   -- TXT1 (lib/gamebox.lua): the texts in the game's own message box. textbox(on): the setting (the portal's Settings; bare mGBA: type

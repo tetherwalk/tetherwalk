@@ -13,6 +13,8 @@ const NoticesText := preload("res://notices_text.gd")
 const ReportBundle := preload("res://report_bundle.gd")
 const ReportLink := preload("res://report_link.gd")
 const ReportPublic := preload("res://report_public.gd")
+const ProblemShot := preload("res://problem_shot.gd")
+const GamePicture := preload("res://game_picture.gd")
 const SlotScreen := preload("res://slot_screen.gd")
 const SlotStore := preload("res://slot_store.gd")
 const Tutorial := preload("res://tutorial.gd")
@@ -89,6 +91,7 @@ func _fill_about(box: VBoxContainer) -> void:
 	said.autowrap_mode = TextServer.AUTOWRAP_WORD
 	box.add_child(said)
 	var text := TextEdit.new() # read-only but selectable: the player can copy part of it too
+	text.name = "report_text" # the crash log or the public report, whichever button was pressed
 	text.editable = false
 	text.custom_minimum_size.y = 260
 	text.hide()
@@ -96,9 +99,24 @@ func _fill_about(box: VBoxContainer) -> void:
 	var copy := UI.copies(UI.button(Lang.t("Copy the report"), func(): pass), func(): return text.text)
 	copy.name = "report_copy"
 	copy.hide()
+	var picture := VBoxContainer.new() # what was on screen (problem_shot.gd): shown with the public report when there is one
+	picture.name = "report_picture_box"
+	picture.hide()
+	var attach := UI.switch(Lang.t("Add this picture of your game"), true)
+	attach.name = "report_picture"
+	picture.add_child(attach)
+	var preview := TextureRect.new()
+	preview.name = "report_picture_preview"
+	preview.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	preview.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	preview.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	preview.custom_minimum_size = Vector2(240, 160)
+	preview.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	picture.add_child(preview)
+	picture.add_child(scr._rows._note(Lang.t("It shows only your game. Look at it first: names shown inside the game are in it too.")))
 	var public_note = scr._rows._note(Lang.t("The public report holds no saves, no ROM, no names and no addresses. Read it, then paste it into a bug report."))
 	public_note.hide()
-	var open_bug = UI.button(Lang.t("Open the bug form"), func(): ReportLink.open_bug(scr.cfg, ReportLink.current_values(str(scr._bundle().rom_record().id))))
+	var open_bug = UI.button(Lang.t("Open the bug form"), func(): _open_bug_form(picture.get_meta("shown") if picture.visible and attach.button_pressed else null))
 	open_bug.name = "report_open_bug"
 	open_bug.hide()
 	var crash_row := HFlowContainer.new() # one row for the two buttons: a second row would push the page past a 1440p window
@@ -110,12 +128,18 @@ func _fill_about(box: VBoxContainer) -> void:
 		copy.text = Lang.t("Copy the report")
 		copy.show()
 		public_note.hide()
+		picture.hide()
 		open_bug.hide())
 	show_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART # a long translation ("Mostra il registro degli arresti anomali") wraps instead of widening the page past a phone's view
 	show_log.custom_minimum_size.x = 160
 	crash_row.add_child(show_log)
 	var pub := UI.button(Lang.t("Public report"), func():
-		text.text = ReportPublic.current(scr._bundle(), scr.cfg, Lang.code)
+		text.text = ReportPublic.current(scr._bundle(), scr.cfg, Lang.code, ProblemShot.said(scr.config_path))
+		var shot: Image = ProblemShot.image(scr.config_path)
+		picture.visible = shot != null
+		if shot != null:
+			preview.texture = ImageTexture.create_from_image(shot)
+			picture.set_meta("shown", shot) # the one saved is this one, even if a newer one is kept while the page stays open
 		text.show()
 		copy.text = Lang.t("Copy the public report")
 		copy.show()
@@ -126,12 +150,30 @@ func _fill_about(box: VBoxContainer) -> void:
 	box.add_child(crash_row)
 	box.add_child(text)
 	box.add_child(public_note)
+	box.add_child(picture)
 	box.add_child(copy)
 	box.add_child(open_bug)
 	box.add_child(scr._rows._note(Lang.t("Paste it in a message to your helper: the app sends nothing.")))
 	if BetaScope.report_bundle_offered(): # the report zip with saves is not in this release's UI (beta_scope.gd); the public text report above stays
 		_fill_reports(box)
 
+
+# The bug form, with the picture saved first when the player left its switch on: the form takes a file only by hand
+func _open_bug_form(shot: Image) -> void:
+	var go := func(): ReportLink.open_bug(scr.cfg, ReportLink.current_values(str(scr._bundle().rom_record().id)))
+	if shot == null:
+		go.call()
+		return
+	var got := GamePicture.take(shot, "Tetherwalk problem", OS.has_feature("mobile"), ProblemShot.dir if ProblemShot.dir != "" else GamePicture.desktop_dir())
+	var said := Lang.t("The picture was not saved: the folder cannot be written.")
+	if str(got.get("saved", "")) == "folder":
+		said = Lang.t("The picture was saved here: %s") % str(got.path) + "\n" + Lang.t("Drag it into the form to attach it. The app sends nothing by itself.")
+	elif str(got.get("saved", "")) == "downloads":
+		said = Lang.t("Picture saved in Downloads.") + "\n" + Lang.t("Attach it to the form. The app sends nothing by itself.")
+	UI.choice(Lang.t("The picture of your game"), said, [
+		{"text": Lang.t("Open the bug form"), "kind": "primary", "on": go, "name": "ok"},
+		{"text": Lang.t("Cancel"), "cancel": true, "name": "cancel"},
+	], {"name": "report_picture_dialog", "owner": scr})
 
 func _bundle() -> ReportBundle:
 	if scr.bundle == null:

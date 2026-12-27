@@ -935,7 +935,7 @@ func stream_panel_checks() -> void:
 	var heads: Array = find_all(page, "Label", []).map(func(l): return l.text)
 	var switch: CheckBox = null
 	for cb: CheckBox in find_all(page, "CheckBox", []):
-		if cb.text.begins_with("Show a team panel"):
+		if cb.text == "Team panel over the game":
 			switch = cb
 	var title: LineEdit = page.find_child("stream_title", true, false)
 	ok("stream_panel_rows_on_the_overlays_page", heads.has("Streamer panel") and switch != null and not switch.button_pressed and title != null

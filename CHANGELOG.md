@@ -4,6 +4,99 @@ All notable changes to Tetherwalk are listed here, in the style of [Keep a Chang
 The first public repository is published as a single commit, so this file and the [development log](docs/devlog.md) tell the history that
 commit does not carry. The reasoning behind the main technical choices is in [design decisions](docs/design-decisions/README.md).
 
+## [Unreleased]
+
+## [0.1.0-alpha.4] - 2026-12-27
+
+- **Pair battles are much quicker**: a page of text stays under a second in every game (FireRed, LeafGreen and Radical Red kept it for two),
+  and A or B passes it at once on your own screen. FireRed, LeafGreen and Radical Red also lose 15 to 40 seconds of the link cable's pauses
+  per battle, and Emerald goes from the grass to the first menu about 7 seconds sooner. With a partner on alpha 3 both still see Emerald's
+  parade of parties.
+- **Fast-forward also speeds up battles**: the ones you fight alone, and pair battles when both players fast-forward (all three, with three
+  players). With only one doing it, a pair battle keeps its normal speed, and so do menus and shared scenes.
+- **A partner is recognised**: the first time you play with a saved partner after updating, the app asks whether it is them. After that it
+  knows them by itself, and another device using the same name cannot open or replace the saves you share.
+  If you answer No by mistake nothing is lost: **Saves > Older saves** takes you both back when you both say yes.
+- **Final Duel**: it opens with your partner's portrait and the Champion's battle music (Radical Red keeps its own portrait). Both players
+  see the score before it starts; after the first one you can ask for it wherever you are together, and after the League a hint in the home
+  town says someone is waiting. The winner wears a small crown with a ruby and sapphires in Emerald, FireRed and LeafGreen (on by default).
+- **Skin tone** and **clothes color** (red, blue, green, yellow or purple) for your character, seen by your partner too. Emerald, FireRed
+  and LeafGreen.
+- **Choose the three starters** (advanced, off by default): pick the Pokémon in each ball by name, for Emerald, FireRed and LeafGreen. The
+  rival takes one of the three, as in the original game. The game's own texts name them on the English Emerald, FireRed 1.0 and
+  LeafGreen 1.0; other copies keep the original names in those texts.
+- New profile **Soul Link, random encounters**.
+- **Game language**: with the same original game added in two languages, go on with your saved game in the other one. Tested between
+  English and Spanish in Emerald and FireRed; other pairs say they are untested.
+- **Play again** goes straight into your partner's room in a Local game or over a virtual network, with one row per partner.
+- **Join with a code** fills in the code or invitation you copied, in Local games too.
+- **Two players in one window** on a PC: **New game** offers it directly, a thin line separates the two pictures, and "Open another window"
+  uses your other monitor if you have one.
+- Settings are easier to find your way in: your own options (game speed, text speed, skin tone, auto-run) are together on "My game", the
+  randomizer has a section of its own, and the search answers to everyday words, in every language of the app.
+- The battle you watch says whose it is.
+- A problem report can carry a picture of the game and what the app last said. You see it before saving it, and the app sends nothing by
+  itself. The notice for a lost connection offers the report too.
+- When a Local game cannot be found or joined, the steps include the Windows firewall and say more about why.
+- Radical Red: an already patched file that was trimmed or had its header changed is restored and recognised, and a file that is not the
+  official 4.1 says so and what to add instead. A changed copy of 4.1 can now be tried in co-op, as changed copies of the original games
+  already can; the app says it is on trial.
+- When a join needs Radical Red and you do not have it, the app says that an already patched file is enough, and "Add it" takes that file, the
+  patch or a zip. The list of supported games names Radical Red.
+- Experimental: the OBS scene can take a Pokélink theme for your team and another for your partner's.
+- Experimental, off by default: "Play over the internet" (Settings > Network) brings back rooms with a code, where the host can remove a
+  player and Play again goes back in. It needs a game server, and none is included: write your own server's address, and take the server
+  and every app from the same version.
+
+### Fixed
+- A shared scene that takes a different path in each game (a full bag, an older app) now continues for every player, with two or three
+  players. In Lt. Surge's gym (FireRed and LeafGreen) the two switches in the trash cans now match in both games. Update both games.
+- Radical Red: picking starters from two different regions no longer locks the game. The region list waits for both players and asks
+  again until the picks match. Both players need this version.
+- Radical Red: in a wild battle fought together the second player's trainer leaves the screen and their Pokémon comes out as it should.
+- Radical Red: in pair battles each opponent's Pokémon now stands beside its own trainer, also when one is switched or replaced.
+- Radical Red: each player now has their own copy of the Pokémon that roams the region, a player who takes the story from their partner
+  included, also in a game already under way.
+- Pair battles now end correctly over a slow connection.
+- When both players meet a wild Pokémon at almost the same moment, one game could still, rarely, end on the game's "Communication
+  error" screen. It no longer does. Both players need this version.
+- A Gym Leader's TM reaches your friend even if they walk away or lose the connection while the Leader is still talking.
+- "Reusable TMs" now applies in FireRed and LeafGreen when a TM is taught from the Bag.
+- Nuzlocke and Soul Link: a catch in a wild pair battle now leaves the other player's first encounter of the area available. If that
+  player then fails theirs, the linked Pokémon is lost too. With one player on alpha 3, the new rule covers only the one who has this
+  version.
+- Soul Link: a failed first encounter on the starter's route no longer counts both starters as fallen. A save that lost them gets them
+  back once, when both players connect (not in Radical Red). A starter already moved to a box has to be taken out from the PC.
+- Story progress made just before or during a reconnection now ends up the same in both games. Update both games: a game left on alpha 3
+  does not have this correction.
+- Loading a save or going back now clears the story data of the partner's previous game.
+- The introduction now takes only your own character choice, not your partner's.
+- Professor Birch's place in Emerald is each player's own, so three players no longer get a "the games differ" notice for it. When each
+  plays their own story, going back to playing it together needs this version in both games.
+- A partner's game can only start scenes of the map you are on.
+- A pick or a request survives reopening the app or losing the connection: a fossil or a Fighting Dojo prize stays with the player who
+  chose it, and cannot be taken twice after the host leaves and comes back.
+- What a player had picked is free again when they quit, and the room's rules stay on when the host's connection drops.
+- Three players: picking fossils, a Dojo Pokémon or a starter now completes, and the notice names who holds the choice.
+- Three players: all three enter the Hall of Fame together, or none, with one joint save.
+- Three players: fixes to invitations, shared questions and lent Pokémon when somebody is away or comes back.
+- Three players: when both guests answered a locked rule at the same time, one no and one yes, the save of the one who said yes could be
+  marked as modified although nothing had changed.
+- Three players: when two go through different doors at the same moment, the third one goes with the player who leads.
+- The notice about a character your partner is talking to says who is talking and that you can talk when they finish; with three players,
+  it and "already took it" name the right player.
+- A dropped connection now says that this device lost it (in a Local game, that your partner's device cannot be reached) and that the app
+  tries again by itself. A first join that has not got in yet says "Connecting..." instead.
+- A trade cut off right before saving is now saved on both sides.
+- My games names your partner before the first joint save.
+- Two players in one window: each half now fills its side of the screen, and player 2's game opens in front of the welcome pages.
+- The app now stays open when a second player's game starts while a question about a partner is on screen.
+- With a keyboard, pressing L or R over and over with no A (as when the A key is taken for the A button) now shows the game's keys once more.
+- The settings search scrolls to the result it opens, and from the lobby finds the rules of a game.
+- Pokélink themes: Pokémon of Ruby and Sapphire's region (Hoenn) now show the right picture, Shedinja and Ninjask included, and an egg
+  shows "Egg" and an egg picture, keeping what will hatch from it hidden.
+- The mod asks less of the device during a pair battle.
+
 ## [0.1.0-alpha.3] - 2026-12-24
 
 - On Linux, the app no longer closes by itself after a cut in the connection.
@@ -11,8 +104,8 @@ commit does not carry. The reasoning behind the main technical choices is in [de
   window the second controller was left with nobody.
 - Radical Red: a duel or a pair battle no longer leaves you a tile away from where you were.
 - With the voice chat on, the app no longer freezes, now and then, when a player leaves or you close it.
-- On Windows the app can play and save when its folder has an accent in its name, as with a user called José. Before, it said there was no room
-  to save the game.
+- On Windows the app can play and save when its folder has an accent in its name, for example in the user's name. Before, it said
+  there was no room to save the game.
 - Moving to another phone or PC: "Save files" can copy every game on the device into one file and bring them all back, with their save files, rules, partner and checkpoints.
 - When together mode stops you because your partner is somewhere else, the notice says where they are, so you know where to go.
 - **Open the bug form** opens it with the app's version, your system, the kind of PC, the game and its language already filled in, and the
@@ -69,10 +162,11 @@ commit does not carry. The reasoning behind the main technical choices is in [de
 - When a phone joins a game that is already open, its sound comes out of the phone only, not out of the computer as well.
 - Playing on your own, "Join" is offered only while your partner's game is there, and a join with no answer leaves your game as it was.
 - Three players: leaving in the middle of a battle no longer leaves "A battle is on" over the next game.
-- Three players: in a new game's intro and in shared scenes, what one partner does is no longer taken for the other's: the character chosen,
-  the wait for a name, the text speed and the invitations. When one leaves, what the other had agreed to stays. Quick signals and
-  faint alerts name the right player, and so do the arrow and the request to load a save. The sound of somebody leaving plays also while
-  the other one stays. When both partners ask you to accept a story scene at the same time, neither is left waiting.
+- Three players: in a new game's intro and in shared scenes, what one partner does is no longer taken for the other's: the
+  character chosen, the wait for a name, the text speed and the invitations. When one leaves, what the other had agreed to stays.
+  Quick signals and faint alerts name the right player, and so do the arrow and the request to load a save. The sound of somebody
+  leaving plays also while the other one stays. When both partners ask you to accept a story scene at the same time, both requests
+  are settled.
 - What you play before your partner arrives is kept too: if their arrival loads your last save together, the game you had is in the Saves list.
   That list now names a game kept while your partner was away for what it is.
 - After a reset without saving, nothing of the game you lost follows you: no story request that answers by itself, and no change of map
@@ -84,13 +178,14 @@ commit does not carry. The reasoning behind the main technical choices is in [de
   has their own, also in a game already under way.
 - Emerald, FireRed, LeafGreen and Radical Red: a Pokémon the story gives once, such as Eevee or Beldum, is each player's own. If one of you
   took it before the other joined, the other found it already gone.
-- In Together mode, a player whose partner is elsewhere can walk into a Pokémon Center and up its stairs. Some of them held the player still.
+- In Together mode, a player whose partner is elsewhere can walk into a Pokémon Center and up its stairs. Before, some of them did
+  not allow it.
 - The Final Duel: whoever asks for it waits still until the answer. Talking to a trainer meanwhile stopped the duel from starting.
 - Battles together also say which item the partner used, what they caught, and that your partner fights on when your own Pokémon are all down.
 - Notices during play are read whole: a long one moves to the top and makes its text smaller, clear of the keys on a phone.
 - Emerald: when you play alone, Custom difficulty now also reaches the second trainer of a battle against two trainers.
-- A partner who resets or loads another save no longer leaves you waiting in a scene, at a door or in front of a text. A battle of theirs you
-  were watching ends with it, and nothing of the game they left reaches yours later.
+- When a partner resets or loads another save, your scene, door or text now goes on. A battle of theirs you were watching ends
+  with it, and nothing of the game they left reaches yours later.
 - The game's Menu says when nothing has been heard from the partner for 10 seconds.
 - Local game: a host who leaves to the menu and comes back finds the same room, with the same code. It used to open a new one, and the partner
   stayed in the old one.
@@ -121,14 +216,14 @@ commit does not carry. The reasoning behind the main technical choices is in [de
   and they have not, after ten seconds they are the one told that you are waiting.
 - While you wait at a door or stairs for your partner to follow, hold B to go back. Not at lifts, only with two players on the same version, and
   not in the Safari Zone.
-- When each of you stops at a different story moment waiting for the other, you are told which one has to go where. Not in free mode.
+- When each of you is at a different story moment that needs the other, you are told which one has to go where. Not in free mode.
 - If Extreme+ stops working in a battle, both players are told once after it, and it does not cost you the Hard badge.
 - A new room rule, "Hardest Pokémon to catch", raises the catch rate of rare Pokémon; common ones do not change and a ball can still fail. Off by
   default, and in Radical Red only with the mod's settings instead of the hack's.
 - Emerald, FireRed and LeafGreen: a new randomizer option, "Trainers' Pokémon evolve", with their level or fully evolved from level 30, 40 or 50.
   Off by default.
-- The random profiles, except IronMON, let HMs be used from the bag, so a team that cannot learn one does not leave you stuck. Random shops keep
-  evolution stones on sale where they were sold.
+- The random profiles, except IronMON, let HMs be used from the bag, so they also work with a team that cannot learn one. Random
+  shops keep evolution stones on sale where they were sold.
 - Locked achievements that count something show how far you are, such as 31 of 50.
 - The controller can type: press A on a text field of a handheld or a TV with no system keyboard and one comes up on screen.
 - Fast-forward goes up to x8. A device that cannot keep up goes back to x4 and says so.
@@ -221,12 +316,13 @@ Changes since the first alpha. Both players must update before they play togethe
 - A pair battle that your partner had already finished when their connection was lost now ends by itself for you too, and you keep what
   you gained in it, a caught Pokémon included.
 - A wild Pokémon you had just caught in a battle together is no longer lost when the connection drops before the battle ends: it stays yours.
-- Coming back after a drop during which your partner had reset their game no longer leaves you stuck at the next scene you share.
+- Coming back after a drop during which your partner had reset their game now continues correctly into the next scene you share.
 - With three players, a connection lost during the save that follows a trade, and then a reset or the app closed, no longer leaves one Pokémon in
   both games and the other in none: each game remembers its trades, and the one that lost it makes it again.
 - With three players, a connection lost at the exact moment of a shared save, followed by a reset, no longer sends the games back to the last
   save again and again.
-- With three players, a player who drops at the end of a lost battle no longer leaves the one who had lent Pokémon unable to move.
+- With three players, a player who drops at the end of a lost battle no longer takes control away from the one who had lent
+  Pokémon.
 - With three players, what a lent Pokémon gained while its player was cut off is kept, and the items spent in a cancelled battle come back.
 - The story of a game that was reset or left no longer enters the save loaded next.
 - With three players, a reset after another player had finished the battle no longer leaves the "who fights" card open.
@@ -248,7 +344,8 @@ Changes since the first alpha. Both players must update before they play togethe
 - In FireRed, LeafGreen and Radical Red, a pair who had never saved with START > SAVE began again from NEW GAME when both had closed the app.
   Coming back to the room now loads the latest point both of them have. The host needs this version.
 - A battle together that started while one of the two was in a Pokémon Center stopped in both games with "Communication error". It now starts.
-- When the other game stopped answering just as a battle together began, the game showed its own "Communication error" and then left that player unable to move. The battle is now cancelled and both can go on.
+- When the other game stopped answering just as a battle together began, the game showed its own "Communication error" and that
+  player lost control. The battle is now cancelled and both players continue.
 - When both players' Pokémon fainted in the same turn, each could choose the other's reserve, and the same Pokémon could come out twice. Each
   player now sends their own. In Radical Red's wild battles the second player can reach their reserves again.
 - 0.1.0-alpha.1 never announces a new version by itself (only Settings > About > Check for updates does). From this version on the app tells
@@ -273,9 +370,9 @@ Changes since the first alpha. Both players must update before they play togethe
 - A loaded game keeps its own money, healing and deliveries. With Permadeath and every box full, a fallen Pokémon stays marked until there is room.
 - FireRed and LeafGreen: while the recap of the last adventure is on screen, nothing of the other game is written over your own.
 - A map's own arrival scene no longer waits for your partner (Professor Birch starts on arrival at Route 101).
-- Emerald: when the host lost to the rival on Route 103 and was sent home alone, both players were shut in: the door kept the host inside and
-  the story kept the partner outside. The door now opens. In 0.1.0-alpha.1, the host can switch on Individual mode to get out.
-  With three players, the same now happens when only one of them was sent home.
+- Emerald: when the host lost to the rival on Route 103 and was sent home alone, the door kept the host inside while the story
+  kept the partner outside. The door now opens. In 0.1.0-alpha.1, the host can switch on Individual mode to get out. With three
+  players, the same now happens when only one of them was sent home.
 - Difficulty in a battle together against two trainers: with Extreme the battle stopped in its first turn and was cancelled in the end. In
   FireRed, LeafGreen and Radical Red the chosen difficulty did not reach these battles, and one opponent could send in the other's Pokémon.
 - FireRed and LeafGreen: the difficulty made for these games was never loaded in the app. It is now, and it also changes the battles you fight
@@ -286,13 +383,13 @@ Changes since the first alpha. Both players must update before they play togethe
   back to the last automatic save. Continue now keeps the newer save when both games hold it.
 - On the first route of the story, the first player to arrive now waits there for the partner, and the scene starts for both when the partner
   comes. Before, both had to walk in at almost the same moment.
-- FireRed and LeafGreen: in the laboratory, a player who heads for the door while the partner waits for their choice of starter is told so at once
-  and goes back one step, free to choose. Before, both could stay waiting.
-- FireRed, LeafGreen and Radical Red: if a partner restarted their game while you waited for them to choose a starter, a fossil or the dojo's
-  prize, neither of you could go on. You are now taken back to your last save together, and both choose again.
+- FireRed and LeafGreen: in the laboratory, a player who heads for the door while the partner waits for their choice of starter is
+  told so at once and goes back one step, free to choose. Before, the choice could remain open on both sides.
+- FireRed, LeafGreen and Radical Red: if a partner restarted their game while you waited for them to choose a starter, a fossil or
+  the dojo's prize, the story could not continue. You are now taken back to your last save together, and both choose again.
 - A starter or fossil that cannot be picked now says why, and a partner drawn aside no longer blocks the way.
 - Three players: a settings request is answered to the player who asked, and a battle of two no longer ends because of the third one.
-- "Ask first": two or three players who pressed into the same door at once no longer stay waiting for each other.
+- "Ask first": two or three players who pressed into the same door at once are now let through.
 - With Permadeath, Soul Link or lives, a Ninjask and the Shedinja that came from it count as one Pokémon: with both in the same party, if one
   faints, both count as fallen. Seen in a test on Emerald, not yet in a real battle; Radical Red uses the same code and has not been tried.
 - Radical Red with Permadeath, Soul Link or lives: a fallen Pokémon could be copied over others in the PC. It now stays in the party at 0 HP.
@@ -312,17 +409,19 @@ Changes since the first alpha. Both players must update before they play togethe
 - With permadeath or lives, losing a pair battle could bring the last Pokémon that fainted back alive and spend no life.
 - Continuing together right after a shared save no longer goes back to an older one when your partner's game gets in a moment before yours, and a
   game left on purpose for an older save does not come back after a save that failed.
-- After a trainer battle in which a Pokémon gained a level, the talk that follows no longer leaves one player waiting for the other to finish it.
+- After a trainer battle in which a Pokémon gained a level, the talk that follows now completes for both players.
 - FireRed and LeafGreen: a trainer you had beaten could be waiting to fight again after Continue.
-- A text or question that only one of you had just seen no longer leaves both games waiting for ever when you then reach it together.
-- A warp or a short lost connection in the middle of a scene you watch together no longer leaves both games waiting at different questions.
+- A text or question that only one of you had just seen now continues correctly when you then reach it together.
+- A warp or a short lost connection in the middle of a scene you watch together no longer leaves the two games at different
+  questions.
 - A long lost connection in the middle of a scene you watch together no longer leaves the two games at different points of the story.
 - An automatic save is no longer kept while something your partner sent you is still on its way.
-- Three players: a lost connection while a save is loading, or while choosing who fights, leaves a player in another save or unable to move far
-  less often (one case is under Known limits), and an item used while the third player was away is spent once.
-- A partner who resets the game is no longer waited for in a shared scene or question.
-- In a scene you watch together, one lost message no longer keeps your partner waiting.
-- If your partner left while you were in a menu or a battle, their request to watch a scene could leave you standing and waiting later.
+- Three players: a lost connection while a save is loading, or while choosing who fights, now far less often leaves a player in
+  another save or without control (one case is under Known limits), and an item used while the third player was away is spent
+  once.
+- A shared scene or question now goes on when a partner resets the game.
+- In a scene you watch together, one lost message no longer delays your partner.
+- If your partner left while you were in a menu or a battle, their request to watch a scene could hold you up later.
 - A damaged list of gifts waiting to be delivered is read from its spare copy, and you are told when a gift is lost.
 - A host whose only network is a virtual network now sees the address to give the other player.
 - Playing over a virtual network: the join messages say that codes change, when another VPN may be in the way and that both must be in the same network; a pasted message with the link, or the text of the join QR, fills the code and the address.
@@ -339,8 +438,8 @@ Changes since the first alpha. Both players must update before they play togethe
   two separate networks. An Android tablet has also played with a Linux computer over Tailscale. Windows, phones and other programs have not
   been tried.
 - Radmin VPN has not been tried, and neither have two homes with different internet connections.
-- A pair stuck in the truck, on the stairs or waiting for each other with 0.1.0-alpha.1: update both devices, open Saves and press Load on the
-  newest autosave. Do not start a new game.
+- A 0.1.0-alpha.1 game that does not advance in the truck, on the stairs or while each side expects the other: update both
+  devices, open Saves and press Load on the newest autosave. Do not start a new game.
 - While only one of you has updated, Saves can say there are no copies yet. They are still on the device and show once both have updated.
 - If your partner's app closes and you keep playing, save from the game's own menu before they come back: joining again loads the newest save
   you both have.
@@ -355,10 +454,10 @@ Changes since the first alpha. Both players must update before they play togethe
   again.
 - With three players (experimental), a Pokémon can end up in two games: you trade, load together a save from before that trade, and then one
   of you resets and presses Continue. Until it is fixed, do not load a save from before a trade with three.
-- FireRed, LeafGreen and Radical Red with three players (experimental): at a choice between two things, such as the Mt. Moon fossils or the
-  Fighting Dojo's prize, the third player gets neither and the game stops for all three. Before anyone chooses, the host opens Settings and
-  sets Story to Individual: then all three get theirs. Once stopped, that does not free you: close the game without saving and go back to
-  your last save. With two players it does not happen.
+- FireRed, LeafGreen and Radical Red with three players (experimental): at a choice between two things, such as the Mt. Moon
+  fossils or the Fighting Dojo's prize, the third player gets neither and the game stops for all three. Before anyone chooses, the
+  host opens Settings and sets Story to Individual: then all three get theirs. Once it has stopped, that setting does not help:
+  close the game without saving and go back to your last save. With two players it does not happen.
 - With three players, a cut right as a shared scene starts can leave someone without that scene's money or common items. Key items and HMs
   always arrive.
 - Radical Red with Permadeath, Soul Link or lives: a fallen Pokémon stays in the party at 0 HP.

@@ -13,6 +13,8 @@ const BuildInfo := preload("res://build_info.gd")
 # Every link to a web form of the project (translation, bug) is built from ISSUES_URL: GitHub Issues is the one place feedback goes.
 const REPO := "tetherwalk/tetherwalk"
 const ISSUES_URL := "https://github.com/" + REPO + "/issues"
+# A report about a person is private: the contact of the website's about page, never a public issue
+const CONTACT_URL := "https://tetherwalk.com/about/"
 const FORM := "translation.yml"
 const BUG_FORM := "bug_report.yml" # the public report (report_public.gd) is pasted into this form
 const LANGUAGE_NAMES := {"es": "Spanish (es)", "fr": "French (fr)", "de": "German (de)", "it": "Italian (it)",
@@ -40,6 +42,10 @@ static func url(code: String, screen: String) -> String:
 static func open(code: String, screen: String) -> int:
 	var u := url(code, screen)
 	return shell_open.call(u) if shell_open.is_valid() else OS.shell_open(u)
+
+
+static func open_contact() -> int:
+	return shell_open.call(CONTACT_URL) if shell_open.is_valid() else OS.shell_open(CONTACT_URL)
 
 
 ## The five values the app knows about itself, by field id; what it does not know is left out. Never anything the player typed, a name,

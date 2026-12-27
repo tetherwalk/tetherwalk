@@ -132,6 +132,7 @@ const list = (a, n, ok) => Array.isArray(a) && a.length === n && a.every(ok);
 const whole = (x) => Number.isSafeInteger(x) && x >= 0;
 const sound = (r) => r && typeof r.code === 'string' && (r.n === 2 || r.n === 3) && list(r.saved, r.n, whole) && list(r.next, r.n, whole) &&
   list(r.q, r.n, (q) => Array.isArray(q) && q.every((it) => it && typeof it === 'object')) && list(r.vk, 3, (k) => k === null || typeof k === 'string') &&
+  (r.later === undefined || list(r.later, 3, (l) => Array.isArray(l) && l.every((k) => typeof k === 'string'))) &&
   (r.seen === undefined || soundSeen(r.seen, r.n)) &&
   (r.pair === undefined || /^[0-9a-f]{64}$/.test(r.pair)) &&
   (r.invite === undefined || typeof r.invite === 'string') &&

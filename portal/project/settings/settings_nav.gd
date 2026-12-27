@@ -6,11 +6,14 @@ extends RefCounted
 
 const Lang := preload("res://lang.gd")
 const OptionMeta := preload("res://option_meta.gd")
+const Settings := preload("res://settings.gd")
+const SoundPrefs := preload("res://sound_prefs.gd")
 const UI := preload("res://ui.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
 const SearchWords := preload("res://settings/search_words.gd")
 const ACCENTED := "áàâäãéèêëíìîïóòôöõúùûüñçąćęłńśźżğışё"
 const BARE := "aaaaaeeeeiiiiooooouuuuncacelnszzgisе"
+const START_KEY := "ui/default_profile" # the starting settings of a new game: in the header of the rules, not on a page
 
 var scr # the screen this helper works for
 
@@ -114,7 +117,7 @@ func _fill_search() -> void:
 	var hits: int = found[0].size() + found[1].size()
 	for f in found[0] + found[1]:
 		var key: String = f[0].key
-		var b := UI.button("%s · %s" % [f[0].label, Lang.t(f[1])], func(): _go_to(key))
+		var b := UI.button("%s · %s" % [f[0].label, f[1]], func(): _go_to(key))
 		b.name = "hit_" + key.replace("/", "_")
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		b.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -147,8 +150,19 @@ func _matches(words: PackedStringArray, in_desc: bool) -> Dictionary:
 		if not _level_ok(r.key):
 			above += 1
 			continue
-		found[0 if _has_all(label, words) else 1].append([r, cat])
+		found[0 if _has_all(label, words) else 1].append([r, _place(r, cat)])
 	return {"found": found, "above": above}
+
+
+# Where a hit is, in the words of the screen: the page where a category has several (two pages may each have a "Style"), else the category
+func _place(r: Dictionary, cat: String) -> String:
+	if r.get("of_a_save", false):
+		return Lang.t("Rules of a save file")
+	var page := str(r.page)
+	if page == Settings.PAGE_CHEATS:
+		return Lang.t(page)
+	var mine: Array = scr.CAT_PAGES.get(_cat_of(page), [])
+	return Lang.t(SoundPrefs.page_text(page)) if mine.size() > 1 and _cat_of(page) != "Rules" else Lang.t(cat)
 
 
 ## A text as the search compares it: small letters, no accents ("musica" finds "Música")
@@ -178,6 +192,16 @@ func _cards() -> Array:
 	for r in scr.regs:
 		if is_instance_valid(r.node):
 			out.append(r)
+	# what this screen does not draw is still found: the rules, which are in each save file, and the cheats while cheat mode is off
+	var lobby: bool = scr.scope == scr.SCOPE_LOBBY
+	if scr.scope != scr.SCOPE_GAME and not out.any(func(r): return r.key == START_KEY): # its header is there only while the rules are open
+		for e in UiPrefs.rows([START_KEY.trim_prefix("ui/")]):
+			out.append({"key": START_KEY, "node": null, "label": Lang.t(str(e.label)), "page": Settings.PAGE_COMMON, "desc": Lang.t(str(e.get("desc", ""))),
+				"of_a_save": false})
+	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS] if lobby else [Settings.PAGE_CHEATS]:
+		for e in scr.settings.live_entries(page, Settings.OWNER_SLOT):
+			if not scr.rows.has(e.id):
+				out.append({"key": e.id, "node": null, "label": Lang.t(str(e.label)), "page": page, "desc": Lang.t(str(e.get("desc", ""))), "of_a_save": lobby})
 	return out
 
 
@@ -189,12 +213,23 @@ func _go_to(key: String) -> void:
 		scr.search_field.text = ""
 		scr.query = ""
 		scr.show_page(r.page)
+		if r.node == null or key == START_KEY: # its page says how to get to it; the rules' own header has the list of save files
+			var pick = scr.rules_head.find_child("save_pick", true, false) if r.get("of_a_save", false) else null
+			if key == START_KEY:
+				pick = scr.rules_head.find_children("*", "OptionButton", true, false).back()
+			if pick != null:
+				pick.grab_focus()
+			return
 		var section := _section_of(key)
 		if section != "" and scr._collapsed(r.page, section): # closed by the player, or closed by default on a long page
 			scr._toggle_section(r.page, section)
 		var sc = scr.tabs.get_node(NodePath(r.page)) as ScrollContainer
 		if sc != null:
-			sc.ensure_control_visible.call_deferred(r.node)
+			var tree: SceneTree = scr.get_tree() # the screen may close meanwhile
+			for i in 2: # the page and the section just opened: their rows have their places after the layout, not before
+				await tree.process_frame
+			if is_instance_valid(sc) and is_instance_valid(r.node):
+				sc.ensure_control_visible(r.node)
 		return
 
 

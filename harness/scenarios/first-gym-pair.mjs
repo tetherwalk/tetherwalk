@@ -12,8 +12,8 @@
 import { join } from 'node:path';
 import { Duo } from '../lib/duo.mjs';
 import { KEY, LOCAL } from '../lib/emu.mjs';
-import { A, pos, posStr, inOverworld, givePokemon, warpVia, flag, flagSet, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
-import { sym, K, PLACE, flagId } from '../lib/addr.mjs';
+import { A, pos, posStr, inOverworld, givePokemon, warpVia, flag, flagSet, bagCount, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
+import { sym, K, PLACE, FAMILY, flagId } from '../lib/addr.mjs';
 import { msgAny } from '../lib/msg.mjs';
 
 // a game whose gym pair is not there yet has no PLACE.gym
@@ -154,7 +154,8 @@ export default async function (t, states) {
       + (enemy.equals(enemyB) ? '' : `; B differs at ${[...enemy.keys()].filter((i) => enemy[i] !== enemyB[i]).slice(0, 12).map((i) => `${Math.floor(i / 100)}+${i % 100}`).join(' ')} (B levels ${lv(enemyB)})`));
     const mp = async (e) => { const b = await e.rr(MULTI_PARTNER, 3 * MP_SIZE); return [0, 1, 2].map((i) => b.readUInt16LE(i * MP_SIZE)).join(','); };
     const spSel = (p, sel) => sel.split(',').map((s) => p[Number(s) - 1].sp).join(',');
-    if (G.showcase === false) t.note('the party showcase (gMultiPartnerParty): not on this game (design A skips it; the battle party below shows the partner\'s 3)');
+    // Emerald parades both parties only with a partner of an earlier build (pair-battle-entry); FireRed never does
+    if (!((process.env.COOP_LUA_A || process.env.COOP_LUA_B) && FAMILY !== 'frlg')) t.note('no parade of both parties (gMultiPartnerParty): the battle party below shows the partner\'s 3');
     else t.check('the game shows each one the partner\'s 3 (gMultiPartnerParty = the other\'s choice)',
       (await mp(d.A)) === spSel(party0[1], selB) && (await mp(d.B)) === spSel(party0[0], selA), `A sees ${await mp(d.A)}, B sees ${await mp(d.B)}`);
     const bp = await party(d.A);
@@ -184,6 +185,10 @@ export default async function (t, states) {
     t.check(`${LEADER} ends up defeated in both (and ${GYM_TRAINER} too: the gym script marks all the gym's trainers, as in the original)`,
       (await flag(d.A, TFLAG + ROXANNE)) === 1 && (await flagSet(d, d.B, TFLAG + ROXANNE)) === 1 && (await flag(d.A, TFLAG + MARC)) === 1 && (await flagSet(d, d.B, TFLAG + MARC)) === 1,
       `${LEADER} A ${await flag(d.A, TFLAG + ROXANNE)} B ${await flag(d.B, TFLAG + ROXANNE)}; ${GYM_TRAINER} A ${await flag(d.A, TFLAG + MARC)} B ${await flag(d.B, TFLAG + MARC)}`);
+    // Roxanne's and Brock's TM is the same item (TM39): A's script gives it, B gets the delivery
+    await d.until(async () => (await bagCount(d.B, 327)) === 1, { max: 600 });
+    t.check(`${LEADER}'s TM is in both bags, once`, (await bagCount(d.A, 327)) === 1 && (await bagCount(d.B, 327)) === 1,
+      `A ${await bagCount(d.A, 327)} B ${await bagCount(d.B, 327)}; ${[...d.A.logs, ...d.B.logs].filter((l) => /delivery|shared scene/.test(l)).slice(-6).join(' / ')}`);
     // the run record of each save marks the leader as beaten together (lib/runrec.lua: the achievement of the eight leaders counts them)
     const marks = [];
     for (const e of [d.A, d.B]) marks.push(await lua(e, 'local L = require("lib.achieve").ledger(coop.client.env.mem); return L and tostring(L.leaders)'));

@@ -177,17 +177,24 @@ end
 -- sites give a FOURTH species chosen on a card, so the fourth Pokemon of the room is never a copy of the rival's. A duo never comes here.
 -- claims = { [seat] = ball }. A table of two seats is a duo's and the rules above never apply to it.
 
+--- A pick of fewer things than players (FireRed's two fossils, the dojo's two Pokémon): nothing is left over for the third. Seats 0
+--- and 1 take one each, as two players do, in any order; seat 2 takes the one it wants of the two and holds it from nobody.
+---@param n integer? how many things the pick has (nil = the three starters)
+---@return boolean
+function M.trio_short(n) return n ~= nil and n < 3 end
+
 --- The host takes seat `who`'s request for ball `p`. A ball one seat holds is refused to the others, and the left-over seat (2) can hold nothing but the left-over ball.
 ---@param claims table { [seat] = ball }
 ---@param who integer seat 0-2
 ---@param p integer? the ball; nil releases the claim
+---@param n integer? as in `M.trio_others`
 ---@return boolean granted true when granted (or released)
-function M.trio_claim(claims, who, p)
+function M.trio_claim(claims, who, p, n)
   if p == nil then claims[who] = nil; return true end
-  for seat, b in pairs(claims) do
-    if seat ~= who and b == p then return false end
+  for _, b in ipairs(M.trio_others(claims, who, n)) do
+    if b == p then return false end
   end
-  if who == 2 then
+  if who == 2 and not M.trio_short(n) then
     local t = M.trio_leftover(claims)
     if t == nil or p ~= t then return false end
   end
@@ -200,17 +207,19 @@ end
 ---@return integer? ball nil until both seats hold one
 function M.trio_leftover(claims)
   local a, b = claims[0], claims[1]
-  if a == nil or b == nil or a == b then return nil end
-  return M.third(a, b)
+  if a == nil or b == nil then return nil end
+  return M.rival_of(a, b) -- the same ball twice (two games that chose apart): the rival's rule for it, so that seat 2 always has one
 end
 
 --- The balls the other seats hold, seen from `seat`, as `M.pick_box`'s `other` list.
 ---@param claims table { [seat] = ball }
 ---@param seat integer
+---@param n integer? how many things the pick has (nil = three)
 ---@return integer[]
-function M.trio_others(claims, seat)
+function M.trio_others(claims, seat, n)
   local out = {}
-  for s = 0, 2 do
+  if seat == 2 and M.trio_short(n) then return out end
+  for s = 0, M.trio_short(n) and 1 or 2 do
     if s ~= seat and claims[s] ~= nil then out[#out + 1] = claims[s] end
   end
   return out
@@ -219,8 +228,10 @@ end
 --- True while the seat's confirm must wait (`pick_box` refuse = 1): seat 2 until seats 0 and 1 hold their balls, seat 1 until seat 0 holds its own (host first).
 ---@param claims table { [seat] = ball }
 ---@param seat integer
+---@param n integer? as in `M.trio_others`
 ---@return boolean
-function M.trio_waits(claims, seat)
+function M.trio_waits(claims, seat, n)
+  if M.trio_short(n) then return false end
   if seat == 1 then return claims[0] == nil end
   if seat == 2 then return M.trio_leftover(claims) == nil end
   return false
@@ -232,12 +243,13 @@ end
 ---@param granted boolean
 ---@param confirm table? see `M.pick_box`
 ---@param on integer? see `M.pick_box`
+---@param n integer? as in `M.trio_others`
 ---@return integer taken
 ---@return integer refuse
-function M.trio_pick_box(claims, seat, granted, confirm, on)
+function M.trio_pick_box(claims, seat, granted, confirm, on, n)
   local mine = claims[seat]
-  local taken, refuse = M.pick_box(mine, granted, M.trio_others(claims, seat), confirm, on)
-  if seat == 2 then
+  local taken, refuse = M.pick_box(mine, granted, M.trio_others(claims, seat, n), confirm, on)
+  if seat == 2 and not M.trio_short(n) then
     -- only the left-over ball can be seat 2's: every other one is shown as taken once it is known
     local t = M.trio_leftover(claims)
     if t ~= nil then
@@ -245,7 +257,7 @@ function M.trio_pick_box(claims, seat, granted, confirm, on)
       if confirm and confirm.yes then refuse = confirm.sel ~= t and 2 or (granted and 0 or 1) end
     end
   end
-  if confirm and confirm.yes and refuse == 0 and M.trio_waits(claims, seat) then refuse = 1 end
+  if confirm and confirm.yes and refuse == 0 and M.trio_waits(claims, seat, n) then refuse = 1 end
   return taken, refuse
 end
 
@@ -273,7 +285,7 @@ function M.trio_line(seat, a, balls, l)
   if l ~= nil and (seat == 2 or l ~= a) then return M.line_of(l) end
   local b0, b1 = balls[0], balls[1]
   if seat == 0 then b0 = a elseif seat == 1 then b1 = a end
-  if b0 ~= nil and b1 ~= nil and b0 ~= b1 then return M.line_of(M.third(b0, b1)) end
+  if b0 ~= nil and b1 ~= nil then return M.line_of(M.rival_of(b0, b1)) end
   if seat == 2 then return M.line_of(a) end
   return M.line_of((a + 2) % 3)
 end

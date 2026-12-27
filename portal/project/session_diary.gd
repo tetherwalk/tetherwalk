@@ -83,8 +83,9 @@ static func _write(s: Dictionary) -> void:
 ## The name of who a slot is played with, as My games says it (my_games.gd): the friends entry of the slot's pair, else the
 ## record's partner
 static func partner_name(store: SlotStore, sha1: String, slot: int, cfg: ConfigFile, friends: Array) -> String:
-	var name := str(store.get_slot(sha1, slot, cfg).get("partner", ""))
-	var pairs := MyGames.pairs_of(store.lib, sha1, slot)
+	var rec := store.get_slot(sha1, slot, cfg)
+	var name := str(rec.get("partner", ""))
+	var pairs := MyGames.all_pairs(store.lib, sha1, slot, rec)
 	for f: Dictionary in friends:
 		if str(f.get("pair", "")) != "" and pairs.has(str(f.pair)) and str(f.get("name", "")) != "":
 			return str(f.name)

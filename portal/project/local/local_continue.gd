@@ -139,7 +139,10 @@ func _continue_failed() -> void:
 		title = JoinGame.scan_title(partner)
 		steps = JoinGame.scan_steps(partner)
 	var saved := Portal.parse_server(str(scr.continue_plan.get("addr", "")))
-	if not saved.has("error") and scr.is_far(str(saved.host), scr.ifaces_of.call()):
+	var far: bool = not saved.has("error") and scr.is_far(str(saved.host), scr.ifaces_of.call())
+	if not far and not saved.has("error") and not bool(scr.continue_plan.get("hotspot", false)) and seen in ["old", "denied", "quiet"]: # on the same Wi-Fi too: that address answered, and this is how
+		scr._say_far_fail(str(saved.host), seen, true)
+	elif far:
 		# the last host was on a virtual network: say why, and ask for nothing but its address in case it changed
 		scr._say_far_fail(str(saved.host), seen, true, "", [Lang.t("If the host's address has changed, type the new one.")] if seen == "" else [])
 		if seen == "":

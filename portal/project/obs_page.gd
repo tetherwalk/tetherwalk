@@ -8,6 +8,7 @@ extends RefCounted
 const CodeCover := preload("res://code_cover.gd")
 const UI := preload("res://ui.gd")
 const ObsPrefs := preload("res://obs_prefs.gd")
+const ObsThemes := preload("res://obs_themes.gd")
 const Lang := preload("res://lang.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const Notices := preload("res://notices.gd")
@@ -414,6 +415,26 @@ static func import_picked(box: Node, c: Node, path: String, redraw: Callable) ->
 	return r
 
 
+## One drop-down per player: our own team (first) or a Pokelink theme that measured readable in our slots (obs_themes.gd)
+static func _theme_pickers(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Dictionary, redraw: Callable) -> void:
+	for i in 2:
+		var side := "me" if i == 0 else "partner"
+		var lbl := Label.new()
+		lbl.text = L["mix_theme_" + side]
+		box.add_child(lbl)
+		var values: Array = [""] + ObsThemes.THEMES.keys()
+		var pick := OptionButton.new()
+		pick.name = "PokelinkTheme_" + side
+		pick.set_meta("opt_id", "obs/pl_" + side)
+		for id in values:
+			pick.add_item(L["mix_own"] if id == "" else str(id).replace("-", " ").capitalize())
+		pick.select(maxi(0, values.find(prefs.theme_me if side == "me" else prefs.theme_partner)))
+		pick.item_selected.connect(func(i: int) -> void:
+			c.set_theme(side, values[i])
+			redraw.call())
+		box.add_child(pick)
+
+
 # The Pokélink section: the credit, the switch and, while the switch and the OBS view are on, the three theme addresses with
 # Copy buttons, how many themes are connected and the last refusal in words. The addresses are rebuilt on every redraw, so a change of
 # the port or of the player names shows at once.
@@ -446,6 +467,7 @@ static func _pokelink(box: VBoxContainer, c: Node, prefs: ObsPrefs, L: Dictionar
 	if not c.is_on():
 		box.add_child(UI.label(L.pokelink_need_obs, "DimLabel"))
 		return
+	_theme_pickers(box, c, prefs, L, redraw)
 	box.add_child(UI.label(L.pokelink_setup, "DimLabel"))
 	var rows := [
 		["me", L.pokelink_one % ObsPrefs.PL.username("me", prefs), func(): return prefs.pokelink_url(ObsPrefs.POKELINK_ONE, ["me"])],

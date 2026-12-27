@@ -19,7 +19,13 @@ const DIR := "res://mods/"
 
 # The only record ids the app ever hands to the client (COOP_ROM_BASE): one per manifest.
 const RECORDS := ["bped", "bpee", "bpef", "bpei", "bpes", "bpgd", "bpge", "bpge1", "bpgf", "bpgi", "bpgs", "bprd", "bpre", "bpre1",
-	"bprf", "bpri", "bprs"]
+	"bprf", "bpri", "bprs", "rr41"]
+
+# Manifests of the hacks the app ships, made from their official image. A changed copy of one carries the clean game's code, so it is
+# compared with the game first and, when that says "play alone", with the hack. Against its hack only a change the comparison can
+# vouch for passes (level A: same size, every code byte and every dependency as they were); anything else plays alone.
+const HACK_RECORDS := ["rr41"]
+const HACKS_OVER := {"bpre": "rr41"} # the game's record -> the hack built on it
 
 static var manifest_dir := DIR # tests point it elsewhere
 
@@ -27,11 +33,18 @@ static var manifest_dir := DIR # tests point it elsewhere
 # Which manifest a verdict was reached with: the format version and the manifest's own checksum (its last 20 bytes). A stored verdict
 # with another stamp is stale.
 static func stamp(record: String) -> String:
+	var out := "%d:%s" % [VERSION, _manifest_sum(record)]
+	var hack: String = HACKS_OVER.get(record, "") # the game's verdict also depends on the hack's manifest
+	var other := _manifest_sum(hack)
+	return out if other == "none" else out + "+" + other
+
+
+static func _manifest_sum(record: String) -> String:
 	var f := FileAccess.open(manifest_dir + record + ".bin", FileAccess.READ) if RECORDS.has(record) else null
 	if f == null or f.get_length() < 20:
-		return "%d:none" % VERSION
+		return "none"
 	f.seek(f.get_length() - 20)
-	return "%d:%s" % [VERSION, f.get_buffer(20).hex_encode()]
+	return f.get_buffer(20).hex_encode()
 
 
 # The verdict a modified game's entry holds, {level, why, record}; {} when there is none or its manifest changed since
@@ -71,7 +84,13 @@ static func check_image(image: PackedByteArray) -> Dictionary:
 	var path := manifest_dir + id + ".bin"
 	if not FileAccess.file_exists(path):
 		return _answer("R", "not_supported")
-	return check(image, FileAccess.get_file_as_bytes(path))
+	var out := check(image, FileAccess.get_file_as_bytes(path))
+	var hack: String = HACKS_OVER.get(id, "")
+	if out.level == "S" and hack != "" and FileAccess.file_exists(manifest_dir + hack + ".bin"):
+		var as_hack := check(image, FileAccess.get_file_as_bytes(manifest_dir + hack + ".bin"))
+		if as_hack.level == "A":
+			return as_hack
+	return out
 
 
 # `full` skips the shortcut for an image identical to the clean game, so a test can see that every comparison passes.
@@ -146,6 +165,8 @@ static func check(image: PackedByteArray, manifest: PackedByteArray, full := fal
 	out.groups = groups
 	out.refused = refused
 	out.scripts_changed = changed_scripts
+	if HACK_RECORDS.has(m.id) and (out.level != "A" or size != m.size):
+		out.level = "S"
 	return out
 
 

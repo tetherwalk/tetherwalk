@@ -8,6 +8,7 @@ const MainSource := preload("res://tests/main_source.gd")
 const Codec := preload("res://battle_codec.gd")
 const Pic := preload("res://battle_pic.gd")
 const Link := preload("res://battle_link.gd")
+const TrioRoom := preload("res://trio_room.gd")
 const Recorded := preload("res://battle_pic_main.gd")
 const FRAME_MS := Link.FRAME_MS
 const KEEPALIVE_MS := Link.KEEPALIVE_MS
@@ -70,6 +71,17 @@ func _initialize() -> void:
 	ok("command_slot_takes_room", pic.command_slot.size.y == 100.0 and pic.picture.size.y == 220.0 and pic.command_slot.position.y == 220.0, "%s %s" % [pic.command_slot.size, pic.picture.size])
 	pic.set_command_height(9999.0)
 	ok("command_slot_capped", pic.command_slot.size.y <= 160.0 and pic.picture.size.y >= 160.0)
+	pic.set_command_height(0.0)
+	var room := TrioRoom.new()
+	for seat in TrioRoom.SEATS: # the watched player's name, in the three positions, in a strip above the picture
+		pic.set_who(room.name_of(seat))
+		ok("watched_name_is_read_%d" % seat, pic.who.visible and pic.who.text == "Watching Player %d's battle" % (seat + 1), pic.who.text)
+		ok("name_does_not_cover_the_game_%d" % seat, pic.who.size.y > 0.0 and pic.picture.position.y >= pic.who.size.y and pic.picture.position.y + pic.picture.size.y == 320.0, "%s %s" % [pic.who.size, pic.picture.position])
+	room.seats[1].name = "Ana"
+	pic.set_who(room.name_of(1))
+	ok("a_given_name_is_the_one_read", pic.who.text == "Watching Ana's battle", pic.who.text)
+	pic.set_who("")
+	ok("no_name_no_strip", not pic.who.visible and pic.picture.position.y == 0.0 and pic.picture.size.y == 320.0)
 	# the link: who connects and who stays quiet
 	var link := Link.new()
 	root.add_child(link)

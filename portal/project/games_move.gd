@@ -60,7 +60,7 @@ static func copy(screen: Control) -> void:
 		lines.push_front(Lang.t("There is no saved game on this device to copy."))
 		screen._info("games_none_dialog", title, "\n".join(lines))
 		return
-	lines.push_front(Lang.t("Keep it to yourself: it holds your saved games, your partner's name and the words and addresses you two connect with."))
+	lines.push_front(Lang.t("Do not give this file to anybody: whoever has it can get into your shared games as you. It holds your saved games and your partner's name."))
 	lines.push_front(Lang.t("Every game on this device goes into one file: saved games, their rules, checkpoints and achievements. No game file (ROM) is in it."))
 	if c.bytes > GamesFile.BIG:
 		lines.append(Lang.t("It is a big file: about %d MB.") % ceili(c.bytes / 1048576.0))
@@ -85,7 +85,7 @@ static func write(screen: Control, path: String) -> void:
 	g.mark_copied(c)
 	screen.changed.emit()
 	screen.refresh()
-	var lines: Array = [Lang.t("Saved as %s.") % screen._shown_path(path), Lang.t("Keep it to yourself: it holds your saved games, your partner's name and the words and addresses you two connect with."),
+	var lines: Array = [Lang.t("Saved as %s.") % screen._shown_path(path), Lang.t("Do not give this file to anybody: whoever has it can get into your shared games as you. It holds your saved games and your partner's name."),
 		Lang.t("On the other device, add one of your games, then open \"Save files\" and choose \"Bring my games from a file...\".")]
 	for name: String in c.unreadable:
 		lines.append(Lang.t("Could not read %s: it is not in the file.") % name)

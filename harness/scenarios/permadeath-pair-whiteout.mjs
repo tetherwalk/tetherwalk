@@ -18,7 +18,8 @@ const WEAK = { level: 2, exp: 8, hp: 1, stat: 1, moves: [[45, 40]] };
 const PARTY_CB2 = fn('CB2_UpdatePartyMenu'), PARTY_MENU = sym('gPartyMenu'); // bench only: the cursor's slot at +9
 const ORDER = sym('gSelectedOrderFromParty'); // bench only: the slots marked on the choice screen, in order
 // Both press A until both are back; on the party screen (the next one after a faint) the cursor walks to the next slot first
-async function fight(d, max = 900) {
+// (max: Emerald's two opponents may spend forty turns on moves that do no damage)
+async function fight(d, max = 2400) {
   const tries = new Map(), chosen = new Set();
   for (let i = 0; i < max; i++) {
     const back = [];

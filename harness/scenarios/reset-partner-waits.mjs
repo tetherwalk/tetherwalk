@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // reset-partner-waits: a partner who resets is not waited for. (step) B is parked at a per-player step of a shared scene (a scripted
-// wild battle) and A resets inside its own battle. (box) Dialogue rule "both": B pressed A on a shared text box and waits for A,
-// who resets. (question) A resets with a shared yes/no open in both games. In all three B goes on alone, A picks CONTINUE (its
-// title screen and menu take its A) and both can walk.
+// wild battle) and A resets inside its own battle. (away) The same with B's connection down while A resets. (box) Dialogue rule
+// "both": B pressed A on a shared text box and waits for A, who resets. (question) A resets with a shared yes/no open in both
+// games. In all of them B goes on alone, A picks CONTINUE (its title screen and menu take its A) and both can walk.
 // Invented memory setup (it does not exist in the game): the scripts run from free RAM and are marked as shared scenes, the
 // Pokémon are built by the bench, and A's save is made before joining so that no joint save sends B back to the title screen.
 import { KEY } from '../lib/emu.mjs';
@@ -94,6 +94,31 @@ export default async function (t, states) {
     t.check('step: A reset: B stops waiting and its scene ends', went >= 0, `after ${went}`);
     t.check('step: A picks CONTINUE', await reload(d, d.A));
     await playOn(t, d, 'step');
+    return d;
+  }], ['away', async (keep) => {
+    const d = keep(await savedPair(states, async (x) => { for (const e of [x.A, x.B]) await giveOwn(e, FIGHTER); }));
+    for (const e of [d.A, d.B]) {
+      await writeScene(e);
+      for (let i = 0; i < WILD.length; i++) await e.w8(SCENE_AT + i, WILD[i]);
+    }
+    await Promise.all([startScene(d.A), startScene(d.B)]);
+    const inBattle = await d.until(async () => !(await inOverworld(d.A)) && !(await inOverworld(d.B)), { max: 600 });
+    t.check('away: the wild battle starts in both games', inBattle >= 0, `cb2 A ${(await cb2(d.A)).toString(16)}, B ${(await cb2(d.B)).toString(16)}`);
+    const from = d.B.logs.length;
+    const room = async (e, on) => (await e.lua('return tostring(coop.client.in_room and coop.client.partner_present)')) === String(on);
+    await d.B.lua('coop.client._may_reconnect = function() return false end; return "ok"');
+    d.net.cut(d.B);
+    const away = await d.until(async () => (await room(d.A, false)) && (await room(d.B, false)), { max: 600 });
+    await softReset(d, d.A);
+    await d.B.lua('coop.client._may_reconnect = nil; return "ok"');
+    const back = await d.until(async () => (await room(d.A, true)) && (await room(d.B, true)), { max: 2400 });
+    t.check('away: B drops in its battle, A resets meanwhile and B comes back (precondition)', away >= 0 && back >= 0 && !(await inOverworld(d.B)), `away ${away}, back ${back}`);
+    for (let i = 0; i < 120 && !(await inOverworld(d.B)); i++) await press(d, d.B, 'A', 24);
+    const went = await d.until(async () => d.B.hasLog(/story step \d+ of scene 0: both done/, from) && (await paused(d.B)), { max: 2400 });
+    t.check('away: B reaches the step after A left: it is not held there and its scene ends', went >= 0,
+      `after ${went}; ${d.B.logs.slice(from).filter((l) => !l.startsWith('@@')).slice(-4).join(' / ')}`);
+    t.check('away: A picks CONTINUE', await reload(d, d.A));
+    await playOn(t, d, 'away');
     return d;
   }], ['box', async (keep) => {
     const d = keep(await savedPair(states));

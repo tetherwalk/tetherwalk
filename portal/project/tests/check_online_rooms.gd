@@ -325,6 +325,10 @@ func run() -> void:
 	Seats.base = scratch
 	var first: Node = load("res://main.tscn").instantiate()
 	root.add_child(first)
+	if OS.get_environment("ONLINE_CA") != "": # the test's own authority, for its TLS front on the loopback (ONLINE_TLS=1)
+		var ca := X509Certificate.new()
+		ca.load(OS.get_environment("ONLINE_CA"))
+		first.bridge_roots = ca
 	await process_frame
 	if args.get("patch", "") != "":
 		first._picked_rom(args.get("rom", ""))
@@ -358,6 +362,7 @@ func run() -> void:
 	for m: Node in [h, g, t]:
 		m._as_seat()
 		m.selected_rom = sha
+		m.bridge_roots = first.bridge_roots
 		ok("server_stored_seat_%d" % (m.seat + 1), Settings.set_server(m.cfg, server) == "")
 		Seats.current = 0
 	ok("seeded_saves", seed_save(h) and seed_save(g))

@@ -21,9 +21,11 @@ const PROJECT = join(ROOT, 'portal', 'project');
 const GODOT = findGodot();
 const EMERALD = readRoms().find((r) => r.id === 'bpee');
 const FIRERED = { gameCode: 'BPRE', revision: 0, sha1: '41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc' };
+const LEAFGREEN = readRoms().find((r) => r.id === 'bpge');
 const FAMILIES = {
   bpee: { base: EMERALD },
   bpre: { base: FIRERED },
+  bpge: { base: LEAFGREEN },
   rr41: { base: FIRERED, hack: { dir: 'radical-red-4.1', ext: 'ups' } },
 };
 const only = (process.env.STREAMER_FAMILIES || 'bpee,bpre').split(',').filter(Boolean);

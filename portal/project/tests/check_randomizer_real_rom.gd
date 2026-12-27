@@ -187,6 +187,11 @@ func save_is_off(sig: String) -> bool:
 	return parts[0] == "0"
 
 
+# the options of ON, and the texts that name the starters, which follow the starters (no option of their own)
+func chosen(key: String) -> bool:
+	return ON.has(key) or (key == "rnd_starter_texts" and ON.has("rnd_starters"))
+
+
 # the options turned on keep their table's original, the ones left off (trades, TM moves, statics, shops) write nothing
 func kept_as_chosen(tables: String) -> bool:
 	var n := 0
@@ -195,9 +200,18 @@ func kept_as_chosen(tables: String) -> bool:
 			continue
 		n += 1
 		var key: String = part.split("=")[0]
-		if int(part.split("=")[1].split(":")[2]) != (1 if ON.has(key) else 0):
+		if int(part.split("=")[1].split(":")[2]) != (1 if chosen(key) else 0):
 			return false
 	return n >= 10
+
+
+# the tables kept_as_chosen refuses, for the check's own line
+func not_as_chosen(tables: String) -> String:
+	var out: Array[String] = []
+	for part in tables.split(";", false):
+		if int(part.split("=")[1].split(":")[2]) != (1 if chosen(part.split("=")[0]) else 0):
+			out.append(part)
+	return ", ".join(out)
 
 
 func all_kept(tables: String, want: int, min_tables := 10) -> bool:
@@ -333,7 +347,7 @@ func run() -> void:
 	ok("both_cores_report_every_table", a.tables.count(";") >= 9 and b.tables.count(";") >= 9, a.tables.substr(0, 200))
 	if phase == "on":
 		ok("rules_reached_the_guest", b.wild_rule == "total" and a.wild_rule == "total" and b.seed_rule == str(seed_n) and a.seed_rule == str(seed_n) and b.starters_rule == "types", "%s %s %s" % [b.wild_rule, b.seed_rule, b.starters_rule])
-		ok("every_chosen_table_changed_and_the_others_not_in_both_cores", kept_as_chosen(a.tables) and kept_as_chosen(b.tables), "%s | %s" % [a.tables.substr(0, 300), b.tables.substr(0, 300)])
+		ok("every_chosen_table_changed_and_the_others_not_in_both_cores", kept_as_chosen(a.tables) and kept_as_chosen(b.tables), "not as chosen: %s | %s" % [not_as_chosen(a.tables), not_as_chosen(b.tables)])
 		ok("both_cores_hold_the_same_tables", a.tables == b.tables, "%s | %s" % [a.tables.substr(0, 400), b.tables.substr(0, 400)])
 		for key in ["rnd_starters", "rnd_wild", "rnd_trainers"]:
 			ok("same_%s_in_both_cores" % key, table_of(a.tables, key) != "" and table_of(a.tables, key) == table_of(b.tables, key), "%s | %s" % [table_of(a.tables, key), table_of(b.tables, key)])

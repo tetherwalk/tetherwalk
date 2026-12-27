@@ -36,7 +36,7 @@ local function side(party, opts)
   x.t = trade.new(env, guard(function(msg) x.out[#x.out + 1] = json.decode(json.encode(msg)) end),
     { ok = function() return x.together end, online = function() return x.online end, free = function() return x.free end,
       synced = function() return x.together end, peer_n = function() return 0 end,
-      duel = function() return x.duel end, duel_go = function(f) x.go = f end, duel_allow = function(f) x.allow = f end,
+      duel = function() return x.duel end, duel_go = function(f, c) x.go, x.crown = f, c end, duel_allow = function(f, c) x.allow, x.crown = f, c end,
       reunite = function() return x.rv and x.rv.view end,
       reunite_state = function() return x.rv.f, x.rv.v end,
       reunite_apply = function(f, v) x.adopted = { f, v }; return true end,
@@ -490,7 +490,7 @@ end
 
 -- ---- the Final Duel's invitation (menu entry 3 when on offer) ----
 local function champ(played, wins, first_double)
-  return { played = played, wins = wins or 0, first_double = first_double ~= false }
+  return { played = played, wins = wins or 0, crown = 0, first_double = first_double ~= false }
 end
 
 function T.duel_not_offered_off_littleroot_or_before_the_end()
@@ -525,14 +525,53 @@ function T.duel_rematch_both_must_pick_the_same()
   talk(a)
   run(a, b, 60)
   assert(a.go == 2 and b.allow == 2, "both picked a double")
-  assert(said(a, "Your Final Duel record:\nwon 2 of 3. Which battle?") and said(b, "Your Final Duel record:\nwon 1 of 3. Which battle?"),
-    "each one sees their own record")
+  -- the inviter first, the same count on both screens; with equal duels played and no crown in either save, no crown line
+  local function counted(x)
+    for _, st in ipairs(x.steps) do
+      if st.text and st.text:find(trade.text(" 2 - 1 "), 1, true) then return st.text:match("^[^\251]*") end
+    end
+  end
+  assert(counted(a) and counted(a) == counted(b), "both read the same count before the duel")
   a = side({ MINE }, { duel = champ(3, 2), answers = { [TR.MENU] = { 3, 0 } } })
   b = side({ SHINY }, { duel = champ(3, 1), answers = { [TR.ASK] = { 1 }, [TR.MENU] = { 1 } } })
   talk(a)
   run(a, b, 60)
   assert(not a.go and not b.allow and ended(a) and ended(b), "different picks: no duel")
   assert(said(a, "You chose different battles.\nNo duel this time.") and said(b, "You chose different battles.\nNo duel this time."))
+end
+
+-- A rematch with the sender's count fields changed on the way (the inviter's "tq", the partner's "ta")
+local function changed_count(t, change)
+  local a = side({ MINE }, { duel = champ(3, 2), answers = { [TR.MENU] = { 3, 1 } } })
+  local b = side({ SHINY }, { duel = champ(3, 1), answers = { [TR.ASK] = { 1 }, [TR.MENU] = { 1 } } })
+  a.duel.crown, b.duel.crown = 1, 2 -- A holds it, and both saves say so
+  talk(a)
+  run(a, b, 60, function(msg) if msg.t == t then change(msg) end end)
+  assert(a.go == 2 and b.allow == 2 and ended(a) and ended(b), "the duel starts all the same")
+  local function counted(x)
+    for _, st in ipairs(x.steps) do if st.text and st.text:find(trade.text(" - "), 1, true) then return true end end
+    return false
+  end
+  return a, b, counted
+end
+
+function T.duel_with_an_app_that_sends_no_count()
+  local function old(msg) msg.w, msg.c = nil, nil end
+  local a, b, counted = changed_count("tq", old) -- the inviter is the older one: the partner shows the old question
+  assert(not counted(b), "no count line for the partner")
+  assert(b.crown == 2, "B keeps the crown its save had")
+  a, b, counted = changed_count("ta", old) -- the partner is the older one: the inviter shows the old texts
+  assert(not counted(a), "no count line for the inviter")
+  assert(a.crown == 1, "A keeps the crown its save had")
+end
+
+function T.duel_counts_that_cannot_be_true_are_not_shown()
+  for _, bad in ipairs({ { w = -1 }, { w = 1 << 40 }, { w = "2" }, { w = 1.5 }, { w = 9 }, { d = -3 }, { d = 1 << 30 } }) do
+    for _, t in ipairs({ "tq", "ta" }) do
+      local a, b, counted = changed_count(t, function(msg) for k, v in pairs(bad) do msg[k] = v end end)
+      assert(not counted(t == "tq" and b or a), t .. " " .. next(bad) .. " " .. tostring(bad[next(bad)]))
+    end
+  end
 end
 
 function T.duel_declined_or_partner_not_able()
@@ -612,6 +651,28 @@ function T.reunite_cancelled_or_partner_not_able()
   a.rv.f = "zz"
   talk(a); run(a, b, 60)
   assert(ended(a) and ended(b) and not b.adopted and b.t.last.result == "invalid")
+end
+
+-- A checkpoint is loaded and its number does not say on which side of an exchange it was taken: what the player owns does, and the
+-- Pokémon may be in the PC by then. A game that has the exchange must not ask for it again (the Pokémon would be there twice)
+function T.a_checkpoint_with_the_pokemon_in_the_pc()
+  local storage = require("lib.names")("gPokemonStoragePtr")
+  local BASE = 0x02030000
+  local got, given, other = mon(0x1111, 0x22, 5), mon(0x3333, 0x44, 6), mon(0x5555, 0x66, 7)
+  for _, c in ipairs({ -- which Pokémon the PC holds, and whether the game has the exchange
+    { gives = nil, pc = got, has = true }, { gives = nil, pc = nil, has = false }, { gives = nil, pc = given, has = false },
+    { gives = true, pc = given, has = false }, { gives = true, pc = nil, has = true },
+  }) do
+    local a = side({ other })
+    a.t.peer.trio = function() return true end
+    a.m.write32(storage, BASE)
+    if c.pc then for k = 1, 80 do a.m.write8(BASE + 4 + 419 * 80 + k - 1, c.pc:byte(k)) end end -- the last place of the last box
+    a.t.made["sid"] = { d = { kind = "mon", gives = c.gives, mon = got, mine = given }, n = 1, at = 1, saved = 1, alone = true }
+    a.t:went_back(1)
+    local what = string.format("gives %s, in the PC %s", tostring(c.gives), c.pc and c.pc == got and "the one received" or c.pc and "the one given" or "none")
+    assert((a.t.made["sid"] ~= nil) == c.has, what)
+    assert((a.t.undone["sid"] == nil) == c.has, what)
+  end
 end
 
 -- A Pokémon received and then given away: a checkpoint of before both does not have it either, and one of between them does

@@ -9,6 +9,7 @@ local npcs = require("lib.npcs")
 local tune = require("lib.tune")
 local policy = require("lib.flagpolicy")
 local reunite = require("lib.reunite")
+local mailbox = require("lib.mailbox")
 local syms = require("data.symbols")
 local A = syms.addr
 local T = {}
@@ -68,6 +69,103 @@ end
 
 local function at(c, s, x, y, map) c.peers[s].remote = { group = 0, map = map or 9, x = x, y = y, dir = 1 } end
 local function battle(env, on) env.mem.write8(A.gMain + tune.GMAIN_INBATTLE, on and tune.INBATTLE_BIT or 0) end
+
+-- A guest entering with a save picked does not take the place of the other guest's request still waiting for Player 1
+function T.a_pick_on_entering_does_not_drop_the_other_guests_request()
+  local w = trio()
+  w.frames(200)
+  local a = w.a
+  a.cp = { find = function(_, _, id) return { id = id }, nil end, common = function() return "p" end, idx = { pairs = {} } }
+  a:_pp_open({}) -- Coop:checkpoints opens both together
+  a.cp_pair = "p"
+  a._trio_cp_both = function() a.cp_both = { one = true, two = true }; return { "one", "two" } end
+  a._trio_cp_bring = function() return false end
+  a.gbox.on = false
+  local mine = { id = "one", label = "one", from = 1 }
+  a.cp_req = mine
+  a:_trio_cp_hello_of({ t = "kl", w = "two", p = {} }, 2, 1) -- a guest that showed to be of the pair, with the other one here
+  assert(a.cp_req == mine, "seat 1's request was replaced by " .. tostring(a.cp_req and a.cp_req.id))
+end
+
+-- The first seat is away: the one that is left is drawn once, on its own ghost (it was drawn on both, one over the other)
+function T.with_a_seat_away_the_other_is_drawn_once()
+  local w = trio()
+  local pos = { group = 0, map = 9, x = 14, y = 10, dir = 1 }
+  local function drawn()
+    local r1, r2 = w.cc:_ghost_targets(pos)
+    local s1, s2 = w.cc:_shown_remote(pos, r1, 1), w.cc:_shown_remote(pos, r2, 2)
+    return (s1 and s1.x or "-") .. " " .. (s2 and s2.x or "-")
+  end
+  at(w.cc, 0, 10, 10); at(w.cc, 1, 12, 10)
+  assert(drawn() == "10 12", drawn())
+  w.relay.drop(w.a.sock)
+  w.frames(5)
+  at(w.cc, 1, 12, 10)
+  w.cc.remote = w.cc.peers[1].remote
+  assert(drawn() == "- 12", drawn())
+end
+
+-- A lock-step scene waits for both others, so its wait notice names both (it named the nearest only)
+function T.a_lock_step_wait_names_the_two_others()
+  local w = trio()
+  w.frames(200)
+  local a, said = w.a, {}
+  a.notify = function(_, text) said[#said + 1] = text end
+  a.last_notice = -100000
+  a:_ls_blocked(POS, 0x08200000)
+  local text = table.concat(said, "|")
+  assert(a.ls_out and text:find("2", 1, true) and text:find("3", 1, true), "notice: " .. text)
+end
+
+-- Everybody takes Player 1's character, never that of whoever is nearest: the two guests side by side swapped theirs for ever
+function T.the_character_is_player_1s_not_the_nearest_players()
+  local w = trio()
+  local function takes(c, gender)
+    local pos = { group = 0, map = 9, x = 14, y = 10, dir = 1, gender = gender }
+    c.env.mem.write8(A.gPlayerAvatar, 1)
+    c.trio_pos = pos
+    c:_trio_aggregate()
+    local cmd = c:_story(pos)
+    return cmd and cmd.cmd == mailbox.CMD.SET_GENDER and cmd.arg or "-"
+  end
+  for _, g in ipairs({ { 0, 1 }, { 1, 0 } }) do -- Player 1's, and the other guest's
+    for s, c in ipairs({ w.b, w.cc }) do
+      at(c, 0, 30, 30); at(c, 3 - s, 13, 10)
+      c.peers[0].remote.gender, c.peers[3 - s].remote.gender = g[1], g[2]
+      assert(takes(c, g[1]) == "-", "seat " .. s .. " has Player 1's already: " .. takes(c, g[1]))
+      assert(takes(c, g[2]) == g[1], "seat " .. s .. " takes Player 1's: " .. takes(c, g[2]))
+    end
+  end
+  w.relay.drop(w.a.sock)
+  w.frames(5)
+  at(w.cc, 1, 13, 10); w.cc.peers[1].remote.gender = 1
+  assert(takes(w.cc, 0) == "-", "Player 1 is away: nobody changes")
+end
+
+-- One of the three is at another joint save: all are told, whoever stands nearest (only the nearest player's number was looked at)
+function T.the_saves_that_differ_are_told_to_the_three()
+  local w = trio()
+  w.frames(200)
+  for i, c in ipairs(w.c) do assert(c.synced and not c.differ_told, "seat " .. i - 1 .. " together, the same save") end
+  F.set_var(w.env[1], SAVE_VAR, 2); F.set_var(w.env[2], SAVE_VAR, 2); F.set_var(w.env[3], SAVE_VAR, 1)
+  for _ = 1, 40 do
+    at(w.a, 1, 11, 10); at(w.a, 2, 30, 30); at(w.b, 0, 11, 10); at(w.b, 2, 30, 30); at(w.cc, 0, 30, 30); at(w.cc, 1, 30, 30)
+    w.frames(10)
+  end
+  for i, c in ipairs(w.c) do assert(c.synced and c.differ_told, "seat " .. i - 1 .. " was not told") end
+end
+
+-- A cheat enabled by a player who is not the nearest flags the other saves too (only the nearest one's life was looked at)
+function T.a_cheat_of_the_far_player_flags_this_save_too()
+  local cheats = require("lib.cheats")
+  local w = trio()
+  w.frames(200)
+  assert(w.a.synced and not cheats.on(w.a.save), "together, no cheats")
+  assert(cheats.record(w.cc.save, "partner"))
+  w.cc:_send_ck()
+  for _ = 1, 40 do at(w.a, 1, 11, 10); at(w.a, 2, 30, 30); w.frames(10) end
+  assert(cheats.on(w.a.save), "Player 1's save was not flagged")
+end
 
 -- ---- the gate: both near, one far, one away, one in a battle -----------------------------------------------------------------
 
@@ -321,6 +419,23 @@ function T.the_invitation_goes_to_the_one_missing_or_to_both()
   assert(a:_trio_invite_ok(o, 2) == true, "a seat that left is not waited for")
 end
 
+-- C's network went before its answer and B's Go was enough: once C is back, only C is asked, and B's Go still counts
+function T.a_seat_that_comes_back_without_its_go_is_asked()
+  local w = trio()
+  local a, o = w.a, {}
+  assert(a:_trio_invite_to(o, true) == nil and o.need[1] and o.need[2], "both are asked")
+  o.ask, a.invite_out = true, o
+  assert(not a:_trio_invite_ok(o, 1), "C has not answered")
+  a.peers[2].present = false
+  a:_trio_seat_gone(2)
+  assert(o.ok and not a:_trio_invite_lacks(o), "nobody else here")
+  a.peers[2].present = true
+  assert(a:_trio_invite_lacks(o), "C never said Go")
+  local new = { ask = true }
+  assert(a:_trio_invite_to(new, true, o.oks) == 2 and new.who == "Player 3" and not new.need[1], "only C is asked")
+  assert(a:_trio_invite_ok(new, 2) and not a:_trio_invite_lacks(new), "and its Go is all it takes")
+end
+
 function T.the_invitation_reaches_only_the_seat_it_names()
   local w = trio()
   local a = w.a
@@ -423,6 +538,21 @@ function T.npc_talks_are_numbered_per_talker()
   ctx.from = 1
   S:on_talk("ne", { l = 4, g = 0, m = 9, s = 2 }, ctx)
   assert(S.ended[1][4] == 2 and S.ended[0][4] == 5, "B's talk numbers do not mix with A's")
+end
+
+function T.a_refused_talk_names_who_talks_there()
+  local w = trio()
+  local S, told = w.cc.npcs, {}
+  S.busy = { [4] = { from = 0, at = 1, s = 1 }, [5] = { from = 1, at = 1, s = 1 } }
+  local objs = { [4] = { x = 5, y = 6 }, [5] = { x = 7, y = 5 } }
+  local ctx = { pos = { x = 5, y = 5, dir = 1 }, refused = function(seat) told[#told + 1] = seat or "nobody" end }
+  S.refused_seen = 0
+  for n, dir in ipairs({ 1, 4, 2 }) do -- the first below, the second across a counter to the right, none above
+    ctx.pos.dir = dir
+    w.cc.box:set_u8("NPC_REFUSED_N", n)
+    S:_refused(ctx, w.cc.box, objs)
+  end
+  assert(told[1] == 0 and told[2] == 1 and told[3] == "nobody", table.concat(told, " "))
 end
 
 -- ---- Reunite pair by pair ---------------------------------------------------------------------------------------------------

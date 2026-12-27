@@ -30,6 +30,7 @@ const probeLua = `
     local pages, same = 0, false
     if st == "ours" then
       local want = b and sibtext.page(beat.id, { b })
+      if want and sibtext.LEAGUE[beat.id] and c:_rules().final_duel then want = want .. sibtext.league_hint(c:_home_town()) end
       local raw = c.env.mem.readRange(at, sib.data.slot)
       local text = raw:match("^[^\\255]*")
       local _, fb = text:gsub("\\251", "")

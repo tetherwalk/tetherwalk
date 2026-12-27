@@ -19,7 +19,7 @@
     X(link_send) X(link_recv) \
     X(gift_additem) X(gift_removeitem) X(gift_givemon) X(gift_giveegg) X(trade_talk) X(save_message) \
     X(ff_first) X(ff_next) X(hm_knows) X(hm_surf) X(evo_item) X(ai_setup) \
-    X(pic_draw_opp) X(pic_draw_link)
+    X(pic_draw_opp) X(pic_draw_link) X(pre_init)
 #define GAME_DUEL_TRANSITION    16 /* B_TRANSITION_CHAMPION, pret include/battle_transition.h */
 #define GAME_DUEL_PREPARE()     ((void)0) /* nothing more: Emerald's battle takes link data from any link type */
 #define GAME_CHOOSE_HALF_PREP() ((VarSetFn)ADDR_VarSet)(GAME_VAR_FRONTIER_FACILITY, GAME_FACILITY_MULTI_OR_EREADER)
@@ -43,6 +43,7 @@ u8 pool_partner_pal(u8 slot);
 void ai_setup(u8 moves);
 void pic_draw_opp(void);
 void pic_draw_link(void);
+void pre_init(void);
 static void start_wild_party(void);
 #elif COOP_PART == COOP_PART_START
 void pair_enemy_level(void)
@@ -50,6 +51,24 @@ void pair_enemy_level(void)
     if (!MB8(MB_OFF_VL_ACTIVE))
         ((VoidFn)ADDR_TrySetLinkBattleTowerEnemyPartyLevel)();
 }
+
+#ifndef COOP_EXPANSION
+/* Pool word in CB2_InitBattle: CB2_PreInitMultiBattle, the parade of both parties. A pair battle leaves it out when the
+ * partner's game does too (PB_NOSHOW, from its "ps"; a partner that parades needs this game's block): only that screen reads
+ * gMultiPartnerParty. Then, as FireRed: the link stays open and CB2_InitBattleInternal starts once the players are in. */
+void pre_init(void)
+{
+    if (!PAIR_ON || !MB8(MB_OFF_PB_NOSHOW)) {
+        ((VoidFn)ADDR_CB2_PreInitMultiBattle)();
+        return;
+    }
+    ((VoidFn)ADDR_RunTasks)();
+    ((VoidFn)ADDR_AnimateSprites)();
+    ((VoidFn)ADDR_BuildOamBuffer)();
+    if (*(volatile u8 *)ADDR_gReceivedRemoteLinkPlayers && ((U8Fn)ADDR_IsLinkTaskFinished)())
+        ((SetCb2Fn)ADDR_SetMainCallback2)((VoidFn)ADDR_CB2_InitBattleInternal);
+}
+#endif
 
 /* Command CMD_PAIR_BATTLE (in the world). The same in both games except for the opposing party, which only the
  * master creates: the game sends it to the slave during the battle start. */

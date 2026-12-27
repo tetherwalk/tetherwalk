@@ -5,13 +5,14 @@
 ##  1. PURE functions (no OBS, no node): the overlay's rectangles (rects), what the scene should hold (spec), and the obs-websocket requests that
 ##     bring OBS to it from what OBS reported (create_requests, fit_requests, order_requests). A test feeds them fixed inputs.
 ##  2. The run (prepare, list_cameras): coroutines that connect, read, call the pure functions and write. They are the only code that talks to OBS.
-## Rules the plan keeps: the four sources are found by NAME ("<scene> game", "<scene> camera", "<scene> overlay", "<scene> theme"), so running
+## Rules the plan keeps: our sources are found by NAME ("<scene> game", "camera", "overlay", "theme", "theme me", "theme partner"), so running
 ## again updates them and never duplicates; no other source is ever read, changed, moved off its place or removed; nothing is deleted at all
-## (a camera or theme that is no longer wanted is only switched off).
+## (a camera or theme source that is no longer wanted is only switched off).
 extends RefCounted
 
 const ObsPrefs := preload("res://obs_prefs.gd")
 const ObsWs := preload("res://obs_ws.gd")
+const ObsThemes := preload("res://obs_themes.gd")
 
 const FORMATS: Array[String] = ["landscape", "vertical"]
 const SCENES := {"landscape": "Tetherwalk", "vertical": "Tetherwalk vertical"}
@@ -32,6 +33,17 @@ const CAM_CORNER_W := 25.0 # a corner webcam hole: 25 rem wide, 16:9, 2 rem from
 const CAM_CORNER_INSET := 2.0
 const DS_SCREEN2_W := 0.8 # the vertical DS layout's second screen: 80 % of its column, 4:3
 const VERTICAL_SIDE_COLS := [1.9, 1.0] # the vertical media row: webcam column, side column
+
+# Where a Pokelink theme (obs_themes.gd) goes, in layout pixels. A strip slot is one player's team panel of the overlay; a column slot is
+# the side column under the webcam (and the second screen); the vertical scene has two bands over its foot. The insets leave our frame and
+# the player's name visible around the theme: [left, top, right, bottom].
+const SIDES: Array[String] = ["me", "partner"]
+const STRIP_INSET := [8.0, 19.0, 8.0, 3.0]
+const COLUMN_INSET := [8.0, 30.0, 8.0, 8.0]
+const BAND_H := 300.0 # one player's band of the vertical scene
+const MIN_SCALE := 0.4 # a theme that would be drawn smaller than this has no room: our own team stays there
+const SIDE_GAP := 14.4 # .scene .side-col's gap (0.9 rem)
+const SCREEN2_SHARE := 0.82 # .zone.screen2's width in the landscape side column, 4:3
 
 # OBS bounds types and alignment (obs-websocket's names); alignment 5 = left | top
 const BOUNDS_STRETCH := "OBS_BOUNDS_STRETCH"
@@ -69,7 +81,7 @@ static func _r(x: float, y: float, w: float, h: float) -> Dictionary:
 
 ## The overlay's rectangles in layout pixels (scale 1): the canvas, the Game frame and the webcam hole of `preset` ("side" = the zone the overlay always
 ## had; a corner = the zone inside the Game frame, see obs.css .cam-corner). screen: "gba" or "ds"; mirror: Webcam on the left.
-static func rects(format: String, screen: String, mirror: bool, preset: String) -> Dictionary:
+static func rects(format: String, screen: String, mirror: bool, preset: String, has_camera := false) -> Dictionary:
 	var vert := format == "vertical"
 	var lay: Dictionary = LAYOUT["vertical" if vert else "landscape"]
 	var m := MARGIN * REM
@@ -106,7 +118,124 @@ static func rects(format: String, screen: String, mirror: bool, preset: String) 
 		var x: float = game.x + inset if preset.ends_with("left") else game.x + game.w - inset - w
 		var y: float = game.y + inset if preset.begins_with("top") else game.y + game.h - inset - h
 		cam = _r(x, y, w, h)
-	return {"canvas": _r(0.0, 0.0, lay.w, lay.h), "game": game, "cam": cam}
+	# the player slots, from the same numbers: each player's team panel, and the column left free beside the game (under the camera and the
+	# DS second screen); in the vertical scene one band each at the bottom
+	var out := {"canvas": _r(0.0, 0.0, lay.w, lay.h), "game": game, "cam": cam}
+	if vert:
+		var wide: float = lay.w - 2.0 * m
+		var top: float = lay.h - m - 2.0 * BAND_H - gap
+		out["band_me"] = _r(m, top, wide, BAND_H)
+		out["band_partner"] = _r(m, top + BAND_H + gap, wide, BAND_H)
+	else:
+		var row_y: float = game.y + game.h + gap
+		var panel_w: float = (game.w - gap) / 2.0
+		out["panel_me"] = _r(game.x, row_y, panel_w, lay.h - m - row_y)
+		out["panel_partner"] = _r(game.x + panel_w + gap, row_y, panel_w, lay.h - m - row_y)
+		var side_x: float = m if mirror else m + game.w + gap
+		var side_w: float = lay.w - 2.0 * m - gap - game.w
+		var side_y := m
+		if has_camera and (preset == "side" or not PRESETS.has(preset)):
+			side_y = cam.y + cam.h + SIDE_GAP
+		if screen == "ds":
+			side_y += side_w * SCREEN2_SHARE * 0.75 + SIDE_GAP
+		out["side"] = _r(side_x, side_y, side_w, lay.h - m - side_y)
+	return out
+
+
+static func _inset(r: Dictionary, i: Array) -> Dictionary:
+	return _r(r.x + i[0], r.y + i[1], r.w - i[0] - i[2], r.h - i[1] - i[3])
+
+
+## The part of the theme's page to keep (box plus margin, inside the page) scaled by ONE factor into the middle of `area`:
+## {crop: {left, top, right, bottom} in page pixels, rect in layout pixels, scale}
+static func fit_box(box: Array, area: Dictionary) -> Dictionary:
+	var mg: int = ObsThemes.MARGIN
+	var x0 := maxi(0, int(box[0]) - mg)
+	var y0 := maxi(0, int(box[1]) - mg)
+	var x1 := mini(ObsThemes.PAGE[0], int(box[0]) + int(box[2]) + mg)
+	var y1 := mini(ObsThemes.PAGE[1], int(box[1]) + int(box[3]) + mg)
+	var w := float(x1 - x0)
+	var h := float(y1 - y0)
+	var k := minf(float(area.w) / w, float(area.h) / h)
+	return {"crop": {"left": x0, "top": y0, "right": ObsThemes.PAGE[0] - x1, "bottom": ObsThemes.PAGE[1] - y1},
+		"rect": _r(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k), "scale": k}
+
+
+## The picked themes placed in rects()'s slots. o: format, screen, mirror, preset, has_camera, picks {me, partner: theme id or ""}. Returns {sides: {side: {theme, frame, rect, crop, scale, plate, column}}, own: {side: rect} (vertical: where our own panel
+## of the other player moves), no_room: [sides]}. All rectangles in layout pixels.
+static func place(o: Dictionary) -> Dictionary:
+	var format: String = o.get("format", "landscape")
+	var vert := format == "vertical"
+	var screen: String = o.get("screen", "gba")
+	var mirror: bool = o.get("mirror", false) == true
+	var preset: String = o.get("preset", "side")
+	var has_cam: bool = o.get("has_camera", false) == true
+	var picks: Dictionary = o.get("picks", {})
+	var rc := rects(format, screen, mirror, preset, has_cam)
+	var gap := GAP * REM
+	var wanted: Array[String] = []
+	for s in SIDES:
+		if ObsThemes.offered(picks.get(s, "")):
+			wanted.append(s)
+	var columns: Array[String] = []
+	for s in wanted:
+		if ObsThemes.THEMES[picks[s]].slot == "column":
+			columns.append(s)
+	var slots := {} # side -> [frame, inset, is_column]
+	for i in SIDES.size():
+		var s := SIDES[i]
+		var half := gap / 2.0
+		if vert:
+			var band: Dictionary = rc["band_" + s]
+			if columns.size() == 2: # two tall themes stand side by side over both bands
+				var a: Dictionary = rc.band_me
+				var z: Dictionary = rc.band_partner
+				slots[s] = [_r(a.x + i * (a.w / 2.0 + half), a.y, a.w / 2.0 - half, z.y + z.h - a.y), COLUMN_INSET, true]
+			else:
+				slots[s] = [band, COLUMN_INSET, false]
+		elif not columns.has(s):
+			slots[s] = [rc["panel_" + s], STRIP_INSET, false]
+		elif columns.size() == 1:
+			slots[s] = [rc.side, COLUMN_INSET, true]
+		else:
+			var side: Dictionary = rc.side
+			slots[s] = [_r(side.x + i * (side.w / 2.0 + half), side.y, side.w / 2.0 - half, side.h), COLUMN_INSET, true]
+	var out := {"sides": {}, "own": {}, "no_room": []}
+	for s in wanted:
+		var t: Dictionary = ObsThemes.THEMES[picks[s]]
+		var f := fit_box(t.box, _inset(slots[s][0], slots[s][1]))
+		if f.scale < MIN_SCALE:
+			out.no_room.append(s)
+			continue
+		f.merge({"theme": picks[s], "frame": slots[s][0], "plate": t.plate, "column": slots[s][2]})
+		out.sides[s] = f
+	if vert and not out.sides.is_empty():
+		for s in SIDES:
+			if not out.sides.has(s):
+				out.own[s] = slots[s][0]
+	return out
+
+
+static func _csv(r: Dictionary) -> String:
+	return "%d,%d,%d,%d" % [roundi(r.x), roundi(r.y), roundi(r.w), roundi(r.h)]
+
+
+## What our page needs to know about a placement (obs/obs.js): the frames it draws, the light plates, and what it hides
+static func page_params(pl: Dictionary) -> PackedStringArray:
+	var out := PackedStringArray()
+	var column := false
+	for s in SIDES:
+		if pl.sides.has(s):
+			var p: Dictionary = pl.sides[s]
+			out.append("plf_%s=%s" % [s, _csv(p.frame)])
+			if p.plate:
+				out.append("plp_%s=%s" % [s, _csv(p.rect)])
+			column = column or p.column
+		elif pl.own.has(s):
+			out.append("plo_%s=%s" % [s, _csv(pl.own[s])])
+	if column:
+		out.append("plcol=true")
+	return out
 
 
 ## The first kind of `table` (GAME_KINDS or CAMERA_KINDS for `os`) that OBS lists among its input kinds; {} when none
@@ -140,8 +269,9 @@ static func _scaled(r: Dictionary, s: float) -> Dictionary:
 
 
 ## What the scene should hold. o: format, screen, mirror, preset, os, kinds (OBS's input kinds), canvas {w, h} (OBS's base canvas), overlay_url,
-## theme_url, camera_device (the value of the device property; "" = No camera). Returns {ok: true, scene, scale, layout, items: [...]} bottom to top
-## (game, camera, overlay, theme), or {ok: false, error: "canvas" | "no_kind", detail}.
+## theme_url, camera_device (the value of the device property; "" = No camera), picks and pick_urls {me, partner} (the Pokelink
+## themes of the slots, see place). Returns {ok: true, scene, scale, layout, items: [...]} bottom to top
+## (game, camera, overlay, theme, theme me, theme partner) plus placement, or {ok: false, error: "canvas" | "no_kind", detail}.
 ## An item: key, name, kind, settings (merged into the input's settings), rect (in OBS canvas pixels), bounds, enabled, optional (an item that only
 ## exists when wanted: when it is not wanted and OBS has none, nothing is made), plus device_prop / window_prop where they apply.
 static func spec(o: Dictionary) -> Dictionary:
@@ -173,8 +303,15 @@ static func spec(o: Dictionary) -> Dictionary:
 		cam_item["settings"] = {cam_kind.device_prop: device}
 		cam_item["device_prop"] = cam_kind.device_prop
 	items.append(cam_item)
+	var has_cam := device != ""
+	var pl := place({"format": format, "screen": o.get("screen", "gba"), "mirror": o.get("mirror", false), "preset": preset, "has_camera": has_cam,
+		"picks": o.get("picks", {})})
 	var ov := browser.duplicate()
-	ov["url"] = o.get("overlay_url", "")
+	var ov_url: String = o.get("overlay_url", "")
+	var extra := page_params(pl)
+	if not extra.is_empty():
+		ov_url += ("&" if ov_url.contains("?") else "?") + "&".join(extra)
+	ov["url"] = ov_url
 	items.append({"key": "overlay", "name": input_name(format, "overlay"), "kind": BROWSER_KIND, "settings": ov, "rect": _scaled(rc.canvas, s),
 		"bounds": BOUNDS_STRETCH, "enabled": true, "optional": false})
 	var theme: String = o.get("theme_url", "")
@@ -182,7 +319,19 @@ static func spec(o: Dictionary) -> Dictionary:
 	th["url"] = theme
 	items.append({"key": "theme", "name": input_name(format, "theme"), "kind": BROWSER_KIND, "settings": th, "rect": _scaled(rc.canvas, s),
 		"bounds": BOUNDS_STRETCH, "enabled": theme != "", "optional": true})
-	return {"ok": true, "scene": scene, "scale": s, "layout": lay, "canvas": canvas, "items": items}
+	# one source per themed player: their page at its own size, cut to what it draws and scaled by one factor
+	var urls: Dictionary = o.get("pick_urls", {})
+	for side in SIDES:
+		var url: String = urls.get(side, "")
+		var on: bool = pl.sides.has(side) and url != ""
+		var cfg := {"width": ObsThemes.PAGE[0], "height": ObsThemes.PAGE[1], "shutdown": false, "restart_when_active": false, "url": url}
+		var it := {"key": "theme " + side, "name": input_name(format, "theme " + side), "kind": BROWSER_KIND, "settings": cfg,
+			"rect": _scaled(rc.canvas, s), "bounds": BOUNDS_INNER, "enabled": on, "optional": true}
+		if on:
+			it["rect"] = _scaled(pl.sides[side].rect, s)
+			it["crop"] = pl.sides[side].crop
+		items.append(it)
+	return {"ok": true, "scene": scene, "scale": s, "layout": lay, "canvas": canvas, "items": items, "placement": pl}
 
 
 ## The first write batch. state: {scene_exists, inputs: {name: kind}, scene_items: {sourceName: sceneItemId}}. Creates the scene and the inputs that are
@@ -218,6 +367,11 @@ static func transform_of(it: Dictionary, camera_size := {}) -> Dictionary:
 	var r: Dictionary = it.rect
 	var t := {"positionX": r.x, "positionY": r.y, "rotation": 0.0, "alignment": ALIGN_TOP_LEFT, "boundsType": it.bounds,
 		"boundsWidth": r.w, "boundsHeight": r.h, "boundsAlignment": 0, "cropLeft": 0, "cropRight": 0, "cropTop": 0, "cropBottom": 0}
+	if it.has("crop"):
+		t["cropLeft"] = it.crop.left
+		t["cropRight"] = it.crop.right
+		t["cropTop"] = it.crop.top
+		t["cropBottom"] = it.crop.bottom
 	if it.key == "camera":
 		var sw := float(camera_size.get("w", 0))
 		var sh := float(camera_size.get("h", 0))
@@ -401,7 +555,8 @@ static func _prepare_open(ws: ObsWs, o: Dictionary) -> Dictionary:
 	var preset: String = o.get("preset", "side")
 	var sp := spec({"format": format, "screen": prefs.value("screen"), "mirror": prefs.value("mirror") == true, "preset": preset, "os": o.get("os", OS.get_name()),
 		"kinds": rd.results[1].data.get("inputKinds", []), "canvas": canvas, "overlay_url": overlay_url(prefs, format, preset, has_cam),
-		"theme_url": str(o.get("theme_url", "")), "camera_device": str(o.get("camera_device", ""))})
+		"theme_url": str(o.get("theme_url", "")), "camera_device": str(o.get("camera_device", "")),
+		"picks": prefs.picks(), "pick_urls": prefs.pick_urls()})
 	if not sp.ok:
 		return ObsWs.fail(sp.error, sp.detail)
 	var cr := create_requests(sp, {"scene_exists": scene_exists, "inputs": inputs, "scene_items": in_scene})
@@ -452,6 +607,8 @@ static func _prepare_open(ws: ObsWs, o: Dictionary) -> Dictionary:
 				cam_size = {"w": float(t.sourceWidth), "h": float(t.sourceHeight)}
 		if cam_size.is_empty():
 			notes.append("camera_size")
+	for side in sp.placement.no_room:
+		notes.append("no_room_" + side)
 	var fit := fit_requests(sp, ids, cam_size)
 	var ord := order_requests(sp, after)
 	var all: Array = fit + ord

@@ -115,6 +115,28 @@ function T.the_partner_and_the_lives_still_know_the_fallen()
   end)
 end
 
+-- A fallen starter is told to the partner as such, not as its area, also once it was put in the PC
+function T.a_fallen_starter_is_not_its_areas_encounter()
+  packed(function()
+    local env, m = world()
+    local sec = challenge.STARTER_SEC
+    local subs = { G = string.pack("<I2I2I4I4", 25, 0, 100, 0), A = ("\0"):rep(12), E = ("\0"):rep(12), M = "\0" .. string.char(sec) .. "\5" .. ("\0"):rep(9) }
+    put(m, A.gPlayerParty + 100, pair.mon_pack(mon(2, 20), 2, 7, subs))
+    local c = challenge.new(m, save.new(m))
+    local r = rules.merge({ soul_link = true })
+    c:on_message({ t = "cl", f = ("00"):rep(32) })
+    c:tick(r, true, true, 0)
+    m.write16(A.gPlayerParty + 186, 0)
+    c:tick(r, true, true, 200)
+    m.write8(A.gPlayerPartyCount, 1) -- put in the PC by hand
+    c:hello()
+    c:tick(r, true, true, 400)
+    local msg = c:message(r)
+    assert(msg.s == 1 and msg.f == ("00"):rep(32), "s " .. tostring(msg.s) .. " f " .. msg.f)
+    assert(not challenge.area_failed(c.save, sec), "the area did not fail")
+  end)
+end
+
 function T.a_catch_sent_to_a_packed_pc_does_not_fail_the_area()
   packed(function()
     local env, m = world()

@@ -97,11 +97,12 @@ func _added(r: Dictionary) -> void:
 	shell.info_label.text = Lang.t("%s added.") % lib.entry(r.sha1).name
 	shell.info_label.show()
 	lib.check_later(r.sha1)
-	if shell.cfg.get_value("portal", "modified_notice", false) == true:
-		_offer_carry(r.sha1)
-		return
-	shell.cfg.set_value("portal", "modified_notice", true) # said once
-	shell.roms_ctl._save_cfg()
+	if not lib.is_radical(r.sha1): # that one is said every time: there is something to do about it
+		if shell.cfg.get_value("portal", "modified_notice", false) == true:
+			_offer_carry(r.sha1)
+			return
+		shell.cfg.set_value("portal", "modified_notice", true) # said once
+		shell.roms_ctl._save_cfg()
 	if lib.checking(r.sha1):
 		_first = r.sha1 # said when the verdict is in
 	else:

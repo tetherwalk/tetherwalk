@@ -108,6 +108,23 @@ test('after one player comes back, both have to ask again', node, async (t) => {
   assert.ok((await a.ask({ t: 'pairkey', have: '' }, 'pairkey')).k);
 });
 
+test('somebody in the guest\'s seat with the code alone does not end the pair\'s key', node, async (t) => {
+  const r = await relay(t);
+  const p = await pair(r);
+  const [{ k }] = await keys(p.a, p.b);
+  p.b.sock.destroy();
+  await p.a.next('peer_left');
+  const x = r.dial();
+  await x.ask({ t: 'join', room: p.room, v: 4 }, 'joined');
+  await p.a.next('peer_joined');
+  x.say({ t: 'pairkey', have: '' });
+  p.a.say({ t: 'pairkey', have: sha(k) });
+  await wait(60);
+  assert.ok(![...x.got, ...p.a.got].some((m) => m.t === 'pairkey'), 'no new key is made');
+  const back = await meet(r.dial(), k, { seat: 1, sk: p.g.vk });
+  assert.deepEqual([back.room, back.vk], [p.room, p.g.vk]);
+});
+
 for (const first of ['host', 'guest', 'both at once']) {
   test(`the room is gone: the two meet in one room (${first} first)`, node, async (t) => {
     const r = await relay(t);

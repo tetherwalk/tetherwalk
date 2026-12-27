@@ -17,6 +17,7 @@ import { Emu, KEY, LUA_MAIN } from '../lib/emu.mjs';
 import { Duo, checkpointsOn } from '../lib/duo.mjs';
 import { A as SYM, pos, posStr, goTo, givePokemon, flag, inOverworld, MON, PLAYER_PARTY } from '../lib/game.mjs';
 import { PLACE, SPECIES } from '../lib/addr.mjs';
+import { queued } from './trio-reserve-replaces-fighter.mjs';
 
 export const title = 'Three hosts, the trainer battle pick: X order picks the two fighters, the reserve waits, a stand-in takes the result, a drop cancels';
 
@@ -64,8 +65,9 @@ export async function openCard(d) {
   const { A, B, C } = d;
   await route(d, A, T.sight);
   for (let i = 0; i < 80 && !(await hasPick(A)); i++) { await A.press(KEY.A, 4, 4); await d.step(14); }
-  const open = await d.until(async () => (await hasPick(A)) && (await hasPick(B)) && (await hasPick(C))
-    && (await lua(A, '#coop.client:pick_view().hold')) === '3', { max: 900 });
+  // every game has to see the three held: a press from a seat whose own hold the host has not confirmed yet is refused
+  const held = async () => { for (const e of d.all) if (!(await hasPick(e)) || (await lua(e, '#coop.client:pick_view().hold')) !== '3') return false; return true; };
+  const open = await d.until(held, { max: 900 });
   return open;
 }
 
@@ -74,6 +76,7 @@ export async function pressAll(d, order) {
   for (const e of order) {
     const r = await lua(e, 'coop.client:pick_join()');
     if (r !== 'true') throw new Error(`${e.name}'s pick_join gave ${r}`);
+    await queued(d, e);
     await d.step(40);
   }
 }
@@ -106,6 +109,8 @@ export default async function (t, states) {
       const open = await openCard(d);
       t.check(`(${n}) A is challenged: the card is open in the three games and every seat waits on it`, open >= 0, `${open} frames`);
       await pressAll(d, order.slice(0, 2));
+      // on a slow network the second press is not in A's game yet
+      await d.until(async () => (await queue(d.A)) === pick.slice(0, 2).join(','), { max: 600 });
       t.check(`(${n}) nothing starts with two presses: no pair battle, the queue holds ${seatName(d, f1)}, ${seatName(d, f2)}`,
         (await pairState(d.A)) === 'nil' && (await pairState(d.B)) === 'nil' && (await queue(d.A)) === pick.slice(0, 2).join(','),
         `A ${await pairState(d.A)} B ${await pairState(d.B)} queue ${await queue(d.A)}`);

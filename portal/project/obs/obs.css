@@ -498,6 +498,10 @@ body.bg-solid { background: #101418; }
 body.look-pixel .view.scene:not(.vertical) .team-row .hp { height: calc(5 * var(--gu)); margin: 0; }
 .view.scene:not(.vertical) .team-row .chips { position: absolute; top: 0; right: 0; margin: 0; } /* over the sprite's corner: a status line would not fit the row */
 .view.scene:not(.vertical) .team-row .slot.open { min-height: 0; }
+/* the tall slot shapes (capsule, playing card) do not fit the landscape strip: the row keeps its own height, or the sprite and name are cut off */
+.view.scene:not(.vertical) .team-row :is(.mon, .slot.open) { min-height: 0; border-radius: 0.6rem; } /* a round top would cut the name */
+.view.scene:not(.vertical) .team-row :is(.mon, .slot.open)::before, .view.scene:not(.vertical) .team-row :is(.mon, .slot.open)::after { display: none; }
+.view.scene:not(.vertical) .team-row .tile { margin-bottom: 0; }
 .view.scene:not(.vertical) .team-row .slot.open .tile { width: 1.5rem; height: 1.5rem; }
 .view.scene:not(.vertical) .team-row .empty { padding: 0; }
 
@@ -551,7 +555,8 @@ body.view-scene, body.format-vertical { padding: 0; } /* the scene is the whole 
    A pack is one data entry in obs.js THEMES (its variables) plus the decorations below, keyed by the body class. */
 [class*="theme-"] .side-title, [class*="theme-"] .badges-k { color: var(--th-title, var(--team)); }
 [class*="theme-"].sans .panel { color: var(--th-ink, #fff); border-radius: var(--th-radius, 0.4rem); box-shadow: 0 0 0 var(--th-frame-w, 2px) var(--th-frame, rgba(255, 255, 255, 0.2)), 0 3px 10px rgba(0, 0, 0, 0.45); }
-[class*="theme-"] .view.scene { background: var(--th-texture, none), var(--th-base, #15171d); background-size: var(--th-texture-size, auto); }
+/* the scene lies over the game and the webcam in OBS, so a pack's texture fills it only when a solid background was asked for */
+.bg-solid[class*="theme-"] .view.scene { background: var(--th-texture, none), var(--th-base, #15171d); background-size: var(--th-texture-size, auto); }
 [class*="theme-"].sans .panel { background: var(--th-texture, none), var(--th-panel, rgba(11, 13, 19, 0.85)); background-size: var(--th-texture-size, auto); }
 /* the panels inside a themed scene sit on the texture already: a flat tint is enough */
 [class*="theme-"] .view.scene .panel { background: var(--th-panel, rgba(11, 13, 19, 0.85)); }
@@ -793,3 +798,15 @@ body.format-vertical .skin-frame { width: 67.5rem; height: 120rem; }
 body.frame-instead .zone { box-shadow: none !important; }
 body.frame-instead .zone .corner, body.frame-instead .zone .zone-k { display: none !important; }
 body.frame-instead.bg-solid .view.scene { background: transparent; }
+
+/* ---- Pokelink themes in our slots (obs.js placeThemes): OBS draws the theme above these frames ---- */
+.scene .pl-gone { visibility: hidden; }
+.scene.pl-column .side-col > :not(.zone) { visibility: hidden; }
+.scene.vertical.pl-on > .panel:not(.pl-slot):not(.pl-own), .scene.vertical.pl-on > .cta { display: none; }
+.view.scene .pl-slot { position: absolute; box-sizing: border-box; margin: 0; padding: 0; overflow: hidden;
+  background: var(--th-panel, rgba(11, 13, 19, 0.85)); border-radius: var(--th-radius, 0.4rem); border-top: 3px solid var(--team); }
+.pl-slot.me { --team: var(--a1); }
+.pl-slot.partner { --team: var(--a2); }
+.pl-slot .pl-name { position: absolute; left: 0.5rem; top: 0.05rem; font: 800 0.75rem/1 var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: var(--team); }
+.view.scene .pl-own { position: absolute; margin: 0; box-sizing: border-box; overflow: hidden; }
+.scene .pl-plate { position: absolute; background: rgba(226, 231, 242, 0.92); border-radius: 0.4rem; }

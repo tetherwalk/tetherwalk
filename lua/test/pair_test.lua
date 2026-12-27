@@ -447,6 +447,36 @@ function T.no_foe()
   end
 end
 
+-- The battle's text: a page starts its count at Emerald's length, and a new press of A or B ends it; nothing else is touched
+function T.page_wait()
+  local m = require("test.fake").mem()
+  local p = pair.new({ mem = m }, function() end, {})
+  local A, P = require("data.symbols").addr, require("lib.names")("sTextPrinters")
+  local WAITED, STATE, KEYS = P + 0x16, P + 0x1C, A.gMain + 0x2C
+  local last = A.gQuestLogState and 120 or 49
+  local function tick(n, keys) m.write8(WAITED, n); m.write16(KEYS, keys or 0); p:_page_tick(); return m.read8(WAITED) end
+  m.write8(P + 0x1B, 1)
+  m.write8(STATE, 1)
+  assert(tick(0) == 0, "not in a battle: untouched")
+  p.state = "battle"
+  for st = 1, 3 do
+    m.write8(STATE, st)
+    assert(tick(0) == last - 49, "a page starts 49 counts from its end")
+    assert(tick(last - 20) == last - 20, "a count under way goes on by itself")
+    assert(tick(last - 20, 1) == last and tick(last - 20, 1) == last - 20, "a new press ends it, a held key does not")
+    assert(tick(last - 20, 3) == last and tick(last - 20) == last - 20, "B too")
+    assert(tick(last - 20, 0x40) == last - 20, "no other key")
+    assert(tick(last) == last, "never past the end")
+  end
+  for _, st in ipairs({ 0, 4, 5, 6 }) do
+    m.write8(STATE, st)
+    assert(tick(0, 1) == 0 and tick(0) == 0, "typing, scrolling, a sound or a pause: untouched")
+  end
+  m.write8(STATE, 1)
+  m.write8(P + 0x1B, 0)
+  assert(tick(0, 1) == 0, "no text being printed")
+end
+
 -- Pair wild battle. No menu (the first 3 standing), the two wild Pokémon and the party sizes into the mailbox, no prize,
 -- the caught one for whoever threw it, and evolution only for our own that levelled up on winning.
 -- The partner may be on a Pokemon Center's ground floor: the game's wireless task there must have ended before the battle starts
@@ -470,6 +500,26 @@ function T.union_room_ends_first()
   assert(p:end_union_room() == false and m.read8(room + U.STATE) == U.CLOSE, "the game has not closed it yet")
   m.write8(task + 4, 0)
   assert(p:end_union_room() == true, "gone: the battle may start")
+end
+
+-- Emerald's parade of both parties is left out only when the partner's "ps" says its build does it too
+function T.parade_left_out_only_with_np()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  for np, want in pairs({ [0] = 0, [1] = 1 }) do
+    local env = { mem = F.mem() }
+    local p = pair.new(env, function() end, { money = function() return 0 end, bag_raw = function() return nil end,
+      var = function() return 0 end })
+    for i = 1, 3 do local m = mon(i, 1, 277, 100); for k = 1, 100 do env.mem.write8(A.gPlayerParty + (i - 1) * 100 + k - 1, m:byte(k)) end end
+    env.mem.write8(A.gPlayerPartyCount, 3)
+    local hex = string.rep("00", 100)
+    p:begin({ id = 1, role = 0, a = 0, b = 0, tids = { [0] = 1, [1] = 2 }, sid = 3, wild = true, wa = hex, wb = hex })
+    p:pump(true, true)
+    p.box:set_u8("PB_NOSHOW", 1 - want) -- left over from the battle before
+    p:on_ps({ sel = { 1, 2, 3 }, sp = { 1, 2, 3 }, n = 3, s = 3, np = np == 1 and 1 or nil })
+    p:pump(true, true)
+    assert(p.state == "starting" and p.box:u8("PB_NOSHOW") == want, "np " .. np .. " -> " .. p.box:u8("PB_NOSHOW"))
+  end
 end
 
 function T.wild_flow()
@@ -500,6 +550,8 @@ function T.wild_flow()
   p:pump(true, true)
   local box = p.box
   assert(p.state == "starting" and box:u8("PB_WILD") == 1 and box:u8("PB_ROLE") == 0)
+  assert(sent[1].np == 1, "this build says it can leave the parade out")
+  assert(box:u8("PB_NOSHOW") == 0, "a partner that says nothing (an earlier build) parades, so this game does too")
   assert(env.mem.read8(A.gWirelessCommType) == 0, "the battle opens the cable link, never the wireless one")
   assert(box:u8("RULES") == 19 and p.active_rules.free_mode == false, "adopts the master's rules; a value of another type does not count")
   assert(box:u8("PARTY_N_A") == 6 and box:u8("PARTY_N_B") == 5, "the slave is B")

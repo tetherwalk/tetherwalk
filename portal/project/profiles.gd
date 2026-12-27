@@ -57,6 +57,10 @@ const LIST: Array[Dictionary] = [
 	{"id": "soul_link_random", "name": "Soul Link, randomized", "extends": "soul_link", "challenge": true, "credit": "A community Nuzlocke variant for two players.", "desc": "Soul Link plus a total randomizer with the room's seed. The randomizer is fixed once the game has started.",
 		"values": {"rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
 			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "hm_bag": true, "rnd_seed": 0}},
+	# counts_as: not a challenge of its own; the run is held as that one (its achievement and the honor list on the stream)
+	{"id": "soul_link_encounters", "name": "Soul Link, random encounters", "extends": "soul_link", "counts_as": "soul_link", "credit": "A community Nuzlocke variant for two players.", "desc": "Soul Link with random wild and trainer Pokémon from the room's seed; starters, abilities, types and moves stay the original. The randomizer is fixed once the game has started.",
+		"values": {"rnd_wild": "total", "rnd_trainers": "total", "rnd_starters": "off", "rnd_abilities": "off", "rnd_types": "off", "rnd_moves": "off",
+			"rnd_tms": "off", "rnd_evos": "off", "rnd_stats": "off", "rnd_items": "off", "hm_bag": true, "rnd_seed": 0}},
 	{"id": "randomlocke", "name": "Randomlocke", "extends": "nuzlocke", "challenge": true, "credit": "Nuzlocke by Nick Franco, on a randomized game.",
 		"desc": "Nuzlocke on a total randomizer with the room's seed. The randomizer is fixed once the game has started.",
 		"values": {"rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
@@ -171,6 +175,12 @@ static func held_preset(settings: Settings, id: String, shown: Callable) -> Stri
 	return id if plan(settings, values_of(settings, id), shown, false, settings.cheats_activated).changes.is_empty() else ""
 
 
+## The named challenge applying `id` puts in force (settings.preset): itself, the one it counts as, or "" for a plain profile
+static func preset_of(id: String) -> String:
+	var p := find(id)
+	return str(p.id) if p.get("challenge", false) else str(p.get("counts_as", ""))
+
+
 static func find(id: String) -> Dictionary:
 	id = canon_id(id)
 	for p in LIST:
@@ -186,7 +196,7 @@ static func values_of(settings: Settings, id: String) -> Dictionary:
 	if p.is_empty():
 		return out
 	if p.get("all_defaults", false):
-		for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE]:
+		for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_MYGAME]:
 			for e in settings.live_entries(page):
 				out[e.id] = e.default
 	if p.has("extends"):
@@ -198,6 +208,11 @@ static func values_of(settings: Settings, id: String) -> Dictionary:
 ## True for the randomizer's keys: "at creation" settings, closed once the game has started
 static func is_creation(id: String) -> bool:
 	return id.begins_with("rnd_")
+
+
+## Closed once the game has started: the randomizer's keys and the chosen starters
+static func is_fixed(id: String) -> bool:
+	return is_creation(id) or id.begins_with("starter_")
 
 
 ## What applying `wanted` (key -> value) would do. shown: Callable(entry) -> the value now in force for this player (the host's for a
@@ -230,7 +245,7 @@ static func plan(settings: Settings, wanted: Dictionary, shown: Callable, locked
 		if e.page == Settings.PAGE_CHEATS and not cheats_on:
 			skipped.append({"id": id, "why": Lang.t("cheat mode is off")})
 			continue
-		if started or (is_creation(id) and locked): # A started slot takes no profile at all
+		if started or (is_fixed(id) and locked): # A started slot takes no profile at all
 			skipped.append({"id": id, "why": Lang.t("fixed once the game has started")})
 			continue
 		var v: Variant = wanted[id]
@@ -269,7 +284,7 @@ static func template(settings: Settings, id: String, base := {}) -> Dictionary:
 	var out := {}
 	for c in p.changes:
 		out[c.id] = c.to
-	return {"values": out, "skipped": p.skipped, "personal": personal, "preset": id if find(id).get("challenge", false) else "", "profile": id}
+	return {"values": out, "skipped": p.skipped, "personal": personal, "preset": preset_of(id), "profile": id}
 
 
 ## Seed slot `n` of game `sha` with profile `id`. A slot with no record becomes a new slot of `kind` with the template on the defaults; a
@@ -312,7 +327,7 @@ static func _same(e: Dictionary, a: Variant, b: Variant) -> bool:
 static func export_config(settings: Settings, shown: Callable, label: String, cheats_on: bool, prefs := {}) -> Dictionary:
 	var common := {}
 	var cheats := {}
-	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS]:
+	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_MYGAME, Settings.PAGE_CHEATS]:
 		for e in settings.live_entries(page):
 			var v: Variant = shown.call(e)
 			if _same(e, v, e.default):
@@ -412,9 +427,9 @@ static func check(d: Dictionary) -> Dictionary:
 static func plan_import(settings: Settings, config: Dictionary, shown: Callable, locked: bool, cheats_on: bool) -> Dictionary:
 	var common: Dictionary = config.get("common", {})
 	var wanted := {}
-	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE]:
+	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_MYGAME]:
 		for e in settings.live_entries(page):
-			if locked and is_creation(e.id) and not common.has(e.id):
+			if locked and is_fixed(e.id) and not common.has(e.id):
 				continue # closed, and the file says nothing about it: not worth a line
 			wanted[e.id] = common.get(e.id, e.default)
 	var notices: Array = []

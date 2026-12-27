@@ -242,6 +242,8 @@ func _ready() -> void:
 		title_label = UI.label(title_text, "DialogTitle")
 		title_label.name = "title"
 		col.add_child(title_label)
+	if opts.get("head") is Control:
+		col.add_child(opts.head)
 	_scroll = ScrollContainer.new()
 	_scroll.name = "scroll"
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -582,6 +584,29 @@ func _input(event: InputEvent) -> void:
 		cancel()
 		if vp != null:
 			vp.set_input_as_handled()
+		return
+	var way := _jump_way(event) if opts.has("jump") else 0
+	if way != 0:
+		_jump(way * int(opts.jump))
+		get_viewport().set_input_as_handled()
+
+
+func _jump_way(event: InputEvent) -> int:
+	if not event.is_pressed():
+		return 0
+	if event is InputEventJoypadButton:
+		return int(event.button_index == JOY_BUTTON_RIGHT_SHOULDER) - int(event.button_index == JOY_BUTTON_LEFT_SHOULDER)
+	return int(event.is_action("ui_page_down")) - int(event.is_action("ui_page_up"))
+
+
+func _jump(by: int) -> void:
+	var rows: Array = opts.content.find_children("*", "Button", true, false).filter(func(b): return b.is_visible_in_tree() and not b.disabled)
+	if rows.is_empty():
+		return
+	var at := rows.find(get_viewport().gui_get_focus_owner())
+	if at < 0: # from the search field or Close: into the list
+		at = -by if by > 0 else rows.size() - 1 - by
+	rows[clampi(at + by, 0, rows.size() - 1)].grab_focus()
 
 
 # A press that was already on its way to the game when the dialog came up (opts.interrupts). Releases always pass: a button only

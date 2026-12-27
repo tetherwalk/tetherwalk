@@ -256,6 +256,26 @@ export default async function (t, states) {
     } finally { await d.close(); }
   }
 
+  // ---- (5) U-turn (only where the game has it: PLACE.uTurn): the lead hits and leaves, and may bring in a partner's Pokémon
+  if (want(5) && PLACE.uTurn) {
+    const d = await Duo.start({ stateA: states.route102, stateB: states.route102 });
+    try {
+      await d.connect();
+      const mv = [[PLACE.uTurn, 20], [TACKLE, 35]];
+      await givePokemon(d.A, strong(TREECKO, mv, { slot: 0, count: 2 })); await givePokemon(d.A, strong(GROVYLE, mv, { slot: 1, count: 2 }));
+      await givePokemon(d.B, strong(MUDKIP, [[GROWL, 40], [TACKLE, 35]], { slot: 0, count: 2 })); await givePokemon(d.B, strong(MARSHTOMP, [[GROWL, 40], [TACKLE, 35]], { slot: 1, count: 2 }));
+      t.note('invented setup: A with a Treecko with U-turn and a Grovyle; B with Mudkip and Marshtomp');
+      await startBattle(d);
+      await chooseMove(d, d.A, 0, 0); await chooseMove(d, d.B, 2, 0);
+      const menu = await d.until(async () => (await d.A.r32(A.gMain + 4)) === CB2_PARTY_MENU, { max: 2400 });
+      let s = null, f = null;
+      if (menu >= 0) { s = await pickInMenu(d, d.A, MARSHTOMP); await waitTurn(d); f = await both(d); }
+      t.check('(5) A\'s U-turn: the party screen opens and B\'s Marshtomp comes in on the left, the same in both',
+        menu >= 0 && s?.found && f?.[0] === `4:${MARSHTOMP} 3:${MUDKIP}` && f[1] === f[0], `menu ${menu >= 0} ${JSON.stringify(s)}; A ${f?.[0]}, B ${f?.[1]}`);
+      await ending(t, d, 5, `${TREECKO},${GROVYLE}`, `${MUDKIP},${MARSHTOMP}`);
+    } finally { await d.close(); }
+  }
+
   // ---- (4) Roar from the opponents
   if (want(4)) {
     const d = await Duo.start({ stateA: states.route102, stateB: states.route102 });

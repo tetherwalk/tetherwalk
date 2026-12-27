@@ -3,6 +3,7 @@
 extends SceneTree
 
 const SoundPrefs := preload("res://sound_prefs.gd")
+const Seats := preload("res://seats.gd")
 const GamePicture := preload("res://game_picture.gd")
 const PlayTime := preload("res://play_time.gd")
 const SlotScreen := preload("res://slot_screen.gd")
@@ -81,6 +82,21 @@ func _window() -> void:
 	ok("win_second_window_steps", at == Vector2i(508, 218), str(at))
 	at = SoundPrefs.cascade(Vector2i(920, 340), Vector2i(1000, 700), one[0], 2)
 	ok("win_second_window_no_room", at == Vector2i(872, 292), str(at))
+	var two := one + [Rect2i(1920, 0, 2560, 1400)]
+	var there := SoundPrefs.other_monitor("X11", two, 0, 2)
+	ok("win_second_window_takes_the_other_monitor", there == SoundPrefs.first_place(two[1]), str(there))
+	there = SoundPrefs.other_monitor("Windows", two, 1, 2)
+	ok("win_second_window_takes_the_other_monitor_from_the_right_one", there == SoundPrefs.first_place(two[0]), str(there))
+	var three := two + [Rect2i(4480, 0, 1920, 1080)]
+	ok("win_third_window_takes_the_third_monitor", SoundPrefs.other_monitor("Windows", three, 0, 3) == SoundPrefs.first_place(three[2]))
+	ok("win_third_window_with_two_monitors_steps", not SoundPrefs.other_monitor("Windows", two, 0, 3).has_area())
+	ok("win_one_monitor_steps", not SoundPrefs.other_monitor("Windows", one, 0, 2).has_area())
+	ok("win_mirrored_monitors_step", not SoundPrefs.other_monitor("Windows", one + one, 0, 2).has_area())
+	ok("win_wayland_steps", not SoundPrefs.other_monitor("Wayland", two, 0, 2).has_area())
+	ok("win_no_opener_monitor_steps", not SoundPrefs.other_monitor("X11", two, -1, 2).has_area() and not SoundPrefs.other_monitor("X11", two, 5, 2).has_area())
+	var args := Seats.child_args(2, 1)
+	ok("win_second_window_is_told_the_monitor", args[args.size() - 1] == "--from-screen=1" and Seats.from_screen(args) == 1, str(args))
+	ok("win_no_monitor_told", Seats.from_screen(Seats.child_args(2)) == -1 and Seats.asked_seat(args.slice(args.find("--") + 1)) == 2)
 	var screen: Rect2i = one[0]
 	var rect := Rect2i(10, 20, 800, 600)
 	var kept := SoundPrefs.place_of(DisplayServer.WINDOW_MODE_WINDOWED, rect, screen, {})

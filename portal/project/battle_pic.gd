@@ -3,6 +3,7 @@
 ## The battle picture. What the player who is not fighting sees (a trio's reserve, or a player away): the fighter's game view, live, and
 ## the screen the reserve will command from. When frames stop (the fighter's portal is slow, away or gone) a status card takes its place with
 ## the fighter's name and HP and the foe's when the status has them; a reserve's has not, and the card says it waits for the picture.
+##   set_who(name)       whose view this is: read in a strip above the picture, never over the game's text; "" = no strip
 ##   set_frame(img)      a decoded frame; the picture shows
 ##   set_battle(info)    {fighter:{name,hp,max}, foe:{name,hp,max}}; fills the card
 ##   tick(now_ms)        shows the card when no frame came for STALE_MS, the picture otherwise
@@ -16,6 +17,7 @@ const SLOT_MAX := 0.5 # of the height
 var picture := TextureRect.new()
 var card := PanelContainer.new()
 var command_slot := Control.new()
+var who := Label.new()
 var last_frame_ms := -1
 var shows_card := true
 var _title := Label.new()
@@ -41,6 +43,12 @@ func _init() -> void:
 	card.add_child(box)
 	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(card)
+	who.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	who.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	who.clip_text = true
+	who.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	who.hide()
+	add_child(who)
 	command_slot.mouse_filter = Control.MOUSE_FILTER_PASS
 	add_child(command_slot)
 	resized.connect(_layout)
@@ -49,6 +57,15 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	_layout()
+
+
+func set_who(name: String) -> void:
+	var text := Lang.t("Watching %s's battle") % name if name != "" else ""
+	if text == who.text:
+		return
+	who.text = text
+	who.visible = text != ""
 	_layout()
 
 
@@ -129,10 +146,14 @@ func _refresh_card() -> void:
 
 func _layout() -> void:
 	var slot := minf(_slot_h, size.y * SLOT_MAX)
-	var pic_h := maxf(size.y - slot, 0.0)
-	picture.position = Vector2.ZERO
+	var bottom := maxf(size.y - slot, 0.0)
+	var top := minf(who.get_combined_minimum_size().y, bottom) if who.visible else 0.0
+	var pic_h := bottom - top
+	who.position = Vector2.ZERO
+	who.size = Vector2(size.x, top)
+	picture.position = Vector2(0, top)
 	picture.size = Vector2(size.x, pic_h)
-	card.position = Vector2.ZERO
+	card.position = Vector2(0, top)
 	card.size = Vector2(size.x, pic_h)
-	command_slot.position = Vector2(0, pic_h)
+	command_slot.position = Vector2(0, bottom)
 	command_slot.size = Vector2(size.x, slot)

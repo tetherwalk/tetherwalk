@@ -166,6 +166,104 @@ function T.trio_claims_go_to_the_host_and_its_table_to_both()
   eq(w.cc.claims[2], 2, "an { h, g } table is ignored in a trio")
 end
 
+-- A choice with a connection lost in the middle of it. A holds ball 1; B's link goes while its balls are on the screen
+local function cut_choice()
+  local w = trio()
+  w.pa, w.pb, w.pc = {}, {}, {}
+  w.env[2].mem.write32(A.gMain + 4, require("lib.names")("CB2_StarterChoose")) -- B's choice is on its screen
+  w.a:_claim(w.pa, 1)
+  w.frames(3)
+  w.b:_pick_box(nil, nil, nil) -- what the screen reads every frame
+  w.b:disconnect("lost", "cut")
+  w.b.reconnect_at = w.b.frame + 40
+  w.frames(3)
+  assert(not w.b:_partner_ok(), "B is away")
+  function w.back()
+    for _ = 1, 300 do
+      w.frames(1)
+      if w.b:_partner_ok() and w.a.peers[1].present and w.cc.peers[1].present then w.frames(6) return end
+    end
+    error("B does not come back")
+  end
+  return w
+end
+
+function T.the_notice_of_a_taken_ball_names_who_has_it()
+  local w = cut_choice()
+  w.cc.peers[0].present, w.cc.peers[1].present = true, true
+  local st = w.cc:_pst(nil)
+  st.claims = { [0] = 0, [1] = 1 }
+  eq(w.cc:_ball_holder(nil, 0), "Player 1", "the host's ball")
+  eq(w.cc:_ball_holder(nil, 1), "Player 2", "the other guest's ball, whoever is nearer")
+end
+
+function T.a_ball_held_before_the_cut_is_still_refused_during_it()
+  local w = cut_choice()
+  w.b:_claim(w.pb, 1)
+  local taken, refuse = w.b:_pick_box(nil, 1, { sel = 1, yes = true })
+  eq(taken, 2, "the host's ball is still shown taken"); eq(refuse, 2, "and refused")
+  w.b:_claim(w.pb, 2)
+  _, refuse = w.b:_pick_box(nil, 2, { sel = 2, yes = true })
+  eq(refuse, 0, "a free one goes through: nobody waits for a connection")
+  -- the choice over, a later one starts from nothing
+  w.env[2].mem.write32(A.gMain + 4, 0)
+  w.frames(1)
+  taken = w.b:_pick_box(nil, 1, { sel = 1, yes = true })
+  eq(taken, 0, "alone, with nothing known, every ball is free")
+end
+
+function T.a_claim_made_during_the_cut_reaches_the_table()
+  local w = cut_choice()
+  w.b:_claim(w.pb, 2)
+  w.back()
+  eq(w.a.claims[1], 2, "the host has B's ball"); eq(w.cc.claims[1], 2, "and C"); eq(w.b.claims[1], 2, "B keeps it")
+  eq(w.cc:_trio_leftover(), 0, "C's ball is known")
+  -- one let go during a cut is free again
+  w.b:disconnect("lost", "cut"); w.b.reconnect_at = w.b.frame + 40
+  w.frames(3)
+  w.b:_claim(w.pb, nil)
+  w.back()
+  eq(w.a.claims[1], nil, "let go at the host too"); eq(w.cc.claims[1], nil, "and at C")
+end
+
+function T.the_hosts_claim_during_a_guests_cut_reaches_it()
+  local w = cut_choice()
+  w.a:_claim(w.pa, 0)
+  w.back()
+  eq(w.b.claims[0], 0, "B hears the host's new ball")
+  w.b:_claim(w.pb, 1)
+  w.frames(4)
+  local _, refuse = w.b:_pick_box(nil, 1, { sel = 1, yes = true })
+  eq(refuse, 0, "and the one it let go is B's to take")
+end
+
+function T.the_third_seat_always_has_a_ball()
+  -- the same ball twice (two games that chose apart): the rival's own rule, in every game
+  eq(story.trio_leftover({ [0] = 1, [1] = 1 }), 2)
+  eq(story.trio_leftover({ [0] = 1, [1] = 1 }), story.trio_settle({ p = 1 }, { [1] = { p = 1 } }, 0), "the rival's ball")
+  for seat = 0, 2 do
+    eq(story.ball_of_line(story.trio_line(seat, seat == 2 and 2 or 1, { [0] = 1, [1] = 1 }, nil)), 2, "the line, seat " .. seat)
+  end
+  -- a host with no claims left (its app closed and opened) decides on the starters it is told and on its own
+  local w = trio()
+  w.a.claims = {}
+  w.a.peers[1].sc, w.cc.peers[1].sc, w.cc.peers[0].sc = { p = 2 }, { p = 2 }, { p = 1 }
+  w.a._starters = function() return { p = 1 } end
+  local pc = {}
+  w.cc:_claim(pc, 0)
+  w.frames(4)
+  eq(w.cc.claims[2], 0, "granted")
+  local _, refuse = w.cc:_pick_box(nil, 0, { sel = 0, yes = true })
+  eq(refuse, 0, "seat 2 takes it")
+end
+
+function T.a_starter_in_the_party_is_newer_than_a_claim()
+  local w = trio()
+  w.cc.claims = { [0] = 1, [1] = 0 }
+  w.cc.peers[1].sc = { p = 2 }
+  eq(w.cc:_trio_leftover(), 0, "the ball B took, not the one it had asked for")
+end
+
 function T.trio_sc_is_kept_per_seat()
   local w = trio()
   w.cc:_handle({ t = "sc", from = 0, p = 0 })
@@ -257,6 +355,53 @@ function T.step_release_for_three_and_a_drop()
   eq(story.step_release_seats(7, 2, { 1 }, got, nil, 300), true, "seat 2 dropped: seat 1 alone is waited for")
   eq(story.step_release_seats(7, 2, {}, got, 10, 300), false, "nobody left: the duo's grace")
   eq(story.step_release_seats(7, 2, {}, got, 300, 300), true, "and after it")
+end
+
+-- a pick of two things (FireRed's fossils, the dojo's balls): nobody is "left over"; seats 0 and 1 one each, seat 2 any of the two
+function T.a_pick_of_two_things_leaves_nobody_without()
+  for ball = 0, 1 do
+    local taken, refuse = story.trio_pick_box({ [0] = 0, [1] = 1, [2] = ball }, 2, true, { yes = true, sel = ball }, nil, 2)
+    eq(taken, 0, "nothing is taken for seat 2"); eq(refuse, 0, "seat 2's YES goes through")
+    local c = { [0] = 0, [1] = 1 }
+    eq(story.trio_claim(c, 2, ball, 2), true, "granted by the host"); eq(c[2], ball)
+  end
+  eq(story.trio_waits({}, 1, 2), false, "no order among them"); eq(story.trio_waits({}, 2, 2), false)
+  eq(story.trio_claim({ [0] = 1 }, 1, 1, 2), false, "seats 0 and 1 never the same one")
+  eq(story.trio_claim({ [2] = 1 }, 1, 1, 2), true, "seat 2's is held from nobody")
+  local _, refuse = story.trio_pick_box({ [0] = 0, [2] = 0 }, 0, true, { yes = true, sel = 0 }, nil, 2)
+  eq(refuse, 0, "nor from the host")
+  _, refuse = story.trio_pick_box({ [0] = 0, [1] = 1 }, 2, true, { yes = true, sel = 0 }, nil, 3)
+  eq(refuse, 2, "three things: the left-over one, as before")
+end
+
+-- two seats that took the same ball, neither knowing: the guest's is a fact for the host, and the third knows its ball
+function T.a_ball_already_given_is_a_fact()
+  local w = trio()
+  local c = w.b
+  w.env[2].mem.write8(A.gPlayerPartyCount, 1)
+  w.a:_claim({}, 1)
+  w.frames(3)
+  c.pick = { want = 1 }
+  c:_took(1); c.pick = nil -- its screen closed on that ball while the connection was down
+  eq(c.took, 1, "kept as given")
+  w.frames(6)
+  eq(w.a.claims[1], 1, "the host has it"); eq(c.claims[1], 1, "and the guest")
+  eq(w.cc:_trio_leftover(), story.rival_of(1, 1), "the third player knows its ball")
+  local n = c.claim_n
+  w.frames(100)
+  eq(c.claim_n, n, "told once")
+end
+
+function T.a_host_that_never_takes_the_fact_is_not_asked_for_ever()
+  local w = trio()
+  w.env[2].mem.write8(A.gPlayerPartyCount, 1)
+  w.a._trio_on_claim = function() end -- an older version
+  w.b.pick = { want = 1 }
+  w.b:_took(1); w.b.pick = nil
+  local i = #w.relay.log + 1
+  w.frames(1000)
+  eq(#w.relay.log >= i, true)
+  eq(w.b.took_tries, 20, "a bounded number of times")
 end
 
 return T

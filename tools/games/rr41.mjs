@@ -9,13 +9,13 @@ const ROM = 0x08000000;
 
 // ---------------------------------------------------------------- the 32 MiB layout
 // The stub, its one-time table and the art live in the 1.6 MB 0xFF run
-// 0x08B71D04..0x08D004D7 that the game never reads (stub 0x08C22000, table 0x08C28000, art up to 0x08C4E000: 176 KiB in all; the stub
-// space is 0x6000 bytes and ends where the table starts); a private generator
+// 0x08B71D04..0x08D004D7 that the game never reads (stub 0x08C21000, table 0x08C28000, art up to 0x08C4E000: 180 KiB in all; the stub
+// space is 0x7000 bytes and ends where the table starts); a private generator
 // re-reads the whole span on every run. The second veneer area (the stub is out of bl range of CFRU's code at 0x0871C950..0x093F2204)
 // is at 0x09380000, inside the 453 KB run 0x09351620..0x093C0000. The image ends in an all-0xFF tail from 0x09FC6548; the tail page
 // 0x09FE2000 is off limits (FireRed's AGBPrintInit reads 0x09FE20F8 at boot), so `tail` starts above it, and the tweak backups take the
 // image's last 64 KiB (lib/rom.lua TOP: 0x09FF0000).
-export const layout = { stubBase: 0x08C22000, stubMax: 0x6000, tableBase: 0x08C28000, tableMax: 0x2000, artEnd: 0x08C4E000, tail: 0x09FE3000 };
+export const layout = { stubBase: 0x08C21000, stubMax: 0x7000, tableBase: 0x08C28000, tableMax: 0x2000, artEnd: 0x08C4E000, tail: 0x09FE3000 };
 const allFF = (T, from, to) => { for (let p = from - ROM; p < to - ROM; p++) if (T[p] !== 0xFF) return p + ROM; return 0; };
 // the Pokedex arrays inside SaveBlock1 (static there). DexScreen_GetSetPokedexFlag loads them as absolute EWRAM words; the
 // layout check below reads those words from the image (the constants cannot use a reference decoder: FireRed adds immediates to the pointer)
@@ -786,6 +786,37 @@ export const CFRU_ALLY_CONSTS = {
   CFRU_ALLY_NAME_FN: { witness: { image: (img) => allyThunk(img, (t) => img.bl(t + 8)), what: "CFRU's tag partner's name that bl calls (ally_name calls it outside the pair battle)" } },
   CFRU_ALLY_PARTNER_NAME: { witness: { image: (img) => allyThunk(img, (t) => img.ldr(t + 20)), what: "the pool word of FireRed's GetTrainerPartnerName the thunk loads for a non-tag multi (Thumb bit set; ally_name calls it in the pair battle)" } },
 };
+// FireRed asks `gBattleTypeFlags & BATTLE_TYPE_MULTI` on the two ways into a doubles fight: BattleIntroPlayerSendsOutMonAnimation
+// (does the second player throw too?) and Task_StartSendOutAnim (does a player's ball task send its own Pokémon only?). CFRU put a
+// `ldr r0, [pc]; bx r0` thunk at each, to `bl <its tag battle test>` and back to FireRed's `cmp r0, #0`. That test (the one CFRU put
+// over IsMultiBattle) wants a trainer or an in-game partner, so a wild pair answers no: the second player's trainer picture never
+// leaves, its health box never shows and its partner's game never draws its Pokémon. The stub's intro_tag and sendout_tag bl hooks
+// answer "multi" in the pair battle. Returns the bl of the thunk in function `name`.
+export function cfruTagThunk(img, name) {
+  const f = img.ref(name), multi = img.ref('IsMultiBattle');
+  if (!f || !multi) return `${f ? 'IsMultiBattle' : name} is not in the reference build`;
+  const test = (img.ldr(multi.at) & ~1) >>> 0, hits = [];
+  for (let a = f.at; a < f.at + f.size; a += 2) {
+    const h = img.u16(a);
+    if ((h & 0xF800) !== 0x4800 || img.u16(a + 2) !== (0x4700 | (((h >> 8) & 7) << 3))) continue;
+    const t = (img.ldr(a) & ~1) >>> 0;
+    if (!img.bl(t) || (img.bl(t) & ~1) >>> 0 !== test) continue;
+    const back = img.u16(t + 4);
+    if ((back & 0xF800) !== 0x4800 || img.u16(t + 6) !== (0x4700 | (((back >> 8) & 7) << 3))) continue;
+    if ((img.ldr(t + 4) & ~1) >>> 0 !== a + 8) continue;
+    hits.push(t);
+  }
+  if (hits.length !== 1) return `${name} has ${hits.length} jumps into CFRU's tag battle test and back, not one`;
+  return hits[0];
+}
+const tagThunk = (img, name, f) => { const t = cfruTagThunk(img, name); return typeof t === 'string' ? t : f(t); };
+// the player's own of the engine's files' Task_StartSendOutAnim
+const SENDOUT = 'Task_StartSendOutAnim@PlayerHandleIntroTrainerBallThrow';
+export const CFRU_TAG_CONSTS = {
+  CFRU_INTRO_TAG_BL: { witness: { image: (img) => tagThunk(img, 'BattleIntroPlayerSendsOutMonAnimation', (t) => t), what: "the bl of CFRU's thunk in BattleIntroPlayerSendsOutMonAnimation, its tag battle test (the stub's intro_tag bl hook: the second player throws in the pair battle)" } },
+  CFRU_SENDOUT_TAG_BL: { witness: { image: (img) => tagThunk(img, SENDOUT, (t) => t), what: "the bl of CFRU's thunk in Task_StartSendOutAnim, the same test (the stub's sendout_tag bl hook: each player's ball sends its own Pokémon in the pair battle)" } },
+  CFRU_TAG_FN: { witness: { image: (img) => tagThunk(img, SENDOUT, (t) => img.bl(t)), what: "CFRU's tag battle test those two bl call (the one over IsMultiBattle; the hooks call it outside the pair battle)" } },
+};
 // The pass above only switches the share on (it stops at the first Pokémon it would share with); getexp's per-Pokémon step then gives
 // the share's EXP to every non-participant that is not an egg. That step loads GetMonData into r6 once (the one ldr r6 of GetMonData's
 // word in getexp: species, HP, then MON_DATA_IS_EGG through it) and reads the participant bit from gBattleStruct + 0x53 (adds r3, #83)
@@ -993,6 +1024,7 @@ export const extraConsts = {
   CFRU_ITEMS_GATE_BL: { witness: { image: cfruItemsGateBl, what: "the bl of the gate CFRU's code opens the B_ACTION_USE_ITEM case with (the stub's items_gate bl hook: the 'items in wild battles only' rule)" } },
   CFRU_ITEMS_GATE_FN: { witness: { image: (img) => { const at = cfruItemsGateBl(img); return typeof at === 'string' ? at : img.bl(at); }, what: "the gate function that bl calls (items_gate calls it unless the rule refuses)" } },
   ...CFRU_ALLY_CONSTS,
+  ...CFRU_TAG_CONSTS,
   CFRU_SHARE_PASS_RET: { witness: { image: cfruSharePassRet, what: "the return address (Thumb bit set) of the Exp. Share pass's call to the party range loader in CFRU's getexp (the stub's party_range starts the pass's scan at the partner's half when the master's half has nothing to share with)" } },
   CFRU_SHARE_FLAG: { witness: { image: cfruShare, what: "CFRU getexp's Exp. Share pass: the pool word of FlagGet its FlagGet(0x906) loads (the stub's share_flag word hook: either player's share in the pair battle)" } },
   CFRU_SHARE_MON: { witness: { image: cfruShareMon, what: "CFRU getexp's per-Pokémon step: the pool word of GetMonData its one ldr r6 loads (the stub's share_mon word hook: a non-participant of the player whose share is off reads as an egg)" } },
@@ -1267,6 +1299,9 @@ export default {
         rnd_tm_moves: "the TMs' moves are CFRU's own table (IsMoveHm is a thunk) and are not measured",
         rnd_statics: "Radical Red's gifts and static encounters are its own scripts (CFRU), not FireRed's sites",
         rnd_evolved: "Radical Red's trainers, levels and evolution table are its own (CFRU): the mod does not evolve its teams",
+        starter_1: "Radical Red has its own starter screen and its own randomizer: the mod does not choose its starters",
+        starter_2: "Radical Red has its own starter screen and its own randomizer: the mod does not choose its starters",
+        starter_3: "Radical Red has its own starter screen and its own randomizer: the mod does not choose its starters",
         rnd_shops: "Radical Red's marts are CFRU's own (pokemart lists not measured)",
         rnd_trades: "Radical Red's in-game trades are not measured (CFRU's trade table)",
       },
@@ -1334,7 +1369,8 @@ export default {
       // a word hook on a pool word of the hack's getexp (an image constant), the callee a reference function
       // a bl hook on a call of getexp (cfru.stub.extraBl: hook -> the image constant of the bl)
       extraBl: { cfru_exp: 'CFRU_EXP_MAX_BL', items_gate: { at: 'CFRU_ITEMS_GATE_BL', alone: true },
-        ally_tag: { at: 'CFRU_ALLY_TAG_BL', alone: true }, ally_name: { at: 'CFRU_ALLY_NAME_BL', alone: true } },
+        ally_tag: { at: 'CFRU_ALLY_TAG_BL', alone: true }, ally_name: { at: 'CFRU_ALLY_NAME_BL', alone: true },
+        intro_tag: { at: 'CFRU_INTRO_TAG_BL', alone: true }, sendout_tag: { at: 'CFRU_SENDOUT_TAG_BL', alone: true } },
       extraWord: { cfru_traded: { at: 'CFRU_EXP_TRADED', fn: 'IsTradedMon', anyLoads: true }, exp_xfer: { at: 'CFRU_EXP_XFER', fn: 'PrepareBufferDataTransfer' }, share_flag: { at: 'CFRU_SHARE_FLAG', fn: 'FlagGet' },
         share_mon: { at: 'CFRU_SHARE_MON', fn: 'GetMonData3' } },
       moves: { pair_trainer_battle: 0x090B1308, ball_anim: 0x0907DA40 },

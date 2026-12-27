@@ -8,11 +8,15 @@ local mailbox = require("lib.mailbox")
 local save = require("lib.save")
 local loader = require("lib.loader")
 local art = require("lib.art")
+local skin = require("lib.skin")
 local follow = require("lib.follow")
 local peers = require("lib.peers")
 local bubble = require("lib.bubble")
+local crownart = require("lib.crownart")
+local duel = require("lib.duel")
 local sprites = require("data.sprites")
 local A, K = syms.addr, syms.const
+local SPRITES, SPRITE_BYTES = 64, 0x44 -- gSprites, struct Sprite
 local C = require("lib.coop.common")
 local M, Coop = C.M, C.Coop
 
@@ -73,12 +77,123 @@ end
 ---@param var string? avatar variant (bike, surf, dive), nil on foot
 ---@param viewer table the sprite's viewer table
 ---@param slot integer? 2 for a trio's second ghost
-function Coop:_ghost_style(gfx, var, viewer, slot)
-  if slot == 2 then self.ghost2_var = var else self.ghost_var = var end
+---@param look integer? the look of their own to draw it with (lib/skin.lua look), nil = our character's palette
+function Coop:_ghost_style(gfx, var, viewer, slot, look)
+  if slot == 2 then self.ghost2_var, self.ghost2_look = var, look else self.ghost_var, self.ghost_look = var, look end
   local info = art.avatar_info(viewer, gfx, var) or art.avatar_info(viewer, gfx, nil)
+  -- Two ghosts with one graphics id share this pointer, and the game reads it again when it comes back from a menu or a battle: while
+  -- either has a look of their own it holds the special place, so that the game loads the palettes; _skin_places then sets each sprite.
+  local other_look, other_gfx
+  if slot == 2 then other_look, other_gfx = self.ghost_look, self.ghost_gfx else other_look, other_gfx = self.ghost2_look, self.ghost2_gfx end
+  if slot == 2 then self.ghost2_gfx = gfx else self.ghost_gfx = gfx end
+  if info and (look or other_look and other_gfx == gfx) then info = self.skin:dress(info, slot) end
   local addr = sprites.GFX_INFO_PTRS + gfx * 4
   if info and self.env.mem.read32(addr) ~= info then loader.write_rom(self.env, addr, string.pack("<I4", info)) end
 end
+
+--- The looks (lib/skin.lua: skin tone and clothes colour): this player's own settings and what the partners say of theirs, put in force
+--- in this game, and how the partners' ghosts are to be drawn (`look` on their positions). The map has the special characters' palette
+--- place for one look besides ours and, when a room for three has three different ones, their reflection's place for the other.
+---@param pos table this player's position
+function Coop:_skin_tick(pos)
+  local rules = self:_rules()
+  local own = skin.look(rules.own_skin, rules.own_clothes)
+  local function look_of(r) return r and skin.look(r.tone, r.clothes) or nil end
+  local others, theirs = {}, nil
+  local here = {} -- the partners whose ghost can be on this map, by ghost slot
+  if self.trio then
+    for _, s in ipairs(self:_trio_present()) do others[#others + 1] = self.peers[s].remote end
+    theirs = look_of((self.peers[self:_trio_counterpart()] or {}).remote) -- the ally: whose picture a battle shows
+    local dims = self.geo:map(pos.group, pos.map) or nil
+    for slot = 1, 2 do
+      local p = self.peers[peers.ghost_seat(self.seat, slot) or false]
+      local r = p and p.present and partner.on_grid(pos, p.remote, self.geo_rel, dims)
+      if r and r.group == pos.group and r.map == pos.map then here[slot] = p.remote end
+    end
+  elseif self.partner_present and self.remote then
+    others[1] = self.remote
+    theirs = look_of(self.remote)
+  end
+  if #others > 0 and self.frame % M.LOOK_RECHECK == 0 then
+    local ids = {}
+    for i = 0, save.OBJ_COUNT - 1 do
+      local o = self.save:object(i)
+      if o and o.active and o.gfx and not mailbox.is_ghost(o.local_id) then ids[#ids + 1] = o.gfx end
+    end
+    self.skin_taken = self.skin:taken(ids)
+    self.skin_taken_third = self.trio and self.skin:taken(ids, skin.PLACE_THIRD) or false
+  end
+  -- `map`: the look in the special place (false = the game's colours); `third`: the second one's, nil = none
+  local map, third = theirs or false, nil
+  if self.trio then
+    local shared = look_of(others[1])
+    for i = 2, #others do if look_of(others[i]) ~= shared then shared = nil end end
+    map = shared or false
+    local apart = {} -- the ones on this map who do not look as I do
+    for slot = 1, 2 do
+      if here[slot] and look_of(here[slot]) ~= own then apart[#apart + 1] = { slot = slot, look = look_of(here[slot]) } end
+    end
+    if #apart == 1 then
+      map = apart[1].look or false
+    elseif #apart == 2 and apart[1].look == apart[2].look then
+      map = apart[1].look or false
+    elseif #apart == 2 then
+      if self.skin_taken or self.skin_taken_third then
+        map = false
+      else
+        map, third = apart[1].look or false, apart[2].look or false
+      end
+    end
+  end
+  local due = self.frame % 8 == 0 or own ~= self.skin.own or theirs ~= self.skin.theirs or (map or nil) ~= self.skin.map
+    or third ~= self.skin.third
+  -- on foot the game repaints the character at once (_story); on a bike or in the water it does at the next map or menu
+  if due and self.skin:apply(pos.gender, own, theirs, #others > 0, map, third) then self.skin_paint = true end
+  if #others == 0 then return end
+  for _, r in ipairs(others) do r.look = self.skin:look(self.skin_taken, look_of(r) or false) end
+  if self.skin.third ~= nil then
+    -- the second place is filled by the game when it draws the first partner: until that one stands there so, the other wears mine
+    local first = self.save:objects_with(mailbox.PARTNER_LOCAL_ID)[1]
+    local loaded = first and here[1] and self.ghost_look == here[1].look
+    if not loaded and here[2] and (here[2].look or 0) >= skin.THIRD then here[2].look = nil end
+    if first then self:_hide_reflection(first) end
+  end
+  if self.trio then self:_skin_places(here) end
+end
+
+--- Each of a room for three's ghosts in the palette place of its look: the player's (mine), the special characters' or their
+--- reflection's. Written on the sprite itself, every frame it differs, because the game makes the sprites again from the graphics info.
+---@param here table the partners on this map, by ghost slot
+function Coop:_skin_places(here)
+  local any = (here[1] and here[1].look) or (here[2] and here[2].look)
+  for slot, lid in ipairs({ mailbox.PARTNER_LOCAL_ID, mailbox.GHOST2_LOCAL_ID }) do
+    local r, id = here[slot], self.save:objects_with(lid)[1]
+    if r and id and (any or self.skin_placed) then
+      local at = A.gSprites + self.env.mem.read8(self.save:object_addr(id) + 4) * SPRITE_BYTES + 4 -- its spriteId; attr2
+      local want = not r.look and 0 or r.look >= skin.THIRD and skin.PLACE_THIRD or skin.PLACE_SPECIAL
+      local attr = self.env.mem.read16(at)
+      if attr >> 12 ~= want then self.env.mem.write16(at, attr & 0x0FFF | want << 12) end
+    end
+  end
+  self.skin_placed = (self.skin_placed or any) and true or false -- from then on: a ghost made again may keep the special place
+end
+
+--- The first partner's reflection is drawn with the place the second one's colours are in: it is not drawn at all. The game keeps
+--- the object's "has a reflection" bit and so makes no other one until the next time it steps into water.
+---@param id integer object event of the first partner's ghost
+function Coop:_hide_reflection(id)
+  local mem = self.env.mem
+  for i = 0, SPRITES - 1 do
+    local at = A.gSprites + i * SPRITE_BYTES
+    -- priority 3 and palette place 11, the event's id and local id in data[0] and data[1], in use
+    if mem.read16(at + 4) & 0xFC00 == 0x0C00 | skin.PLACE_THIRD << 12 and mem.read16(at + 0x2E) == id
+      and mem.read16(at + 0x30) == mailbox.PARTNER_LOCAL_ID then
+      local flags = mem.read8(at + 0x3E)
+      if flags & 1 == 1 then mem.write8(at + 0x3E, flags & ~1) end
+    end
+  end
+end
+M.LOOK_RECHECK = 15 -- frames between two looks at whether another character on the map needs the partner's palette place
 
 --- The partner's own steps on a ghost (lib/partner.lua replay): the next one goes into the stub's slot of that ghost
 --- (one key for slot 1 and one for the trio's slot 2). Returns true when the ghost is the replay's this frame and the plan leaves it alone.
@@ -207,6 +322,64 @@ function Coop:_icon_blink()
   end
 end
 
+M.CROWN_MARK = 0x4B5C -- patches/coop_field.h CROWN_MARK
+M.CROWN_RETRY = 120 -- frames before a refused crown (a fade, no free sprite or palette) is asked again
+
+--- The address of the crown sprite while it is still ours over the object it was made for, else nil.
+local function crown_live(mem, c)
+  local at = A.gSprites + c.sp * 0x44
+  if mem.read8(at + 0x3E) & 1 == 1 and mem.read16(at + 0x3C) == M.CROWN_MARK and mem.read16(at + 0x2E) == c.obj then return at end
+end
+
+--- Every frame, and the moment the stub has made the sprite: our drawing over the icon's (lib/crownart.lua), and only then the
+--- sprite brought from off the screen to the head (data[2], which the stub's callback adds to the character's x every frame).
+function Coop:_crown_dress()
+  local c = self.crown_sp
+  if not (c and A.gSprites and A.gPaletteFade) then return end
+  local mem = self.env.mem
+  local at = crown_live(mem, c)
+  if not at then return end
+  if c.dressed and crownart.written(mem, at, A.gPaletteFade) then return end
+  crownart.write(mem, at, A.gPaletteFade)
+  mem.write16(at + 0x32, crownart.DX & 0xFFFF)
+  c.dressed = true
+end
+
+--- The Final Duel's crown: our drawing over whoever this save says holds it (rule final_duel_crown), followed by the stub
+--- (CMD_CROWN). Only on the field; the busy icon over the same ghost wins. Checked in the game every frame (a map load, a battle
+--- or a menu frees every sprite). In a trio the other holder is only known as the rival of the last duel played here.
+---@param obj table? first ghost object
+---@param obj2 table? second ghost object
+---@return table? a mailbox command
+function Coop:_crown_cmd(obj, obj2)
+  if not ((A.AddItemIconSprite or A.AddItemIconObject) and A.gSprites and A.gPlayerAvatar) then return nil end
+  local mem, c = self.env.mem, self.crown_sp
+  if c and not crown_live(mem, c) then c, self.crown_sp = nil, nil end
+  if not self.save:overworld() then return nil end
+  local want
+  local holder = self:_rules().final_duel_crown and duel.crown(self.save) or duel.NOBODY
+  if holder == duel.ME then
+    want = self.save:player_object_id()
+  elseif holder == duel.THEM and self.ghosts_shown ~= false then
+    for slot = 1, 2 do
+      local o = slot == 1 and obj or obj2
+      local mine = not self.trio or (self.duel_rival ~= nil and self:_icon_seat(slot) == self.duel_rival)
+      if o and mine and (slot == 1 or self.trio) then
+        local b = self.icons and self.icons[slot]
+        if not (b and b.obj == o.id) then want = o.id end
+      end
+    end
+  end
+  if c then
+    if want ~= c.obj then return { cmd = mailbox.CMD.CROWN, arg = 0, obj = c.sp } end
+  elseif want and self.frame - (self.crown_at or -M.CROWN_RETRY) >= M.CROWN_RETRY then
+    -- the King's Rock is only what the sprite is made from: its picture is replaced before it is brought on screen
+    local dy = A.AddItemIconObject and crownart.DY_FIRERED or crownart.DY_EMERALD
+    return { cmd = mailbox.CMD.CROWN, arg = 1, obj = want, x = crownart.HIDDEN_X, y = dy, gfx = K.ITEM_KINGS_ROCK }
+  end
+  return nil
+end
+
 --- The ghost object with local id `lid` in the game: the live one (never a remembered slot), the extra copy to remove and the slot kept.
 --- `cur` is the slot this game remembers; it wins when it is one of the objects found.
 ---@param lid integer local id of the ghost object
@@ -232,7 +405,8 @@ function Coop:_ghost_obj(lid, cur)
     local o = self.save:object(keep)
     -- a movement that has ended is not one in progress: the stub releases it before running the next command
     obj = { id = keep, x = o.x, y = o.y, dir = o.dir, moving = o.moving and not o.finished, gfx = o.gfx,
-      var = lid == mailbox.PARTNER_LOCAL_ID and self.ghost_var or lid == mailbox.GHOST2_LOCAL_ID and self.ghost2_var or nil }
+      var = lid == mailbox.PARTNER_LOCAL_ID and self.ghost_var or lid == mailbox.GHOST2_LOCAL_ID and self.ghost2_var or nil,
+      look = lid == mailbox.PARTNER_LOCAL_ID and self.ghost_look or lid == mailbox.GHOST2_LOCAL_ID and self.ghost2_look or nil }
   end
   return obj, extra, keep
 end
@@ -262,8 +436,9 @@ function Coop:_ghost_targets(pos)
     view[k] = s == peers.HOST_SEAT and "guest" or "host" -- the host's sprite is the "guest" viewer's partner (lua/data/sprites.lua)
     src[k] = out[k] and self.peers[s] or nil
   end
-  -- a first slot with nobody keeps the duo's ghost on self.remote (as _shown_remote did), with no replay
-  if out[1] == nil then out[1] = self.partner_present and self.remote or nil end
+  -- nobody on either ghost: the duo's ghost on self.remote, with no replay. With somebody on the second, self.remote is that same player:
+  -- the first seat being away would draw them twice on one tile
+  if out[1] == nil and out[2] == nil then out[1] = self.partner_present and self.remote or nil end
   return grid(out[1]), grid(out[2]), view[1], view[2], src[1], src[2]
 end
 
@@ -325,7 +500,7 @@ end
 ---@return table? the position to draw
 function Coop:_shown_remote(pos, r, slot)
   slot = slot or 1
-  if r == nil and slot == 1 then r = self.partner_present and self.remote or nil end
+  if r == nil and slot == 1 and not self.trio then r = self.partner_present and self.remote or nil end
   self.ghost_shown = self.ghost_shown or {}
   self.drawn_s = self.drawn_s or {}
   local out = self:_shown_remote1(pos, r, slot)

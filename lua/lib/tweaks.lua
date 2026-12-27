@@ -371,6 +371,11 @@ for _, e in ipairs({
     M.DATA[#M.DATA + 1] = { e[1], false, RB[e[1]] or e[2], e[3], e[4], planned, plan_of(e[1]) }
   end
 end
+-- the game's own texts that name a starter, part of the plan of the two starter rules (no setting of their own); only where
+-- this ROM's data has them
+if rnd.STARTER_TEXTS then
+  M.DATA[#M.DATA + 1] = { "rnd_starter_texts", false, 0xCA00, 1, rnd.starter_text_addrs, planned, plan_of("rnd_starter_texts") }
+end
 -- the settings whose sites this game's data leave for (data/<rom>/tweaks.lua off): { key = why }; none on vanilla
 M.OFF = X and X.off or {}
 -- A key the data list in `off` is never written, whatever tables the code would walk: a game whose structs are not Emerald's (struct Trainer
@@ -502,7 +507,7 @@ function T:_rnd_plan(r)
   local sig = rnd.signature(r)
   if self.rnd_sig ~= sig then
     self.rnd_sig = sig
-    self.rnd = not (X and X.refuse and not X.rnd) and rnd.any(r) and rnd.plan(r, function(key) return self:_orig(key) end, self.env.mem) or {}
+    self.rnd = not (X and X.refuse and not X.rnd) and rnd.plans(r) and rnd.plan(r, function(key) return self:_orig(key) end, self.env.mem) or {}
   end
   return self.rnd
 end
@@ -512,6 +517,7 @@ M.KEYS = { "encounter_rate", "wild_even", "exp_share", "evs", "trade_evo", "catc
   "own_indoors", "own_autorun", "egg_hatch", "egg_rate", "safari_balls", "safari_steps", "nickname", "candy_cap", "rnd_seed",
   "rnd_room", "ai_level", "ai_cat_route", "ai_cat_gym", "ai_cat_leader", "ai_cat_rival", "ai_cat_evil", "ai_cat_elite", "ai_cat_post" }
 for _, k in ipairs(rnd.KEYS) do M.KEYS[#M.KEYS + 1] = k end
+for _, k in ipairs(rnd.PICKS) do M.KEYS[#M.KEYS + 1] = k end
 
 --- Writes the ROM tweaks the rules ask for. It writes only when something the tweaks depend on changed since the last call.
 ---@param r table the rules in force (merged)

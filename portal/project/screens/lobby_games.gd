@@ -25,6 +25,7 @@ const SavesScreen := preload("res://saves_screen.gd")
 const Settings := preload("res://settings.gd")
 const SlotScreen := preload("res://slot_screen.gd")
 const SlotStore := preload("res://slot_store.gd")
+const TwoPlayers := preload("res://two_players.gd")
 const UI := preload("res://ui.gd")
 const UIScale := preload("res://ui_scale.gd")
 
@@ -158,7 +159,8 @@ func _copy_line(e: Dictionary, minutes: int) -> Control:
 	return v
 
 # Continue: the existing way into that save file (the game is selected first: everything after it reads the selected game)
-func _continue_game(e: Dictionary) -> void:
+# `straight`: from Play again, which names the partner: a guest goes in as soon as the host's game is found, with no more taps
+func _continue_game(e: Dictionary, straight := false) -> void:
 	_select_game_of(e)
 	shell.settings.lacks = shell.roms_ctl._lacks_of(shell.selected_rom)
 	shell.settings.unavailable = shell.roms_ctl._unavailable_of(shell.selected_rom)
@@ -166,13 +168,20 @@ func _continue_game(e: Dictionary) -> void:
 	if JoinGame.route(str(e.kind), {}) == "start":
 		shell.play_ctl._play_alone()
 	else:
-		_continue_together(str(e.sha1), int(e.slot))
+		var i := int(e.get("partner_index", -1))
+		var f: Dictionary = shell.friends.list[i] if i >= 0 and i < shell.friends.list.size() else {}
+		if shell.online_rooms and not f.is_empty() and not f.local: # last played in an online room: back to that room, not to a Local game
+			shell.play_ctl.play_room_again(f)
+		else:
+			_continue_together(str(e.sha1), int(e.slot), straight)
 
 # Continue on a together game: the roles stay as stored. The host opens its room again (the host screen with the QR and the code, and
 # a beacon that answers its partner by the pair id); the guest looks for that host (local_game.gd continue_guest).
-func _continue_together(sha1: String, slot: int) -> void:
+func _continue_together(sha1: String, slot: int, straight := false) -> void:
 	var plan = JoinGame.continue_plan(shell.roms_ctl._slot_store().get_slot(sha1, slot, shell.cfg))
 	plan["game"] = shell.play_ctl._game_identity(sha1)
+	if straight:
+		plan["straight"] = true
 	shell.slot_pick = slot
 	if JoinGame.route(SlotStore.KIND_TOGETHER, {"role": plan.role}) == "host":
 		shell.play_ctl._open_local(true, plan)
@@ -274,6 +283,11 @@ func _new_game() -> void:
 	ng.closed.connect(func():
 		ng.queue_free()
 		shell.lobby.show())
+	ng.one_window = TwoPlayers.offered()
+	ng.two_here.connect(func():
+		ng.queue_free()
+		shell.lobby.show()
+		shell.open_two_players.call_deferred()) # it moves this whole screen: not under the button's own press
 	ng.open_rules.connect(func(n: int): shell.play_ctl._open_slot_settings(n, "", ng))
 	ng.started.connect(func(sha1: String, n: int, kind: String):
 		ng.queue_free()
@@ -421,10 +435,7 @@ func _ask_missing_game(game: String, info: Dictionary) -> void:
 		return
 	CrashLog.note("join with a code", "game missing")
 	shell.join_resume = info
-	var c := JoinGame.catalog(game)
-	var base := JoinGame.base_sha1(game)
-	var base_here = base != "" and FileAccess.file_exists(shell.library.rom_path(base))
-	var add: Callable = shell.roms_ctl._browse_patch if (bool(c.get("hack", false)) and base_here) else shell.roms_ctl._browse
+	var add: Callable = shell.roms_ctl._browse_game if bool(JoinGame.catalog(game).get("hack", false)) else shell.roms_ctl._browse
 	var steps := FailSteps.new()
 	steps.show_steps(JoinGame.missing_steps(game))
 	UI.choice(Lang.t("You do not have this game"), "", [

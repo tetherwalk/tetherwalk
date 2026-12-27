@@ -12,15 +12,18 @@ local pair = require("lib.pair")
 local gifts = require("lib.gifts")
 local story = require("lib.story")
 local duel = require("lib.duel")
+local duelshow = require("lib.duelshow")
 local reunite = require("lib.reunite")
 local peers = require("lib.peers")
 local own_view = require("lib.own_view")
 local bubble = require("lib.bubble")
 local tune = require("lib.tune")
+local trade = require("lib.trade")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int = C.say, C.M, C.Coop, C.int
 local SCRIPT_NONE = 2 -- sGlobalScriptContextStatus with no script running (CONTEXT_SHUTDOWN)
+local INTR_CHECK = 0x1C -- gMain.intrCheck: bit 0 is clear only while the game waits for the next frame with its work done
 
 -- ---- pair battle -----------------------------------------------------------------------------------
 
@@ -50,15 +53,39 @@ function Coop:duel(format)
   return self:_ask_pair({ a = 0, b = 0, lone = false, keep_b = false, role = 0, tries = 0, duel = format })
 end
 
+M.HINT_EVERY = 60 -- frames between two looks for the hint after the League
+
+--- The hint that the hardest rival is somebody close, once per save: the first time a champion is free to move in the home town
+--- with the partner there and no duel played. Shown there and not before the Hall of Fame: that step is inside the game's own
+--- ending script, and a box of ours would sit on the fade both games wait in. Three boxes, each closed with A.
+function Coop:_duel_hint()
+  local o = self.hint
+  if o and o.over then
+    self.hint = nil
+    if o.r == "shown" then duel.set_hinted(self.save) end -- cut short or not opened: said again
+    return
+  end
+  if o or self.frame % M.HINT_EVERY ~= 0 or not duel.keeps_crown() or duel.hinted(self.save)
+    or not (self:_partner_ok() and self:_gbox_free()) then return end
+  local offer = self:_duel_offer()
+  if not offer or offer.played > 0 then return end
+  local steps = {}
+  for _, text in ipairs({ say("duel.hint1"), say("duel.hint2"), say("duel.hint_here") }) do
+    for _, step in ipairs(self.gbox:steps(text)) do steps[#steps + 1] = step end
+  end
+  o = { steps = steps } -- the game's box whatever the "texts in the game's box" setting says: it is part of the story
+  if self.trade:show_text(o) then self.hint = o end
+end
+
 --- The Final Duel from here: nil, or this player's record and the first-duel rule (the host's rules count in both games).
 ---@return { played: integer, wins: integer, first_double: boolean? }?
 function Coop:_duel_offer()
   local p = self.save:position()
   local r = self:_rules()
-  if not (p and duel.eligible({ on = r.final_duel, champion = self.save:flag(duel.FLAG_GAME_CLEAR) == 1,
-    group = p.group, map = p.map })) then return nil end
   local played, wins = duel.read(self.save)
-  return { played = played, wins = wins, first_double = r.final_duel_first_double }
+  if not (p and duel.eligible({ on = r.final_duel, champion = self.save:flag(duel.FLAG_GAME_CLEAR) == 1,
+    group = p.group, map = p.map, played = played })) then return nil end
+  return { played = played, wins = wins, crown = duel.crown(self.save), first_double = r.final_duel_first_double }
 end
 
 --- The partner agreed on this duel (the invitation, or the bench): its "pb" with that format is let in once.
@@ -128,7 +155,23 @@ function Coop:_pair_begin(r, peer_tid, from)
     sid = r.sid, duel = r.duel, pick = r.pick, lend = lend, lent = lend and bp.lent, lk = lend and bp.lk, rs = lend and bp.q[3],
     rn = lend and bp.rn, -- the reserve's name (its `rm`), for the battle's texts once it comes in
     wild = r.wild, wa = r.wa, wb = r.wb, own_wa = r.own_wa })
+  if r.duel then self:_duel_show(from) end
   if r.pick then self:_bpk_began(r.role) end
+end
+
+--- The duel opens with the partner's portrait (lib/duelshow.lua). from: the partner's seat (a trio).
+---@param from? integer
+function Coop:_duel_show(from)
+  self.duel_rival = from -- the trio's crown (Coop:_crown_cmd)
+  local r = self.remote
+  if self.trio and from ~= nil and self.peers and self.peers[from] then r = self.peers[from].remote end
+  self:_duel_unshow()
+  self.duel_shown = duelshow.apply(self.env, r and r.gender)
+end
+
+--- Puts the Champion's own portrait back once no duel is under way, however it ended.
+function Coop:_duel_unshow()
+  if self.duel_shown then duelshow.restore(self.env, self.duel_shown); self.duel_shown = nil end
 end
 
 --- There is a partner to battle with: in the room and responding.
@@ -268,6 +311,10 @@ end
 
 local function mon_hex(h) return type(h) == "string" and #h == M.WILD_HEX and not h:find("[^%x]") end
 
+--- The game is half way through its frame's work (a frame that took longer than one): what it is deciding is not in memory yet.
+---@return boolean
+function Coop:_mid_frame() return self.env.mem.read16(A.gMain + INTR_CHECK) & 1 ~= 0 end
+
 --- The partner's pair-battle request ("pb"): accepts it ("pb_ok") and begins, or refuses it ("pb_no") with a reason.
 ---@param msg table the "pb" message
 ---@param from? integer the sender's seat (a trio)
@@ -297,8 +344,11 @@ function Coop:_on_pair_request(msg, from)
     elseif self.pair:busy() or not self.save:overworld() or not loader.installed(self.env) then why = "busy"
     elseif self:_none_to_pair() then why = "no_mons" -- an open card holds back its whiteout: never an empty team
     else bypass = true end
-  elseif not cross and not self:_free_for_pair() then why = "busy"
+  -- creating a wild Pokemon takes longer than a frame, and until it is done this game still looks free: accepted there, its own
+  -- battle went on alone and the partner's waited for it until "Communication error". Refused, the partner asks again in 1/3 s
+  elseif not cross and (not self:_free_for_pair() or self:_mid_frame()) then why = "busy"
   elseif not duel_f and self:_none_to_pair() then why = "no_mons" end -- no Pokémon that can fight never battles (lib/coop_ko.lua)
+  if why == "busy" then self:_ff_asked() end
   if why then self:send({ t = "pb_no", why = why, s = sid }); return end
   if cross then self.pb_request, self.pb_retry_at = nil, nil end
   if duel_f then self.duel_ok = nil end
@@ -456,6 +506,8 @@ function Coop:_pump_pair()
   end
   local free = loader.installed(self.env) and self.box:idle() and not self.pending
   local r = self.pair:pump(self.save:overworld(), free)
+  self:_duel_hint()
+  if self.duel_shown and not (self.pair:busy() and self.pair.o.duel) then self:_duel_unshow() end
   if self.pair:room_stuck() then self:_pair_lost("the game's wireless task did not end (10 s)", true) end
   if self.trio then self:_lend_pump(r) end -- the master sends the reserve its part (or the cancel)
   if r and r.duel and not r.aborted then
@@ -463,6 +515,7 @@ function Coop:_pump_pair()
     local p0, w0 = duel.read(self.save)
     local played, wins = duel.record(p0, w0, r.outcome)
     duel.write(self.save, played, wins)
+    duel.set_crown(self.save, duel.crown_after(duel.crown(self.save), r.outcome))
     self:notify(say(r.outcome == 1 and "note.duel_won" or r.outcome == 2 and "note.duel_lost" or "note.duel_draw", wins, played))
     return r
   end
@@ -476,7 +529,9 @@ function Coop:_pump_pair()
   elseif r then
     self.last_pair = r
     if self.trio then self:_bpk_finished(r) end
-    if r.wild and r.outcome == pair.OUTCOME.CAUGHT then self.challenge:caught() end
+    if r.wild and r.outcome == pair.OUTCOME.CAUGHT then
+      self.challenge:caught(not (self.pair.o and r.catch_who and r.catch_who ~= 0 and r.catch_who ~= self.pair.o.id + 1))
+    end
     if r.outcome == pair.OUTCOME.WON then
       self:_x_won()
       local po = self.pair.o
@@ -502,6 +557,25 @@ function Coop:_io()
   }
 end
 
+--- Reads this game's story against the last scan and sends the partner what this player wrote since.
+---@param f string raw flags
+---@param v string raw vars
+function Coop:_story_scan(f, v)
+  local fch, vch = self.sync:scan(f, v)
+  if self.partner_present and (#fch > 0 or #vch > 0) then
+    self:send({ t = "flags", f = fch, v = vch })
+    self.sync:note(fch, vch)
+  end
+end
+
+--- Takes in a live story write of the partner's.
+---@param fch table[]
+---@param vch table[]
+function Coop:_story_take(fch, vch)
+  self.sync:apply(fch, vch, self:_io())
+  self.sync:note(fch, vch)
+end
+
 --- Applies the partner's pending story state ("state") to this game once a game is loaded, and delivers the HMs and key items
 --- it assumes.
 function Coop:_apply_state()
@@ -513,6 +587,8 @@ function Coop:_apply_state()
   if self:_peer_goes_back() then return end -- the story of a game it throws away; it sends the loaded one's when it is back
   local theirs = { flags = flagsync.unhex(msg.flags), vars = flagsync.unhex(msg.vars) }
   if not theirs.flags or not theirs.vars then return end
+  if not self.story_apart then self:_story_scan(f, v) end -- written since the last scan: newer than what is merged here
+  theirs.flags, theirs.vars = self.sync:settle(nil, theirs.flags, theirs.vars)
   local fch, vch = flagsync.reconcile({ flags = f, vars = v }, theirs, self.is_host)
   if not fch then self:notify(say("note.state_bad")); return end
   local n = self.sync:apply(fch, vch, self:_io())

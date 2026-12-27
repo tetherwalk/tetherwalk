@@ -10,6 +10,7 @@
 export const unlocked = true;
 import { PLACE } from '../lib/addr.mjs';
 import { warpVia } from '../lib/game.mjs';
+import { teleport } from '../lib/story-case.mjs';
 import { onPlace } from './leash-radius-stop.mjs';
 
 export const title = 'fast-forward: both run at the lower choice while they can see each other';
@@ -53,7 +54,9 @@ export default async function (t, states) {
     const eight = await both('nil', 'nil');
     t.check('(6) B chooses x8 too: no limit', eight >= 0, await seen());
     await speed(d.B, 4);
-    await warpVia(d.A, G.group, G.map, G.x, G.y, { adv: (n) => d.step(n) });
+    // both stand on the grass spot by now: A leaves for the trainer's map, with no door at hand
+    const T = PLACE.trainer;
+    await teleport(d, d.A, T.group, T.map, T.x, T.y + 1);
     const own = await both('nil', 'nil');
     t.check('(7) A at x8 out of view of B at x4: each at its own', own >= 0, await seen());
   } finally { await d.close(); }

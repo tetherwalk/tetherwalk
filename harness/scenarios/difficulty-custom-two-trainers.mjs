@@ -36,7 +36,9 @@ async function templateOf(e, id) {
     const at = base + i * TEMPLATE_BYTES;
     const script = await e.r32(at + 0x10);
     if ((script >>> 24) !== 8 && (script >>> 24) !== 2) continue;
-    if ((await e.r8(script)) === TRAINERBATTLE && (await e.r16(script + 2)) === id) return { at, script, lid: await e.r8(at) };
+    if ((await e.r8(script)) !== TRAINERBATTLE) continue;
+    const who = (await e.r8(script + 2)) | ((await e.r8(script + 3)) << 8); // two bytes: a script may sit at an odd address
+    if (who === id) return { at, script, lid: await e.r8(at) };
   }
   return null;
 }

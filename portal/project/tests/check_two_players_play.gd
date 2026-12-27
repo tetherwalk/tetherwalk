@@ -39,9 +39,20 @@ func run(a: Dictionary) -> void:
 		quit(1)
 		return
 	first.selected_rom = imported.sha1
-	var why := TwoPlayers.enter(first)
-	ok("shell_enters", why == "", why)
+	first.games_ctl._new_game() # the way a player finds it: New game > Two players in one window
+	await process_frame
+	var here := first.find_child("ng_two_here", true, false) as Button
+	ok("new_game_offers_one_window", here != null)
+	if here != null:
+		here.pressed.emit()
+	for i in 3:
+		await process_frame
 	var shell: Control = TwoPlayers.active
+	ok("shell_enters", shell != null)
+	if shell == null:
+		print("TW done failed=%d" % failed)
+		quit(1)
+		return
 	await process_frame
 	var tog: String = shell.play_together()
 	ok("play_together_starts", tog == "", "%s %s" % [tog, shell.stage])

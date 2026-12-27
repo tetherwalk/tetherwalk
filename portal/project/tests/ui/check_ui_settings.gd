@@ -30,9 +30,9 @@ func settings_model() -> void:
 	ok("rules_options_are_live_and_shared", made.all(func(id): return s.entry(id).live and s.entry(id).shared and s.live_entries(Settings.PAGE_COMMON).any(func(e): return e.id == id)))
 	ok("rules_options_numbers", s.value_text("together_tiles", 0) == "Same map" and s.value_text("together_tiles", 6) == "6 tiles"
 		and s.value_text("prize_split", 70) == "70%" and Settings.clamp_number(s.entry("prize_split"), 64.0) == 60 and Settings.clamp_number(s.entry("per_player"), 9.0) == 3)
-	ok("live_catalog_unchanged", s.live_entries(Settings.PAGE_COMMON).size() == 111 and s.live_entries(Settings.PAGE_CONVENIENCE).size() == 4 and s.live_entries(Settings.PAGE_CHEATS).size() == 3)
+	ok("live_catalog_unchanged", s.live_entries(Settings.PAGE_COMMON).size() == 107 and s.live_entries(Settings.PAGE_MYGAME).size() == 9 and s.live_entries(Settings.PAGE_CONVENIENCE).size() == 5 and s.live_entries(Settings.PAGE_CHEATS).size() == 3, str([Settings.PAGE_COMMON, Settings.PAGE_MYGAME, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS].map(func(p): return s.live_entries(p).size())))
 	ok("siblings_unavailable_off_frlg", Settings.unavailable_for("BPRE", false).has("siblings") == false and Settings.unavailable_for("BPEE", false).has("siblings") and Settings.unavailable_for("BPRE", true).has("siblings") and Settings.unavailable_for("", false).is_empty())
-	ok("sections_in_order_without_empty_ones", s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id) == ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"], str(s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id)))
+	ok("sections_in_order_without_empty_ones", s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id) == ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"], str(s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id)))
 	add_test_options(s, 0)
 	ok("non_live_is_not_listed", not s.live_entries(Settings.PAGE_COMMON).any(func(e): return e.id == "t_dead")
 		and s.sections_of(Settings.PAGE_COMMON).filter(func(x): return x.id == "K")[0].entries.all(func(e): return e.id != "t_dead"))
@@ -87,12 +87,12 @@ func settings_sections() -> void:
 	var texts: Array = find_all(screen, "Label", []).map(func(l): return l.text) + find_all(screen, "CheckBox", []).map(func(c): return c.text)
 	ok("non_live_option_is_not_shown", common.find_child("opt_t_dead", true, false) == null and not texts.any(func(t): return t.contains("Dead option")))
 	ok("no_not_implemented_or_fixed_list", not texts.any(func(t): return t.contains("Not implemented") or t.contains("Fixed by the engine")))
-	# a section with no live option is not drawn: A-K here (the one dead option sits in K beside live ones)
+	# a section with no live option is not drawn: A-L here (the one dead option sits in K beside live ones)
 	var letters: Array = []
-	for letter in "ABCDEFGHIJK":
+	for letter in "ABCDEFGHIJKL":
 		if common.find_child("section_" + letter, true, false) != null:
 			letters.append(letter)
-	ok("empty_sections_are_hidden", letters == ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"], str(letters))
+	ok("empty_sections_are_hidden", letters == ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"], str(letters))
 	var conv: Node = screen.tabs.get_child(1)
 	ok("convenience_has_only_its_section", conv.find_child("section_I", true, false) != null and conv.find_child("section_A", true, false) == null)
 	# more than OPEN_MAX options: every section starts collapsed; the header says so and counts
@@ -261,9 +261,9 @@ func ours_rows() -> void:
 	var choice: Node = ctl(sc, "rnd_ours")
 	ok("ours_off_shows_the_games_own_and_the_choice", row_shown(sc, "opt_randomizer") and row_shown(sc, "opt_rnd_ours") and choice != null and choice.get("disabled") != true
 		and mod_rows.all(func(r): return not row_shown(sc, r)), str(mod_rows.filter(func(r): return row_shown(sc, r))))
-	# the choice comes first in section J, the game's own note after it
-	var sec: Node = sc.find_child("body_J", true, false)
-	ok("ours_choice_comes_first_in_section_j", sec != null and sec.get_child(0).name == "opt_rnd_ours" and sec.get_child(1).name == "opt_randomizer", str(sec.get_children().slice(0, 3).map(func(n): return n.name)) if sec != null else "no section")
+	# the choice comes first in section L, the game's own note after it
+	var sec: Node = sc.find_child("body_L", true, false)
+	ok("ours_choice_comes_first_in_its_section", sec != null and sec.get_child(0).name == "opt_rnd_ours" and sec.get_child(1).name == "opt_randomizer", str(sec.get_children().slice(0, 3).map(func(n): return n.name)) if sec != null else "no section")
 	# on: the game's own note is gone and the mod's rows show (enabled), the ten lacked ones explained; never both in one render
 	sc._commit(sc.rows["rnd_ours"], "on")
 	await process_frame
@@ -487,7 +487,7 @@ func why_phones() -> void:
 		sc.show_page(Settings.PAGE_COMMON)
 		await settle_layout()
 		var common: Node = sc.tabs.get_child(0)
-		for letter in "ABCDEFGHIJ":
+		for letter in "ABCDEFGHIJL":
 			var hd: Node = common.find_child("head_" + letter, true, false)
 			if hd != null and hd.get_meta("open") == false:
 				hd.pressed.emit()
@@ -577,6 +577,8 @@ func u1f_device_options() -> void:
 	UiPrefs.set_value("reduce_motion", true)
 	UiPrefs.set_value("toast_secs", 6)
 	UiPrefs.set_value("confirm_quit", false)
+	ok("u1f_online_rooms_start_off", not UiPrefs.online_rooms())
+	UiPrefs.set_value("online_rooms", true)
 	UiPrefs.set_value("clipboard_code", false)
 	UiPrefs.set_value("achievement_toasts", false)
 	UiPrefs.set_value("default_profile", "relaxed")
@@ -584,7 +586,7 @@ func u1f_device_options() -> void:
 	ok("u1f_ui_file_written", back.load(path) == OK)
 	UiPrefs.cfg = back
 	ok("u1f_ui_round_trip", UiPrefs.density() == "compact" and UiPrefs.date_format() == "iso" and UiPrefs.reduce_motion() and UiPrefs.toast_secs() == 6
-		and not UiPrefs.confirm_quit() and not UiPrefs.clipboard_code() and not UiPrefs.achievement_toasts() and UiPrefs.default_profile() == "relaxed")
+		and not UiPrefs.confirm_quit() and not UiPrefs.clipboard_code() and UiPrefs.online_rooms() and not UiPrefs.achievement_toasts() and UiPrefs.default_profile() == "relaxed")
 	ok("u1f_ui_sections", back.has_section_key("portal", "confirm_quit") and back.has_section_key("portal", "clipboard_code") and back.has_section_key("achievements", "toasts")
 		and back.get_value("portal", "default_profile") == "relaxed")
 	UiPrefs.set_value("toast_secs", 99)
@@ -595,7 +597,7 @@ func u1f_device_options() -> void:
 	UiPrefs.set_value("date_format", "klingon")
 	UiPrefs.set_value("default_profile", "no_such_profile")
 	ok("u1f_ui_choices_refuse_unknown", UiPrefs.density() == "comfortable" and UiPrefs.date_format() == "locale" and UiPrefs.default_profile() == "")
-	ok("u1f_ui_rows_cover_ids", UiPrefs.rows(["density", "date_format", "reduce_motion", "toast_secs", "confirm_quit", "clipboard_code", "achievement_toasts", "default_profile"]).size() == 8
+	ok("u1f_ui_rows_cover_ids", UiPrefs.rows(["density", "date_format", "reduce_motion", "toast_secs", "confirm_quit", "online_rooms", "clipboard_code", "achievement_toasts", "default_profile"]).size() == 9
 		and UiPrefs.get_value("nope") == null)
 	# the date as the lists write it
 	var zone := int(Time.get_time_zone_from_system().get("bias", 0)) * 60 # the lists show the clock of the player's own place
@@ -673,7 +675,7 @@ func u1f_device_options() -> void:
 	var fd := rules.entry("final_duel")
 	var fd1 := rules.entry("final_duel_first_double")
 	var hc := rules.entry("conv_heal_cooldown")
-	ok("u1f_rules_defaults_match_lua", fd.default == true and fd1.default == true and int(hc.default) == 300 and int(hc.min) == 0 and int(hc.max) == 900 and int(hc.step) == 5)
+	ok("u1f_rules_defaults_match_lua", fd.default == true and fd1.default == true and rules.entry("final_duel_crown").default == true and int(hc.default) == 300 and int(hc.min) == 0 and int(hc.max) == 900 and int(hc.step) == 5)
 	var hi: int = int(Settings.clamp_number(hc, 5000.0))
 	var lo: int = int(Settings.clamp_number(hc, -50.0))
 	ok("u1f_rules_clamp", hi == 900 and lo == 0, "%d %d" % [hi, lo])
@@ -712,6 +714,8 @@ func u1f_rows_on_screens() -> void:
 			sc.show_page(page)
 			await process_frame
 			await process_frame
+			if page == "Network": # these screens are the ones opened inside a game
+				ok("u1f_online_rooms_not_offered_in_a_game_" + s[0], _u1f_find_opt(sc, "ui/online_rooms") == null)
 			for id in pages[page]:
 				var n: Node = _u1f_find_opt(sc, id)
 				if n == null or not n.visible:
@@ -732,14 +736,28 @@ func u1f_rows_on_screens() -> void:
 		sc.show_page(sc.PAGE_EXTRAS)
 		await process_frame
 		var none: Control = sc.find_child("none_here", true, false)
-		var said := none != null and none.is_visible_in_tree()
+		var hp: Node = _u1f_find_opt(sc, "extras/party_hp")
+		var stats: Node = _u1f_find_opt(sc, "extras/stats")
+		ok("u1f_extras_are_not_empty_at_the_first_level_" + s[0], hp != null and hp.is_visible_in_tree() and not stats.visible and not none.visible)
 		none.find_child("show_advanced", true, false).pressed.emit()
 		ok("u1f_extras_button_shows_them_" + s[0], sc.level == "advanced" and sc.level_pick.has_focus())
 		await process_frame
-		ok("u1f_extras_say_when_none_shows_" + s[0], said and not none.visible, "at the first level %s" % said)
+		ok("u1f_extras_all_show_at_advanced_" + s[0], stats.visible and not none.visible)
 		sc.queue_free()
 		await process_frame
 	Lang.set_code(lang_was)
+	var out := SettingsScreen.new() # opened from the lobby: there the online rooms can be switched on, at the first level
+	out.setup(main.settings, ConfigFile.new(), "user://check_u1f_screen.cfg", {}, false, main.touch_prefs, main.gamepad, main.partner_prefs, main.overlay_prefs, main.extras_prefs, main.sound_prefs)
+	out.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	out.size = Vector2(1280, 720)
+	main.add_child(out)
+	out.show_page("Network")
+	await process_frame
+	await process_frame
+	var rooms_row: Node = _u1f_find_opt(out, "ui/online_rooms")
+	ok("u1f_online_rooms_offered_from_the_lobby", rooms_row != null and rooms_row.is_visible_in_tree())
+	out.queue_free()
+	await process_frame
 	UiPrefs.set_value("density", "comfortable")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://check_u1f_screen.cfg"))
 	main.queue_free()
@@ -1292,14 +1310,14 @@ func scene_text(n: Node) -> String:
 func profiles_logic() -> void:
 	var s := Settings.new()
 	var shown := func(e): return s.values[e.id]
-	ok("profiles_listed", Profiles.available(false).map(func(p): return p.id) == ["original", "recommended", "relaxed", "challenge", "nuzlocke", "hardcore_nuzlocke", "soul_link", "soul_link_random", "randomlocke", "monolocke",
+	ok("profiles_listed", Profiles.available(false).map(func(p): return p.id) == ["original", "recommended", "relaxed", "challenge", "nuzlocke", "hardcore_nuzlocke", "soul_link", "soul_link_random", "soul_link_encounters", "randomlocke", "monolocke",
 		"super_nuzlocke", "ironmon_standard", "ironmon_ultimate", "ironmon_kaizo", "ironmon_survival", "rnd_classic", "rnd_chaos", "rnd_nuzlocke", "rnd_scaled", "easy", "hard"],
 		str(Profiles.available(false).map(func(p): return p.id)))
-	ok("profiles_cheat_ones_only_with_cheat_mode", Profiles.available(true).size() == 23 and Profiles.available(true).filter(func(p): return p.get("cheats", false)).size() == 2)
+	ok("profiles_cheat_ones_only_with_cheat_mode", Profiles.available(true).size() == 24 and Profiles.available(true).filter(func(p): return p.get("cheats", false)).size() == 2)
 	for hid in ["rr41"]:
 		var hl: Array = preload("res://rom_hacks.gd").HACKS.filter(func(h): return h.id == hid)[0].get("lacks", [])
 		var ids := Profiles.available(false, hl, true).map(func(p): return p.id)
-		ok("profiles_randomizer_hidden_" + hid, not ids.has("randomlocke") and not ids.has("soul_link_random") and RND_PRESETS.all(func(id): return not ids.has(id)) and ids.has("nuzlocke") and ids.has("soul_link") and ids.size() == 15, str(ids))
+		ok("profiles_randomizer_hidden_" + hid, not ids.has("randomlocke") and not ids.has("soul_link_random") and RND_PRESETS.all(func(id): return not ids.has(id)) and ids.has("nuzlocke") and ids.has("soul_link") and not ids.has("soul_link_encounters") and ids.size() == 15, str(ids))
 		var hs := Settings.new()
 		hs.lacks = hl
 		hs.scopes = Settings.scope_of("BPRE", hid)
@@ -1345,8 +1363,18 @@ func profiles_logic() -> void:
 	ok("rnd_preset_listed_with_the_challenges", n_presets == 4 and Profiles.find("rnd_nuzlocke").extends == "nuzlocke" and Profiles.values_of(s, "rnd_nuzlocke").has("permadeath")
 		and Profiles.values_of(s, "rnd_nuzlocke").rnd_wild == "scaled" and Profiles.values_of(s, "rnd_classic").rnd_wild == "similar" and Profiles.values_of(s, "rnd_chaos").rnd_wild == "total"
 		and Profiles.values_of(s, "rnd_scaled").rnd_trainers == "similar")
-	ok("rnd_presets_hms_from_the_bag", ["soul_link_random", "randomlocke", "super_nuzlocke", "rnd_classic", "rnd_chaos", "rnd_nuzlocke", "rnd_scaled"].all(
+	ok("rnd_presets_hms_from_the_bag", ["soul_link_random", "soul_link_encounters", "randomlocke", "super_nuzlocke", "rnd_classic", "rnd_chaos", "rnd_nuzlocke", "rnd_scaled"].all(
 		func(id: String) -> bool: return Profiles.values_of(s, id).get("hm_bag", false) == true) and not Profiles.values_of(s, "nuzlocke").get("hm_bag", false))
+	# "random encounters": Soul Link with the wild and the trainers' Pokémon drawn, and nothing else of the randomizer (discussion 5)
+	var enc := Profiles.values_of(s, "soul_link_encounters")
+	var plain := Profiles.values_of(s, "soul_link")
+	var added := {"rnd_wild": "total", "rnd_trainers": "total", "rnd_starters": "off", "rnd_abilities": "off", "rnd_types": "off", "rnd_moves": "off",
+		"rnd_tms": "off", "rnd_evos": "off", "rnd_stats": "off", "rnd_items": "off", "hm_bag": true, "rnd_seed": 0}
+	ok("soul_link_encounters_values", enc.size() == plain.size() + added.size() and added.keys().all(func(k): return enc.get(k) == added[k]) and plain.keys().all(func(k): return enc.get(k) == plain[k]), str(enc))
+	ok("soul_link_encounters_values_valid", enc.keys().all(func(k): return not s.entry(k).is_empty() and s.entry(k).live and Settings.valid(s.entry(k), enc[k])))
+	var enc_plan := Profiles.plan(s, enc, shown, false, false)
+	ok("soul_link_encounters_applies", enc_plan.skipped.is_empty() and enc_plan.changes.filter(func(c): return str(c.id).begins_with("rnd_")).map(func(c): return c.id) == ["rnd_wild", "rnd_trainers"], str(enc_plan.changes.map(func(c): return c.id)))
+	ok("soul_link_encounters_card", Profiles.text_of("soul_link_encounters").contains("starters") and Profiles.honor_of("soul_link_encounters") == Profiles.honor_of("soul_link"))
 	ok("rnd_preset_old_id_still_found", Profiles.find("rnd_er_" + "scaled").get("id", "") == "rnd_scaled" and Profiles.canon_id("rnd_chaos") == "rnd_chaos")
 	ok("rnd_preset_card_text", Profiles.text_of("rnd_nuzlocke").contains("Nick Franco") and Profiles.text_of("rnd_scaled").contains("held items") and not Profiles.text_of("rnd_chaos").contains("Honor"))
 	var rnd_keys := ["rnd_wild", "rnd_starters", "rnd_trainers", "rnd_abilities", "rnd_types", "rnd_moves", "rnd_tms", "rnd_evos", "rnd_stats", "rnd_seed"]
@@ -1395,7 +1423,7 @@ func profiles_logic() -> void:
 	for c: Dictionary in rec.changes:
 		s.set_value(c.id, c.to, "t")
 	var back_plan := Profiles.plan(s, Profiles.values_of(s, "original"), shown, false, false)
-	ok("original_undoes_a_profile", back_plan.changes.size() == 6 and back_plan.skipped.is_empty() and Profiles.values_of(s, "original").size() == 115, str(back_plan.changes.size()))
+	ok("original_undoes_a_profile", back_plan.changes.size() == 6 and back_plan.skipped.is_empty() and Profiles.values_of(s, "original").size() == 121, str(back_plan.changes.size()))
 
 	# export and import
 	s = Settings.new()
@@ -1449,11 +1477,11 @@ func profiles_screens() -> void:
 	var pick: OptionButton = sc.find_child("profile_pick", true, false)
 	ok("profiles_card_on_the_common_page", pick != null and sc.tabs.get_child(0).is_ancestor_of(pick) and sc.find_child("profile_apply", true, false) != null
 		and sc.find_child("config_export", true, false) != null and sc.find_child("config_import", true, false) != null)
-	ok("profile_pick_hides_cheat_profiles", pick.item_count == 21)
+	ok("profile_pick_hides_cheat_profiles", pick.item_count == 22)
 	var cheater := Settings.new()
 	cheater.cheats_activated = true
 	var csc = await profile_screen(cheater, false, {})
-	ok("profile_pick_shows_cheat_profiles_with_cheat_mode", csc.find_child("profile_pick", true, false).item_count == 23)
+	ok("profile_pick_shows_cheat_profiles_with_cheat_mode", csc.find_child("profile_pick", true, false).item_count == 24)
 	csc.queue_free()
 	# a host applies directly, after a confirmation that lists what changes
 	pick.select(1)
@@ -1497,6 +1525,20 @@ func profiles_screens() -> void:
 	var fixed = await profile_screen(Settings.new(), true, {"guest": false, "rnd_fixed": true})
 	var open = await profile_screen(Settings.new(), true, {"guest": false})
 	ok("profile_creation_lock_follows_the_client", fixed.profile_plan("soul_link_random").skipped.size() == 10 and open.profile_plan("soul_link_random").skipped.is_empty())
+	# "random encounters" is a Soul Link: the run counts as one (its achievement, the honor list on the stream), and the screen still
+	# names the profile that was picked
+	var es := Settings.new()
+	var esc = await profile_screen(es, false, {"guest": false})
+	esc._ask_profile("soul_link_encounters")
+	await process_frame
+	var ed37 = dlg_named("D37")
+	if ed37 != null:
+		button(ed37, "Apply").pressed.emit()
+	await process_frame
+	ok("soul_link_encounters_counts_as_soul_link", es.preset == "soul_link" and es.values.rnd_wild == "total" and es.values.soul_link == true
+		and Profiles.held_preset(es, es.preset, func(e): return es.values[e.id]) == "soul_link", es.preset)
+	ok("soul_link_encounters_named_in_force", esc.profile_now_text() == "In force: Soul Link, random encounters" and esc._cheats.profile_applied("soul_link_encounters"), esc.profile_now_text())
+	clear_dialogs()
 	# a preset through the screen (the picker lists it, the plan applies it) changes the live randomizer keys of the host
 	var rs := Settings.new()
 	var rsc = await profile_screen(rs, false, {"guest": false})
@@ -1688,12 +1730,42 @@ func controller_page_reachable() -> void:
 			s.find_child("more_in_advanced", true, false).pressed.emit()
 			await settle_layout()
 			ok(tag + "_search_shows_the_advanced_matches", s.level == "advanced" and s.find_child("hit_dialogue", true, false) != null and s.find_child("more_in_advanced", true, false) == null and s.search_field.has_focus())
+			search.call("own_skin") # a hit whose section is closed: it opens and the whole row is in view, not only its first line
+			await settle_layout()
+			var jump: Button = s.find_child("hit_own_skin", true, false)
+			ok(tag + "_search_finds_the_skin_tone", jump != null)
+			if jump != null:
+				jump.pressed.emit()
+				await settle_layout()
+				await settle_layout()
+				var row: Control = s.rows.own_skin.node
+				var list: ScrollContainer = s.tabs.get_node(NodePath(Settings.PAGE_COMMON))
+				ok(tag + "_search_jump_shows_the_whole_row", row.is_visible_in_tree() and list.get_global_rect().encloses(row.get_global_rect().grow(-1)), "%s in %s" % [row.get_global_rect(), list.get_global_rect()])
 			s.search_field.text = ""
 			s.search_field.text_changed.emit("")
 			pv[0].queue_free()
 			await process_frame
 	OS.set_environment("COOP_PORTAL_LANG", "en")
 	Lang.set_code(lang_was)
+
+
+# The lobby's Settings on a phone: the list of categories comes first, with My game chosen behind it. The screen is set up before it
+# enters the tree, as lobby_play does (the tab change the TabContainer then reports must not count as a page the player opened).
+func lobby_phone_start() -> void:
+	var pv := probe_view(Vector2(360, 800))
+	var sc := SettingsScreen.new()
+	sc.scope = SettingsScreen.SCOPE_LOBBY
+	sc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	sc.setup(Settings.new(), ConfigFile.new(), "user://check_profiles.cfg", {}, false)
+	pv[1].add_child(sc)
+	await settle_layout()
+	ok("lobby_phone_opens_on_the_category_list", sc.at_home and sc.cat_scroll.is_visible_in_tree() and not sc.tabs.is_visible_in_tree())
+	ok("lobby_phone_has_my_game_behind_the_list", sc.tabs.get_current_tab_control().name == SettingsScreen.PAGE_MYGAME)
+	sc.show_page(Settings.PAGE_COMMON)
+	await settle_layout()
+	ok("lobby_phone_named_page_opens", not sc.at_home and sc.tabs.is_visible_in_tree())
+	pv[0].queue_free()
+	await process_frame
 
 
 func _initialize() -> void:
@@ -1714,6 +1786,7 @@ func _initialize() -> void:
 	u1f_device_options()
 	await u1f_rows_on_screens()
 	await sound_volumes_on_screen()
+	await lobby_phone_start()
 	finish_run()
 
 

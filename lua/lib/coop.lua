@@ -37,6 +37,7 @@ local follow = require("lib.follow")
 local npcs = require("lib.npcs")
 local sibtext = require("lib.sibtext")
 local tweaks = require("lib.tweaks")
+local skin = require("lib.skin")
 local gamerules = require("lib.gamerules")
 local challenge = require("lib.challenge")
 local guide = require("lib.guide")
@@ -44,7 +45,7 @@ local rnd = require("lib.randomizer")
 local peers = require("lib.peers")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
-local say, M, Coop, int, random_pair, pos_changed = C.say, C.M, C.Coop, C.int, C.random_pair, C.pos_changed
+local say, M, Coop, int, pos_changed = C.say, C.M, C.Coop, C.int, C.pos_changed
 local W = require("lib.coop.wire")
 local CP_TYPES, IDENT, CP_THROUGH = W.CP_TYPES, W.IDENT, W.CP_THROUGH
 
@@ -65,7 +66,7 @@ function M.new(env)
     peer_sc = nil, sent_sc = nil,
     -- the exclusive pick (story.claim): the host's claim table ({ h, g }; the guest's copy of it), this game's pick screen
     -- ({ slot, want, at }), the partner's per-player steps done per shared scene (sid -> n) and when the partner was lost in one
-    claims = {}, pick = nil, step_peer = {}, step_seat = {}, step_lost = nil,
+    claims = {}, pick = nil, step_peer = {}, step_seat = {}, step_end = {}, step_lost = nil,
     -- this game's life (a new one on every fresh load), the partner's life last seen
     -- (nil = not paired), whether this life has been together yet (clean), the partner's last "hi", the return to the last
     -- joint save, the deliveries already received (gift_last), the room to go back to
@@ -144,6 +145,7 @@ function M.new(env)
   self.geo = invite.new(env.mem)
   self.geo_rel = function(a, b) return self.geo:rel(a, b) end -- the partner's ghost across a map connection
   self.tweaks = tweaks.new(env)
+  self.skin = skin.new(env)
   self.extras = extras.new(self.save, function()
     self.pair.rules = self.pair.rules or {}
     return self.pair.rules
@@ -176,8 +178,8 @@ function M.new(env)
     watch = function() return self:_watch_offer() end, -- their solo battle may be watched: "yes", "no" (they refuse) or nil
     watch_open = function() self:_watch_open() end,
     trades = function() return self:_rules().trades end,
-    duel_go = function(f) self.duel_go = { f = f, till = self.frame + M.DUEL_GO_TIMEOUT } end,
-    duel_allow = function(f) self:duel_allow(f) end,
+    duel_go = function(f, c) duel.set_crown(self.save, c); self.duel_go = { f = f, till = self.frame + M.DUEL_GO_TIMEOUT } end,
+    duel_allow = function(f, c) duel.set_crown(self.save, c); self:duel_allow(f) end,
     reunite = function(any) return self:_reunite_view(any) end,
     reunite_state = function()
       if self:_ql_replaying() then return end -- the recap's replayed values are not this story
@@ -357,7 +359,7 @@ function Coop:_frame()
   self:_ob_tick()
   self:_pk_tick()
   if self.in_room and self.partner_present and self.frame % M.KEEPALIVE_EVERY == 0 then self:send(self.pair:keepalive()) end
-  if (self.pair:busy() or self.pb_request or self.trade:trading()) and self.frame - self.last_peer > M.PEER_SILENCE then
+  if (self.pair:busy() or self.pb_request or self.trade:trading()) and self.frame - self.last_peer > M.PEER_SILENCE + (self.x.pb_grace or 0) then
     self:_pair_lost("your partner is not responding (10 s with no news from them)", true, true, "note.pair_cancelled_silent")
   end
   self:_rc_tick() -- the reserve replaces a beaten fighter (lib/coop_reserve.lua); its claim goes before the cable's command
@@ -388,6 +390,9 @@ function Coop:_frame()
   if self:_snap_tick() then return end -- the state from before a shared scene was loaded: a new frame first
   if self.ck_in then -- the partner enabled cheat mode: this save is flagged too, once both games are at the same point
     local h = self.peer_hi
+    if self.trio then -- the hi of whoever runs that life, not the nearest player's
+      for _, p in pairs(self.peers) do if p.hi and p.hi.l == self.ck_in then h = p.hi end end
+    end
     if h and h.l ~= self.ck_in then
       self.ck_in = nil -- their game was loaded again since
     elseif h and self:_synced() and self.save:sb1() then
@@ -410,7 +415,7 @@ function Coop:_frame()
   if note then self:notify(note) end
   if partner and self.screen.where ~= self.ts_sent then
     self.ts_sent = self.screen.where
-    self:send({ t = "ts", s = self.ts_sent })
+    self:send({ t = "ts", s = self.ts_sent, lm = true }) -- lm: this client waits at list menus (screen.lua)
   end
   if self.screen.stage == 5 then -- a new game's intro: its boxes, its text speed and the boy/girl choice in lock-step
     self:_scene_tick(true)
@@ -442,6 +447,10 @@ function Coop:_frame()
   -- the avatar's state (bike, surf, dive) travels on `pos` as `v` (the partner's ghost shows it); nil on foot
   pos.v = self.env.mem.read8(A.gPlayerAvatar) & art.AVATAR_MASK
   if pos.v == 0 then pos.v = nil end
+  local tone = skin.tone(self:_rules().own_skin)
+  pos.k = tone and tone.k -- this player's skin tone (lib/skin.lua); nil: the game's own
+  local hue = skin.hue(self:_rules().own_clothes)
+  pos.c = hue and hue.k -- and clothes colour
   -- a CFRU following Pokemon travels on `pos` as `f` (its graphics id); the partner's game draws it behind the ghost
   -- (in a trio too, each other game behind this seat's ghost)
   pos.f = require("lib.npcs").follower_gfx(self.env.mem) or nil
@@ -449,7 +458,7 @@ function Coop:_frame()
   self.step_w = self.step_w or {}
   -- (`partner` is a local here); a step across a map connection is carried onto the new map (Geo:rel)
   pos.ma = require("lib.partner").step_watch(self.step_w, self.save:object(self.save:player_object_id()), pos, self.geo_rel)
-  self.last_ow_pos = { group = pos.group, map = pos.map, x = pos.x, y = pos.y, dir = pos.dir, elev = pos.elev, gender = pos.gender, v = pos.v, f = pos.f }
+  self.last_ow_pos = { group = pos.group, map = pos.map, x = pos.x, y = pos.y, dir = pos.dir, elev = pos.elev, gender = pos.gender, v = pos.v, f = pos.f, k = pos.k, c = pos.c }
   self:_scene_tick()
   -- the game of this life is gone (a reset) and the loaded one has no patch, or plays its recap: its map is no crossing yet
   if self.ingame or not self.life then
@@ -462,6 +471,9 @@ function Coop:_frame()
   if self.state_due and self.in_room and self.partner_present and not ql and not undoing then
     local f, v = self.save:flags_raw(), self.save:vars_raw()
     if f and v then
+      -- What was written with no partner in the room (a dropped connection) is told by the snapshot alone, and weighed there with
+      -- the partner's own. What was written with one goes first as the live write it is: a snapshot cannot tell of a cleared flag.
+      if self.story_apart then self.sync:scan(f, v); self.story_apart = nil else self:_story_scan(f, v) end
       local msg = flagsync.snapshot_message(f, v)
       msg.zb, self.state_zb = self.state_zb, nil -- the answer to the partner's "zb"
       self:send(msg)
@@ -486,8 +498,7 @@ function Coop:_frame()
     -- is not a write to send
     local restarted = self.life and not self.ingame
     if f and v and not ql and not restarted then -- the baseline of the scan stays the saved values the recap restores
-      local fch, vch = self.sync:scan(f, v)
-      if self.partner_present and (#fch > 0 or #vch > 0) then self:send({ t = "flags", f = fch, v = vch }) end
+      self:_story_scan(f, v)
       if policy.individual and self.partner_present then -- "individual": the partner learns whether the stories differ
         local h = reunite.digest(f, v)
         if h ~= self.rd_sent then
@@ -543,6 +554,8 @@ require("lib.coop.rules")
 require("lib.coop.starters")
 require("lib.coop.save")
 require("lib.coop.checkpoint")
+require("lib.coop.pairproof")
+require("lib.coop.pairback")
 require("lib.coop.extras")
 require("lib.coop.frame")
 require("lib.coop.ghost")
@@ -552,7 +565,7 @@ require("lib.coop.leash")
 require("lib.coop.ui")
 require("lib.coop.ticks")
 -- the trio paths (lib/coop_trio.lua)
-require("lib.coop_trio")(Coop, { int = int, say = say, random_pair = random_pair, CP_TYPES = CP_TYPES, CP_THROUGH = CP_THROUGH,
+require("lib.coop_trio")(Coop, { int = int, say = say, CP_TYPES = CP_TYPES, CP_THROUGH = CP_THROUGH,
   IDENT = IDENT, RB_ANSWER = M.RB_ANSWER })
 -- the trainer pick of a trio (lib/coop_pick.lua)
 require("lib.coop_pick")(Coop, { int = int, say = say })

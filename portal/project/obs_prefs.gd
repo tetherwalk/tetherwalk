@@ -8,6 +8,7 @@ extends RefCounted
 
 const Lang := preload("res://lang.gd")
 const PL := preload("res://pokelink_feed.gd")
+const ObsThemes := preload("res://obs_themes.gd")
 
 const SECTION := "obs"
 const HOST := "127.0.0.1" # the only address the server ever binds (obs_server.gd refuses anything else)
@@ -128,7 +129,7 @@ const LABELS := {
 	"pokelink_setup": "In OBS: Sources > + > Browser, paste one address below, set the size and leave 'Shutdown source when not visible' off. Use one address per player, or the last one to show both players in a single source.",
 	"pokelink_one": "Basic card theme, one player (%s)",
 	"pokelink_both": "Mass multiplayer theme, both players (%s and %s)",
-	"pokelink_names_note": "The player names in these addresses follow 'Show names for the players' below. If you change them, copy the addresses again.",
+	"pokelink_names_note": "The player names in these addresses follow 'Show names for the players' below. If you change them, copy the addresses again. Pokélink's server receives the address, names included.",
 	"pokelink_privacy": "A Pokélink theme is a page from Pokélink's own server; it loads its own scripts (fonts, analytics, error reporting). Tetherwalk sends it only what the OBS view shows, on your own computer, and never the room code.",
 	"pokelink_live": "Themes connected now: %d",
 	"pokelink_refresh": "Refresh",
@@ -144,6 +145,11 @@ const LABELS := {
 	"capture_note": "Your game capture shows everything in the app window. Before the game, and in its menu, that can be the room code, the QR code, your address and the Wi-Fi password: put the capture on air only while the game itself is on screen.",
 	"choices_note": "The choices below change what your viewers see, not your game. Most travel inside the address: after changing one, press Copy again and paste the new address in OBS, or press Prepare OBS again.",
 	"auto_onair": "Your viewers see what this captures: your whole app window and, if you pick one, your camera. If the scene is already live in OBS, Prepare OBS puts them on air at once.",
+	"mix_own": "Our own team",
+	"mix_theme_me": "Your team",
+	"mix_theme_partner": "Your partner's team",
+	"auto_note_no_room_me": "Your theme does not fit this layout, so your own team stays there.",
+	"auto_note_no_room_partner": "Your partner's theme does not fit this layout, so our team view stays there.",
 	"auto_note_next": "In OBS, click that scene in the Scenes list to show it. Its game capture shows the whole app window, room code included: put it on air only while the game itself is on screen.",
 	"auto_err_no_camera": "No camera was found. Plug it in and press Find cameras again.",
 	"auto_title": "Prepare OBS",
@@ -160,7 +166,7 @@ const LABELS := {
 	"auto_format": "Canvas",
 	"auto_format_landscape": "Landscape (1920 x 1080)",
 	"auto_format_vertical": "Vertical (1080 x 1920)",
-	"auto_theme": "Pokélink theme address (optional, empty = none)",
+	"auto_theme": "Another overlay page over the whole picture (optional, empty = none)",
 	"auto_button": "Prepare OBS",
 	"auto_done_title": "OBS is ready",
 	"auto_done": "The scene \"%s\" is ready in OBS.\n\nCreated: %s\nUpdated: %s",
@@ -364,6 +370,9 @@ var cam_device := ""
 var cam_name := ""
 var setup_format := FORMAT_DEFAULT
 var theme_url := ""
+# The stream view's mix: a Pokelink theme (obs_themes.gd) in each player's slot ("" = our own team)
+var theme_me := ""
+var theme_partner := ""
 
 
 func _init() -> void:
@@ -490,6 +499,30 @@ func pokelink_url(theme: String, sides: Array) -> String:
 	return "%s/v2/themes/%s/?server=%s&port=%d&users=%s&useLocalSprites=true" % [POKELINK_SITE, theme, HOST, port, ",".join(users)]
 
 
+## A theme address of Pokelink's site: the theme's id, else ""
+static func pokelink_theme_of(url: String) -> String:
+	if not url.begins_with(POKELINK_SITE + "/"):
+		return ""
+	var at := url.find("/themes/")
+	if at < 0:
+		return ""
+	return url.substr(at + 8).split("?")[0].split("/")[0]
+
+
+## What goes into the slots (obs_setup.gd place): nothing of Pokelink's while the switch is off
+func picks() -> Dictionary:
+	return {"me": theme_me if pokelink else "", "partner": theme_partner if pokelink else ""}
+
+
+## The addresses of those sources ("" = none)
+func pick_urls() -> Dictionary:
+	var p := picks()
+	var out := {}
+	for side in p:
+		out[side] = pokelink_url(p[side], [side]) if p[side] != "" else ""
+	return out
+
+
 ## The refusal the server kept (obs_server.gd ws_last_refusal: {why, detail}) in words; "" when there is none
 static func pokelink_refusal(r: Dictionary) -> String:
 	if r.is_empty():
@@ -532,6 +565,18 @@ func load_from(cfg: ConfigFile) -> void:
 	cam_name = clean_line(cfg.get_value(SECTION, "cam_name", ""), 120)
 	setup_format = cfg.get_value(SECTION, "setup_format", FORMAT_DEFAULT) if cfg.get_value(SECTION, "setup_format", FORMAT_DEFAULT) in [FORMAT_DEFAULT, FORMAT_VERTICAL] else FORMAT_DEFAULT
 	theme_url = clean_theme_url(cfg.get_value(SECTION, "theme_url", ""))
+	var tm: Variant = cfg.get_value(SECTION, "theme_me", "")
+	theme_me = tm if ObsThemes.offered(tm) else ""
+	var tp: Variant = cfg.get_value(SECTION, "theme_partner", "")
+	theme_partner = tp if ObsThemes.offered(tp) else ""
+	# A Pokelink address saved in the old single field covered the whole canvas: that theme moves into both players' slots (one that is not
+	# offered leaves our own teams). Any other address stays as it was.
+	var old := pokelink_theme_of(theme_url)
+	if old != "":
+		if ObsThemes.offered(old) and not cfg.has_section_key(SECTION, "theme_me") and not cfg.has_section_key(SECTION, "theme_partner"):
+			theme_me = old
+			theme_partner = old
+		theme_url = ""
 
 
 func save_to(cfg: ConfigFile) -> void:
@@ -540,6 +585,8 @@ func save_to(cfg: ConfigFile) -> void:
 	cfg.set_value(SECTION, "enabled", enabled)
 	cfg.set_value(SECTION, "pokelink", pokelink)
 	cfg.set_value(SECTION, "local_theme", local_theme)
+	cfg.set_value(SECTION, "theme_me", theme_me)
+	cfg.set_value(SECTION, "theme_partner", theme_partner)
 	cfg.set_value(SECTION, "port", port)
 	cfg.set_value(SECTION, "name_me", name_me)
 	cfg.set_value(SECTION, "name_partner", name_partner)

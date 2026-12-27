@@ -149,6 +149,8 @@ local EASIER = {
   conv_repel = function(v) return v == true end,
   conv_candies = function(v) return v == true end,
 }
+-- a chosen starter, whichever it is
+for _, k in ipairs({ "starter_1", "starter_2", "starter_3" }) do EASIER[k] = function(v) return type(v) == "number" and v > 0 end end
 M.EASIER = EASIER
 M.PAIR_ONLY = { exp_p1 = true, exp_p2 = true, exp_pair = true, money_loss = true, wipe = true }
 function M.easier(r, room)

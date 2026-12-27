@@ -35,7 +35,7 @@ async function choosing(e) {
   for (let i = 0; i < 16; i++) if (b.readUInt32LE(i * 0x28) === TASK_STARTER && b[i * 0x28 + 4]) return b.readInt16LE(i * 0x28 + 8);
   return -1;
 }
-const free = async (e) => (await inOverworld(e)) && (await e.r8(A.sGlobalScriptContextStatus)) === 2 && (await e.r8(A.sLockFieldControls)) === 0;
+export const free = async (e) => (await inOverworld(e)) && (await e.r8(A.sGlobalScriptContextStatus)) === 2 && (await e.r8(A.sLockFieldControls)) === 0;
 const lua = (e, x) => e.lua(`return tostring(${x})`);
 // the ball this game's confirm is open on ("nil" = on the balls or off the screen), and the stub's refusal byte
 const confirming = (e) => lua(e, 'coop.client.pick and coop.client.pick.want');
@@ -69,9 +69,13 @@ export async function playThrough(d, e, { max = 900, also = null, stop = null } 
 }
 
 // Both new games by the bag, connected; A talks to the bag: the shared scene opens the choice in both games
-async function atTheBalls(t, states) {
+export async function atTheBalls(t, states) {
   const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot });
   await d.connect();
+  await openBag(t, d);
+  return d;
+}
+export async function openBag(t, d) {
   for (const e of [d.A, d.B]) {
     for (const f of [FLAG.BAG, FLAG.BIRCH_BATTLE, FLAG.ZIGZAGOON]) await clearFlag(e, f);
     await setVar(e, VAR.ROUTE101, 2);
@@ -87,7 +91,6 @@ async function atTheBalls(t, states) {
   t.check('A talks to the bag: the starter choice opens in both games at once (a shared scene, nobody waits first)', open >= 0,
     `${open} frames; A ${await choosing(d.A)} ${posStr(await pos(d.A))}, B ${await choosing(d.B)} ${posStr(await pos(d.B))}`);
   await d.step(30);
-  return d;
 }
 
 // Both press the same key on the same frame

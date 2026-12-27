@@ -53,7 +53,8 @@ export async function playOn(d, gone, ready) {
       was.set(e, now);
       if (!(await inOverworld(e))) return f % 6 === 0 ? KEY.START : f % 6 === 3 ? KEY.A : 0;
       const st = await step(e);
-      if (st) return [UI.SAY, UI.ASK].includes(st.ui) && f % 2 === 0 ? KEY.A : 0;
+      // a step that waits for the field (0) starts when the player closes the menu they have open
+      if (st) return f % 2 !== 0 ? 0 : [UI.SAY, UI.ASK].includes(st.ui) ? KEY.A : st.ui === 0 ? KEY.B : 0;
       return (await free(e)) ? 0 : f % 2 === 0 ? KEY.B : 0;
     }));
     for (const [i, e] of d.all.entries()) await e.keys(keys[i]);

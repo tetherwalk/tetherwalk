@@ -77,6 +77,7 @@ function Coop:disconnect(kind, detail)
   self.ping_at = nil
   self.in_room, self.partner_present, self.remote, self.room = false, false, nil, nil
   self.aways, self.partner_away, self.away_sent = nil, false, nil
+  self:_pp_reset()
   self.peer_hi, self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil, nil
   self.pending_state = nil -- the partner's story still waiting: its game may be another one by the rejoin, where it tells it again
   self.mine = {} -- the host drops a request whose asker goes: nothing of ours waits for an answer any more
@@ -241,8 +242,9 @@ function Coop:_try_install()
   if ok then
     self.install_err, self.was_installed = nil, true
     -- a game started again (a reset, an older save): the flag scan's snapshot is of the game before it, and what the loaded save
-    -- lacks is not a write to send the partner
-    if fresh and self.life then self.sync = flagsync.new() end
+    -- lacks is not a write to send the partner. Except a game sent back, next to an older build: there the difference is what
+    -- takes its lost writes out of the partner's game.
+    if fresh and self.life and not (self.must_reload and self:_old_peer()) then self.sync = flagsync.new() end
     if fresh or not self.life then
       -- in the Quest Log recap what the save holds is not the player's yet: Coop:_link_frame starts the life after it
       if self:_ql_replaying() then self.life_due = true; self:_lost_game(not self.life) else self:_new_life() end
@@ -311,16 +313,18 @@ end
 ---@param addr? string
 ---@param port? integer
 ---@param was? integer the seat this app had in that trio room before it was closed (the portal remembers it)
+---@param sk? string the seat secret given in this room before the app was closed: with it the room's own code still works after
+---the host removed somebody (docs/protocol.md "Removing a player")
 ---@return boolean ok
 ---@return string? err
-function Coop:join(code, addr, port, was)
+function Coop:join(code, addr, port, was, sk)
   if self.test and self.test.failed then self:notify(say("note.selftest_fail")); return false, "the self-test of this modified game failed" end
   local prev = self.link
   self.retries, self.told = 0, {} -- a try by hand: the waits and the notices start again
   self.joining, self.reconnect_at = nil, nil
   local ok, err = self:connect(addr, port)
   -- the seat secret of this very room, if this game is still in it (leaving on purpose drops the link and with it the secret)
-  local k = prev and prev.room == tostring(code) and prev.addr == addr and prev.port == port and prev.k or nil
+  local k = sk or prev and prev.room == tostring(code) and prev.addr == addr and prev.port == port and prev.k or nil
   self.joining = { addr = addr, port = port, room = tostring(code), was = was, k = k } -- until the server answers (see disconnect)
   if not ok then return self:_first_try_failed(err) end
   self:install()
@@ -403,7 +407,16 @@ function Coop:leave()
   self.link, self.joining, self.told = nil, nil, {}
   self:_unpair()
   self:_ob_forget()
+  self:_claims_forget()
   self:disconnect("left")
+end
+
+--- The host takes the player of a guest seat out of the room, for good; the relay answers "removed" (coop/messages.lua)
+---@param seat integer
+---@return boolean sent
+function Coop:remove(seat)
+  if not (self.in_room and self.is_host) then return false end
+  return self:send({ t = "remove", seat = seat })
 end
 
 --- The pair is over (a "leave"): no pause, no return to a joint save
@@ -492,6 +505,14 @@ end
 
 -- ---- messages ------------------------------------------------------------------------------------------------
 
+--- A snapshot of the partner's (a trio: of the seat greeted, or of every one) is on its way: what is written live until it is merged
+--- is newer than it.
+function Coop:_story_open()
+  if not self.trio then self.sync:open()
+  elseif self.hello_to then self.sync:open(self.hello_to)
+  else for s in pairs(self.peers or {}) do if s ~= self.seat then self.sync:open(s) end end end -- the relay has not told yet who is in
+end
+
 --- Marks everything this game sent about itself to be sent again, after the room (re)joined or the partner changed.
 function Coop:_hello()
   self.hi_key = nil -- our "hi" again
@@ -502,12 +523,14 @@ function Coop:_hello()
   if self.is_host then self:_send_rules() end
   self.x.ff_sent = nil -- and our fast-forward factor
   self.sent_sc = nil -- our starters again on the next frame in the overworld
+  self:_claims_hello() -- and the balls claimed in a choice
   self:_send_ck() -- and the cheat flag
   local pos = self.save:position()
   if pos then self:_send_pos(pos) end
   -- our story goes on the first frame in the overworld: before that the save block holds no game in progress (the title
   -- screen, the new-game intro, an old save before NEW GAME) and the partner would take it as ours
   self.state_due = true
+  self:_story_open()
   self.rd_sent = nil -- and our story digest in "individual"
   self.ts_sent = nil -- and where this game is (the screens before the game, the intro)
   self.trade:hello()
@@ -543,7 +566,7 @@ function Coop:_send_pos(pos)
   if self:_ql_replaying() then self.last_sent = nil return end
   local a = self.geo:anchor(pos, self.save:sb1()) -- indoors or in a cave: the outdoor place it belongs to (the indicator)
   self:send({ t = "pos", g = pos.group, m = pos.map, x = pos.x, y = pos.y, d = pos.dir, e = pos.elev, s = pos.gender,
-    a = a and { a.group, a.map, a.x, a.y } or nil, v = pos.v, ma = pos.ma, f = pos.f })
+    a = a and { a.group, a.map, a.x, a.y } or nil, v = pos.v, ma = pos.ma, f = pos.f, k = pos.k, c = pos.c })
   self.last_sent = pos
   self.last_pos_frame = self.frame
 end

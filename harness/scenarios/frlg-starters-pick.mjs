@@ -47,6 +47,10 @@ const labVar = (e) => varGet(e, LAB.scene);
 export async function atTheLab(t, states) {
   const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot });
   await d.connect();
+  await enterLab(t, d);
+  return d;
+}
+export async function enterLab(t, d) {
   for (const e of [d.A, d.B]) {
     await setVar(e, LAB.scene, 1);
     await clearFlag(e, LAB.oak);
@@ -60,7 +64,6 @@ export async function atTheLab(t, states) {
   }
   t.check('the lab\'s "choose one" scene plays in both games; both are free by the balls with the choice open (var 2)', used >= 0,
     `${used} presses; A ${posStr(await pos(d.A))} var ${await labVar(d.A)}, B ${posStr(await pos(d.B))} var ${await labVar(d.B)}`);
-  return d;
 }
 
 // Both press the same key on the same frame

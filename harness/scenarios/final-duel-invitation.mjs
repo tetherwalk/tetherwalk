@@ -13,7 +13,7 @@ import { talk, drive, last, step, UI } from './pair-trade.mjs';
 import { synced, lua, tap, saveFromMenu, joint } from './joint-save.mjs';
 import { bounce } from './cheat-mode-activation.mjs';
 import { K, PLACE } from '../lib/addr.mjs';
-import { FLAG_SYS_GAME_CLEAR, STRONG, WEAK, snap, duelRuns, onlyFirst } from './final-duel-link-battle.mjs';
+import { FLAG_SYS_GAME_CLEAR, STRONG, WEAK, snap, duelRuns, onlyFirst, noHint } from './final-duel-link-battle.mjs';
 
 export const title = 'the Final Duel invitation: champions only, forced first double, decline, different picks, private record kept';
 export const unlocked = true;
@@ -25,7 +25,7 @@ const DUEL = 3;                          // "Final Duel", the fourth entry of th
 const record = async (e) => {
   if (!HAS_RECORD) return 'no record on this image';
   if (PACKED) { const v = await varGet(e, DUELS_VAR); return `${v >> 8}/${v & 0xFF}`; }
-  return `${await varGet(e, WINS_VAR)}/${await varGet(e, DUELS_VAR)}`;
+  return `${(await varGet(e, WINS_VAR)) & 0x1FFF}/${await varGet(e, DUELS_VAR)}`;
 };
 const recIs = async (e, want) => !HAS_RECORD || (await record(e)) === want;
 const battling = async (d) => !(await inOverworld(d.A)) || !(await inOverworld(d.B)) ||
@@ -59,6 +59,7 @@ export default async function (t, states) {
     t.check('(0) before the end of the game the menu has no Final Duel (4 entries)', ok && arg0 === '4', `menu entries ${arg0}`);
 
     // ---- (1) champions: the first duel, a forced double
+    for (const e of [d.A, d.B]) await noHint(e);
     await setFlag(d.A, FLAG_SYS_GAME_CLEAR);
     await d.until(async () => (await flag(d.B, FLAG_SYS_GAME_CLEAR)) === 1, { max: 300 });
     let before = { A: await snap(d.A), B: await snap(d.B) };

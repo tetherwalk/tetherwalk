@@ -29,7 +29,7 @@ function T.offsets_match()
     local short = name:match("^MB_OFF_(.+)$")
     if short then assert(mailbox.OFF[short], name .. " is missing from mailbox.lua") end
   end
-  assert(n == 138) -- RESERVE_FOR, RC_B, RC_KIND, RC_V, RC_RES, GQ1, GQ2
+  assert(n == 139) -- RESERVE_FOR, RC_B, RC_KIND, RC_V, RC_RES, GQ1, GQ2, PB_NOSHOW
 end
 
 function T.constants_match()

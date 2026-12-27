@@ -17,7 +17,8 @@ test('library store, border import, layout and screen', { skip }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'library-'));
   try {
     const r = spawnSync(GODOT, ['--headless', '--path', PROJECT, '--script', 'res://tests/check_library.gd'],
-      { encoding: 'utf8', timeout: 180000, env: { ...process.env, XDG_DATA_HOME: dir, COOP_PORTAL_CFG: join(dir, 'portal.cfg') } });
+      // In English whatever the system speaks: the checks compare the app's English sentences.
+      { encoding: 'utf8', timeout: 180000, env: { ...process.env, COOP_PORTAL_LANG: 'en', XDG_DATA_HOME: dir, COOP_PORTAL_CFG: join(dir, 'portal.cfg') } });
     const out = r.stdout + r.stderr;
     const lines = out.split('\n').filter((l) => l.startsWith('LIB '));
     assert.deepEqual(lines.filter((l) => l.includes('=FAIL')), []);

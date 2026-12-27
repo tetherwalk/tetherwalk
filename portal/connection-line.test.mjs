@@ -20,6 +20,6 @@ test('the Menu says how the connection is', { skip: existsSync(GODOT) ? false : 
   scratch.cleanup();
   const out = `${r.stdout}${r.stderr}`;
   assert.equal(r.status, 0, out);
-  for (const row of ['good', 'same_line', 'slow', 'quiet', 'reconnecting', 'three', 'alone', 'band', 'local_way_back', 'covered', 'shown']) assert.match(out, new RegExp(`CL ${row}=PASS`));
+  for (const row of ['good', 'same_line', 'slow', 'quiet', 'reconnecting', 'local_reconnecting', 'first_try', 'three', 'alone', 'band', 'local_way_back', 'covered', 'shown']) assert.match(out, new RegExp(`CL ${row}=PASS`));
   assert.doesNotMatch(out, /=FAIL|SCRIPT ERROR|Parse Error/);
 });

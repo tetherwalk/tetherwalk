@@ -48,3 +48,10 @@ test('bug form: how you were playing lists two homes over a virtual network', ()
   assert.match(options[0], /side by side, each on their own device/);
   assert.match(options[1], /another home.*virtual network \(for example Tailscale/);
 });
+
+// Public issue 7: one PC with a window on each of two monitors, and none of the options fitted.
+test('bug form: how you were playing lists two windows on one PC, apart from two players in one window', () => {
+  const options = fields.get('mode')?.options ?? [];
+  assert.ok(options.includes('Two players in one window on one PC'), 'one window');
+  assert.ok(options.includes('Two windows on one PC (for example one on each monitor)'), 'two windows');
+});

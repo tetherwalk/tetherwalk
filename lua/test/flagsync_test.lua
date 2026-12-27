@@ -24,7 +24,7 @@ function T.policy_classes()
   assert(policy.flag(0x500) == 1, "trainer flag")
   assert(first(function(i) return policy.flag(i) == 2 end, 2399), "there must be policy 2 flags")
   assert(policy.flag(-1) == 0 and policy.flag(2400) == 0)
-  assert(policy.var(73) and not policy.var(0))
+  assert(policy.var(80) and not policy.var(0))
 end
 
 function T.scan_reports_only_shared_changes()
@@ -34,12 +34,12 @@ function T.scan_reports_only_shared_changes()
   assert(#a == 0 and #b == 0, "the first read only sets the baseline")
   setflag(st, BADGE1, true)
   setflag(st, 5, true)      -- not shared
-  st.v[73] = 4              -- shared
+  st.v[80] = 4              -- shared
   st.v[0] = 9               -- not shared
   f, v = raw(st)
   a, b = sync:scan(f, v)
   assert(#a == 1 and a[1][1] == BADGE1 and a[1][2] == 1)
-  assert(#b == 1 and b[1][1] == 73 and b[1][2] == 4)
+  assert(#b == 1 and b[1][1] == 80 and b[1][2] == 4)
   a, b = sync:scan(f, v)
   assert(#a == 0 and #b == 0, "with no changes there is nothing to send")
   setflag(st, BADGE1, false)
@@ -56,8 +56,8 @@ function T.apply_does_not_echo()
     write_flag = function(id, v) written[#written + 1] = { id, v }; setflag(st, id, v == 1) end,
     write_var = function(idx, v) st.v[idx] = v end,
   }
-  local n = sync:apply({ { BADGE1, 1 }, { 5, 1 }, { "x", 1 }, { 3000, 1 }, { BADGE1 + 1, 2 }, "garbage" }, { { 73, 7 }, { 0, 1 }, { 73, -1 } }, io_)
-  assert(n == 2 and #written == 1 and written[1][1] == BADGE1 and st.v[73] == 7 and not st.v[0])
+  local n = sync:apply({ { BADGE1, 1 }, { 5, 1 }, { "x", 1 }, { 3000, 1 }, { BADGE1 + 1, 2 }, "garbage" }, { { 80, 7 }, { 0, 1 }, { 80, -1 } }, io_)
+  assert(n == 2 and #written == 1 and written[1][1] == BADGE1 and st.v[80] == 7 and not st.v[0])
   local a, b = sync:scan(raw(st))
   assert(#a == 0 and #b == 0, "what was received is not sent back")
   assert(sync:apply(nil, "x", io_) == 0)
@@ -66,13 +66,13 @@ end
 -- Flag 512: a held partner write is dropped once this game writes what it carries, even when the value comes back to
 -- the one it had when held; anything this game did not touch is kept
 function T.held_writes_drop_what_this_game_wrote()
-  local mem = { f = { [BADGE1] = 1, [BADGE1 + 1] = 0 }, v = { [73] = 2 } }
+  local mem = { f = { [BADGE1] = 1, [BADGE1 + 1] = 0 }, v = { [80] = 2 } }
   local io = { read_flag = function(id) return mem.f[id] end, read_var = function(idx) return mem.v[idx] end }
-  local msg = { f = { { BADGE1, 0 }, { BADGE1 + 1, 1 } }, v = { { 73, 5 } } }
+  local msg = { f = { { BADGE1, 0 }, { BADGE1 + 1, 1 } }, v = { { 80, 5 } } }
   local h = { mark = flagsync.mark(msg.f, msg.v, io) }
-  mem.f[BADGE1] = 0; mem.v[73] = 3 -- this game's own clear and var write
+  mem.f[BADGE1] = 0; mem.v[80] = 3 -- this game's own clear and var write
   flagsync.watch({ h }, io)
-  mem.f[BADGE1] = 1; mem.v[73] = 2 -- and back
+  mem.f[BADGE1] = 1; mem.v[80] = 2 -- and back
   flagsync.watch({ h }, io)
   local f, v = flagsync.fresh(msg.f, msg.v, h.mark)
   assert(#f == 1 and f[1][1] == BADGE1 + 1 and f[1][2] == 1, "the flag written and written back is dropped, the other kept")
@@ -97,8 +97,8 @@ function T.reconcile_union_and_host_wins()
   setflag(mine, BADGE1, true)             -- only me
   setflag(theirs, BADGE1 + 1, true)       -- only them
   setflag(mine, two, true)                -- policy 2: the host wins (a tie: neither is further on)
-  local x = first(function(i) return i ~= 73 and policy.var(i) end, 255)
-  theirs.v[73] = 5; mine.v[73] = 1        -- shared vars: one further on each side, a tie too
+  local x = first(function(i) return i ~= 80 and policy.var(i) end, 255)
+  theirs.v[80] = 5; mine.v[80] = 1        -- shared vars: one further on each side, a tie too
   theirs.v[x] = 1; mine.v[x] = 5
   local mf, mv = raw(mine)
   local tf, tv = raw(theirs)
@@ -107,7 +107,7 @@ function T.reconcile_union_and_host_wins()
   local got = {}
   for _, c in ipairs(fch) do got[c[1]] = c[2] end
   assert(got[BADGE1 + 1] == 1 and got[BADGE1] == nil and got[two] == 0)
-  assert(#vch == 2 and vch[1][1] == math.min(73, x))
+  assert(#vch == 2 and vch[1][1] == math.min(80, x))
   -- I am the host: only the union of the 1s
   fch, vch = flagsync.reconcile({ flags = mf, vars = mv }, { flags = tf, vars = tv }, true)
   got = {}
@@ -124,7 +124,7 @@ function T.reconcile_the_game_further_on_wins()
   local host, guest = blank(), blank()
   setflag(guest, 0x500, true)             -- a trainer beaten alone: the guest is further on
   setflag(guest, two, true)
-  guest.v[73] = 4
+  guest.v[80] = 4
   setflag(host, 0x3E8, true); setflag(host, 0x1F4, true) -- two items picked up: per player, not story
   local hf, hv = raw(host)
   local gf, gv = raw(guest)
@@ -174,6 +174,32 @@ function T.a_held_write_never_reads_outside_the_flags_and_vars()
   local m = flagsync.mark(f, v, io)
   flagsync.watch({ { mark = m } }, io)
   assert(m.f[3] == 0 and m.v[2] == 0 and m.f[-5] == nil and m.v[-1] == nil)
+end
+
+-- The partner's snapshot is weighed with the live writes that are newer than it, and only with those noted for its sender
+function T.a_snapshot_is_settled_with_the_live_writes_noted_for_it()
+  local sync, st = flagsync.new(), blank()
+  setflag(st, BADGE1, true); st.v[80] = 5
+  local f, v = raw(st)
+  sync:note({ { BADGE1, 0 } }, {}) -- nothing is on its way: nothing is noted
+  local sf, sv = sync:settle(nil, f, v)
+  assert(sf == f and sv == v)
+  sync:open(); sync:open(2)
+  sync:note({ { BADGE1, 1 }, { 5, 1 }, { "x", 1 }, "garbage" }, { { 80, 6 }, { 0, 1 }, { 80, 70000 } })
+  sync:note({ { BADGE1, 0 } }, { { 80, 4 } }) -- the last one stands
+  sync:open() -- a second hello forgets nothing
+  setflag(st, BADGE1, false); st.v[80] = 4
+  local wf, wv = raw(st)
+  sf, sv = sync:settle(nil, f, v)
+  assert(sf == wf and sv == wv, "both live writes are in, nothing else")
+  sf, sv = sync:settle(nil, f, v)
+  assert(sf == f and sv == v, "once merged, nothing is noted any more")
+  sync:close(2)
+  sf = sync:settle(2, f, v)
+  assert(sf == f, "forgotten")
+  sync:open()
+  sync:note({ { BADGE1, 0 } }, {})
+  assert(sync:settle(nil, "short", v) == "short", "a snapshot that is not valid is left for the merge to refuse")
 end
 
 return T

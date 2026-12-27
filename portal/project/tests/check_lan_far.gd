@@ -287,6 +287,17 @@ func newcomer_pastes() -> void:
 	await drop(cont, host)
 
 
+# What the page says when it fails: the title, the line under it and the numbered steps in its place
+func told(s: Control) -> String:
+	var out: String = s.wait_title.text
+	if s.wait_note.visible:
+		out += " | " + s.wait_note.text
+	if s.fail.visible:
+		for row in s.fail._list.get_children():
+			out += " | " + (row.get_child(1) as Label).text
+	return out
+
+
 # The code of an earlier game: every way it fails says that codes change
 func newcomer_old_code() -> void:
 	var host: Lan.Host = await a_host()
@@ -304,8 +315,8 @@ func newcomer_old_code() -> void:
 	s.find_limit_s = 0.5
 	s._join_typed() # on the same Wi-Fi: nobody holds it
 	ended = await pump([host], func(): return s.wait_title.text.contains("No game with the code"))
-	ok("wifi_old_code_says_codes_change", ended and s.fail.text().contains(NEW_CODE), s.fail.text())
-	ok("no_network_here_points_to_the_other_home", s.fail.text().contains("Playing from another home?"), s.fail.text())
+	ok("wifi_old_code_says_codes_change", ended and s.fail.text().contains("it may have changed"), s.fail.text())
+	ok("no_network_here_points_to_the_other_home", s.homes_hint.visible and s.fail.text().contains("Windows Firewall"), s.fail.text())
 	s._cancel_wait()
 	s.wait_limit_s = 1.0
 	s.join_only = false # the Local game page: the old room is still there, with nobody playing in it
@@ -356,7 +367,7 @@ func continue_udp_blocked() -> void:
 	var host: Lan.Host = await a_host()
 	var s := _continuer(host, "127.0.0.1:%d" % host.relay.port())
 	s.continue_plan.addr = "127.0.0.1:%d" % host.relay.port()
-	ok("continue_udp_blocked_finds_the_host", await pump([host], func(): return s.host_ready), "%s | %s" % [s.wait_title.text, s.wait_note.text])
+	ok("continue_udp_blocked_finds_the_host", await pump([host], func(): return s.host_ready), "%s | %s" % [s.wait_title.text, told(s)])
 	await drop(s, host)
 
 
@@ -374,5 +385,5 @@ func continue_new_address() -> void:
 		ok("continue_address_under_the_note_over_the_retry", below_note and above_retry, "row %s note %s retry %s" % [row.get_global_rect(), s.fail.get_global_rect(), s.look_again.get_global_rect()])
 		field.call().text = "127.0.0.1:%d" % host.relay.port()
 		field.call().text_submitted.emit(field.call().text)
-		ok("continue_at_the_new_address", await pump([host], func(): return s.host_ready), "%s | %s" % [s.wait_title.text, s.wait_note.text])
+		ok("continue_at_the_new_address", await pump([host], func(): return s.host_ready), "%s | %s" % [s.wait_title.text, told(s)])
 	await drop(s, host)

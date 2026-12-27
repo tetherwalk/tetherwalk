@@ -467,6 +467,67 @@ function T.a_shared_menu_the_script_comes_back_to_waits_for_both_again()
   assert(b.pp[oa.k] == nil)
 end
 
+-- A script list menu (FireRed's special ListMenu; Radical Red's start region question): its task keeps the list's own task in
+-- data[14], whose data is pret's struct ListMenu. 8 items, ids 0 to 7, 6 shown
+local LIST_TASK, ITEMS = 0x080CBB29, 0x02002000
+local function list_menu(m)
+  screen.A.Task_ListMenuHandleInput = LIST_TASK
+  task(m, 3, LIST_TASK, { 6, 8, 1, 1, 6, 11, 1, 0, 0, 0, 0, 0, 5, 1, 4, 3 })
+  local l = task(m, 4, 0x08106ECD) + 8
+  m.write32(l, ITEMS); m.write16(l + 0x0C, 8); m.write16(l + 0x0E, 6); m.write16(l + 0x18, 0); m.write16(l + 0x1A, 0)
+  for i = 0, 7 do m.write32(ITEMS + 8 * i + 4, i) end
+  return l
+end
+local function list_pair(conflict, knows)
+  local ma, a = scene(0x08200000, 1)
+  local mb, b = scene(0x08200000, 1)
+  a.host, a.shared, b.shared, a.conflict, b.conflict = true, true, true, conflict, conflict
+  a:on_ts("game", true, nil, knows); b:on_ts("game", true, nil, knows)
+  local la, lb = list_menu(ma), list_menu(mb)
+  a:scene_tick(1, true); b:scene_tick(1, true)
+  return a, la, b, lb, ma, mb
+end
+-- the player moves the list to scroll/row and presses `key` (1 A, 2 B); returns the tb it sends
+local function pick(g, m, l, scroll, row, key, frame)
+  m.write16(l + 0x18, scroll); m.write16(l + 0x1A, row)
+  g:filter(0); assert(g:filter(key) == key, "the press is kept from the game")
+  return (g:scene_tick(frame, true))
+end
+
+function T.a_list_menu_of_a_shared_scene_waits_for_both()
+  local a, la, b, lb, ma, mb = list_pair("agree", true)
+  local oa = pick(a, ma, la, 0, 0, 1, 2)
+  assert(oa and oa.t == "tb" and oa.r == 0 and a:take_inject() == 0 and a.waiting, "A waits for B")
+  local ob = pick(b, mb, lb, 0, 1, 1, 3)
+  assert(ob.r == 1)
+  a:on_tb(ob.k, ob.r, 4, ob.n); b:on_tb(oa.k, oa.r, 4, oa.n)
+  local _, na = a:scene_tick(4, true)
+  local _, nb = b:scene_tick(4, true)
+  assert(na == S("note.answer_differ") and nb == na and a:take_inject() == 0 and b:take_inject() == 0, "different items: neither applies")
+  oa, ob = pick(a, ma, la, 0, 0, 2, 20), pick(b, mb, lb, 0, 0, 2, 20)
+  assert(oa.r == 127 and ob.r == 127, "B cancels the list")
+  a:on_tb(ob.k, ob.r, 21, ob.n); b:on_tb(oa.k, oa.r, 21, oa.n)
+  a:scene_tick(21, true); b:scene_tick(21, true)
+  assert(a:take_inject() == 2 and b:take_inject() == 2, "both cancel: B in both games")
+end
+
+function T.the_hosts_list_answer_is_put_under_the_guests_cursor()
+  local a, la, b, lb, ma, mb = list_pair("host", true)
+  local oa, ob = pick(a, ma, la, 2, 5, 1, 2), pick(b, mb, lb, 0, 0, 1, 2)
+  assert(oa.r == 7 and ob.r == 0)
+  a:on_tb(ob.k, ob.r, 3, ob.n); b:on_tb(oa.k, oa.r, 3, oa.n)
+  a:scene_tick(3, true); b:scene_tick(3, true)
+  assert(a:take_inject() == 1 and b:take_inject() == 1)
+  assert(mb.read16(lb + 0x18) == 2 and mb.read16(lb + 0x1A) == 5, "item 7, below the rows shown: scrolled to it")
+end
+
+-- An older client goes past a list without a word: waiting for its answer there would stop both games
+function T.a_list_menu_is_the_players_own_with_a_partner_that_does_not_wait_at_it()
+  local a, la, _, _, ma = list_pair("agree", nil)
+  ma.write16(la + 0x1A, 0)
+  a:filter(0); assert(a:filter(1) == 0 and a:scene_tick(2, true) == nil)
+end
+
 function T.a_menu_outside_a_shared_scene_does_not_wait()
   local ma, a = scene(0x08200000, 1)
   task(ma, 3, A.Task_HandleYesNoInput, { 0, 0, 5 })
@@ -836,6 +897,23 @@ function T.the_first_gender_confirmed_is_the_partners_only_choice()
   assert(s:filter(1) == 0, "past the menu: nothing taken off")
 end
 
+-- The partner confirms while this player is at the menu: the menu is taken down to tell it and shown again. That is no choice of
+-- this player (it was taken for the one the save block held: a host's boy, which then turned the guest's girl into a boy)
+function T.the_menu_shown_again_to_tell_the_partners_gender_confirms_nothing()
+  for _, host in ipairs({ true, false }) do
+    local s, mem = gender_game(host)
+    mem.write8(0x02024000 + 8, 0)
+    s:gender_tick(29, true, "Player 2") -- at the menu, nobody has chosen
+    s:on_ig(1)
+    s:gender_tick(30, true, "Player 2")
+    assert(mem.read32(A.gTasks) == A.Task_WaitToShowGenderMenu, "told, the menu comes again")
+    local out = s:gender_tick(31, true, "Player 2")
+    assert(out == nil and s.gender_mine == nil, "nothing confirmed: sent " .. tostring(out and out.g))
+    mem.write32(A.gTasks, A.Task_ChooseGender)
+    assert(s:gender_tick(32, true, "Player 2") == nil and s:take_inject() == 128, "the cursor goes to the partner's choice")
+  end
+end
+
 -- Siblings = "mixed" (FireRed, LeafGreen): nothing is forced, the box is left alone, the siblings line is a notice
 function T.mixed_siblings_force_nothing_and_say_the_line_once_both_genders_are_known()
   local trade = require("lib.trade")
@@ -1111,6 +1189,21 @@ local function deliver(g, i, o, frame)
   for j = 1, 3 do if j ~= i then g[j]:on_tb(o.k, o.r, frame, o.n, i - 1) end end
 end
 
+-- A broken or hostile game naming wait after wait in one long scene piles up 64 and no more; the latest ones are the ones kept
+function T.a_scene_keeps_no_more_than_64_of_the_partners_waits()
+  local _, g = scene(0x08200000, 1)
+  g:scene_tick(1, true)
+  for i = 1, 300 do
+    g:on_ta("x" .. i, nil, i)
+    g:on_tb("y" .. i, 0, i, 0)
+  end
+  local function count(t) local n = 0; for _ in pairs(t) do n = n + 1 end return n end
+  assert(count(g.adv) == 64 and count(g.pp) == 64, "kept " .. count(g.adv) .. " and " .. count(g.pp))
+  assert(g.adv.x300 and g.pp.y300 and g.adv.x237 and not g.adv.x236, "the oldest go")
+  g:on_tb("y300", 1, 301, 1) -- a wait already kept takes no room
+  assert(count(g.pp) == 64 and g.pp.y237)
+end
+
 function T.trio_menus_wait_for_every_seat()
   local m, g = yesno_trio()
   local o1 = answer(m[1], g[1], 1, 2) -- seat 0: NO
@@ -1157,6 +1250,38 @@ function T.trio_a_seat_whose_scene_ended_is_not_waited_for()
   g[1]:on_tb(o1.k, 0, 3, o1.n, 1); g[1]:on_te(3, 2)
   g[1]:scene_tick(4, true)
   assert(g[1]:take_inject() == 1, "seat 1's answer and seat 2's end: it goes on too")
+end
+
+-- Three games whose ways part (one bag is full, one app is older): seat 2 waits for all at another box. No press will ever come to
+-- either wait, so each goes on alone, as two players do.
+function T.trio_ways_that_part_do_not_wait_for_ever()
+  local m, g = yesno_trio()
+  for i = 1, 3 do
+    m[i].write8(A.gTasks + 3 * 0x28 + 4, 0)
+    if i == 3 then m[3].write32(A.ctx + 8, 0x08300000) end
+    printer(m[i], 2)
+    g[i].mode = "both"
+    g[i]:scene_tick(2, true)
+  end
+  local o = {}
+  for i = 1, 3 do
+    g[i]:filter(0); assert(g[i]:filter(1) == 1, "the press is kept from the game")
+    o[i] = g[i]:scene_tick(3, true)
+    assert(o[i] and o[i].t == "tb")
+  end
+  assert(o[1].k == o[2].k and o[3].k ~= o[1].k, "seat 2 is somewhere else")
+  for i = 1, 3 do deliver(g, i, o[i], 4) end
+  for i = 1, 3 do g[i]:scene_tick(5, true); assert(g[i]:take_inject() == 0, "a moment to be sure") end
+  for i = 1, 3 do g[i]:scene_tick(4 + screen.PARTED, true); assert(g[i]:take_inject() == 1, "seat " .. (i - 1) .. " goes on alone") end
+end
+
+-- A seat that has not pressed yet is reading: it is waited for, however long
+function T.trio_a_seat_that_reads_slowly_is_still_waited_for()
+  local m, g = yesno_trio()
+  local o1, o2 = answer(m[1], g[1], 1, 2), answer(m[2], g[2], 1, 2)
+  deliver(g, 1, o1, 3); deliver(g, 2, o2, 3)
+  g[1]:scene_tick(5000, true)
+  assert(g[1]:take_inject() == 0, "seat 2 has pressed nowhere")
 end
 
 -- A press from a shared text that is over must not time the next one
@@ -1282,6 +1407,30 @@ function T.a_reset_on_a_shared_question_leaves_the_title_keys_alone()
   s:title_tick(500, true)
   s:filter(0)
   assert(s:filter(1) == 0, "A does nothing on the title screen")
+end
+
+-- FireRed without a save, reset during the new game's intro: the game starts by itself again, and the partner is told again
+function T.a_new_game_that_started_by_itself_after_a_reset_is_told_again()
+  local mem = F.mem()
+  local s = screen.new(mem, FR)
+  local run = next(FR.stages[3].cb2)
+  local function round(f)
+    mem.write32(A.gMain + 4, run)
+    local t = task(mem, 2, FR.stages[3].task, { 3 })
+    s:title_tick(f, true)
+    mem.write8(t + 4, 0)
+    mem.write32(A.gMain + 4, FR.menu.cb2)
+    mem.write32(A.gMain + 4, run); task(mem, 2, FR.stages[3].task, { 5 }); s:title_tick(f + 1, true)
+    mem.write8(t + 4, 0); mem.write32(A.gMain + 4, FR.menu.cb2); s:title_tick(f + 2, true)
+    mem.write32(A.gMain + 4, FR.speech.cb2); task(mem, 0, FR.speech.first)
+    local out = s:title_tick(f + 3, true)
+    mem.write8(A.gTasks + 4, 0)
+    return out
+  end
+  local out = round(10)
+  assert(out and out.a == "new", "told")
+  out = round(100)
+  assert(out and out.a == "new", "told again after the reset")
 end
 
 return T

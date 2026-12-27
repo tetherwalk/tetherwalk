@@ -4,6 +4,7 @@
 // CONTINUE: the loaded party is not healed.
 // Invented memory setup (it does not exist in the game): A's Pokémon is built by the bench with 3 HP and saved before joining, and
 // the wild battle runs from a script in free RAM. B has no Pokémon and takes no part.
+// It does not tell the Lua before Extras:forget_orders apart: seen on Emerald, that one spends the order before the save is loaded.
 import { inOverworld, givePokemon, partyMon } from '../lib/game.mjs';
 import { writeScene, startScene, SCENE_AT } from './screen-sync-shared-scene.mjs';
 import { cases, savedPair, softReset, reload, playOn, STRONG, WILD } from './reset-partner-waits.mjs';

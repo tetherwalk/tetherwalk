@@ -601,8 +601,11 @@ func extras_page() -> void:
 	await open_settings(SettingsScreen.PAGE_EXTRAS)
 	var vf := func(id): return E.value(id)
 	for e in cat:
-		row(SettingsScreen.PAGE_EXTRAS, "extras", E, ExtrasPrefs, e, vf)
-		await put(SettingsScreen.PAGE_EXTRAS, e, e.default)
+		# an entry with a "page" of its own is drawn there, not on Extras (fast-forward is on My game)
+		var page: String = SettingsScreen.PAGE_MYGAME if e.get("page", "Extras") == "My game" else SettingsScreen.PAGE_EXTRAS
+		await open_settings(page)
+		row(page, "extras", E, ExtrasPrefs, e, vf)
+		await put(page, e, e.default)
 	# fast-forward: frames of game time per second of real time, with the client saying it is safe (status.x.ff)
 	main.status = {"x": {"ff": true}}
 	await close_settings()
@@ -612,8 +615,8 @@ func extras_page() -> void:
 	var base: float = game_frames(960) / 8.0
 	var got := {1: base}
 	for k in [2, 3, 4, 8]:
-		await open_settings(SettingsScreen.PAGE_EXTRAS)
-		await put(SettingsScreen.PAGE_EXTRAS, ff, k)
+		await open_settings(SettingsScreen.PAGE_MYGAME)
+		await put(SettingsScreen.PAGE_MYGAME, ff, k)
 		await close_settings()
 		step(30) # let the clock settle after the change
 		got[k] = game_frames(120)

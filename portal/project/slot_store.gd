@@ -360,25 +360,26 @@ func copy_settings(sha1: String, from: int, to: int, cfg: ConfigFile = null) -> 
 
 
 ## The record of `from`'s slot `slot` goes under game `to`, same slot
-## number, so the configuration moves with its save. `from` is only read (its sidecar and files stay: they are the backup); `to` takes the
+## number unless `to_slot` names another (game_language.gd), so the configuration moves with its save. `from` is only read (its sidecar and files stay: they are the backup); `to` takes the
 ## record whole (kind, values, preset, profile, cheats, seed flag, hack fields, unknown fields), keeps the record's own `origin` (so the
 ## repair of a migrated run is still owed) and gains `carried_from`. A record `to` already had for that slot (a configured, empty slot) is
 ## replaced; a slot of `to` that holds a game is never touched ("has_game"). The caller moves the .sav (HackLibrary.carry_save does both, the
 ## record first, so a slot that refuses is not copied). "" or "bad_request", "unknown_slot" (`from` has no such slot), "has_game", "cannot_write".
-func carry(from: String, to: String, slot: int, cfg: ConfigFile = null) -> String:
-	if not sha_ok(from) or not sha_ok(to) or from == to or not RomLibrary.slot_ok(slot):
+func carry(from: String, to: String, slot: int, cfg: ConfigFile = null, to_slot := 0) -> String:
+	var at := to_slot if to_slot != 0 else slot
+	if not sha_ok(from) or not sha_ok(to) or from == to or not RomLibrary.slot_ok(slot) or not RomLibrary.slot_ok(at):
 		return "bad_request"
 	var rec: Dictionary = load_store(from, cfg).slots.get(str(slot), {})
 	if rec.is_empty():
 		return "unknown_slot"
-	if lib.slot_has_game(to, slot):
+	if lib.slot_has_game(to, at):
 		return "has_game"
 	var store := load_store(to, cfg)
 	var moved: Dictionary = _plain(rec.duplicate(true))
-	moved["slot"] = slot
+	moved["slot"] = at
 	moved["updated"] = _now()
 	moved["carried_from"] = from
-	store.slots[str(slot)] = moved
+	store.slots[str(at)] = moved
 	return "" if _write(to, store) == OK else "cannot_write"
 
 

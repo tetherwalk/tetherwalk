@@ -147,6 +147,7 @@ func _build_join_only() -> void:
 	scr.follow_focus = true
 	scr.set_process(true)
 	if not scr.continue_guest:
+		scr._offer_copied.call_deferred() # before the focus: with the code already in, no keyboard opens
 		scr._focus_code.call_deferred() # once the screen is in the tree
 
 
@@ -156,7 +157,7 @@ func _build_far() -> void:
 	var box := VBoxContainer.new()
 	box.name = "far_box"
 	box.add_theme_constant_override("separation", 12)
-	box.add_child(UI.centred(UI.label(Lang.t("Both devices must be on the same virtual network. Type the address the host's screen shows, and the code above, then Join."), "DimLabel"), scr.TEXT_MAX))
+	box.add_child(UI.centred(UI.label(Lang.t("Both devices must be on the same virtual network. Paste here the invitation the host sent you, or type the address on the host's screen here and the code above. Then press Join."), "DimLabel"), scr.TEXT_MAX))
 	scr.far_edit = UI.edit(Lang.t("Host's address"))
 	scr.far_edit.name = "far_edit"
 	UI.speak(scr.far_edit, Lang.t("Host's address"))

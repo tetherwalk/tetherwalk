@@ -21,6 +21,8 @@ func _initialize() -> void:
 	await the_next_game()
 	await notices_under_panels()
 	await the_partner_leaves_with_a_question_up()
+	await who_is_this()
+	await the_saves_of_before()
 	await a_question_over_the_settings()
 	await the_full_watch_card_fits()
 	finish_run()
@@ -249,6 +251,121 @@ func the_partner_leaves_with_a_question_up() -> void:
 	await frames(2)
 	ok("the_load_question_is_asked_again_when_they_are_back", load_questions() == 1, str(load_questions()))
 	ChoiceDialog.reset()
+	await gone(main)
+
+
+func who_is_this() -> void:
+	ChoiceDialog.reset()
+	var main = await game()
+	main.overlay_prefs.set_value("game_box", false)
+	var up := func() -> Array: return ChoiceDialog.pending().filter(func(d): return str(d.opts.get("name", "")) == "D57")
+	var sv := {"host": true, "together": false, "who": {"p": "aaaaaaaa", "name": "Ana", "seat": 1}, "auto": [], "slots": []}
+	var st := status_line(true, {}).merged({"saves": sv})
+	main._on_status(st)
+	await frames(2)
+	ok("who_asked", up.call().size() == 1 and button(up.call()[0], "Yes, it is them") != null, str(up.call().size()))
+	ok("who_named", root.find_children("*", "Label", true, false).any(func(l): return l.text == "Is this Ana?"))
+	ChoiceDialog.back()
+	await frames(2)
+	main._on_status(st)
+	await frames(2)
+	ok("who_asked_once", up.call().is_empty() and main.saves_view.has("who") and main.menu_ctl._requests_count() == 1)
+	main.menu_ctl._toggle_menu()
+	main.menu_ctl._open_requests_page()
+	await frames(2)
+	var row: Array = main.find_children("WhoRow", "", true, false)
+	ok("who_waits_in_the_menu", row.size() == 1 and row[0].get_child_count() == 2, str(row.size()))
+	if row.size() == 1:
+		row[0].get_child(1).pressed.emit()
+	await frames(2)
+	# a No is asked once more, with what it costs; "Back" there leaves the question as it was
+	var sure := func() -> Array: return ChoiceDialog.pending().filter(func(d): return str(d.opts.get("name", "")) == "D58")
+	ok("no_is_asked_once_more", sure.call().size() == 1 and main.saves_view.has("who") and not main.core.lua.has("coop.cp_who(false)"), str(main.core.lua))
+	ok("no_starts_on_back", root.gui_get_focus_owner() == button(sure.call()[0], "Back"), str(root.gui_get_focus_owner()))
+	button(sure.call()[0], "Back").pressed.emit()
+	await frames(2)
+	ok("the_question_comes_back", sure.call().is_empty() and up.call().size() == 1 and not main.core.lua.has("coop.cp_who(false)"))
+	button(up.call()[0], "No, somebody else").pressed.emit()
+	await frames(2)
+	button(sure.call()[0], "Start new saves").pressed.emit()
+	await frames(2)
+	ok("no_after_it_is_a_no", main.core.lua.count("coop.cp_who(false)") == 1 and sure.call().is_empty(), str(main.core.lua))
+	ok("who_answered", not main.saves_view.has("who") and main.menu_ctl._requests_count() == 0 and main.find_children("WhoRow", "", true, false).filter(func(r): return not r.is_queued_for_deletion()).is_empty())
+	main._on_status(status_line(true, {}).merged({"saves": sv.merged({"who": {"p": "aaaaaaaa", "name": "", "seat": 2}}, true)}))
+	await frames(2)
+	ok("who_asked_again_for_another", up.call().size() == 1)
+	button(up.call()[0], "No, somebody else").pressed.emit()
+	await frames(2)
+	ok("no_waits_for_its_word", sure.call().size() == 1)
+	sv.erase("who")
+	main._on_status(status_line(true, {}).merged({"saves": sv}))
+	await frames(2)
+	ok("who_goes_with_its_question", up.call().is_empty() and sure.call().is_empty())
+	# the forms: the other device could not show the proof; the way back, whose No costs nothing
+	main._on_status(status_line(true, {}).merged({"saves": sv.merged({"who": {"p": "aaaaaaaa", "name": "Ana", "seat": 1, "risk": true}}, true)}))
+	await frames(2)
+	ok("who_warns_of_the_proof", dlg_text(dlg_named("D57")).contains("could not show the proof") and dlg_text(dlg_named("D57")).contains("voice or chat"), dlg_text(dlg_named("D57")))
+	main._on_status(status_line(true, {}).merged({"saves": sv.merged({"who": {"p": "aaaaaaaa", "name": "Ana", "seat": 1, "back": true}}, true)}))
+	await frames(2)
+	ok("back_is_another_question", up.call().size() == 1 and dlg_text(dlg_named("D57")).contains("older saves with Ana") and not dlg_text(dlg_named("D57")).contains("could not show"), dlg_text(dlg_named("D57")))
+	button(up.call()[0], "No, stay here").pressed.emit()
+	await frames(2)
+	ok("back_no_costs_nothing", sure.call().is_empty() and main.core.lua.count("coop.cp_who(false)") == 2 and not main.saves_view.has("who"))
+	# the game numbers its questions: the same player asked about again is a new one, and the answer names the one on screen
+	for q in [7, 8]:
+		main._on_status(status_line(true, {}).merged({"saves": sv.merged({"who": {"p": "aaaaaaaa", "name": "Ana", "seat": 1, "q": q}}, true)}))
+		await frames(2)
+	ok("who_next_question_is_asked_anew", up.call().size() == 1, str(up.call().size()))
+	button(up.call()[0], "Yes, it is them").pressed.emit()
+	await frames(2)
+	ok("who_answer_names_its_question", main.core.lua.has("coop.cp_who(true, 8)") and not main.core.lua.has("coop.cp_who(true, 7)"), str(main.core.lua))
+	main._on_status(status_line(true, {}).merged({"saves": sv}))
+	# "Block" before the answer takes nothing from the friend whose place is claimed
+	main.tracked_room = "R"
+	main.friends.remember(main.server_text, "R", "d1")
+	main.friends.list[0].name = "Ana"
+	main.friends.list[0]["pair"] = "aaaaaaaa"
+	main.saves_view = {"who": {"p": "aaaaaaaa", "name": "Ana", "seat": 1}}
+	main.flow_ctl._block_partner("R", 1, "Player 2")
+	ok("who_blocked_by_a_host", main.friends.blocked.size() == 1 and main.friends.list[0].name == "Ana" and main.friends.list[0].get("pair") == "aaaaaaaa" and not main.friends.list[0].has("gone"), str(main.friends.list))
+	main.saves_view = {"who": {"p": "aaaaaaaa", "name": "Ana", "seat": 0}}
+	main.flow_ctl._leave_blocked("Player 1")
+	ok("who_blocked_by_a_guest", main.friends.blocked.size() == 2 and not main.friends.blocked[0].has("pair") and main.friends.list.size() >= 1 and main.friends.list[0].name == "Ana", "%s %s" % [main.friends.blocked, main.friends.list])
+	ChoiceDialog.reset()
+	await gone(main)
+
+
+# The saves of before (docs/protocol.md "The way back"): on the Saves screen, also where there is nothing else; a word first, then the partner
+func the_saves_of_before() -> void:
+	ChoiceDialog.reset()
+	var main = await game()
+	var older := [{"p": "aaaaaaaa", "name": "Ana", "t": 1791636740, "zone": "Route 101"}]
+	for lists: Array in [[], [{"id": "bbbbbbbb-1", "t": 1791636750, "zone": "Route 102", "both": true}]]:
+		main.core.lua.clear()
+		var sv := {"host": true, "together": true, "auto": lists, "slots": [false, false, false], "backs": older}
+		main._on_status(status_line(true, {}).merged({"saves": sv}))
+		main._open_saves()
+		await frames(2)
+		var b: Button = main.saves_screen.find_child("Back aaaaaaaa", true, false)
+		ok("before_offered", b != null and not b.disabled and main.saves_screen.find_children("*", "Label", true, false).any(func(l): return l.text.begins_with("With Ana · ")))
+		b.pressed.emit()
+		await frames(2)
+		ok("before_says_what_it_is", dlg_named("back_ask") != null and dlg_text(dlg_named("back_ask")).contains("Your partner is asked too.") and not main.core.lua.has("coop.cp_back(\"aaaaaaaa\")"), dlg_text(dlg_named("back_ask")))
+		button(dlg_named("back_ask"), "Ask your partner").pressed.emit()
+		await frames(2)
+		ok("before_asks", main.core.lua.has('coop.cp_back("aaaaaaaa")'), str(main.core.lua))
+		main._on_status(status_line(true, {}).merged({"saves": sv.merged({"together": false, "back": "asked", "backs": older}, true)}))
+		await frames(2)
+		b = main.saves_screen.find_children("Back aaaaaaaa", "Button", true, false).filter(func(x): return not x.is_queued_for_deletion())[0]
+		ok("before_waits", main.saves_screen.find_child("saves_back_waits", true, false) != null and b.disabled)
+		main._close_saves()
+		await frames(2)
+	# a "Local screen" list, before any game, has no partner to ask
+	var s := SavesScreen.new()
+	root.add_child(s)
+	s.setup({"auto": [], "slots": [], "backs": older}, true)
+	ok("before_not_without_a_partner", s.find_child("Back aaaaaaaa", true, false) == null)
+	s.queue_free()
 	await gone(main)
 
 

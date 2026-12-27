@@ -8,6 +8,7 @@ local checkpoint = require("lib.checkpoint")
 local hud = require("lib.hud")
 local save = require("lib.save")
 local syms = require("data.symbols")
+local tune = require("lib.tune")
 local A, K = syms.addr, syms.const
 local T = {}
 
@@ -131,7 +132,8 @@ function T.the_partners_hp_and_progress_travel_only_when_wanted()
   local v = w.a:x_view()
   assert(v and v.peer and v.peer.hp[1] == 30 and v.peer.hp[2] == 40 and v.peer.hp[3] == 50, "the partner's HP arrived")
   assert(v.peer.g == 35 and v.peer.m == "Badge 4", "and their progress")
-  assert(v.me == nil or v.me.g == 0, "own progress is 0 without a starter")
+  -- badges are shared story, so the partner's three count here too, also when won right after the join; the starter is each player's own
+  assert(v.me.g == 30 and v.me.m == "Choose a starter", "own progress: the shared badges, no starter")
   assert(w.b:x_view() == nil, "the partner (all off) sees nothing")
   -- a change goes once, within a few frames
   local before = w.seen.px
@@ -388,6 +390,75 @@ function T.fast_forward_verdict()
   w.a.invite_in = nil
   w.a:set_extras({ ff = 1 })
   assert(w.a:x_view() == nil, "off again: nothing in the status")
+end
+
+-- A battle this player fights alone: the overworld is not the main callback and gMain.inBattle is set
+local OVERWORLD = A.CB2_Overworld | 1
+local function battle(env, on)
+  env.mem.write32(A.gMain + 4, on and A.BattleMainCB2 | 1 or OVERWORLD)
+  local at = A.gMain + tune.GMAIN_INBATTLE
+  local v = env.mem.read8(at)
+  env.mem.write8(at, on and v | tune.INBATTLE_BIT or v & ~tune.INBATTLE_BIT)
+end
+
+function T.fast_forward_in_a_battle_of_ones_own()
+  local w = setup()
+  F.set_flag(w.envA, K.FLAG_SYS_POKEMON_GET)
+  w.a:set_extras({ ff = 4 })
+  w.frames(Coop.FF_CALM + 5)
+  battle(w.envA, true)
+  w.frames(Coop.FF_CALM + 5)
+  assert(w.a:x_view().ff == true, "a battle fought alone runs at the chosen speed")
+  w.frames(Coop.FF_SIGHT_CALM)
+  assert(w.a:x_view().fm == nil, "and the partner's x1, beside this player, stops holding it back: a battle shows nobody")
+  local function closed_by(what, put, clear)
+    put()
+    w.frames(1)
+    assert(w.a:x_view().ff == false, what .. " closes it at once")
+    clear()
+    w.frames(Coop.FF_CALM + 5)
+    assert(w.a:x_view().ff == true, what .. " over: open again")
+  end
+  local a = w.a
+  closed_by("a pair battle", function() a.pair.busy = function() return true end end, function() a.pair.busy = nil end)
+  closed_by("a scene's battle", function() a.scene = { sid = 1, state = "shared" } end, function() a.scene = nil end)
+  closed_by("a silent partner", function() a.peer_silent = true end, function() a.peer_silent = false end)
+  closed_by("a partner's save that waits", function() a.sv_held = { msg = { s = 1 }, until_ = a.frame + 1000 } end,
+    function() a.sv_held = nil end)
+  -- the command that opened a trainer's battle: the field's code answers it only when the battle is over
+  local idle, opened = a.box.idle, { cmd = require("lib.mailbox").CMD.TRAINER_BATTLE }
+  a.pending, a.box.idle = opened, function() return false end
+  w.frames(Coop.FF_CALM + 5)
+  assert(a.pending == opened and w.a:x_view().ff == true, "the command that opened the battle is nobody's wait")
+  battle(w.envA, false)
+  w.frames(1)
+  assert(a.pending == opened and w.a:x_view().ff == false, "in the field a command under way is")
+  battle(w.envA, true)
+  a.pending, a.box.idle = nil, idle
+  w.frames(Coop.FF_SIGHT_CALM + 1)
+  battle(w.envA, false)
+  w.frames(1)
+  assert(w.a:x_view().fm == 1, "back in the field beside the partner: their x1 counts from the first frame")
+  w.envA.mem.write32(A.gMain + 4, A.CB2_ReturnToField | 1) -- neither the overworld nor a battle
+  w.frames(1)
+  assert(w.a:x_view().ff == false, "any other screen: normal speed")
+end
+
+function T.fast_forward_waits_for_a_partner_who_waits_for_the_battle()
+  local w = setup()
+  F.set_flag(w.envA, K.FLAG_SYS_POKEMON_GET)
+  w.a:set_extras({ ff = 4 })
+  battle(w.envA, true)
+  w.frames(Coop.FF_CALM + 5)
+  assert(w.a:x_view().ff == true)
+  local n = w.seen.pb_no or 0
+  assert(w.b:send({ t = "pb", a = 1, b = 0, tid = 1, s = 9 })) -- the partner asks for a pair battle: "busy"
+  w.frames(3)
+  assert((w.seen.pb_no or 0) == n + 1 and w.a:x_view().ff == false, "the partner is waiting: normal speed")
+  w.frames(Coop.PB_RETRY_EVERY)
+  assert(w.a:x_view().ff == false, "and still when they ask again")
+  w.frames(Coop.FF_ASKED + Coop.FF_CALM)
+  assert(w.a:x_view().ff == true, "they stopped asking")
 end
 
 function T.randomizer_lock_shows_in_the_settings_view()

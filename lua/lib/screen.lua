@@ -24,6 +24,7 @@ local T = require("lib.strings").get -- the texts we print: data/text/<lang>.lua
 
 M.KEEP = 600 -- frames a partner's advance waits while this game runs no script (a scene that starts late here); in a script, until it ends
 M.RETRY = 10 -- frames before the same press is added again if the game did not take it
+M.PARTED = 90 -- frames (1.5 s) both presses have been in, at two different waits, before each game goes on alone
 M.HELD = 600 -- frames (10 s) one player has waited at a shared wait for the other's press before both are told, once per wait
 M.GAP = 2 -- frames from one added press (or held A) to the next press: the game must see the key released to take it as new
 
@@ -50,6 +51,12 @@ local A = {
   WaitForAorBPress = N("WaitForAorBPress"),
 }
 M.A = A
+-- The script list menu's input task (special ListMenu: Radical Red's start region question). FireRed's family names it in its
+-- symbols; Emerald has no such task, so no list wait there
+do
+  local at = (require("data.symbols").addr or {}).Task_ListMenuHandleInput
+  A.Task_ListMenuHandleInput = at and at | 1
+end
 -- The screens before the game and a new game's intro of the active ROM (data/<rom>/intro.lua; its shape is described in
 -- tools/games/bpee.mjs `intro`): callback2 and task addresses, the Thumb bit on. Off on a game without them.
 M.I = require("data.intro")
@@ -76,6 +83,7 @@ function M.in_speech(s) return s == "speech" or (NAMED[s] or 0) > 0 end
 M.OWN = require("data.menus")
 
 local TASK_SIZE, NUM_TASKS = 0x28, 16
+local LIST_TASK_ID = 14 -- Task_ListMenuHandleInput's data: the task that holds the list itself
 local SPED = 0x10 -- printer +0x14: hasPrintBeenSpedUp (measured: set by a new A while printing, cleared by the next page)
 local MULTI_B_PRESSED = 127
 
@@ -98,7 +106,7 @@ function M.new(mem, intro)
     gender_peer = nil, gender_mine = nil, gtask = nil,                           -- a new game's boy/girl choice
     peer_held = false, th_sent = false, holding = false,                         -- text speed: the partner holds A/B; what we sent
     adv = {}, last = nil, base = nil, sub = 0, inj = nil, was_running = false,   -- scenes
-    passed = {}, pp = {}, mine = nil, waiting = false, together = false, prev_held = 0,
+    passed = {}, pp = {}, seat_at = {}, mine = nil, waiting = false, together = false, prev_held = 0,
     again = {},                                                                  -- again[place] = times the wait at that place ended (the key's #n)
     mode = "either", host = false, mixed = false, sib_told = nil,                -- the dialogue mode, the siblings setting (set by the client); the mixed siblings line said
     conflict = "agree", round = {}, shared = false,                              -- answer_conflict; round[key] = mismatches so far; shared = our script is a shared scene
@@ -124,6 +132,24 @@ local function task(mem, func)
   end
 end
 local function tdata(mem, t, i) local v = mem.read16(t + 8 + i * 2); return v >= 0x8000 and v - 0x10000 or v end
+-- A list menu's struct ListMenu `l`, in its own task's data (pret list_menu.h): +0 items (8 bytes each: name, id), +0x0C
+-- totalItems, +0x0E maxShowed, +0x18 items scrolled past, +0x1A the cursor's row. The script's result is the item's id
+local function list_picked(mem, l)
+  return mem.read32(mem.read32(l) + 8 * (mem.read16(l + 0x18) + mem.read16(l + 0x1A)) + 4)
+end
+-- Puts the list's cursor on the item with id r, scrolled to it when it is off the rows shown. false: no such item
+local function list_pick(mem, l, r)
+  local items, total, shown = mem.read32(l), mem.read16(l + 0x0C), mem.read16(l + 0x0E)
+  for i = 0, total - 1 do
+    if mem.read32(items + 8 * i + 4) == r then
+      local scroll = mem.read16(l + 0x18)
+      if i < scroll or i >= scroll + shown then scroll = math.max(0, math.min(i, total - shown)) end
+      mem.write16(l + 0x18, scroll); mem.write16(l + 0x1A, i - scroll)
+      return true
+    end
+  end
+  return false
+end
 local function box_ready(mem)
   if not A.printer0 then return false end -- a game whose data lack the text printer array (a rebuilt game)
   local st = mem.read8(A.printer0 + 0x1C)
@@ -300,7 +326,7 @@ function S:_title_tick(frame, partner)
   if st ~= 4 and st ~= 5 then self.picked = nil end
   -- `chose`: this game's last main-menu pick, kept into the game until the title shows again. A hack whose new game opens in the
   -- overworld (CFRU hacks: no speech, so no stage 5) is told from a CONTINUE only by it (lib/coop.lua's checkpoint hold).
-  if st and st <= 3 then self.chose, self.auto_new, self.unshown = nil, nil, nil end
+  if st and st <= 3 then self.chose, self.auto_new, self.unshown, self.told_new = nil, nil, nil, nil end
   self.where = st == 5 and (self.named and "named" .. (self.named > 1 and self.named or "") or "speech") or st and "pre" or "game"
   local ours = frame - self.inj_frame > 5 -- not something this module just pressed
   local out, note
@@ -474,7 +500,7 @@ end
 --- A trio's seat left while another stays: what was its own goes, the other's presses and screen are kept.
 ---@param s integer
 function S:seat_left(s)
-  self.at[s], self.held_by[s] = nil, nil
+  self.at[s], self.held_by[s], self.seat_at[s] = nil, nil, nil
   if not next(self.at) then self.peer = nil end
   self.peer_held = next(self.held_by) ~= nil
   if self.seat_end then self.seat_end[s] = nil end
@@ -489,12 +515,14 @@ end
 ---@param s string
 ---@param duo boolean
 ---@param from integer? seat in a trio
-function S:on_ts(s, duo, from)
+---@param lm boolean? the sender's client waits at list menus (an older one does not say)
+function S:on_ts(s, duo, from, lm)
   local a = self
   if from ~= nil then
     a = self.at[from] or {}
     self.at[from], a.s = a, s
   end
+  a.peer_lm = lm == true
   if s == "pre" then
     a.peer_pre = true
   elseif s == "speech" and a.peer_pre then
@@ -547,7 +575,8 @@ function S:gender_tick(frame, partner, who)
   if nm and prev == nm.yesno and f == nm.yes then self.named, self.first = (self.named or 0) + 1, nil end
   self:_name_wait(frame, partner)
   local sb2 = self:_sb2()
-  if gender_menu(self, prev) and f and not gender_menu(self, f) and sb2 then -- this player confirmed (the menu left forward; B does nothing)
+  -- this player confirmed (the menu left forward; B does nothing). The step our own telling below goes back to is no choice
+  if gender_menu(self, prev) and f and not gender_menu(self, f) and f ~= G.reshow and sb2 then
     self.gender_mine = mem.read8(sb2 + 8) & 1
     if partner then out = { t = "ig", g = self.gender_mine } end
   end
@@ -645,12 +674,12 @@ end
 --   "both": a box advances only when both players have pressed on it. This player's press at a ready box is kept from the game
 --       (A/B taken off its read of the keys) and sent to the partner (`tb`); once both have pressed, each game presses the box
 --       itself. `waiting` is true while this player pressed and the partner has not (the portal draws "..." for it).
---   A menu (yes/no, multiple choice) of a SHARED SCENE (one that runs in both games, `shared`) waits for both answers, in either
+--   A menu (yes/no, multiple choice, list) of a SHARED SCENE (one that runs in both games, `shared`) waits for both answers, in either
 --       dialogue mode; the shared setting `answer_conflict` decides what two different answers do: "agree" (default) applies neither, both are
 --       told, and both answer again (the menu never closed: the press was kept from the game) until they match; "host" applies
 --       the host's answer in both games and tells the one who differed. B on a multiple choice is an answer; B on a yes/no is NO.
 
--- What the game waits for right now: nil, or { base, kind = "box" | "yesno" | "multi", printer, ready, task }.
+-- What the game waits for right now: nil, or { base, kind = "box" | "yesno" | "multi" | "list", printer, ready, task, list }.
 -- base = the script's position (pointer, call stack and the message it loaded): the same in both games at the same box.
 
 function S:_wait()
@@ -691,8 +720,22 @@ function S:_wait()
     if t and A.sProcessInputDelay then
       return self:_mark({ base = base, kind = "multi", ready = mem.read8(A.sProcessInputDelay) == 0 and not fading(mem), task = t }, ptr, top)
     end
+    t = A.Task_ListMenuHandleInput and self:_partner_lists() and task(mem, A.Task_ListMenuHandleInput)
+    if t then
+      local list = A.gTasks + tdata(mem, t, LIST_TASK_ID) * TASK_SIZE + 8
+      return self:_mark({ base = base, kind = "list", ready = not fading(mem), task = t, list = list }, ptr, top)
+    end
   end
   return nil
+end
+
+-- The ways parted: this game waits for both at w.key and the partner (two players) last pressed somewhere else, a wait this game
+-- has not passed, with both presses M.PARTED frames old. The games took different branches of the scene (a full bag on one side,
+-- another bag item, a partner on an older version with its own random puzzle), so neither press would ever come. A trio: asked of
+-- each seat whose answer is missing (`t` = that seat's last press, _round); a seat that has pressed nowhere is still reading.
+function S:_parted(w, m, frame, t)
+  if not t or t.k == w.key or self.passed[t.k] then return false end
+  return frame - (m.since or frame) >= M.PARTED and frame - t.at >= M.PARTED
 end
 
 -- The own-menu marks of the wait w at script pointer ptr (top = the call stack's top): own = this wait is an own menu (its
@@ -730,6 +773,19 @@ end
 
 local function answer_of(r) return math.type(r) == "integer" and r or nil end
 
+-- How many waits of one scene are kept from the partner's presses ("ta", "tb"): a real scene has a handful, so this only bounds
+-- what a broken or hostile game can pile up. The oldest goes.
+local KEYS = 64
+local function room_for(t, k)
+  if t[k] then return end
+  local n, oldest, at = 0, nil, nil
+  for key, a in pairs(t) do
+    n = n + 1
+    if not at or a.at < at then oldest, at = key, a.at end
+  end
+  if n >= KEYS then t[oldest] = nil end
+end
+
 --- The partner advanced the box k (r = the menu answer): "either" mode. A box this game already passed is old news.
 ---@param k integer box index
 ---@param r integer? menu answer
@@ -738,7 +794,10 @@ local function answer_of(r) return math.type(r) == "integer" and r or nil end
 function S:on_ta(k, r, frame, from)
   self.peer_end = nil -- the partner is in a scene again
   if from ~= nil and self.seat_end then self.seat_end[from] = nil end
-  if type(k) == "string" and #k < 300 and not self.passed[k] then self.adv[k] = { r = answer_of(r), at = frame } end
+  if type(k) == "string" and #k < 300 and not self.passed[k] then
+    room_for(self.adv, k)
+    self.adv[k] = { r = answer_of(r), at = frame }
+  end
 end
 --- The partner's shared scene ended ("te"): a wait for both here has nobody to wait for until the partner shows up in a scene again
 ---@param frame integer
@@ -762,9 +821,13 @@ end
 function S:on_tb(k, r, frame, n, from)
   self.peer_end = nil
   if from ~= nil and self.seat_end then self.seat_end[from] = nil end
+  if type(k) == "string" and #k < 300 then -- where they wait (`_parted`)
+    if from == nil then self.theirs = { k = k, at = frame } else self.seat_at[from] = { k = k, at = frame } end
+  end
   if type(k) ~= "string" or #k >= 300 or self.passed[k] then return end
   n = math.type(n) == "integer" and n >= 0 and n < 1000 and n or 0
   if from == nil and self.need then return end -- a trio counts presses per seat: one without its seat counts for nobody
+  room_for(self.pp, k)
   local p = self.pp[k] or {}
   p.at, self.pp[k] = frame, p
   if from ~= nil then
@@ -775,13 +838,46 @@ function S:on_tb(k, r, frame, n, from)
   end
 end
 
+-- How many passed waits are kept to tell a seat that comes back
+local HIST = 64
+
+--- A trio: a seat is back after a cut, and what this game sent it (or would have) may be lost. The press waiting here is sent
+--- again; returns the message with the waits this game has already passed, so that the seat does not wait for this one at
+--- them (nil: nothing to tell). e: this game's shared scene is over.
+---@return table?
+function S:seat_back()
+  if self.mine then self.mine.sent = nil end
+  local over = self.ran_end
+  if not (over or self.hist and #self.hist > 0) then return nil end
+  return { t = "td", k = { table.unpack(self.hist or {}) }, e = over }
+end
+
+--- A trio: the waits that seat `from` has passed ("td"). Only a scene that runs here has anything to do with them.
+---@param keys any
+---@param over any
+---@param frame integer
+---@param from integer?
+function S:on_td(keys, over, frame, from)
+  if from == nil or not self.was_running or type(keys) ~= "table" then return end
+  self.past = self.past or {}
+  for i = 1, math.min(#keys, HIST) do
+    local k = keys[i]
+    if type(k) == "string" and #k < 300 then
+      self.past[k] = self.past[k] or {}
+      self.past[k][from] = true
+    end
+  end
+  if over == true then self:on_te(frame, from) end
+end
+
 -- A trio's round at the wait: the answer of every seat in `need` plus this game's own, or nil while one is missing. Returns the
 -- answers by seat, whether they differ, the answer of the lowest seat (the host's rule: seat 0, else the lowest present) and it.
-function S:_round(p, m)
+function S:_round(p, m, w, frame)
   local by = { [self.seat] = m.r }
   for _, s in ipairs(self.need) do
     local a = p and p.by and p.by[s]
-    if a then by[s] = a.r elseif not (self.seat_end and self.seat_end[s]) then return nil end
+    local past = self.past and self.past[m.key]
+    if a then by[s] = a.r elseif not (self.seat_end and self.seat_end[s] or past and past[s] or self:_parted(w, m, frame, self.seat_at[s])) then return nil end
   end
   local low, differ = self.seat, false
   for s, r in pairs(by) do
@@ -789,6 +885,16 @@ function S:_round(p, m)
     if r ~= m.r then differ = true end
   end
   return by, differ, by[low], low
+end
+
+-- A list menu is a wait only when every partner's client waits at it too ("ts" `lm`): an older one goes past it without a word,
+-- and waiting for its answer there would stop both games
+function S:_partner_lists()
+  if not self.need then return self.peer_lm == true end
+  for _, s in ipairs(self.need) do
+    if s ~= self.seat and not (self.at[s] and self.at[s].peer_lm) then return false end
+  end
+  return true
 end
 
 -- Whether the wait w (nil: none) waits for both players: only in a shared scene (a script that runs in both games). There, any
@@ -810,7 +916,8 @@ function S:forget()
   self.held = nil
   if self.mixed then self.base, self.sub, self.auto_key = nil, 0, nil end
   self.adv, self.pp, self.passed, self.inj, self.mine, self.waiting, self.round, self.again = {}, {}, {}, nil, nil, false, {}, {}
-  self.peer_held, self.held_by, self.own_until, self.peer_end, self.seat_end = false, {}, nil, nil, nil
+  self.theirs, self.seat_at = nil, {}
+  self.peer_held, self.held_by, self.own_until, self.peer_end, self.seat_end, self.past = false, {}, nil, nil, nil, nil
 end
 
 --- The partner left or dropped: what was theirs goes. A press this player already gave here stays, and goes through on the next
@@ -825,6 +932,7 @@ end
 function S:_choice(w, ab)
   if w.kind == "box" then return true, nil end
   local a = ab & KEY_A ~= 0
+  if w.kind == "list" then return true, a and list_picked(self.mem, w.list) or MULTI_B_PRESSED end
   local cur = self.mem.read8(A.sMenu + 2)
   if w.kind == "yesno" then return true, (a and cur == 0) and 1 or 0 end -- B is NO, as in the game
   if a then return true, cur end
@@ -837,6 +945,8 @@ function S:_answer(w, r, frame)
   local mem, mask = self.mem, KEY_A
   if w.kind == "yesno" then
     mem.write8(A.sMenu + 2, r == 1 and 0 or 1) -- YES is the first item (result 1), NO the second (result 0)
+  elseif w.kind == "list" then
+    if r == MULTI_B_PRESSED or not r or not list_pick(mem, w.list, r) then mask = KEY_B end
   elseif w.kind == "multi" then
     if r == MULTI_B_PRESSED or not r then mask = KEY_B else mem.write8(A.sMenu + 2, r) end
   end
@@ -892,10 +1002,11 @@ function S:scene_tick(frame, together)
   -- partner still waiting for both in it (their ways parted earlier) goes on alone instead of waiting for ever
   self.ended = self.was_running and not running and self.ran_shared or false
   self.ended_now = self.was_running and not running
+  if self.ended then self.ran_end = true end
   -- a new scene here: an end the partner sent is of the scene before (a shared scene starts only after a message of the
   -- partner's that left after its "te", so the "te" is in by now)
-  if running and not self.was_running then self.peer_end = nil end
-  if not running then self.ran_shared = false elseif self.shared and together then self.ran_shared = true end
+  if running and not self.was_running then self.peer_end, self.seat_end, self.hist = nil, nil, nil end
+  if not running then self.ran_shared = false elseif self.shared and together then self.ran_shared, self.ran_end = true, nil end
   self.was_running, self.together, self.waiting, self.sync = running, together, false, together and running and self.shared
   local w = self:_wait()
   local count = self.mixed and self.stage ~= 5 -- mixed siblings, in the field: the key counts every wait of the scene (see _wait)
@@ -906,6 +1017,9 @@ function S:scene_tick(frame, together)
     local injected = self.inj and self.inj.key == last.key
     self.adv[last.key], self.pp[last.key], self.round[last.key], self.inj, self.passed[last.key] = nil, nil, nil, nil, true
     self.again[last.place] = (self.again[last.place] or 0) + 1
+    self.hist = self.hist or {}
+    self.hist[#self.hist + 1] = last.key
+    if #self.hist > HIST then table.remove(self.hist, 1) end
     if self.mine and self.mine.key == last.key then self.mine = nil end
     -- an own menu answered: this player's own way until its join's wait (an own menu that is the join of the one before hands
     -- over to its own join; an own menu met on the private way keeps the first one's)
@@ -1011,10 +1125,14 @@ function S:_both(w, frame, together, out)
   local tdiffer, tr, low
   if self.need then
     local by
-    by, tdiffer, tr, low = self:_round(p, m)
+    by, tdiffer, tr, low = self:_round(p, m, w, frame)
     p = by and { r = tr } or nil
   end
   if not p then
+    if not self.need and not self.pp[w.key] and self:_parted(w, m, frame, self.theirs) then -- each goes on alone from here; the scene's end frees whoever is left waiting ("te")
+      if self:_can_press(w, frame) then self.mine = nil; self:_answer(w, m.r, frame) end
+      return out
+    end
     self.waiting = true
     m.since = m.since or frame
     if not m.wtold and (w.join or frame - m.since >= M.HELD) then -- the first one at the join of an own menu's ways hears it at once
@@ -1033,6 +1151,7 @@ function S:_both(w, frame, together, out)
     return out, T("note.answer_differ")
   end
   if not self:_can_press(w, frame) then return out end
+  self.theirs = nil -- the same wait in both
   local note
   if differ and not m.told then
     m.told = true

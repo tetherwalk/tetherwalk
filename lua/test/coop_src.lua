@@ -5,7 +5,7 @@
 local M = {}
 
 M.FILES = { "coop", "coop/common", "coop/wire", "coop/net", "coop/outbox", "coop/messages", "coop/pair_battle", "coop/own", "coop/rules",
-  "coop/starters", "coop/save", "coop/checkpoint", "coop/extras", "coop/frame", "coop/ghost", "coop/lockstep", "coop/pick",
+  "coop/starters", "coop/save", "coop/checkpoint", "coop/pairproof", "coop/pairback", "coop/extras", "coop/frame", "coop/ghost", "coop/lockstep", "coop/pick",
   "coop/leash", "coop/ui", "coop/ticks" }
 
 -- `read(name)` returns the text of lib/<name>.lua (the caller knows where lib/ is relative to its working folder).

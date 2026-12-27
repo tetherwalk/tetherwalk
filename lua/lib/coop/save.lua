@@ -9,7 +9,6 @@ local peers = require("lib.peers")
 local trade = require("lib.trade")
 local policy = require("lib.flagpolicy")
 local build = require("lib.build")
-local peers = require("lib.peers")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int = C.say, C.M, C.Coop, C.int
@@ -37,17 +36,24 @@ function Coop:_applied(g)
   if id then self.save:write_var(M.QIN_VAR, id) end
 end
 
+--- The pair a joint save made now is of. A question about older saves (lib/coop/pairback.lua) leaves the game without one while it
+--- waits, and the two play on: the save is of the pair they come back to.
+---@return string?
+function Coop:_save_pair() return self.cp and (self.cp_pair or self.pp and self.pp.back and self.pp.prev) or nil end
+
 --- A joint save: its number goes into the game, and into the list of saves (it outlives a checkpoint that takes the game back)
 ---@param n integer
 function Coop:_set_n(n)
   self.save:write_var(M.SAVE_VAR, n)
-  if self.cp and self.cp_pair then self.cp:set_top(self.cp_pair, n) end
+  local p = self:_save_pair()
+  if p then self.cp:set_top(p, n) end
 end
 
 --- The highest joint save number this device has made with this pair (lib/checkpoint.lua Store:top); nil with none
 ---@return integer?
 function Coop:_top_n()
-  local n = self.cp and self.cp_pair and self.cp:top(self.cp_pair) or 0
+  local p = self.cp and (self.cp_pair or self.pp.prev)
+  local n = p and self.cp:top(p) or 0
   return n > 0 and n or nil
 end
 
@@ -72,7 +78,10 @@ function Coop:_saved(n)
   self.trade:saved(n)
   self:send({ t = "sd", n = n, q = self:_qin() })
   if self.cp_fresh then self.cp_fresh_saved = true end -- the new game is in the battery save now
-  if self.cp and self.cp_pair then self.cp:set_back(self.cp_pair, nil) end -- the battery save is this game again
+  local p = self:_save_pair()
+  if p then self.cp:set_back(p, nil) end -- the battery save is this game again
+  -- a trio: two save while the third is away from a scene they finished; going back for it would rewind them behind their save
+  if self.snap and self.snap.ended then self.snap = nil end
   self:_cp_due("save")
 end
 
@@ -120,7 +129,7 @@ function Coop:_new_life()
   -- the portal's settings again: a save from before the cheats were turned on has no cheat mark, and they only count in a marked one
   self.options_applied, self.options_money = nil, nil
   self.trade:prune(self:_n())
-  self.snap, self.rb_told, self.rb_sent = nil, nil, nil -- a scene of another game
+  self.snap, self.rb_told, self.rb_sent, self.end_n = nil, nil, nil, nil -- a scene of another game
   self.claims_check = true -- on the field: claims on picks this game has not made are let go (Coop:_claims_recheck)
   self.npcs:healed() -- a load: copies saved with our movement types get their own back
   if self.x then self.x.base, self.x.faint_prev = {}, {} end -- the pair's counters start from the loaded game: nothing twice
@@ -175,6 +184,9 @@ end
 --- after it, goes. What that player's own client had offered or asked is withdrawn by it (Coop:_lost_game).
 ---@param f integer? the seat in a trio
 function Coop:_partner_game_left(f)
+  -- its story still waiting here (this game at the title, or in a battle) was that game's: the one it loads tells its own
+  if f then self.peers[f].state = nil else self.pending_state = nil end
+  if self.sync.live[f or "p"] then self.sync:close(f); self.sync:open(f) end -- nor is what was written with that game newer than it
   local s = self.scene
   if s then -- its copy of the shared scene is gone: no per-player step waits for it, now or later in this scene
     s.gone = s.gone or {}
@@ -247,6 +259,15 @@ function Coop:_peer_goes_back(f)
   return s ~= nil and s ~= self.life and h.c ~= true and n > 0
 end
 
+--- Whether a player here runs a build whose "hi" lacks `dr`: it applies what a sent-back game wrote, so it needs that taken back.
+---@return boolean
+function Coop:_old_peer()
+  for _, q in pairs(self.trio and self.peers or { { hi = self.peer_hi } }) do
+    if q.hi and q.hi.dr ~= true then return true end
+  end
+  return false
+end
+
 --- Per-frame bookkeeping of the link: whether this game is in, whether the pair is in sync and how long the two joint-save numbers differ.
 function Coop:_link_frame()
   -- The Quest Log recap (FireRed/LeafGreen CONTINUE) is still the way in: its vars are an old scene's, the joint save number and
@@ -267,6 +288,10 @@ function Coop:_link_frame()
   if synced then
     self.clean = false
     local pn = int(self.peer_hi.n) or 0
+    for _, s in ipairs(self.trio and self:_trio_present() or {}) do -- a trio: peer_hi is the nearest player's; any other counts too
+      local n = self:_peer_n_of(s)
+      if n ~= self:_n() then pn = n; break end
+    end
     if not self.was_synced then self.differ_at, self.differ_told = nil, false end
     if pn == self:_n() then
       self.differ_at = nil
@@ -293,7 +318,7 @@ function Coop:_link_frame()
       tostring(x), dg and dg.value or "-", tostring(dg and dg.late), nm or "-", top or "-" }, " ")
     if key ~= self.hi_key then
       self.hi_key = key
-      self:send(self:_with_ident({ t = "hi", l = self.life, s = (not ss) and self.seen or nil, ss = ss, n = self:_n(), c = self.clean,
+      self:send(self:_with_ident({ t = "hi", dr = true, l = self.life, s = (not ss) and self.seen or nil, ss = ss, n = self:_n(), c = self.clean,
         g = self.ingame, x = x, f = self.fresh_hi or nil, q = self.gift_last, dg = dg and dg.value or nil,
         dl = dg and dg.late or nil, nm = nm, m = top, ck = self.trio and self.cp_from or nil }))
       self.fresh_hi = false
@@ -388,6 +413,12 @@ function Coop:_save_tick(synced)
     if st == SV.IDLE then
       if self.env.mem.read16(A.gSaveAttemptStatus) ~= 1 then
         self.sv_alone, self.sv_stale = nil, nil
+      elseif self.end_n then -- the ending saved by itself, with the number every game took at its door (Coop:_ending_starts)
+        self.trade:saved(self.end_n)
+        local p = self:_save_pair()
+        if p then self.cp:set_back(p, nil) end
+        self.env.log("joint save " .. self.end_n .. " (the ending)")
+        self.end_n, self.sv_alone = nil, true
       elseif self.seen then
         -- paired and no save running: an old 1, cleared so a later save alone shows. Not before the game has read it: FireRed's save
         -- dialog picks "saved" or "save error" from this status on the frame after the save, so a 1 cleared at once showed the error

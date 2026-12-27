@@ -196,7 +196,9 @@ func extras_in_the_game() -> void:
 	main._open_game_settings()
 	await process_frame
 	var page: Node = main.game_settings.tabs.get_child(7)
-	ok("extras_page", page.name == "Extras" and find_all(page, "CheckBox", []).size() == 3 and find_all(page, "OptionButton", []).size() == 3)
+	ok("extras_page", page.name == "Extras" and find_all(page, "CheckBox", []).size() == 3 and find_all(page, "OptionButton", []).size() == 2)
+	ok("game_speed_is_on_my_game", main.game_settings.tabs.get_node(NodePath(Settings.PAGE_MYGAME)).find_child("opt_fast_forward", true, false) != null
+		and page.find_child("opt_fast_forward", true, false) == null)
 	main.game_settings._change_extras("alerts", "both")
 	ok("extras_change_reaches_the_client", core.lua.back() == main._extras_call() and core.lua.back().contains("hp=true"), core.lua.back())
 	main.queue_free()

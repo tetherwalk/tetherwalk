@@ -14,11 +14,14 @@ const UITheme := preload("res://ui_theme.gd")
 const Lang := preload("res://lang.gd")
 const UIScale := preload("res://ui_scale.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
+const NoticeFilter := preload("res://notice_filter.gd")
+const Notices := preload("res://notices.gd")
 
 signal load_pressed(id: String)
 signal save_pressed(k: int)
 signal save_solo_pressed # "Save now" in "Play alone": the rolling own autosave, on demand (lua cp_save_solo)
 signal answered(accept: bool)
+signal back_pressed(pair: String) # "Go back to these": the saves of an older pair of the same players (lua cp_back)
 signal achievements_pressed # The entry point of the Achievements screen (achievements_screen.gd)
 signal closed
 
@@ -83,7 +86,13 @@ func _fill() -> void:
 		box.add_child(rc[0])
 	if mine != "":
 		box.add_child(UI.label(Lang.t("Waiting for Player 1 to answer your request."), "DimLabel"))
-	if busy:
+	var back := str(view.get("back", "")) if not before else "" # the way back to older saves is under way
+	if back != "":
+		var wait := UI.label(Lang.t("Waiting for your partner to answer. Nothing is saved together until then.") if back == "asked" else \
+			Lang.t("Everybody said yes. The older save loads as soon as all of you stand still in the field."), "RowTitleLabel")
+		wait.name = "saves_back_waits"
+		box.add_child(wait)
+	elif busy:
 		box.add_child(UI.label(Lang.t("Saving or loading..."), "DimLabel"))
 	var other: bool = together and not before and view.get("other", false) == true # the partner has another version of the app (lua Coop:saves_view)
 	var can_load: bool = (before or together) and not busy and mine == "" and not other
@@ -100,6 +109,8 @@ func _fill() -> void:
 	var none_shared: bool = other and auto.is_empty() and not any_slot
 	if none_shared and own.is_empty():
 		return
+	if auto.is_empty() and not any_slot and not before: # where the player looks for them: before the lists that say there is nothing yet
+		_back_rows()
 	if auto.is_empty() and not any_slot and (own.is_empty() or before) and not can_save:
 		var none := UI.empty_state(Lang.t("No saves yet"), Lang.t("The first autosave is taken once both of you are in the game."))
 		none.name = "saves_empty"
@@ -107,12 +118,44 @@ func _fill() -> void:
 		return
 	if not none_shared:
 		_shared_rows(auto, slots, can_load, can_save, together)
+	if not (auto.is_empty() and not any_slot) and not before:
+		_back_rows()
 
 	if not own.is_empty() and not before:
 		box.add_child(UI.label(Lang.t("On your own"), "HeadingLabel"))
 		for o in own:
 			var date := date_text(int(o[1].get("t", 0)))
 			box.add_child(_row(str(o[0]) % date, str(o[1].get("zone", "")), o[1], not together and not busy, -1, date))
+
+
+# The saves the same players share from before (a "No" to "Is this <name>?", a new game): both have to want them back
+func _back_rows() -> void:
+	var older := _list(view.get("backs"))
+	if older.is_empty():
+		return
+	box.add_child(UI.label(Lang.t("Older saves"), "HeadingLabel"))
+	for o: Variant in older:
+		if not o is Dictionary:
+			continue
+		var who := NoticeFilter.name_for(str(o.get("name", "")))
+		var date := date_text(int(o.get("t", 0)))
+		var ask := func(): _ask_back(str(o.get("p", "")), who)
+		var b := UI.button(Lang.t("Go back to these"), ask)
+		b.name = "Back " + str(o.get("p", ""))
+		b.disabled = view.get("busy", false) == true or str(view.get("back", "")) != "" or str(view.get("mine", "")) != ""
+		var tail := HBoxContainer.new()
+		tail.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tail.add_child(b)
+		var row := fit_row(UI.list_row(Lang.t("With %s · %s") % [who, date] if who != "" else Lang.t("With your partner · %s") % date, str(o.get("zone", "")), ask, tail))
+		row.focus_mode = Control.FOCUS_NONE # the button at its end takes the focus
+		row.disabled = b.disabled
+		box.add_child(row)
+
+
+func _ask_back(pair: String, who: String) -> void:
+	UI.choice(Notices.who_title(who, true), Lang.t("Your partner is asked too.") + " " + Notices.back_body(),
+		[{"text": Lang.t("Ask your partner"), "kind": "primary", "name": "confirm", "on": func(): back_pressed.emit(pair)},
+		{"text": Lang.t("Cancel"), "cancel": true, "name": "cancel"}], {"owner": self, "name": "back_ask"})
 
 
 # The saves of both: the history and the three checkpoints

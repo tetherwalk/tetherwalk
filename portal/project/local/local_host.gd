@@ -318,7 +318,8 @@ func _add_choice(nets: Array) -> void:
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL if compact else Control.SIZE_FILL
 			b.custom_minimum_size.x = 0.0
 			if compact:
-				UI.keep_words_whole(b))
+				UI.keep_words_whole(b)
+				b.custom_minimum_size.x += UITheme.tick(true).get_width() + b.get_theme_constant("h_separation"))
 		if name == _net and name != "":
 			address = "%s:%d" % [n.addresses[0], Portal.own_port]
 	_choice = VBoxContainer.new()

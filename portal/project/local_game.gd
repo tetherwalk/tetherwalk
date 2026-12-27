@@ -39,6 +39,7 @@ const LocalContinue := preload("res://local/local_continue.gd")
 const LocalPages := preload("res://local/local_pages.gd")
 const TwoHomes := preload("res://two_homes.gd")
 const Seats := preload("res://seats.gd")
+const UiPrefs := preload("res://ui_prefs.gd")
 const VideoPrefs := preload("res://video_prefs.gd")
 
 const JOIN_MIN := 112 # the Join button's least width (it keeps its label whole, whatever the field beside it asks for)
@@ -158,6 +159,8 @@ var continuing := false # the guest is looking for its host
 var scan_button: Button # the waiting card's Scan: a hotspot's code is the only way in
 var code_button: Button # ... and the typed code, the last way
 const LOCAL_CODE_LEN := 4 # the length of the codes a device's own relay makes (relay.gd _new_code)
+var clipboard := func() -> String: return DisplayServer.clipboard_get() if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) else "" # the checks put their own text here
+var _offered := "" # the copied text already filled in: emptied by the player, it does not come back
 var _tried := {} # codes already looked for: one is never looked for again by itself
 var _by_hand := false # this visit's join came from a code typed or scanned here: nothing is left to ask once the host is ready
 var _resumed := false # brought back to go on with a join: the code field is not asked for
@@ -461,6 +464,8 @@ func _sync_screen(now := -1, leaving := false) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		_awake_page = ""
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN: # back from the chat the invitation came in
+		_offer_copied()
 
 
 # True after showing why nothing can start (no ROM, or no emulator); the caller stops there.
@@ -521,6 +526,24 @@ func _take_pasted(text: String) -> bool:
 		var w := QR.join_parse(text)
 		text = InviteLink.make_far(str(w.get("server", "")), str(w.get("room", "")), "")
 	return _take_far_link(text)
+
+
+# Join with a code: a copied invitation or code fills the empty fields by itself (Settings, "Offer a room code from the clipboard"). Join stays
+# the player's. A code is taken only as the host's screen writes it, so a word somebody copied is not one.
+func _offer_copied() -> void:
+	if not join_only or continue_guest or waiting or searching or room_edit == null or room_edit.text != "" or not UiPrefs.clipboard_code():
+		return
+	if two_homes == null and not room_edit.is_visible_in_tree():
+		return
+	var raw := str(clipboard.call()).strip_edges()
+	if raw == "" or raw == _offered:
+		return
+	if not _take_pasted(raw):
+		if raw.length() != LOCAL_CODE_LEN or Portal.filter_room(raw) != raw:
+			return
+		room_edit.text = raw
+	_offered = raw
+	join_status.text = Lang.t("Filled in with what you copied. Press Join.")
 
 
 # The one thing a host on a virtual network sends (invite_link.gd make_far): it fills the code and the address; Join is the player's
@@ -846,8 +869,8 @@ func _on_look(r: Dictionary) -> void:
 			wait_title.text = Lang.t("Your partner is in the game")
 			wait_dots.hide()
 			# A code typed or scanned here, for a game prepare_join found on this device (it only goes on then): in with no more taps.
-			# Every other way in (a join gone on with later, a code that names no game, the Local game page) keeps the button.
-			var straight := _by_hand and join_only and prepare_join.is_valid() and str(join_target.get("game", "")) != ""
+			# The same after Play again on a partner. Every other way in (a join gone on with later, a code that names no game, the Local game page) keeps the button.
+			var straight := (_by_hand or bool(continue_plan.get("straight", false))) and join_only and prepare_join.is_valid() and str(join_target.get("game", "")) != ""
 			if not straight:
 				wait_note.text = Lang.t("Press Join game to enter.")
 				join_game.show()
@@ -1183,7 +1206,7 @@ func _follow_keyboard() -> void:
 # "Join with a code" opens ready to type (a phone shows its keyboard), unless a controller is what is in use: a field would trap it, and
 # main.gd gives a controller its own focus.
 func _focus_code() -> void:
-	if _resumed or waiting or searching or is_queued_for_deletion() or not is_inside_tree() or not room_edit.is_visible_in_tree():
+	if _offered != "" or _resumed or waiting or searching or is_queued_for_deletion() or not is_inside_tree() or not room_edit.is_visible_in_tree():
 		return
 	var pad: Variant = get_parent().get("gamepad") # main.gd's; a parent without one has no controller to speak of
 	if pad != null and pad.in_use:
@@ -1274,7 +1297,7 @@ func _search_failed() -> void:
 	wait_dots.hide()
 	var code := _code
 	cover.text(wait_title, func(c: RefCounted) -> String: return Lang.t("No game with the code %s") % c.mask(code))
-	var steps := [Lang.t("A new game, or reopening the app, makes a new code: ask your partner to open Tetherwalk, leave it on the screen and read you the one it shows now."),
+	var steps := [Lang.t("Ask your partner to keep Tetherwalk on the screen and read you the code again: it may have changed."),
 		Lang.t("Check that both devices are on the same Wi-Fi."),
 		Lang.t("If the other phone made a hotspot, scan its QR instead: the code alone cannot find it.")]
 	if _far_host != "":
@@ -1284,7 +1307,7 @@ func _search_failed() -> void:
 		if vpn != "":
 			steps.append(Lang.t("Playing over %s? The code alone may not find the game there. Ask your partner to press “Copy address and code” on their screen and send you what it copies, then paste it here.") % vpn)
 		else:
-			steps.append(Lang.t("Playing from another home? Turn on your virtual network on both devices, then paste here what “Copy address and code” copies on the host."))
+			steps.append(Portal.firewall_step()) # another home has its own button under the steps
 		fail.show_steps(steps)
 	look_again.text = Lang.t("Try again")
 	look_again.show()

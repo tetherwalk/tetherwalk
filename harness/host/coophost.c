@@ -108,12 +108,18 @@ static void reply_ok(const char* fmt, ...) {
 }
 static void reply_err(const char* msg) { printf("=ERR %s\n", msg); fflush(stdout); }
 
-/* mScriptContextLoadFile only loads: as with Tools > Scripting, run must be called too */
+/* mScriptContextLoadFile only loads: as with Tools > Scripting, run must be called too.
+ * The bench's eval files (eval-N.lua in the instance folder) are loaded under a "*" name, as the app's chunks are
+ * (portal/src/mgba_core.cpp run_lua): mGBA 0.10.5 replaces the global require with one that resolves next to the last file
+ * loaded from a folder, so an eval loaded as a file would leave the running client unable to require a module it had not
+ * loaded yet (achievement-save-facts). */
 static struct mScriptEngineContext* lua_engine;
 static int load_script(const char* path) {
 	struct VFile* vf = VFileOpen(path, O_RDONLY);
 	if (!vf) { printf("LOG [host] cannot open %s\n", path); return 0; }
-	int ok = lua_engine->load(lua_engine, path, vf) && lua_engine->run(lua_engine);
+	const char* base = strrchr(path, '/');
+	const char* name = strncmp(base ? base + 1 : path, "eval-", 5) == 0 ? "*eval" : path;
+	int ok = lua_engine->load(lua_engine, name, vf) && lua_engine->run(lua_engine);
 	vf->close(vf);
 	if (!ok) {
 		const char* e = lua_engine->getError ? lua_engine->getError(lua_engine) : NULL;

@@ -9,6 +9,7 @@ local rules = require("lib.rules")
 local policy = require("lib.flagpolicy")
 local reunite = require("lib.reunite")
 local rnd = require("lib.randomizer")
+local peers = require("lib.peers")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop = C.say, C.M, C.Coop
@@ -64,16 +65,35 @@ end
 function Coop:_rules()
   local own, host = rules.view(self.pair.rules), not self.is_host and self.host_rules or nil
   local alone, trio, c = self:_solo_run() and true or false, self.trio and true or false, self.rules_kept
-  if c and c.own == own and c.alone == alone and c.trio == trio and rules.held(host, c.host) and rules.held(self.rnd_lock, c.lock) then
+  local other = self:_other_build()
+  if c and c.own == own and c.alone == alone and c.trio == trio and c.other == other and rules.held(host, c.host) and rules.held(self.rnd_lock, c.lock) then
     return c.r
   end
   local r = self:_rules_now(host)
-  self.rules_kept = { own = own, alone = alone, trio = trio, host = rules.hold(host), lock = rules.hold(self.rnd_lock), r = r }
+  self.rules_kept = { own = own, alone = alone, trio = trio, other = other, host = rules.hold(host), lock = rules.hold(self.rnd_lock), r = r }
   return r
+end
+
+-- A partner in the room runs another version of the app
+function Coop:_other_build()
+  if not self.in_room then return false end
+  if not self.trio then return self.partner_present == true and self.peer_bbad ~= nil end
+  for s = 0, self.peers and peers.SEATS - 1 or -1 do -- asked for with the rules, dozens of times a frame: no list is built
+    local p = s ~= self.seat and self.peers[s]
+    if p and p.bbad and p.present then return true end
+  end
+  return false
 end
 
 function Coop:_rules_now(host)
   local r = rules.over(self.pair.rules, host)
+  -- the chosen starters are then in force for nobody until the game starts (a started game's come from its save, below); what
+  -- was chosen still goes to the partner (Coop:_send_rules), whose game drops it the same way and says so
+  self.picks_off = nil
+  if self:_other_build() and rnd.picked(r) then
+    self.picks_off = {}
+    for _, k in ipairs(rnd.PICKS) do self.picks_off[k], r[k] = r[k], 0 end
+  end
   if self.rnd_lock then for k, v in pairs(self.rnd_lock) do r[k] = v end end -- a started game's randomizer (_rnd_tick)
   if self:_solo_run() then r.free_mode = true end
   if self.trio and r.soul_link then -- Soul Link links two players' areas; a trio has three, so it is off in one
@@ -122,6 +142,8 @@ function Coop:_rnd_tick0()
       if rnd.any(lock) then
         self:notify(say("note.rnd_locked", tostring(rnd.seed(lock))))
         self.env.log("randomizer: fixed for this game, " .. rnd.signature(lock))
+      elseif rnd.picked(lock) then
+        self.env.log("starters: fixed for this game, " .. rnd.signature(lock))
       end
     end
     self.rnd_lock = lock
@@ -129,6 +151,11 @@ function Coop:_rnd_tick0()
   end
   self.rnd_lock, self.rnd_key = nil, nil
   local r = self:_rules()
+  if not self.picks_off then self.picks_off_told = nil
+  elseif not self.picks_off_told then
+    self.picks_off_told = true
+    self:notify(say("note.starters_off"))
+  end
   if (self.is_host or not self.in_room) and rnd.any(r) and r.rnd_seed == 0 and r.rnd_room == 0 then
     local kept = rnd.read(self.save).rnd_room -- a reconnect before the start keeps the room's seed it already drew
     self.rnd_drawn = self.rnd_drawn or (kept ~= 0 and kept) or math.random(1, rnd.SEED_MAX)

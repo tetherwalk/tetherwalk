@@ -229,6 +229,11 @@ return function(Coop, D)
     if pr and pr.pick then self.pb_request, self.pb_retry_at = nil, nil end
     if bp.held_script then self.pb_release = true end
     if not inside and self.pair:busy() and self.pair.o.pick then self:_pair_lost(why, false) end
+    -- closed after the order and before the pair battle: the reserve already lent, and only the first fighter can say that
+    -- nothing comes back (from the battle on it is _lend_pump's). Without it the reserve would be held for LEND_GRACE.
+    if bp.go and bp.q[1] == self.seat and not bp.began and not (self.pair:busy() and self.pair.o.pick) then
+      if bp.lk then self:_lend_none(bp.q[3], bp.lk) else self.bp_shut = { rs = bp.q[3], frame = self.frame } end
+    end
     self.env.log("trainer pick cancelled: " .. why)
     self:event("bx", { why = why })
   end
@@ -376,11 +381,22 @@ return function(Coop, D)
     end
   end
 
+  --- The first fighter: no battle came of this lend, the reserve gets its Pokémon back as they are.
+  ---@param rs integer the reserve's seat
+  ---@param k integer the lend key
+  function Coop:_lend_none(rs, k)
+    self:send({ t = "gf", k = "rb", s = k, to = rs, x = true, b = self:_n() })
+  end
+
   --- `rm` from the reserve to this fighter.
   ---@param msg table
   ---@param f integer the sender's seat
   function Coop:_lend_on_rm(msg, f)
-    local bp = self.bp
+    local bp, shut = self.bp, self.bp_shut
+    if shut and not bp and f == shut.rs and int(msg.s) and self.frame - shut.frame < 600 then -- lent to a pick that closed meanwhile
+      self.bp_shut = nil
+      return self:_lend_none(f, int(msg.s))
+    end
     if not (bp and bp.go and f == bp.q[3] and (bp.q[1] == self.seat or bp.q[2] == self.seat) and bp.lent == nil) then return end
     local k = int(msg.s)
     if not k then return end

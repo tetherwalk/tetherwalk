@@ -149,7 +149,12 @@ static void start_duel(void)
     *(volatile u32 *)(ADDR_gMain + 8) = (u32)duel_end; /* gMain.savedCallback */
     GAME_DUEL_PREPARE();
     ((VoidFn)ADDR_LockPlayerFieldControls)();
-    ((StartTaskFn)ADDR_CreateBattleStartTask)(GAME_DUEL_TRANSITION, ((U16Fn)ADDR_GetBattleBGM)());
+  #ifdef GAME_MUS_VS_CHAMPION
+  u16 song = GAME_MUS_VS_CHAMPION;
+#else
+  u16 song = ((U16Fn)ADDR_GetBattleBGM)();
+#endif
+  ((StartTaskFn)ADDR_CreateBattleStartTask)(GAME_DUEL_TRANSITION, song);
 }
 
 /* gMain.savedCallback of the duel (the link is already closed). The result as each game saw it (the slave's is the master's

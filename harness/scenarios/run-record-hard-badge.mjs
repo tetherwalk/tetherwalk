@@ -52,7 +52,7 @@ async function rule(d, k, v) {
 }
 
 // the record as the game itself reads it (lib/achieve.lua's ledger), and the badge on the status line (x.run)
-const ledger = async (e) => JSON.parse(await e.lua('return require("lib.json").encode(require("lib.achieve").ledger(coop.client.save.mem) or {})'));
+export const ledger = async (e) => JSON.parse(await e.lua('return require("lib.json").encode(require("lib.achieve").ledger(coop.client.save.mem) or {})'));
 const shown = async (e) => JSON.parse(await e.lua('return require("lib.json").encode(coop.client.x.run or {})'));
 const badges = async (d) => [(await shown(d.A)).badge ?? null, (await shown(d.B)).badge ?? null];
 
@@ -66,14 +66,14 @@ c.run_in_battle = nil; c.x.run_key = nil; c.x.run = nil
 c:_run_tick()
 s:write_flag(K.FLAG_SYS_POKEMON_GET, 1)
 return "ok"`;
-const reset = async (d) => { for (const e of [d.A, d.B]) await e.lua(RESET); };
-const clear = (e) => e.lua('coop.client.save:write_flag(require("data.flags").named.FLAG_SYS_GAME_CLEAR, 1); return "ok"');
+export const reset = async (d) => { for (const e of [d.A, d.B]) await e.lua(RESET); };
+export const clear = (e) => e.lua('coop.client.save:write_flag(require("data.flags").named.FLAG_SYS_GAME_CLEAR, 1); return "ok"');
 const seeded = (e) => e.lua('local c = coop.client; return tostring(require("lib.runrec").battle(c.save, c:_rules(), false))');
 const quiet = async (d) => (await lua(d.A, 'coop.client.cp_expect')) === 'nil' && (await lua(d.B, 'coop.client.cp_expect')) === 'nil'
   && (await lua(d.A, 'coop.client.cp_out')) === 'nil' && (await lua(d.A, 'coop.client.cp_load_now')) === 'nil' && (await lua(d.B, 'coop.client.cp_load_now')) === 'nil'
   && (await inOverworld(d.A)) && (await inOverworld(d.B));
 // each player's own strong level 50 Pokémon (as ai-level-flags (2)): Radical Red's route pair needs them to be fought
-const strongOnes = async (d) => {
+export const strongOnes = async (d) => {
   await giveOwn(d.A, strong(PLACE.evolve.from, [[GROWL, 40], [TACKLE, 35]]));
   await giveOwn(d.B, strong(PLACE.evolveB.from, [[GROWL, 40], [TACKLE, 35]]));
 };

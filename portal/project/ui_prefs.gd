@@ -220,6 +220,11 @@ static func hide_codes() -> bool:
 	return _read("hide_codes", false) == true
 
 
+## [portal] online_rooms: the lobby offers the online rooms (Create a room, the code and Join). Off unless the player turns it on
+static func online_rooms() -> bool:
+	return is_same(read_in("portal", "online_rooms", false), true)
+
+
 ## [portal] clipboard_code: the Join row offers a room code found on the clipboard
 static func clipboard_code() -> bool:
 	return not is_same(read_in("portal", "clipboard_code", true), false)
@@ -258,7 +263,8 @@ static func _all_rows() -> Array[Dictionary]:
 		{"id": "toast_secs", "kind": "range", "default": TOAST_DEFAULT, "min": TOAST_MIN, "max": TOAST_MAX, "step": 1, "unit": " s", "label": "How long a notice stays"},
 		{"id": "confirm_quit", "kind": "bool", "default": true, "label": "Ask before leaving a game"},
 		{"id": "hide_codes", "kind": "bool", "default": false, "label": "Hide codes on screen", "desc": "For streaming or screen sharing: dots instead of room codes, QR codes, addresses and the Wi-Fi name and password, with a Show button. The game picture is not touched."},
-		{"id": "clipboard_code", "kind": "bool", "default": true, "label": "Offer a room code from the clipboard", "desc": "The Join row fills in a code you copied."},
+		{"id": "online_rooms", "kind": "bool", "default": false, "label": "Play over the internet", "desc": "Create or join a room with a code, through a game server. Experimental: off unless you turn it on."},
+		{"id": "clipboard_code", "kind": "bool", "default": true, "label": "Offer a room code from the clipboard", "desc": "Join with a code fills in the code or the invitation you copied. You still press Join."},
 		{"id": "achievement_toasts", "kind": "bool", "default": true, "label": "Achievement notices", "desc": "The record is kept either way."},
 		{"id": "default_profile", "kind": "choice", "default": "", "label": "Starting settings of a new game", "values": profiles},
 	]
@@ -280,6 +286,8 @@ static func get_value(id: String) -> Variant:
 			return confirm_quit()
 		"hide_codes":
 			return hide_codes()
+		"online_rooms":
+			return online_rooms()
 		"clipboard_code":
 			return clipboard_code()
 		"achievement_toasts":
@@ -306,6 +314,9 @@ static func set_value(key: String, value: Variant) -> void:
 	match key:
 		"confirm_quit":
 			write_in("portal", key, value != false)
+			return
+		"online_rooms":
+			write_in("portal", key, is_same(value, true))
 			return
 		"clipboard_code":
 			write_in("portal", key, value != false)

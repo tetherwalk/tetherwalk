@@ -71,6 +71,7 @@ static func missing_steps(game_id: String) -> Array:
 		steps.append(Lang.t("Add the patch file of the ROM hack %s.") % c.name)
 		if steps.size() < 2:
 			steps.push_front(Lang.t("Choose Add it."))
+		steps.append(Lang.t("If your %s file is already patched, choose that file: nothing else is needed.") % c.name)
 		return steps
 	return [Lang.t("Choose Add it."), Lang.t("Pick %s on this device.") % c.name]
 
@@ -306,7 +307,7 @@ static func not_found_title(partner: String) -> String:
 
 static func not_found_steps(partner: String) -> Array:
 	var who := partner if partner != "" else Lang.t("your partner")
-	return [Lang.t("Ask %s to open this game and choose Continue.") % who, Lang.t("Check that you are both on the same Wi-Fi."),
+	return [Lang.t("Ask %s to open this game and choose Continue.") % who, Lang.t("Check that you are both on the same Wi-Fi."), Portal.firewall_step(),
 		Lang.t("Choose %s.") % Lang.t("Try again")]
 
 

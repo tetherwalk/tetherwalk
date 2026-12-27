@@ -33,11 +33,11 @@ class Leg {
     this.stats = { chunks: 0, maxHold: 0, stalls: 0 };
   }
   push(data, now = this.clock()) {
-    if (this.trap && this.trap(data)) { this.trap = null; this.stallUntil = Infinity; } // this chunk and everything after it is held
-    if (this.cfg.delay === 0 && this.cfg.jitter === 0 && this.q.length === 0 && now >= this.stallUntil) { this.out(data); return; }   // no simulated network: direct
+    if (this.trap && this.trap(data)) { this.trap = null; this.held = true; } // this chunk and everything after it is held, nothing before it
+    if (this.cfg.delay === 0 && this.cfg.jitter === 0 && this.q.length === 0 && !this.held && now >= this.stallUntil) { this.out(data); return; }   // no simulated network: direct
     const hold = ms2f(this.cfg.delay / 2 + this.rand() * this.cfg.jitter / 2);
     this.last = Math.max(this.last, now + hold, this.stallUntil);
-    this.q.push({ at: this.last, data, t0: now });
+    this.q.push({ at: this.held ? Infinity : this.last, data, t0: now });
   }
   pump() {
     const now = this.clock();
@@ -172,7 +172,8 @@ export class NetSim {
     if (this.queue) emu.net = this; // Emu.frames: the byte counts, and a frame run outside Duo.step settles (Duo.solo)
     const srv = net.createServer((c) => {
       this.activity++;
-      if (this.downs?.has(emu)) { c.destroy(); return; }
+      // refused, but known: what the game wrote to it is not waited for (balanced(); every settle ran to its limit until up())
+      if (this.downs?.has(emu)) { this.gameSock.set(c.remotePort, c); c.destroy(); return; }
       const up = net.connect(this.target, this.targetHost);
       c.setNoDelay(true); up.setNoDelay(true); // like the server: no Nagle, each chunk leaves as soon as its turn comes
       const clock = () => emu.frame;
@@ -241,7 +242,7 @@ export class NetSim {
   heal(emu, dir) {
     for (const l of (this.byEmu.get(emu)?.legs ?? []).filter((x) => !dir || x.dir === dir)) {
       const now = l.clock();
-      l.stallUntil = -1; l.last = now;
+      l.stallUntil = -1; l.held = false; l.last = now;
       for (const c of l.q) c.at = Math.min(c.at, now);
     }
   }

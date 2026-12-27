@@ -46,7 +46,9 @@ func _shot(name: String, size: Vector2i, kind: int) -> void:
 	else:
 		var settings := Button.new()
 		settings.text = "Settings"
-		var bar: Control = Layout.header("Tetherwalk", "Play Pokemon together", settings)
+		var help := Button.new()
+		help.text = "Help"
+		var bar: Control = Layout.header("Tetherwalk", "Play Pokemon together", settings, help)
 		bar.position = Vector2(12, 12)
 		bar.size = Vector2(size.x - 24, size.y - 24)
 		stage.add_child(bar)

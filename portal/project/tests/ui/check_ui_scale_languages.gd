@@ -195,8 +195,12 @@ func voice_test_status_checks(s: Node) -> void:
 		btn.pressed.emit()
 		await create_timer(0.1).timeout
 		ok(tag + "listening_before_wait", st.text == Lang.t("Listening: speak and the bar should move."), st.text)
-		await create_timer(0.5).timeout
-		ok(tag + "silent", st.text == Lang.t("No sound yet. Say something, or check the microphone."), st.text)
+		# the screen measures the wait on the wall clock, and a SceneTreeTimer can end early on a loaded machine: wait on the same clock,
+		# then one more frame so the meter reports past it
+		while Time.get_ticks_msec() - s._voice_test_started < s.voice_silent_after_ms:
+			await process_frame
+		await process_frame
+		ok(tag + "silent",st.text == Lang.t("No sound yet. Say something, or check the microphone."), st.text)
 		await settle_layout()
 		ok(tag + "fits_page_silent", st.get_global_rect().end.x <= s.get_global_rect().end.x + 0.5, str(st.get_global_rect()))
 		ok(tag + "bar_stays_silent", bar.get_global_rect().position == bar_rect.position and bar.get_global_rect().size.x == bar_rect.size.x, str(bar.get_global_rect()))

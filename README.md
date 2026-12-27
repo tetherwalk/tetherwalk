@@ -109,7 +109,7 @@ The exact ROM dumps are in [`lua/data/roms.lua`](lua/data/roms.lua) and explaine
 | Game controllers | Experimental |
 | OBS view and streamer panel | Experimental |
 | Extreme+ difficulty | Experimental |
-| Randomizer, voice chat (PC only for now), speed x2-x4 | Experimental |
+| Randomizer, voice chat (PC only for now), speed x2-x8 | Experimental |
 | Android build | Experimental |
 | Windows build, from 0.1.0-alpha.2 on | Experimental |
 | Online rooms | Not offered yet |

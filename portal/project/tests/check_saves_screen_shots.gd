@@ -38,6 +38,7 @@ func _initialize() -> void:
 		await process_frame
 	await game_saves(true)
 	await game_saves(false)
+	await older_saves()
 	await before_saves()
 	await first_run()
 	print("SHOTS done")
@@ -81,6 +82,24 @@ func game_saves(together: bool) -> void:
 	main._on_status(st)
 	main._open_saves()
 	await shot("saves-together" if together else "saves-alone")
+	main._close_saves()
+	main.queue_free()
+	await process_frame
+
+
+# The way back to the saves of before: offered, asked about, waited for
+func older_saves() -> void:
+	var main = await game_main(1)
+	var backs := [{"p": "aaaaaaaa", "name": "Maximiliano", "t": 1791636740, "zone": "Littleroot Town"}, {"p": "bbbbbbbb", "name": "", "t": 1791600000, "zone": "Route 101"}]
+	var v := {"host": true, "together": true, "auto": [], "slots": [false, false, false], "backs": backs}
+	main._on_status({"in_room": true, "host": true, "partner": true, "room": "QK7P", "settings": {"guest": false, "shared": {}, "reqs": [], "mine": []}, "saves": v})
+	main._open_saves()
+	await shot("saves-of-before")
+	(main.saves_screen.find_child("Back aaaaaaaa", true, false) as Button).pressed.emit()
+	await shot("saves-of-before-ask")
+	ChoiceDialog.reset()
+	main.saves_screen.refresh(v.merged({"together": false, "back": "asked", "backs": []}, true))
+	await shot("saves-of-before-asked")
 	main._close_saves()
 	main.queue_free()
 	await process_frame

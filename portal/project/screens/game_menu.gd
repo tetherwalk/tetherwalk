@@ -17,6 +17,8 @@ const StuckPage := preload("res://screens/stuck_page.gd")
 const Lang := preload("res://lang.gd")
 const VideoPrefs := preload("res://video_prefs.gd")
 const LayoutEditor := preload("res://touch_layout_editor.gd")
+const Notices := preload("res://notices.gd")
+const PartnerSafety := preload("res://partner_safety.gd")
 const PickCard := preload("res://pick_card.gd")
 const Portal := preload("res://portal.gd")
 const QR := preload("res://qr.gd")
@@ -119,7 +121,7 @@ func _fill_menu() -> void:
 func _requests_count() -> int:
 	var sq: Variant = shell.saves_view.get("req")
 	var save_asked: bool = sq is Dictionary and shell.status.get("host", false) == true # the host decides: the guest asks to load a joint checkpoint
-	return _requests().size() + (0 if shell.flow_ctl._invite_asked().is_empty() else 1) + (1 if save_asked else 0)
+	return _requests().size() + (0 if shell.flow_ctl._invite_asked().is_empty() else 1) + (1 if save_asked else 0) + (1 if shell.saves_view.get("who") is Dictionary else 0)
 
 func _fill_main_page() -> void:
 	shell.menu_box.add_child(UI.button(Lang.t("Resume"), func(): shell.menu.hide(), "primary")) # no key hint in a label: the controller legend shows it
@@ -234,6 +236,16 @@ func add_answers() -> void:
 		var row := HBoxContainer.new()
 		row.add_child(shell.roms_ctl._button(Lang.t("Go"), func(): shell.flow_ctl._answer_invite(true), "primary"))
 		row.add_child(shell.roms_ctl._button(Lang.t("Later"), func(): shell.flow_ctl._answer_invite(false)))
+		box.add_child(row)
+	var who: Variant = shell.saves_view.get("who")
+	if who is Dictionary:
+		var back: bool = who.get("back", false) == true
+		box.add_child(UI.label(Notices.who_title(shell.flow_ctl.who_name(who), back)))
+		box.add_child(UI.label(Notices.who_body(who.get("risk", false) == true, back), "DimLabel"))
+		var row := HBoxContainer.new()
+		row.name = "WhoRow"
+		row.add_child(shell.roms_ctl._button(Notices.who_answers(back)[0], func(): shell.panels_ctl._answer_who(true), "primary"))
+		row.add_child(shell.roms_ctl._button(Notices.who_answers(back)[1], shell.panels_ctl._refuse_who))
 		box.add_child(row)
 	for q in reqs: # the host decides the shared settings (docs/settings.md)
 		var items: Variant = q.get("items")
@@ -463,7 +475,7 @@ func _trio_split(on: bool) -> void:
 func _fill_invite() -> void:
 	if not shell.online_rooms or shell.playing_local:
 		return
-	var link := InviteLink.make({"room": str(shell.status.room), "relay": shell.server_text, "game": shell.play_ctl._game_identity(shell.selected_rom),
+	var link := InviteLink.make({"room": shell.flow_ctl._code_of(str(shell.status.room)), "relay": shell.server_text, "game": shell.play_ctl._game_identity(shell.selected_rom),
 		"players": 3 if shell.trio_room.active or shell.room_seats == 3 else 2})
 	if link == "":
 		return
@@ -495,18 +507,45 @@ func send_signal(n: int) -> void:
 	_signal_ms = Time.get_ticks_msec()
 	shell.core.run_lua("coop.signal(%d)" % n)
 
-# The host of a Local game can take a player out and keep them out (relay.gd remove_seat; docs/protocol.md "Removing a player").
-# One button per guest seat somebody holds. Online rooms have no button: only the mod talks to that relay.
+# The host can take a player out and keep them out (docs/protocol.md "Removing a player"): a Local game through its own relay
+# (relay.gd remove_seat), an online room through the mod's connection. One button per guest seat somebody holds.
 func _fill_remove() -> void:
-	var relay: Variant = shell.get("relay")
-	if relay == null or shell.status.get("host", false) != true:
-		return
+	var online: bool = not shell.playing_local and shell.online_rooms # block and report: a partner over the internet may be a stranger
 	var room := str(shell.status.room)
-	for seat: int in relay.guest_seats(room):
+	if shell.status.get("host", false) != true:
+		if online and (shell.status.get("partner", false) == true or shell.had_partner):
+			_fill_safety(room, -1)
+		return
+	for seat: int in _guest_seats(room):
 		var who := _seat_name(seat)
 		var b: Button = shell.roms_ctl._button(Lang.t("Remove %s from the game") % who, _ask_remove.bind(room, seat, who))
 		b.name = "Remove%d" % seat
 		shell.menu_box.add_child(b)
+		if online:
+			_fill_safety(room, seat)
+
+# "Block %s" and "Report this player": a host blocks the guest of that seat, a guest (seat -1) blocks the host and leaves
+func _fill_safety(room: String, seat: int) -> void:
+	var i: int = shell.friends.find(shell.server_text, room)
+	var who: String = str(shell.friends.list[i].name) if i >= 0 and not shell.trio_room.active else (_seat_name(seat) if seat >= 0 else str(shell.boxes_ctl._partner_name()))
+	var host := seat >= 0
+	var block: Button = shell.roms_ctl._button(Lang.t("Block %s") % who, func():
+		PartnerSafety.ask_block(shell, who, host, shell.flow_ctl._block_partner.bind(room, seat, who)))
+	block.name = "Block%d" % maxi(seat, 0)
+	shell.menu_box.add_child(block)
+	var report: Button = shell.roms_ctl._button(Lang.t("Report this player"), func(): PartnerSafety.report(shell))
+	report.name = "Report%d" % maxi(seat, 0)
+	shell.menu_box.add_child(report)
+
+func _guest_seats(room: String) -> Array:
+	var relay: Variant = shell.get("relay")
+	if relay != null:
+		return relay.guest_seats(room)
+	if shell.playing_local or not shell.online_rooms:
+		return []
+	if shell.trio_room.active:
+		return [1, 2].filter(func(s: int) -> bool: return str(shell.trio_room.seats[s].state) != TrioRoom.EMPTY)
+	return [1] if shell.status.get("partner", false) == true else []
 
 func _seat_name(seat: int) -> String:
 	if not shell.trio_room.active:
@@ -705,7 +744,7 @@ func _requests() -> Array:
 # On a touch screen the count is a small translucent number at the top for a few seconds after a new request arrives, and while the
 # menu handle shows; with a keyboard it stays on ("Menu (Esc): 2 requests").
 func _update_badge() -> void:
-	var n = _requests().size() + (1 if shell.saves_view.get("req") is Dictionary and shell.status.get("host", false) else 0)
+	var n = _requests().size() + (1 if shell.saves_view.get("req") is Dictionary and shell.status.get("host", false) else 0) + (1 if shell.saves_view.get("who") is Dictionary else 0)
 	if n > shell.badge_n:
 		shell.badge_until = Time.get_ticks_msec() + shell.BADGE_MS
 	shell.badge_n = n

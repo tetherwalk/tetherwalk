@@ -138,6 +138,7 @@ function clientProcess() {
         head[1] = 2; // hello: binds the token to this port
         Buffer.from(m.token, 'hex').copy(head, 2);
         u.on('message', (b) => {
+          if (b[1] === 0x82 && b.length > 5) return u.send(Buffer.concat([head, b.subarray(5)]), voicePort, '127.0.0.1'); // the number it asks back
           if (b[1] === 0x82) return ok({ u, token: head.subarray(2, 18), port: voicePort, seq: 0 });
           if (b[1] === 0x81 && b.length >= 13) { count.udpGot++; note(udpHist, Number(b.readBigUInt64BE(5))); }
         });

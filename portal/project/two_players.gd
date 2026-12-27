@@ -69,6 +69,8 @@ var stage := "" # Play together: "" | "hosting" | "joining" | "together" | "fail
 var routed := 0 # events pushed into a seat (the checks)
 var view_override := Vector2.ZERO # the checks lay the seats out for a window size a headless run cannot have
 
+var _lines: Control # the lines between pictures that touch (divider_rects), drawn over the seats
+var _drawn_lines: Array = []
 var _panel: PanelContainer
 var _panel_lang := "" # the language its rows were written in
 var _claim_label: Label
@@ -82,6 +84,11 @@ var _keys_auto := false # the keyboard is player 2's only because one controller
 var _feed_ms := -100000
 var fed := 0 # frames the reserve tile took straight from a local core (the checks)
 var _stage_note := ""
+
+
+## Whether this window can take a second player now: a PC, no other window open, not shared already
+static func offered() -> bool:
+	return Seats.supported() and not SoundPrefs.on_phone() and opener.is_valid() and Seats.open_count() <= 1 and active == null
 
 
 ## Enters the two-player shell from a running main (seat 1). Returns "" when it started, else why not ("unsupported", "busy", "full").
@@ -112,7 +119,7 @@ func _ready() -> void:
 	var w := get_window()
 	w.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED # one root unit = one window pixel: each seat's window scales its own
 	w.content_scale_factor = 1.0
-	w.size_changed.connect(relayout)
+	w.size_changed.connect(_on_window_size)
 	density = UIScale.desktop_density_now()
 	for d in Input.get_connected_joypads():
 		_note_pad(d)
@@ -124,6 +131,13 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	if active == self:
 		active = null
+
+
+# A window dragged to a monitor of another scale changes its size: the halves and the panel take that monitor's scale
+func _on_window_size() -> void:
+	density = UIScale.desktop_density_now()
+	relayout()
+	_fit_panel()
 
 
 ## Seat 1 = the main that is running (moved into its view), seat 2 = a new main on the seat-2 lock. "" when both are in.
@@ -251,6 +265,8 @@ func add_seat(content: Node, ui_size := 1.0) -> int:
 	sv.size = Vector2i(UIScale.DESIGN)
 	c.add_child(sv)
 	add_child(c)
+	if _lines != null:
+		move_child(_lines, -1)
 	if _panel != null:
 		move_child(_panel, -1) # the shell's own panel stays over the seats
 	var win := Window.new() # the seat's own window inside its view: its own GUI focus, and the content scale the portal uses today
@@ -540,6 +556,43 @@ func seat_units(i: int) -> Vector2:
 	return (ports[i] as Window).get_visible_rect().size
 
 
+# ---- the line between two pictures ---------------------------------------------------------------------------------------------
+
+## Seat i's game picture in window pixels, empty when it has none on screen
+func picture_rect(i: int) -> Rect2:
+	var screen: Variant = mains[i].screen
+	if not (views[i] as Control).visible or not is_instance_valid(screen) or not (screen as Control).is_visible_in_tree():
+		return Rect2()
+	var win: Window = ports[i]
+	var ppu := float(win.size.x) / maxf(win.get_visible_rect().size.x, 1.0)
+	var r: Rect2 = (screen as Control).get_global_rect()
+	return Rect2((rects[i] as Rect2).position + r.position * ppu, r.size * ppu)
+
+
+## Where lines go now (seat_layouts.gd dividers). A small view has its coloured frame and needs none.
+func divider_rects() -> Array:
+	var shown := []
+	var pics := []
+	for i in views.size():
+		var framed: bool = frames[i] != null and (frames[i] as Control).visible
+		shown.append(Rect2() if framed else rects[i])
+		pics.append(picture_rect(i))
+	return Layouts.dividers(shown, pics, maxf(roundf(view_px().y / 540.0), 2.0))
+
+
+# Every frame: the pictures move with a resize, a UI size, a layout, a game that starts or ends
+func _update_lines() -> void:
+	var now := divider_rects()
+	if now != _drawn_lines:
+		_drawn_lines = now
+		_lines.queue_redraw()
+
+
+func _draw_lines() -> void:
+	for r in _drawn_lines:
+		_lines.draw_rect(r, UITheme.color("border_strong"))
+
+
 # ---- controllers and keyboard --------------------------------------------------------------------------------------------------
 
 func add_pad(device: int, dev_name := "", guid := "", silent := false) -> void: # a controller appeared (the checks add fake ones)
@@ -797,11 +850,17 @@ func _step_focus(d: Vector2i) -> void:
 
 func _process(_delta: float) -> void:
 	Seats.current = 0
+	# Godot 4.7.2 can leave the renderer without the stretch of an EMBEDDED window after its size or factor changes: the half was then
+	# drawn with the factor alone (smaller than its rectangle with an empty band beside it, or larger and cut). Setting its canvas
+	# transform again sends it. Every frame, because the changes come from several places and no one signal follows the last of them.
+	for w in ports:
+		UIScale.level_text(w as Window)
 	if not pads.is_empty() and _panel_takes_pads() and not _asking():
 		_focus_panel()
 	if _one_view_on() and needs_key() != ov_key: # a seat needs its own picture, or stopped needing it (the picture is held 10 frames)
 		relayout()
 	_feed_reserve()
+	_update_lines()
 	if router.claimed.size() != _claimed_n: # a press was given to a seat
 		_claimed_n = router.claimed.size()
 		sync_pads()
@@ -820,7 +879,7 @@ func _process(_delta: float) -> void:
 		stage = "together"
 		_panel.visible = false
 	if _panel.visible:
-		if _panel_lang != Lang.code: # chosen in a seat's Settings or its first screen
+		if _panel_lang != Lang.code: # chosen in a seat's Settings
 			_fill_panel()
 			_panel.reset_size() # a longer language left it wider
 		_sync_choices()
@@ -919,6 +978,11 @@ func _input(e: InputEvent) -> void:
 # ---- the shell's own controls ----------------------------------------------------------------------------------------------------
 
 func _build_panel() -> void:
+	_lines = Control.new()
+	_lines.name = "Dividers"
+	_lines.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_lines.draw.connect(_draw_lines)
+	add_child(_lines)
 	_panel = PanelContainer.new()
 	_panel.name = "ShellPanel"
 	_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)

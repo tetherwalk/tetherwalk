@@ -154,6 +154,8 @@ function T.install_writes_hooks()
       nbl = nbl + 1
       assert(env.mem.readRange(site, 4) == loader.bl_bytes(site, v), name .. ": BL does not point to the veneer")
       assert(env.mem.readRange(v, 8) == string.pack("<I2I2I4", 0x4B00, 0x4718, hooks[name]), name .. ": veneer")
+    elseif kind == "word" then
+      assert(env.mem.readRange(site, 4) == string.pack("<I4", hooks[name]), name .. ": word")
     else
       assert(env.mem.readRange(site, 8) == string.pack("<I2I2I4", 0x4B00, 0x4718, hooks[name]), name .. ": entry")
     end
@@ -211,11 +213,13 @@ function T.bpes_installs_its_own_stub_and_refuses_the_bpee_one()
       if h[2] == "bl" then
         nbl = nbl + 1
         assert(env.mem.readRange(site, 4) == ld.bl_bytes(site, exp.veneer.base + (nbl - 1) * 8), h[1])
+      elseif h[2] == "word" then
+        assert(#env.mem.readRange(site, 4) == 4 and string.unpack("<I4", env.mem.readRange(site, 4)) & 1 == 1, h[1])
       else
         assert(env.mem.readRange(site, 4) == " KG", h[1])
       end
     end
-    assert(#exp.hooks == 57 and nbl == 17)
+    assert(#exp.hooks == 58 and nbl == 17)
   end)
   as_rom("bpes", bpee_stub, function(F, ld, exp)
     local env = F.rom_env()
@@ -277,7 +281,7 @@ function T.rom_bounds_per_game()
       end
       assert(rom.has(rom.START) and rom.has(rom.END - 1) and not rom.has(rom.END) and not rom.has(rom.START - 1))
       local art = require("lib.art")
-      assert(art.LIMIT == rom.ART_END and rom.ART_END <= rom.TOP and art.BASE < art.LIMIT, (d.dir or "bpee") .. ": art area empty")
+      assert(art.LIMIT + art.SKIN_SIZE == rom.ART_END and rom.ART_END <= rom.TOP and art.BASE < art.LIMIT, (d.dir or "bpee") .. ": art area empty")
       seen = seen + 1
     end
   end

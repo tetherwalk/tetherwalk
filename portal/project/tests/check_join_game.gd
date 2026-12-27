@@ -105,6 +105,7 @@ func logic() -> void:
 	var base: String = JoinGame.catalog(str(hack.id)).get("base", "")
 	var htext := "\n".join(PackedStringArray(JoinGame.missing_steps(str(hack.id))))
 	ok("missing_hack_names_hack_and_base", htext.contains(str(hack.name)) and base != "" and htext.contains(str(base)) and JoinGame.base_sha1(str(hack.id)) != "", htext)
+	ok("missing_hack_takes_the_patched_file", htext.contains("If your %s file is already patched, choose that file: nothing else is needed." % str(hack.name)), htext)
 	ok("missing_unknown_game", "\n".join(PackedStringArray(JoinGame.missing_steps("deadbeef"))).contains("Update the app"))
 	var pc := {"mine": "a", "theirs": "b"}
 	ok("no_d50_on_first_join", JoinGame.peer_notice_key(true, pc) == "" and JoinGame.peer_notice_key(false, pc) == "a|b" and JoinGame.peer_notice_key(false, null) == "")

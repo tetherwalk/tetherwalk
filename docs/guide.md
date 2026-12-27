@@ -84,7 +84,7 @@ Both devices need the same app version and the same game. No internet and no ser
 5. If you do not have the game, the app says which game and version it needs (and the original ROM, for Radical Red) and offers **Add it**. Once you add it, joining goes on by itself. The first time, you may then be asked to **Name your partner**: type a name and tap **Join**.
 6. When you typed or scanned the code, you go into the game as soon as the host is in it. Otherwise tap **Join game**.
 
-**Then,** the host taps **Start the game** when you are both ready. If the second device joins early, its screen waits until the host is in the game and says so. On the same Wi-Fi the host can also start first: the code stays in the menu, under **Room**. If the search fails or the wait gives up, tap **Try again** or **Look again**, as the screen offers.
+**Then,** the host taps **Start the game** when you are both ready. If the second device joins early, its screen waits until the host is in the game and says so. On the same Wi-Fi the host can also start first: the code stays in the menu, under **Room**. If the search fails or the wait gives up, tap **Try again** or **Look again**, as the screen offers. If the host is a **Windows PC** and nobody finds it, its firewall is the usual reason: search Windows for **Allow an app through Windows Firewall** and tick Tetherwalk under both **Private** and **Public**.
 
 The joined game becomes a save file under the name the host gave it, with the host's rules. Your own settings stay as they are.
 
@@ -94,7 +94,7 @@ The joined game becomes a save file under the name the host gave it, with the ho
 
 **The scanner.** The QR scanner (ZXing) is bundled in the app and runs entirely on the phone. It asks for the camera permission, needs no internet and no Google services, and sends nothing anywhere. If the camera is not available, join by hand.
 
-**Next time,** tap **Continue** on the game's card. You keep the same roles: the device that created the game hosts it and shows "Waiting for <name>...", the other one searches.
+**Next time,** tap **Continue** on the game's card. You keep the same roles: the device that created the game hosts it and shows "Waiting for <name>...", the other one searches. **Play again** on that partner's row in **Recent partners** does the same, and the searching side then goes straight into the room once the host's game is open (from the second release after 0.1.0-alpha.2). When it cannot, the screen says why (nobody there, another saved game, an older version) and keeps **Try again** and the code at hand.
 
 - On the same home Wi-Fi the other device finds the game by itself (by its pair id, then by the last address, then by its room code).
 - If the host shares its phone hotspot, the other device shows "Scan <name>'s code" with the scanner ready: one scan and you are in.
@@ -141,7 +141,7 @@ From 0.1.0-alpha.3 on, the app has these steps on a page of its own: **How to pl
 3. When the host's device sees a virtual network, the host screen offers **Same Wi-Fi** or **Virtual network (name)**. Pick the virtual one. The app remembers your choice. On Android no hotspot is opened while the virtual network is picked.
 4. If Windows asks about the firewall on the host's PC, press **Allow access**.
 5. The host taps **Copy address and code** and sends it to the partner in a message. On Android, **Share invite** (from 0.1.0-alpha.3 on) sends the same text straight to a chat app.
-6. The partner taps **Join with a code**, pastes it in the code field and taps **Join**. It fills in the address too. To type them instead, tap **Playing from another home?** and enter the address and the code. The code alone, without the address, may not find the game on a virtual network.
+6. The partner copies it and taps **Join with a code**: the code and the address are already filled in (if not, paste it in the code field). Then **Join**. To type them instead, tap **Playing from another home?** and enter the address and the code. The code alone, without the address, may not find the game on a virtual network.
 
 What the host sends is a link. Opened in a browser, it shows a page that says the same: copy it and paste it in **Join with a code**. It holds the host's address on the virtual network and the room code, so send it only to your partner.
 
@@ -330,8 +330,8 @@ To restore one by hand: close the app, copy the file you want over `saves/<same 
 - If a connection drops in a pair battle, the battle is cancelled for both players and nobody loses anything.
 - If your partner leaves the app for a moment (to read a message, for example), the game tells you, and the partner line says "away" until they are back.
 - A black screen or the word "waiting" usually means the other device is busy with its own part (for example, the two intros of Radical Red do not run at the same speed). Wait a few seconds.
-- The **x1 / x2 / x3 / x4 / x8** button next to the touch keys makes the game run faster, one step per tap. x8 needs a fast device: one that cannot keep up goes back to x4 by itself. It goes back to x1 in shared scenes and pair battles. While two players can see each other, both run at the slower of their two speeds.
-- **The tether.** Under **Settings > Common settings > Story and progress**, the **Tether** keeps the two players close: nobody can walk more than the number of tiles you pick (2 to 12) away from the other, but anyone can step back. Doors and map changes take the partner along. In a game for two, if you went through a door or stairs first and your partner is busy, hold B to go back. And if the tether stays stretched for a while, the Menu offers **Go to my partner**.
+- The **x1 / x2 / x3 / x4 / x8** button next to the touch keys makes the game run faster, one step per tap. x8 needs a fast device: one that cannot keep up goes back to x4 by itself. The battles you fight alone run at that speed too. It goes back to x1 in pair battles, in the bag and other full-screen menus of the field, in shared scenes, and when your partner waits for you. While two players can see each other, both run at the slower of their two speeds.
+- **The tether.** Under **Settings > Rules > Common settings > Story and progress**, the **Tether** keeps the two players close: nobody can walk more than the number of tiles you pick (2 to 12) away from the other, but anyone can step back. Doors and map changes take the partner along. In a game for two, if you went through a door or stairs first and your partner is busy, hold B to go back. And if the tether stays stretched for a while, the Menu offers **Go to my partner**.
 - **We are stuck** (from 0.1.0-alpha.3 on; **I am stuck** when you play alone). In the **Menu** during the game. The page says what the game is waiting for, when the app can tell, and lists things to try, the least costly first: answer an invitation or a request, stand together and try again, **Go to my partner**, look at **Story moments**, go back to your last joint save (both games go back; nothing loads until you choose **Load**), close the game and choose **Continue**. None of them is sure to work. **Tell us what happened** opens the problem report; nothing is sent by itself.
 - **Route guide**, in the **Menu**, shows the map you are on: its items, wild Pokémon, shops and gifts. Everything stays hidden as "?" until you tap it, or press **Reveal all**.
 - **Achievements**, in the **Menu**, lists what you have unlocked. It is experimental: it has not been checked over a long real game. You can turn it off under **Settings > My game**.
@@ -347,7 +347,7 @@ Playing with three players and the one-window view are **experimental**.
 
 On a PC you can play together on one screen, with two game pads, or with one pad and the keyboard:
 
-1. From the main screen, not during a game, open **Settings > Controls > Controller** and pick **Two players in one window**. The window splits in two halves, side by side or stacked (choose the **Layout**, or leave it on **Auto**). **F9** hides and shows the panel.
+1. From the main screen, press **New game** and pick **Two players in one window**. If you already have a saved game together, it is in **Settings > Controls > Controller**, not during a game. The window splits in two halves, side by side or stacked (choose the **Layout**, or leave it on **Auto**). **F9** hides and shows the panel.
 2. Each pad is given a half by itself. If they are the wrong way round, press **Assign controllers**, then press a button on each pad when the panel asks for that player.
 3. Choose which half the **Keyboard** drives, and whether the **Sound** comes from one half or from **Both**.
 4. Pick the game in the lobby if the app asks for it, then **Play together on this PC** starts a local game between the two halves, with nothing to scan or type. **Quit both** saves and closes them.
@@ -365,7 +365,7 @@ Each half keeps its own settings and saves.
 - With three players there are two small windows and, in a battle of two with a third waiting, a small tile along the bottom that shows the fight.
 - A phone player's own screen is on the phone, so it never takes a window here.
 
-For the screen-box **Tether shape**, see **Settings > Common settings > Story and progress**.
+For the screen-box **Tether shape**, see **Settings > Rules > Common settings > Story and progress**.
 
 ## Play with your phone
 
@@ -402,10 +402,11 @@ Playing from another home through the link is not available yet.
 Open **Settings** from the main screen, or from the Menu while you play. It lists the basic options first: switch the level at the top to **Advanced** to see the rest, such as the **Tether**. These change the game:
 
 - **Common settings:** the rules of the pair: how the story is shared, pair battles, wild Pokémon, experience, money, items, difficulty and, if you want them, challenges such as Nuzlocke (they start off). They do not mark your save.
+- **My game:** what is yours only, in every save file you play: text speed, battle animations, skin tone, auto-run, game speed (fast-forward) and achievements. It needs no yes from your partner.
 - **Convenience:** things such as infinite Repel, healing the party and opening the PC from anywhere. These appear as buttons in the app's Menu. They do not mark your save.
 - **Cheats:** things that create resources from nothing. You must type "enable cheat mode" and accept a warning, and your save is **permanently marked**.
 
-**Finding and comfort.** **Search settings** at the top of Settings finds an option by a word. **Settings > General** has **Theme**, **Contrast**, **UI size** and **Reduce motion**. **Settings > Picture and sound** has **Picture size**, **Picture edges**, **Keep the screen on while playing** and **Mute the game while this window is in the background**. **Vibrate on press** is under **Settings > Controls > Touch controls**.
+**Finding and comfort.** **Search settings** at the top of Settings finds an option by a word, also by everyday ones such as "faster" or "skip". **Settings > General** has **Theme**, **Contrast**, **UI size** and **Reduce motion**. **Settings > Picture and sound** has **Picture size**, **Picture edges**, **Keep the screen on while playing** and **Mute the game while this window is in the background**. **Vibrate on press** is under **Settings > Controls > Touch controls**.
 
 The other parts (overlays, extras, touch controls, controller, picture and sound, partner, language) change how the app looks and behaves on your own device. They never reach your partner or the game.
 
@@ -413,7 +414,7 @@ The starting settings of a new game are chosen under **Settings > Rules** (with 
 
 **Who decides:** the host's choice applies to the room. When a guest changes a shared rule, the host has to accept the request. Some options do not exist in some games; the app simply leaves them out.
 
-**Profiles** are ready-made sets of rules, and using one is optional. Open **Settings > Common settings > Profiles**, pick one and tap **Apply profile...**; the app lists what will change and asks first. There are profiles for a relaxed game, a harder one, Soul Link and the best-known challenges (Nuzlocke, Hardcore Nuzlocke, Randomlocke, Monolocke, IronMON). The card shows "In effect: ..." and says "with changes" if you edit something by hand afterwards. Apply a profile **before** you start playing, or with your partner present: each rule that changes reaches them as a request they must accept.
+**Profiles** are ready-made sets of rules, and using one is optional. Open **Settings > Rules > Common settings > Profiles**, pick one and tap **Apply profile...**; the app lists what will change and asks first. There are profiles for a relaxed game, a harder one, Soul Link and the best-known challenges (Nuzlocke, Hardcore Nuzlocke, Randomlocke, Monolocke, IronMON). The card shows "In effect: ..." and says "with changes" if you edit something by hand afterwards. Apply a profile **before** you start playing, or with your partner present: each rule that changes reaches them as a request they must accept.
 
 **The randomizer.** The app's own randomizer is offered on the original games only (Emerald, FireRed and LeafGreen, in every language the app supports). It shuffles wild Pokémon, starters, trainers, abilities, types, moves, TMs, evolutions, base stats and ground items, and both players get the same result from the room's seed. Set it up in Settings, among the pair's rules, before the game has started: once the game has its first Pokémon, the options are locked and a change is refused with "The randomizer is fixed once the game has started". Pick a randomizer profile (for example Classic randomizer, Chaos or Randomlocke), or set the options by hand.
 
@@ -421,7 +422,7 @@ With the randomizer on, nothing guarantees that a species you can find learns ev
 
 **Radical Red does not use the app's randomizer.** The app hides it there and does not offer the profiles made only of randomizer options (such as Randomlocke). Radical Red brings its own randomizer in the game's new-game menu. The host turns it on; the guest joins the room **before** pressing NEW GAME and receives the host's randomizer.
 
-**The room code stays off the screen.** The status band at the top of the game (**Settings > Overlays**, **The status band**) shows only "Partner: connected". The room code appears there only if you turn on **The room code in the status band** (off by default, so a stream does not show it). The code is always on the Room page of the Menu, where you need it to pair. Notices never print it. An older setting that showed the code in the band is reset to off once.
+**The room code stays off the screen.** The status band at the top of the game (**Settings > On screen > Overlays**, **Status band during play**) shows only "Partner: connected". The room code appears there only if you turn on **Room code in the status band** (off by default, so a stream does not show it). The code is always on the Room page of the Menu, where you need it to pair. Notices never print it. An older setting that showed the code in the band is reset to off once.
 
 Each player chooses the app's **Language** (automatic, or one of the list) and the **UI size** (Small, Normal, Large) for their own device. If a notice covers the invitation, set the Overlays size to Normal.
 
@@ -637,11 +638,13 @@ The switch is in **Settings > OBS view**, under the Pokélink heading, and the a
 3. In OBS add a Browser source for each address you want (two sources for the basic card, or one for the mass multiplayer theme) and keep "Shutdown source when not visible" off.
 4. If you turned on **Show names for the players**, the addresses carry those names instead of P1 and P2: copy them again after changing a name.
 
+The *basic card* shows one player's party with each Pokémon's picture, name, level, types and held item (add `&hp=true` to the address for the HP bar). The *mass multiplayer* theme shows, for each player, the party's icons, the badge count and the number of fallen. What a card leaves out (a status condition, for one) is the theme's choice. An egg shows as an egg, without saying what will hatch. On Radical Red, a Pokémon newer than Ruby and Sapphire shows the game's small icon on the basic card.
+
 Types and natures are sent to the themes for FireRed, LeafGreen and Emerald; on a ROM hack a theme's type badges stay empty, because the hack's own type names are not read. Moves, stats and abilities are not sent. The page says how many themes are connected and, if a theme was refused, why (a newer Pokélink format, a page that is not allowed, too many sources). Only Pokélink's own site may connect. A theme saved as a file on your computer connects only if you also turn on **Also let a theme saved as a file on this device read the OBS view** (off by default). The server answers on `127.0.0.1` only and caps the sources at eight.
 
 Pokélink (pokelink.app) is made by the Pokélink team. The themes, their art and the Pokélink name belong to Pokélink and their theme authors; Tetherwalk is not made by the Pokélink team and includes none of their code or art.
 
-**Privacy:** a Pokélink theme is a page from Pokélink's own server; it loads its own scripts (fonts, analytics, error reporting). Tetherwalk sends it only what the OBS view shows, on your own computer, and never the room code. Lives and Soul Link pairs are not part of Pokélink themes: only the OBS view itself shows them.
+**Privacy:** a Pokélink theme is a page from Pokélink's own server; it loads its own scripts (fonts, analytics, error reporting). Tetherwalk sends it only what the OBS view shows, on your own computer, and never the room code. The address itself goes to Pokélink's server: with **Show names for the players** on, the names you typed are part of it, so use names you do not mind sharing. Lives and Soul Link pairs are not part of Pokélink themes: only the OBS view itself shows them.
 
 ## If something goes wrong
 

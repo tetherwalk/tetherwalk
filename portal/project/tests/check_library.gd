@@ -9,6 +9,8 @@ const BorderView := preload("res://border_view.gd")
 const PictureFilter := preload("res://picture_filter.gd")
 const VideoPrefs := preload("res://video_prefs.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
+const Portal := preload("res://portal.gd")
+const Lang := preload("res://lang.gd")
 
 var dir := ""
 
@@ -216,6 +218,9 @@ func _store() -> void:
 
 
 func _screen() -> void:
+	var seed_cfg := ConfigFile.new() # the sentences read below are the English ones, whatever language the machine is set to
+	Lang.save_to(seed_cfg, "en")
+	Portal.save_cfg(seed_cfg, OS.get_environment("COOP_PORTAL_CFG"))
 	var main: Node = load("res://main.tscn").instantiate()
 	root.add_child(main)
 	for i in 6:

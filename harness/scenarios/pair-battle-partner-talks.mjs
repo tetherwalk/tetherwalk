@@ -9,7 +9,7 @@
 // Invented memory setup: each player's Pokemon and where they stand.
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
-import { A, MON, inOverworld, giveOwn, PLAYER_PARTY, PLAYER_PARTY_COUNT, npcBeside } from '../lib/game.mjs';
+import { A, MON, inOverworld, giveOwn, PLAYER_PARTY, PLAYER_PARTY_COUNT, npcBeside, pos } from '../lib/game.mjs';
 import { PLACE } from '../lib/addr.mjs';
 import { teleport } from '../lib/story-case.mjs';
 
@@ -45,7 +45,10 @@ async function run(states, { mons = 1, from = 0, fight = false } = {}) {
     r.beside = !!n;
     if (!n) return r;
     await d.B.press(KEY[n.dir], 4, 16);
-    const walk = T.sight.flatMap(([dir, k]) => Array(k * 16).fill(KEY[dir]));
+    // A walks until it stands in the trainer's line, however long that takes: on a slow network B's figure is still drawn where B
+    // stood before, in A's way, when A sets off
+    const [dir] = T.sight[0];
+    let there = false;
     let yes = -1, battle = -1, menu = -1;
     for (let f = 0; f < 3000 && !(battle >= 0 && f - battle > UNMET); f++) {
       const sa = await state(d.A), sb = await state(d.B);
@@ -54,7 +57,8 @@ async function run(states, { mons = 1, from = 0, fight = false } = {}) {
       if (menu < 0 && sa === 'menu_in') menu = f + 90; // the screen takes keys a little after it opens
       if (yes >= 0 && battle < 0 && r.talked < 0 && (await d.B.r8(A.sGlobalScriptContextStatus)) !== 2) r.talked = f - yes;
       const at = f - menu, pick = menu >= 0 && at >= 0 && at % 26 < 4 ? PICK[Math.floor(at / 26)] : undefined;
-      await d.A.keys(f < walk.length ? walk[f] : pick ?? (sa === 'nil' && f % 18 < 4 ? KEY.A : 0));
+      if (!there) { const p = await pos(d.A); there = p.x === T.arrive[0] && p.y === T.arrive[1]; }
+      await d.A.keys(there ? pick ?? (sa === 'nil' && f % 18 < 4 ? KEY.A : 0) : KEY[dir]);
       await d.B.keys(yes >= 0 && f - yes >= from && (f - yes - from) % 18 < 4 ? KEY.A : 0);
       await d.step(1);
       if (battle >= 0 && (await d.A.r8(A.gReceivedRemoteLinkPlayers)) && (await d.B.r8(A.gReceivedRemoteLinkPlayers))) { r.met = true; break; }

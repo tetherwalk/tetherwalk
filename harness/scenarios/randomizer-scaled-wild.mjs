@@ -21,7 +21,7 @@ const TW = REC.dir && existsSync(dataFile('tweaks.lua')) ? readFileSync(dataFile
 const RND = TW.match(/^ {2}rnd = \{[^]*?^ {2}\},$/m)?.[0] ?? '';
 export const OURS = /^ {4}ours = true,/m.test(RND);
 export const CFRU = /^ {4}cfru = \{/m.test(RND);
-const ABSENT = Object.fromEntries([...(RND.match(/ {4}absent = \{\n((?: +rnd_\w+ = ".*",\n)*)/)?.[1] ?? '').matchAll(/(rnd_\w+) = "(.*)",/g)].map((m) => [m[1], m[2]]));
+const ABSENT = Object.fromEntries([...(RND.match(/ {4}absent = \{\n((?: +\w+ = ".*",\n)*)/)?.[1] ?? '').matchAll(/(\w+) = "(.*)",/g)].map((m) => [m[1], m[2]]));
 export const absent = (k) => ABSENT[k];
 export function absentWhy(keys) {
   const k = keys.find((x) => ABSENT[x]);

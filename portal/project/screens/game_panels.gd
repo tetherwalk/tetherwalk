@@ -9,6 +9,7 @@ extends RefCounted
 
 const AchScreen := preload("res://achievements_screen.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
+const Gamepad := preload("res://gamepad.gd")
 const Lang := preload("res://lang.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
 const RouteGuideData := preload("res://route_guide_data.gd")
@@ -17,6 +18,7 @@ const Portal := preload("res://portal.gd")
 const Profiles := preload("res://profiles.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const RouteGuide := preload("res://route_guide.gd")
+const Notices := preload("res://notices.gd")
 const SavesScreen := preload("res://saves_screen.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
 const SetupAssistant := preload("res://setup.gd")
@@ -64,6 +66,8 @@ func _open_game_settings() -> void:
 	shell.game_settings.scope = SettingsScreen.SCOPE_GAME
 	shell.screens.watch(shell.game_settings)
 	shell.game_settings.perf_on = shell.show_perf
+	shell.game_settings.game_lib = shell.library # Game language is shown, disabled: a game runs
+	shell.game_settings.game_sha1 = shell.selected_rom
 	shell.flow_ctl._voice_wire(shell.game_settings) # before setup(): setup builds the pages, and the Voice section reads voice_offered
 	shell.game_settings.setup(shell.settings, shell.cfg, shell.config_path, shell.settings_view, true, shell.touch_prefs, shell.gamepad, shell.partner_prefs, shell.overlay_prefs, shell.extras_prefs, shell.sound_prefs)
 	shell.game_settings.bundle = shell.play_ctl._report_bundle()
@@ -108,6 +112,20 @@ func _close_game_settings() -> void:
 		shell.game_settings = null
 		shell.game_settings_bg = null
 
+# "Report a problem" (We are stuck, the lost connection notice): the public report in Settings > About, whatever panel is up
+func _report_problem() -> void:
+	if shell.core == null:
+		return # a dialog that outlived its game
+	_close_achievements()
+	_close_saves()
+	_close_guide()
+	if shell.game_settings == null:
+		_open_game_settings()
+	shell.game_settings.show_page(SettingsScreen.PAGE_ABOUT)
+	var make := shell.game_settings.find_child("report_public", true, false) as Button
+	make.pressed.emit()
+	make.grab_focus.call_deferred()
+
 # ---- the joint checkpoints ------------------------------------------------------------------
 
 # A dialog's "Saves" button can ask for it with a panel already up: that panel goes, and a second Saves screen is never built over the first
@@ -133,6 +151,7 @@ func _open_saves() -> void:
 	shell.saves_screen.load_pressed.connect(func(id: String): shell.core.run_lua("coop.cp_load(%s)" % Portal.to_lua(id)))
 	shell.saves_screen.save_pressed.connect(func(k: int): shell.core.run_lua("coop.cp_save(%d)" % k))
 	shell.saves_screen.answered.connect(_answer_save)
+	shell.saves_screen.back_pressed.connect(func(pair: String): shell.core.run_lua("coop.cp_back(%s)" % Portal.to_lua(pair)))
 	shell.saves_screen.achievements_pressed.connect(_open_achievements)
 	shell.screens.watch(shell.saves_screen)
 	shell.game.add_child(shell.saves_screen)
@@ -237,6 +256,24 @@ func _answer_save(accept: bool) -> void:
 	shell.menu_ctl._update_badge()
 	if shell.saves_screen != null:
 		shell.saves_screen.refresh(shell.saves_view)
+	shell.menu_ctl._fill_menu()
+
+func _refuse_who() -> void:
+	var who: Variant = shell.saves_view.get("who")
+	if who is Dictionary and who.get("back", false) != true:
+		Notices.open("D58", shell, {"interrupts": shell.core != null}, {"no": _answer_who.bind(false), "cancel": func():
+			var now: Variant = shell.saves_view.get("who")
+			if now is Dictionary: # still asked: the question comes back
+				shell.flow_ctl.ask_who(now)})
+	else:
+		_answer_who(false)
+
+func _answer_who(yes: bool) -> void:
+	var q: Variant = shell.saves_view.get("who", {}).get("q") # which question, so that a later one is not answered for it
+	shell.core.run_lua("coop.cp_who(%s%s)" % ["true" if yes else "false", "" if q == null else ", %d" % int(q)])
+	shell.saves_view = shell.saves_view.duplicate() # the status line's own dictionary stays as it came
+	shell.saves_view.erase("who")
+	shell.menu_ctl._update_badge()
 	shell.menu_ctl._fill_menu()
 
 # The applied named challenge's honor checklist goes to the client, for the OBS feed
@@ -348,9 +385,36 @@ func _tell_keys(mobile := OS.has_feature("mobile")) -> void:
 	shell.cfg.set_value("portal", KEYS_TOLD, true)
 	shell.roms_ctl._save_cfg()
 	var text := Lang.t("Double tap on the game picture opens the menu") + "." if mobile else Tutorial.key_line(shell.gamepad.key_masks(), true)
+	_say_keys(text, not mobile)
+
+func _say_keys(text: String, list_of_keys: bool) -> void:
 	_show_notice(NoticeFilter.clean(text))
-	if not mobile and shell.notice_until > 0:
+	if list_of_keys and shell.notice_until > 0:
 		shell.notice_until = maxi(shell.notice_until, Time.get_ticks_msec() + KEYS_MS)
+
+const LOOP_PRESSES := 3 # presses of L or R ...
+const LOOP_MS := 15000 # ... within this time, with no press of A between them
+var keys_again_said := false # the one reminder of this run of the app
+var _loop: Array[int] = [] # msec of those presses
+var _loop_held := 0
+
+# A keyboard player who takes the A key (the L button) for the A button presses it over and over, and in FireRed L opens and closes Help:
+# the keys are said once more. Not while the first game's line is still to come and never over a notice, so they are not said twice in a row.
+# `held` is the keyboard's mask (never a controller's or the touch keys'); only keys are read, never the game.
+func watch_keys(held: int, blocked: bool, now := Time.get_ticks_msec()) -> void:
+	var pressed := held & ~_loop_held
+	_loop_held = held
+	if keys_again_said or blocked or keys_at > 0 or shell.notice.text != "" or shell.gamepad.present() or pressed & Gamepad.BITS["A"]:
+		_loop.clear()
+		return
+	if pressed & (Gamepad.BITS["L"] | Gamepad.BITS["R"]) == 0:
+		return
+	_loop.append(now)
+	while now - _loop[0] > LOOP_MS:
+		_loop.pop_front()
+	if _loop.size() >= LOOP_PRESSES:
+		keys_again_said = true
+		_say_keys(Tutorial.key_line(shell.gamepad.key_masks(), true), true)
 
 # Every frame: a notice does not run out under a panel, its time starts when the panel closes
 func _tick_notice() -> void:

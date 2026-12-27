@@ -9,7 +9,7 @@
 ##                                                      so it lives only here: never in the repository, never in a report bundle. It is
 ##                                                      checked by its sha1 on every use and rebuilt when missing or wrong; deleting the
 ##                                                      hack deletes it.
-## The player may also bring the game already patched (add_image). It is then kept as that image, and the index says "whole": neither
+## The player may also bring the game already patched (add_image), trimmed or with its header changed included. It is kept as the official image, and the index says "whole": neither
 ## the original nor the patch is needed.
 ## The patched image's sha1 is the hack's identity: its saves, checkpoints and selection use it exactly like a ROM's sha1.
 extends RefCounted
@@ -96,37 +96,112 @@ func add_patch(lib, patch_path: String) -> Dictionary:
 	return {"error": worst.error, "reason": reason}
 
 
-## Takes a picked file that is already the patched game: the exact image of a known and playable hack, told by its sha1. Returns
-## {"sha1", "record", "new"}, {} when it is not one (nothing is written), or {"error", "reason"}.
-func add_image(path: String) -> Dictionary:
+## Takes a picked file that is already the patched game: the exact image of a known and playable hack, told by its sha1, or a copy of
+## it that was only trimmed or had its header changed (restored). Returns {"sha1", "record", "new"}, {} when it is not one (nothing is
+## written), or {"error", "reason"}. The picked file is only read; `lib` (the ROM library) lends the original's header.
+func add_image(path: String, lib = null) -> Dictionary:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		return {}
+	var length := f.get_length()
 	var head := f.get_buffer(HEADER)
-	if head.size() < HEADER or f.get_length() > MAX_IMAGE or not hacks.any(func(h): return h.code == RomLibrary.header(head).code):
+	if head.size() < HEADER or length > MAX_IMAGE:
+		return {}
+	var code: String = RomLibrary.header(head).code
+	if not hacks.any(func(h): return h.code == code or _may_restore(h, length)):
 		return {}
 	f.seek(0)
 	var data := f.get_buffer(MAX_IMAGE)
 	f.close()
 	var sha1 := RomLibrary.sha1_of(data)
 	for h in hacks:
-		if h.sha1 != sha1 or not h.get("playable", true) or not BetaScope.hack_offered(h):
+		if not h.get("playable", true) or not BetaScope.hack_offered(h):
 			continue
-		var fresh := not exists(sha1)
-		DirAccess.make_dir_recursive_absolute(index_dir)
-		var cfg := ConfigFile.new()
-		if fresh or cfg.load(_index_path(sha1)) != OK: # with the original and the patch already here, both stay as they are
-			cfg.set_value("hack", "id", h.id)
-			cfg.set_value("hack", "name", h.name)
-			cfg.set_value("hack", "base", h.base)
-			cfg.set_value("hack", "patch", str(h.get("patch_sha1", "")))
-			cfg.set_value("hack", "format", h.format)
-		cfg.set_value("hack", "whole", true)
-		var portal := preload("res://portal.gd")
-		if portal.write_atomic(cache_path(sha1), data) != OK or portal.save_cfg(cfg, _index_path(sha1)) != OK:
-			return {"error": Lang.t("Could not save the ROM inside the app. Free some space and try again."), "reason": "save_failed"}
-		return {"sha1": sha1, "record": h, "new": fresh}
+		if h.sha1 == sha1:
+			return _keep_image(h, data)
+		var whole := restore(data, h, _original_header(lib, h))
+		if not whole.is_empty():
+			return _keep_image(h, whole)
 	return {}
+
+
+# A trimmed copy still holds more than half of the image; anything shorter is another game, not worth hashing
+static func _may_restore(h: Dictionary, length: int) -> bool:
+	var size := int(h.get("size", 0))
+	return length <= size and length * 2 > size
+
+
+## The official image of hack `h` out of a copy that lost its trailing 0xFF, had its cartridge header changed, or both; empty when
+## the result does not have exactly the official sha1, so no other change can pass. `original` is the header of the hack's original
+## ROM (empty without it): the header is taken from there, else only its fields are written again from the record.
+static func restore(data: PackedByteArray, h: Dictionary, original := PackedByteArray()) -> PackedByteArray:
+	if data.size() < HEADER or not _may_restore(h, data.size()):
+		return PackedByteArray()
+	var full := data.duplicate()
+	if full.size() < int(h.size):
+		var tail := PackedByteArray()
+		tail.resize(int(h.size) - full.size())
+		tail.fill(0xFF)
+		full.append_array(tail)
+	if RomLibrary.sha1_of(full) == h.sha1:
+		return full
+	for header in [original, _written_header(h, full)]:
+		if header.size() != HEADER:
+			continue
+		var fixed := full.duplicate()
+		for i in HEADER:
+			fixed[i] = header[i]
+		if RomLibrary.sha1_of(fixed) == h.sha1:
+			return fixed
+	return PackedByteArray()
+
+
+# `image`'s header with its cartridge fields (0xA0 to 0xBF) written from the record: title, game code, maker, the fixed byte,
+# revision and the checksum over them
+static func _written_header(h: Dictionary, image: PackedByteArray) -> PackedByteArray:
+	if not h.has("title"):
+		return PackedByteArray()
+	var out := image.slice(0, HEADER)
+	for i in range(0xA0, HEADER):
+		out[i] = 0
+	var text := {0xA0: str(h.title).left(12), 0xAC: str(h.code), 0xB0: str(h.get("maker", ""))}
+	for at in text:
+		var bytes: PackedByteArray = str(text[at]).to_ascii_buffer()
+		for i in bytes.size():
+			out[at + i] = bytes[i]
+	out[0xB2] = 0x96
+	out[0xBC] = int(h.get("revision", 0))
+	var sum := 0x19
+	for i in range(0xA0, 0xBD):
+		sum += out[i]
+	out[0xBD] = -sum & 0xFF
+	return out
+
+
+func _original_header(lib, h: Dictionary) -> PackedByteArray:
+	if lib == null or not FileAccess.file_exists(lib.rom_path(str(h.base))):
+		return PackedByteArray()
+	var f := FileAccess.open(lib.rom_path(str(h.base)), FileAccess.READ)
+	return PackedByteArray() if f == null else f.get_buffer(HEADER)
+
+
+# Keeps a whole image of hack `h`, whose sha1 it has
+func _keep_image(h: Dictionary, data: PackedByteArray) -> Dictionary:
+	var sha1 := str(h.sha1)
+	var fresh := not exists(sha1)
+	DirAccess.make_dir_recursive_absolute(index_dir)
+	var cfg := ConfigFile.new()
+	if fresh or cfg.load(_index_path(sha1)) != OK: # with the original and the patch already here, both stay as they are
+		cfg.set_value("hack", "id", h.id)
+		cfg.set_value("hack", "name", h.name)
+		cfg.set_value("hack", "base", h.base)
+		cfg.set_value("hack", "patch", str(h.get("patch_sha1", "")))
+		cfg.set_value("hack", "format", h.format)
+	cfg.set_value("hack", "whole", true)
+	var portal := preload("res://portal.gd")
+	if portal.write_atomic(cache_path(sha1), data) != OK or portal.save_cfg(cfg, _index_path(sha1)) != OK:
+		return {"error": Lang.t("Could not save the ROM inside the app. Free some space and try again."), "reason": "save_failed"}
+	return {"sha1": sha1, "record": h, "new": fresh}
 
 
 func _keep(r: Dictionary, patch: PackedByteArray) -> Dictionary:

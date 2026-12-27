@@ -7,7 +7,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT } from './emu.mjs';
-import { REC, FAMILY } from './addr.mjs';
+import { REC } from './addr.mjs';
 import { A as SYM, pos, trainer, PLAYER_PARTY_COUNT, partyMon, cb2 } from './game.mjs';
 import { rrFlag } from './boot.mjs';
 import { CHAIN_RR41, CHAIN_BPEE, CHAIN_BPRE, CHAIN_BPGE, flagId } from './chain.mjs';
@@ -65,11 +65,7 @@ const sharedLua = `local policy = require("lib.flagpolicy"); local s = coop.clie
   for id = 0, policy.FLAGS_COUNT - 1 do if policy.flag(id) ~= 0 and s:flag(id) == 1 then t[#t + 1] = string.format("%x", id) end end
   for i = 0, policy.VARS_COUNT - 1 do if policy.var(i) and s:var(i) ~= 0 then t[#t + 1] = string.format("v%x=%d", i, s:var(i)) end end
   return table.concat(t, ",")`;
-// Emerald: VAR_BIRCH_STATE (index 0x49) reads 0 in the chain's scripted savestates and 2 after any CONTINUE, alone with no stub installed
-// too (so the game's own load does it, not the mod): a trait of the invented chain states, not of a played game. Left out of the story
-// view on that family.
-const IGNORED = FAMILY === 'emerald' ? /^v49=/ : null;
-export const sharedStory = async (e) => (await e.lua(sharedLua)).split(',').filter((k) => k && !(IGNORED && IGNORED.test(k))).join(',');
+export const sharedStory = async (e) => (await e.lua(sharedLua)).split(',').filter(Boolean).join(',');
 export const diffList = (a, b) => { const x = new Set(a.split(',')), y = new Set(b.split(',')); return [...x].filter((k) => !y.has(k)).concat([...y].filter((k) => !x.has(k)).map((k) => `-${k}`)).join(' ') || 'none'; };
 
 // What a saved game is: where it stands, its badges, money, party, trainer, shared story and joint save number

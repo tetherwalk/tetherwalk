@@ -366,8 +366,7 @@ local function both_at_the_title(new_game)
   return w, id, old
 end
 
--- ---- a game without a .sav that starts NEW GAME by itself (FireRed, Radical Red: no main menu) -------------------------
-
+-- The first checkpoint of a new pair is taken as soon as both are calm, under one id in both games
 -- As both_at_the_title, on a game whose menu is not shown without a save (menu.auto): `drive(w, game)` plays the screens,
 -- then `check(w, id)` looks at what became of checkpoint `id`
 local function unshown(saved_a, saved_b, drive, check)
@@ -1464,6 +1463,38 @@ function T.a_load_forgets_the_claims_on_the_picks()
   assert(w.a.claims.h == 1, "the ball the partner held before the load is free again: " .. tostring(w.a.claims.h))
 end
 
+function T.a_load_drops_the_story_writes_held_for_the_game_it_replaces()
+  local w = pair()
+  local id = first_autosave(w)
+  w.a.flags_held = { { msg = { f = 1, v = 1 } } }
+  w.a.ql_held = { { msg = { t = "fv", f = 1, v = 1 }, n = 0 } }
+  w.a.ls_pend = w.a.frame
+  local life = w.a.life
+  assert(w.a:_cp_do_load(id, "some") and w.a.life ~= life, "loaded")
+  assert(#w.a.flags_held == 0 and #w.a.ql_held == 0 and w.a.ls_pend == nil,
+    "held for the undone game: " .. #w.a.flags_held .. " " .. #w.a.ql_held .. " " .. tostring(w.a.ls_pend))
+end
+
+-- The guest's request was about the game as it was: once both games loaded another save, the host is not asked about it any more
+-- (the guest has forgotten it)
+function T.a_load_withdraws_the_partners_pending_request()
+  local w = pair()
+  local id = first_autosave(w)
+  assert(w.a:cp_save(1))
+  w.frames(5)
+  local slot = w.a.cp.idx.pairs[w.a.cp_pair].slots["1"].id
+  w.frames(30)
+  assert(w.b:cp_load(slot))
+  w.frames(3)
+  assert(w.a.cp_req and w.a.cp_req.id == slot, "asked")
+  local ok, why = w.b:cp_load(id) -- a second, different request: not sent while the first waits for its answer
+  assert(not ok and why == "your last request is still waiting", tostring(why))
+  assert(w.a:cp_load(id))
+  w.frames(30)
+  assert(not w.b.cp_mine, "the guest forgot it on the host's load")
+  assert(not w.a.cp_req, "no question left about " .. tostring(w.a.cp_req and w.a.cp_req.id))
+end
+
 function T.a_load_forgets_the_partners_finished_step_and_the_park()
   local w, load = loaded_back()
   w.a.step_peer[5], w.b.step_peer[5] = 1, 1 -- a pick's (or a scene's) finished step heard before the load
@@ -1543,6 +1574,37 @@ local function come_back(w, build)
   assert(b2:join(w.a.room, "127.0.0.1"))
   w.b, w.envB = b2, envB2
   w.frames(60)
+end
+
+-- B's app dies holding a ball it never took and opens again: it remembers no claim, so its game says it holds none
+local function guest_app_again(party)
+  local w = pair()
+  w.a:_claim({}, 0); w.b:_claim({}, 1); w.frames(5)
+  assert(w.a.claims.h == 0 and w.a.claims.g == 1)
+  w.envA.mem.write8(A.gPlayerPartyCount, 1)
+  w.relay.drop(w.b.sock)
+  w.frames(5)
+  local env = F.rom_env()
+  env.socket, env.tr_auto = w.relay.socket, true
+  with_states(env, w.envB.fs)
+  F.game_boot(env, 0, 9, 12, 10, 1, 1)
+  env.mem.write8(A.sGlobalScriptContextStatus, 2)
+  env.mem.write8(A.gPlayerPartyCount, party)
+  w.b, w.envB = Coop.new(env), env
+  w.b:checkpoints("cp/", { fs = env.fs })
+  assert(w.b:join(w.a.room, "127.0.0.1"))
+  w.frames(60)
+  return w
+end
+
+function T.a_partner_app_opened_again_lets_go_of_the_ball_it_never_took()
+  local w = guest_app_again(0)
+  assert(w.a.claims.g == nil, "no ball held by a game with no starter: " .. tostring(w.a.claims.g))
+end
+
+function T.a_partner_app_opened_again_with_its_starter_keeps_it_held()
+  local w = guest_app_again(1)
+  assert(w.a.claims.g == 1, "the pick stays the partner's: " .. tostring(w.a.claims.g))
 end
 
 -- every state file on the disk is named by an entry of the index
@@ -2317,8 +2379,6 @@ function T.a_load_nobody_answered_is_not_asked_of_another_guest()
   assert(F.var(w.envA, 0x20) == 5, "this game stays where it was")
 end
 
--- ---- three players: a load one of them missed ---------------------------------------------------------------------------------
-
 local STORY = 0x92 -- VAR_LITTLEROOT_INTRO_STATE: a story var the three games share (VAR above is each game's own)
 
 local function trio_world(n)
@@ -2431,6 +2491,19 @@ function T.an_older_guest_brought_to_a_load_it_missed_still_joins()
   w.frames(Coop.CP_EXPECT)
   assert(w.vars() == "0 0 0", w.vars())
   for i = 1, 3 do assert(w.c[i]:_synced() and not w.c[i].must_reload and not w.c[i].cp_expect, "game " .. i) end
+end
+
+-- A load held at the title is the host's: the same app, gone into the other's room as its guest, is not held by it for good
+function T.a_load_held_as_host_does_not_hold_the_same_app_as_guest()
+  local w = both_at_the_title()
+  w.a:leave(); w.b:leave()
+  assert(w.b:host("127.0.0.1"))
+  w.frames(1)
+  assert(w.a:join(w.b.room, "127.0.0.1"))
+  w.frames(Coop.CP_RETRY + 60)
+  assert(w.a.partner_present and not w.a.is_host, "in as the guest")
+  assert(w.a.cp_hold == nil, "no load held by a guest")
+  assert(w.a:_synced(), "the two are together")
 end
 
 -- Three games: the two guests loaded the save and the host's link goes with their answers on the way. It stayed in the game from

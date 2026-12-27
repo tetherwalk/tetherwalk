@@ -116,7 +116,8 @@ static func log_text(n := LOG_LINES) -> String:
 	return CrashLog.tail(file, n)
 
 
-## The whole report. `info`: {build: String (BuildInfo.line), platform, game_id, sha1, base_sha1, hack, lang, summary, trail: Array, log: String}.
+## The whole report. `info`: {build: String (BuildInfo.line), platform, game_id, sha1, base_sha1, hack, lang, on_screen, summary,
+## trail: Array, log: String}. on_screen: the app's own message that was up (problem_shot.gd).
 static func build(info: Dictionary, cfg: ConfigFile, names: Array = []) -> String:
 	var out := PackedStringArray()
 	out.append("<!-- Tetherwalk public report: no saves, no ROM, no names, no addresses. Read it before you post it. -->")
@@ -132,6 +133,8 @@ static func build(info: Dictionary, cfg: ConfigFile, names: Array = []) -> Strin
 	out.append("- %s" % str(info.get("build", "Build: unknown")))
 	out.append("- Platform: %s" % str(info.get("platform", "unknown")))
 	out.append("- Language: %s" % str(info.get("lang", "")))
+	if str(info.get("on_screen", "")) != "":
+		out.append("- On screen: %s" % str(info.on_screen))
 	var game := str(info.get("game_id", ""))
 	if game == "":
 		out.append("- Game: none picked")
@@ -166,13 +169,13 @@ static func build(info: Dictionary, cfg: ConfigFile, names: Array = []) -> Strin
 
 
 ## The report for this device, from the live state. `bundle` (ReportBundle) knows the game picked and the platform.
-static func current(bundle, cfg: ConfigFile, lang_code: String) -> String:
+static func current(bundle, cfg: ConfigFile, lang_code: String, on_screen := "") -> String:
 	var rec: Dictionary = bundle.rom_record()
 	var info := {
 		"build": BuildInfo.line(), "platform": bundle.platform_name(), "lang": lang_code,
 		"game_id": str(rec.get("id", "")) if str(rec.get("sha1", "")) != "" else "",
 		"sha1": str(rec.get("sha1", "")), "base_sha1": str(rec.get("base_sha1", "")), "hack": str(rec.get("hack", "")) if rec.get("hack") != null else "",
-		"summary": CrashLog.summary(), "trail": CrashLog.previous.get("trail", []), "log": log_text(),
+		"on_screen": on_screen, "summary": CrashLog.summary(), "trail": CrashLog.previous.get("trail", []), "log": log_text(),
 	}
 	if info.game_id == "" and info.sha1 != "":
 		info.game_id = "unknown"

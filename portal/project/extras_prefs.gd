@@ -15,12 +15,13 @@ const SECTION := "extras"
 const CATALOG: Array[Dictionary] = [
 	{"id": "progress", "kind": "choice", "default": "off", "heading": "Progress", "label": "Story progress bar",
 		"values": [["off", "Off"], ["story", "Story percent of each player"], ["next", "The next milestone"], ["both", "Both"]]},
-	{"id": "party_hp", "kind": "bool", "default": false, "label": "Your partner's party HP: one small bar per Pokémon"},
-	{"id": "stats", "kind": "bool", "default": false, "heading": "Together", "label": "Pair statistics in the Menu (steps, battles, catches, time, faints)"},
-	{"id": "signals", "kind": "bool", "default": false, "label": "Quick signals: send them from the Menu, and show your partner's"},
-	{"id": "alerts", "kind": "choice", "default": "off", "label": "Alerts when your partner arrives at a story moment or invites you, disconnects, reconnects or has a Pokémon faint",
+	{"id": "party_hp", "kind": "bool", "default": false, "label": "Your partner's party HP", "desc": "One small bar per Pokémon."},
+	{"id": "stats", "kind": "bool", "default": false, "heading": "Together", "label": "Pair statistics in the Menu", "desc": "Steps, battles, catches, time and faints of the two of you."},
+	{"id": "signals", "kind": "bool", "default": false, "label": "Quick signals", "desc": "Send \"Come here\", \"Wait\" and others from the Menu, and see your partner's."},
+	{"id": "alerts", "kind": "choice", "default": "off", "label": "Partner alerts", "desc": "When your partner reaches a story moment or invites you, disconnects, reconnects or has a Pokémon faint.",
 		"values": [["off", "Off"], ["sound", "A short sound"], ["vibration", "Vibration (Android)"], ["both", "Sound and vibration"]]},
-	{"id": "fast_forward", "kind": "choice", "default": 1, "heading": "Speed", "label": "Fast-forward for this player only. It slows back to normal by itself in a shared scene, a pair battle, or when your partner waits for you. While you can see each other, both play at the slower speed",
+	{"id": "fast_forward", "kind": "choice", "default": 1, "page": "My game", "heading": "Speed", "label": "Game speed (fast-forward)",
+		"desc": "Only your game runs faster. It goes back to normal by itself in a shared scene, in a pair battle or when your partner waits for you. While you can see each other, both play at the slower speed.",
 		"values": [[1, "Off"], [2, "x2"], [3, "x3"], [4, "x4"], [8, "x8"]]},
 ]
 
@@ -28,6 +29,11 @@ const CATALOG: Array[Dictionary] = [
 const SIGNALS: Array[String] = ["Come here", "Wait", "Let's go", "Look!", "Thanks"]
 
 var values := {}
+
+
+## The options drawn on a page of Settings: `page` in the catalog, the Extras page without one
+static func on_page(page: String) -> Array[Dictionary]:
+	return CATALOG.filter(func(e): return e.get("page", "Extras") == page)
 
 
 func _init() -> void:

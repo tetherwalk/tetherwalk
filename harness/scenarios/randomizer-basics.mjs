@@ -29,11 +29,11 @@ const TREECKO = PLACE.evolve.from, MUDKIP = PLACE.evolveB.from, SEED = 123, POKE
 const TW = REC.dir && existsSync(dataFile('tweaks.lua')) ? readFileSync(dataFile('tweaks.lua'), 'utf8') : '';
 const RND = TW.match(/^ {2}rnd = \{[^]*?^ {2}\},$/m)?.[0] ?? '';
 const OWN = [...RND.matchAll(/^\s+\{ (0x[0-9A-F]{8}), \d \},/gm)].map((m) => Number(m[1]));
-const STARTER_ADDRS = OWN.length ? OWN : [0, 2, 4].map((k) => sym('sStarterMon') + k);
-const TRAINERS = Number(RND.match(/trainers = (\d+),/)?.[1] ?? 855);
+export const STARTER_ADDRS = OWN.length ? OWN : [0, 2, 4].map((k) => sym('sStarterMon') + k);
+export const TRAINERS = Number(RND.match(/trainers = (\d+),/)?.[1] ?? 855);
 const PK = RND.match(/trainer = \{ bytes = (\d+), n = (\d+), party = (\d+), class = \d+, mon = (\d+), species = (\d+) \}/);
 // struct Trainer: size, partySize, party; a TrainerMon's stride (Emerald: 8, or 16 with custom moves: bit 0 of partyFlags) and species
-const TL = PK ? { bytes: +PK[1], n: +PK[2], party: +PK[3], stride: () => +PK[4], species: +PK[5] }
+export const TL = PK ? { bytes: +PK[1], n: +PK[2], party: +PK[3], stride: () => +PK[4], species: +PK[5] }
   : { bytes: 40, n: 32, party: 36, stride: (flags) => (flags & 1 ? 16 : 8), species: 4 };
 // a party pool (K.TRAINER_POOL_AT, a game: struct Trainer +33): the battle picks partySize Pokemon out of poolSize at random,
 // and the randomizer changes every one of the pool (lib/randomizer.lua trainer_addrs)

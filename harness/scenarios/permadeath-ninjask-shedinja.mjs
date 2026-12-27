@@ -10,7 +10,7 @@ import { PLACE, K } from '../lib/addr.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { strong, TACKLE } from './pair-battle-switches.mjs';
 import { route101Done, encounter } from './wild-pair-battle.mjs';
-import { rule } from './permadeath-pair-whiteout.mjs';
+import { rule } from './soul-link-pair-catch.mjs';
 
 export const title = 'a Ninjask and its Shedinja in one party: only the one that faints is fallen, and each keeps its own held item';
 export const unlocked = true;

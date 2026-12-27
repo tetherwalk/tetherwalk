@@ -29,13 +29,16 @@ you would the password itself. Nothing of this goes to the internet.
 
 ## What the relay keeps
 
-- **In memory**, per room: the room code, who sits in each seat and the device name it gave, when it was last active, the number of the last
-  joint save, a secret per seat for the feed that reads the room, and the deliveries the partner has not confirmed yet. A room is deleted
-  when the last player leaves on purpose, 24 hours after everyone has dropped, or after 30 minutes with players connected and no game
-  message. A restart of the relay forgets the rooms, unless the next point applies.
+- **In memory**, per room: the room code (and a second code after a player was removed), which seats are taken, when it was last active, the
+  numbers of the last joint save and of the deliveries already received, a secret per seat (and one for each of the last few who came back into it with the code alone), a hash of the key two partners share to find each
+  other again, and the deliveries the partner has not confirmed yet. In a Local game the relay is part of the host's app: it also keeps the
+  name the joining device sent (see above), and the host's app notes it with that save file. The Node relay reads no name. A room is deleted
+  when the last player leaves on purpose or 24 hours after everyone has dropped. After 2 hours with players connected but no game message
+  and no voice heard by another player, the Node relay disconnects them, and those 24 hours begin. A restart of the relay forgets the rooms, unless the next point applies.
 - **On disk, nothing by default.** There is no database. A Node relay whose operator sets `STATE_FILE` writes its open rooms (codes, seat
-  secrets, undelivered messages; no addresses) to that file when it is shut down, so they survive a restart; it deletes the file when it reads
-  it back.
+  secrets, key hashes, save numbers and undelivered messages, which can hold a whole Pokémon; no addresses) to that file while it runs and
+  when it stops, so they survive a restart. Each write replaces the one before, so a deleted room leaves the file with the next write. The
+  file stays on the server, and so does any copy the operator makes of it.
 - **A log.** The Node relay logs events without room codes ("a room was created", "closed", "expired") and, once a minute, counts of rooms,
   connections and errors. It holds no name, game data or address. The separate relay script that runs under Godot adds the room code to
   those lines.
@@ -94,6 +97,7 @@ anyone who has the room code can join the room, so share a code only with people
 ## Bug and idea reports
 
 The only report in Settings, About is the public report, a text the app builds on your device; the app sends it nowhere by itself, and you choose whether to post it.
+You can add a picture of the game and the last thing the app said. The app shows you both before saving them to a file on your device.
 This version has no export of your saves. The **Open the bug form** button opens this
 repository's GitHub issue form in your browser, with the values named above already in it for you to check or change; the app posts nothing
 itself. The public report text it helps you paste has file paths,
@@ -102,11 +106,14 @@ What you post on GitHub is public and handled by GitHub under its own privacy st
 
 ## On your device
 
-Settings, ROM copies, battery saves and checkpoints stay in the app's own storage on your device. The "crash log" in Settings, About
+Settings, ROM copies, battery saves and checkpoints stay in the app's own storage on your device. With the checkpoints of each partner the
+app keeps a random secret the two devices share, with which each shows the other that it is the same partner as before. It is sent to
+the partner once, when it is made, through the relay, which does not keep it, and it is left out of every report. The "crash log" in Settings, About
 is shown only to you; nothing is sent, and it is shared only if you copy and paste it yourself.
-The app also keeps, in that storage, a list of recent partners (their name, the relay, the room code and the pair's id and secret), an
-adventure diary for each save (times, partner name, badges, team) and the last host you joined, **with that Wi-Fi network's name and
-password** when the join code carried them, so you can pick up where you left off.
+The app also keeps, in that storage, a list of recent partners (their name, the relay, the room code and the pair's id and secret), a list
+of the partners you blocked (their name, the rooms and the pair's id to refuse), an adventure diary for each save (times, partner name,
+badges, team) and the last host you joined, **with that Wi-Fi network's name and password** when the join code carried them, so you can pick
+up where you left off.
 "Prepare OBS" connects to OBS on your own computer; the password you type for it is not saved.
 The "Public report" in the same page builds a text for a bug report: the version, the platform, the game's id and checksum, your numeric
 settings and the last lines of the log, with file paths, user and player names, IP addresses, room codes, links and tokens removed (best effort:

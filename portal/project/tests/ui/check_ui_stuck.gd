@@ -113,7 +113,7 @@ func states() -> void:
 	await page(main, status({"quiet": true}))
 	ok("stuck_partner_quiet", line(main) == "Partner: not responding", line(main))
 	await page(main, status({"in_room": false, "partner": false, "reconnecting": true}))
-	ok("stuck_connection_lost", line(main) == "Connection lost. Reconnecting..." and not steps_text(main).contains(together), line(main) + steps_text(main))
+	ok("stuck_connection_lost", line(main) == "This device lost the connection. Reconnecting by itself..." and not steps_text(main).contains(together), line(main) + steps_text(main))
 	await page(main, status({"invite": {"out": false, "who": "Ana", "zone": "Route 103", "go": false}}))
 	ok("stuck_invitation_in", line(main) == "Your partner is waiting for your answer." and button(main.menu_box, "Go") != null and button(main.menu_box, "Later") != null
 		and steps_text(main).contains("Answer the invitation above."), line(main) + steps_text(main))

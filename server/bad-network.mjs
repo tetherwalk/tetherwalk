@@ -26,7 +26,7 @@ const between = (rnd, [lo, hi]) => lo + rnd() * (hi - lo);
 const HIGH_WATER = 64 * 1024; // past this the proxy stops reading, so the sender feels a slow line
 
 /** One direction of one link: what arrives from `src` reaches `dst` later, in the same order. */
-function pipe(link, src, dst, profile, rnd) {
+function pipe(link, src, dst, profile, rnd, count) {
   const queue = [];
   let timer = null;
   let last = 0; // when the last queued piece is due: nothing may overtake it
@@ -76,6 +76,8 @@ function pipe(link, src, dst, profile, rnd) {
 
   src.on('data', (chunk) => {
     if (link.dead) return; // half-open: read and thrown away
+    count.bytes += chunk.length;
+    count.pieces += 1;
     if (trap) {
       const at = chunk.indexOf(trap);
       if (at >= 0) { // forwarded up to the middle of the matching text, then both ends are reset
@@ -111,22 +113,22 @@ function pipe(link, src, dst, profile, rnd) {
 
 /**
  * Starts a proxy to the relay on a free loopback port.
- * @param {object} opts port (the relay's), seed, and the default profile of new links: latencyMs (one way), jitterMs, bytesPerS,
+ * @param {object} opts port and host (the relay's; this device unless said), seed, and the default profile of new links: latencyMs (one way), jitterMs, bytesPerS,
  *   stalls ({every: [ms, ms], for: [ms, ms]}), split (longest piece in bytes), handshake (charge a round trip to a new connection).
  * @returns {Promise<{port: number, links: object[], next: (profile: object) => void, close: () => Promise<void>}>} `next` sets the
  *   profile (and `from`, the loopback address the relay sees) of the connections accepted after it.
  */
-export async function createBadNetwork({ port, seed = 1, ...profile }) {
+export async function createBadNetwork({ port, host = '127.0.0.1', seed = 1, ...profile }) {
   const links = [];
   let current = profile;
   const server = net.createServer((client) => {
     const p = { ...current };
-    const up = net.connect({ port, host: '127.0.0.1', ...(p.from ? { localAddress: p.from } : {}) });
+    const up = net.connect({ port, host, ...(p.from ? { localAddress: p.from } : {}) });
     const n = links.length;
-    const link = { dead: false, relayClosedAt: 0 };
+    const link = { dead: false, relayClosedAt: 0, up: { bytes: 0, pieces: 0 }, down: { bytes: 0, pieces: 0 } };
     for (const s of [client, up]) { s.setNoDelay(true); s.on('error', () => {}); }
-    const toRelay = pipe(link, client, up, p, random(seed * 1000 + n * 2));
-    const toPlayer = pipe(link, up, client, { ...p, handshake: false }, random(seed * 1000 + n * 2 + 1));
+    const toRelay = pipe(link, client, up, p, random(seed * 1000 + n * 2), link.up);
+    const toPlayer = pipe(link, up, client, { ...p, handshake: false }, random(seed * 1000 + n * 2 + 1), link.down);
     up.on('close', () => { link.relayClosedAt = Date.now(); });
     /** Both ends get a reset at once: what was still on the way is lost. */
     link.cut = () => {

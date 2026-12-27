@@ -3,8 +3,9 @@
 ## Moving to another phone or PC: ONE zip with every game of this device, and the way back in (Save files > "Copy all my games to a
 ## file..." and "Bring my games from a file..."). In it: every battery save, adventure diary, slot record and checkpoint folder of every game,
 ## the achievements, the host's find words of the pairs that move (join_game.gd) and the player's name; manifest.json says
-## {"kind": KIND, "format": FORMAT} and every file's size and sha1. NEVER a ROM, a patch, a modified game's file, portal.cfg, a key or a
-## seat secret, a crash report.
+## {"kind": KIND, "format": FORMAT} and every file's size and sha1. NEVER a ROM, a patch, a modified game's file, portal.cfg, a key of
+## the portal or a seat secret, a crash report. The checkpoint index does carry the secret of each pair (docs/protocol.md, "Pair proof"): on
+## the new device it is what shows the partner who this is, so the file is for the player alone and not to be given to anybody.
 ##
 ## The way in only ever writes into places that are free: nothing on the device is replaced. A game goes to its own save file number when
 ## that one is free, else to the next free one, else it is left out and said; one that is here already is skipped. Each game is all or

@@ -65,8 +65,9 @@ export const REFS = {
   },
 };
 // LeafGreen: FireRed's profile, its own index (built from pokeleafgreen.sym) so the version-exclusive data come from LeafGreen
-// FireRed's languages end at 0x08EB218C..0x08EB22EC (LeafGreen's at ..0x08EB244C); one stub place for all, the table stays at 0x08EB8000
-REFS.bpre.langLayout = { stubBase: 0x08EB2500, tableBase: 0x08EB8000, tableMax: 0x2000, stubMax: 0x5B00 };
+// FireRed's languages end at 0x08EB218C..0x08EB22EC (LeafGreen's at ..0x08EB244C); one stub place for all. The stub cannot move
+// down, so the table is at 0x08EB9000, 0x1000 above the English builds' (0x5B00 left these dumps under 200 bytes of margin)
+REFS.bpre.langLayout = { stubBase: 0x08EB2500, tableBase: 0x08EB9000, tableMax: 0x2000, stubMax: 0x6B00 };
 REFS.bpge = { ...REFS.bpre, game: 'bpge', short: 'BPGE', title: 'Pokémon LeafGreen', index: 'tools/port-syms-index-bpge.json' };
 export function refProfile(id = 'bpee') {
   const P = REFS[id], G = GAMES[id];

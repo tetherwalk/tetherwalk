@@ -251,6 +251,43 @@ func the_first_game_says_the_keys(main: Control) -> void:
 	c._tell_keys(true)
 	ok("a_phone_says_how_the_menu_opens", main.notice.text == "Double tap on the game picture opens the menu.", main.notice.text)
 	main._dismiss_notice()
+	l_and_r_over_and_over_say_the_keys_again(main)
+
+
+# A player who takes the A key (L) for the A button: L or R three times with no A says the keys once more, and never right after the first time
+func l_and_r_over_and_over_say_the_keys_again(main: Control) -> void:
+	var c = main.panels_ctl
+	var press := func(button: String, at: int, blocked := false) -> void:
+		c.watch_keys(0, blocked, at)
+		c.watch_keys(Gamepad.BITS[button], blocked, at)
+	c.keys_at = Time.get_ticks_msec() + 60000
+	for i in 3:
+		press.call("L", 100 * i)
+	ok("no_reminder_before_the_first_time", main.notice.text == "" and not c.keys_again_said, main.notice.text)
+	c.keys_at = 0
+	c._show_notice("x")
+	for i in 3:
+		press.call("L", 1000 + 100 * i)
+	ok("no_reminder_over_a_notice", main.notice.text == "x", main.notice.text)
+	main._dismiss_notice()
+	press.call("L", 2000)
+	press.call("R", 2100)
+	press.call("A", 2200)
+	press.call("L", 2300)
+	press.call("L", 2400)
+	press.call("L", 2500, true)
+	press.call("L", 2600)
+	press.call("L", 2700)
+	press.call("L", 2700 + c.LOOP_MS + 1)
+	ok("an_a_press_a_question_or_time_start_over", main.notice.text == "", main.notice.text)
+	press.call("L", 40000)
+	press.call("R", 40100)
+	press.call("L", 40200)
+	ok("l_and_r_say_the_keys_again", main.notice.text.ends_with("Esc opens the menu.") and main.notice.visible, main.notice.text)
+	main._dismiss_notice()
+	for i in 3:
+		press.call("L", 50000 + 100 * i)
+	ok("the_reminder_comes_once", main.notice.text == "", main.notice.text)
 
 
 # The lobby's title bar on a phone upright: the app's name whole in every language, and the Help button always named for the reader

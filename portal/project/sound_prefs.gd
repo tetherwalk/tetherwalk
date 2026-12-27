@@ -241,6 +241,17 @@ static func cascade(at: Vector2i, size: Vector2i, screen: Rect2i, seat: int) -> 
 	return at + step if screen.encloses(Rect2i(at + step, size)) else at - step
 
 
+## Where another seat's window opens when there is a monitor its opener is not on: the first place of that monitor, ready for full
+## screen; a third window takes the third monitor. An empty rectangle keeps the step down and right: one monitor (or mirrored ones),
+## more windows than monitors, an opener that did not say where it was, and Wayland, where an application cannot place its window.
+static func other_monitor(display: String, screens: Array, from: int, seat: int, frame := Vector2i.ZERO) -> Rect2i:
+	if display == "Wayland" or from < 0 or from >= screens.size():
+		return Rect2i()
+	var taken: Rect2i = screens[from]
+	var free := screens.filter(func(s: Rect2i): return not taken.has_point(s.get_center()))
+	return first_place(free[seat - 2], frame) if seat >= 2 and seat - 2 < free.size() else Rect2i()
+
+
 func restore_place() -> void:
 	var screens: Array = []
 	for i in DisplayServer.get_screen_count():
@@ -255,7 +266,17 @@ func restore_place() -> void:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MAXIMIZED)
 
 
-func offset_second_window(seat: int) -> void:
+## from: the monitor of the window that opened this one (-1 = not told)
+func offset_second_window(seat: int, from := -1) -> void:
+	var screens: Array = []
+	for i in DisplayServer.get_screen_count():
+		screens.append(DisplayServer.screen_get_usable_rect(i))
+	var frame := (DisplayServer.window_get_position() - DisplayServer.window_get_position_with_decorations()).max(Vector2i.ZERO)
+	var there := other_monitor(DisplayServer.get_name(), screens, from, seat, frame)
+	if there.has_area():
+		DisplayServer.window_set_size(there.size)
+		DisplayServer.window_set_position(there.position)
+		return
 	var screen := DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen())
 	DisplayServer.window_set_position(cascade(DisplayServer.window_get_position(), DisplayServer.window_get_size(), screen, seat))
 

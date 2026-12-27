@@ -18,6 +18,7 @@ const SHORT_VIEW := 480.0 # units of height under which the view is short: a pho
 
 signal closed
 signal started(sha1: String, slot: int, kind: String) # the save file is made: play it (kind "alone" or "together")
+signal two_here # both players on this PC, in one window: the wizard closes and makes nothing (two_players.gd takes it from there)
 signal open_rules(slot: int) # Change: the rules page of the new save file
 
 var store: SlotStore
@@ -32,6 +33,7 @@ var kind := "" # SlotStore.KIND_TOGETHER / KIND_ALONE; "" until the player choos
 var step := "" # "game", "full" or "how"
 var slot := 0 # the save file this wizard made (for Change), 0 = none yet
 var message := ""
+var one_window := false # this PC can put both players in one window now (TwoPlayers.offered)
 var join_mode := false # A first join needs a free save file of one game: no questions, `started` (kind together, slot 0) comes as soon as there is one
 var _helper: SlotScreen
 var _box: VBoxContainer
@@ -179,6 +181,11 @@ func _draw_how() -> void:
 		b.disabled = locked and kind != k
 		_kinds.add_child(b)
 	_turn_kinds()
+	# With a game together already saved, "Play together on this PC" goes on with that one: it would not be a new game
+	if one_window and not locked and not _rows().any(func(r: Dictionary) -> bool: return r.get("kind", "") == SlotStore.KIND_TOGETHER):
+		var here := UI.button(Lang.t("Two players in one window"), func(): two_here.emit())
+		here.name = "ng_two_here"
+		_box.add_child(here)
 	var rules := HBoxContainer.new()
 	rules.add_theme_constant_override("separation", 12)
 	var rl := UI.label(Lang.t("Rules: %s") % _rules_text(), "DimLabel")

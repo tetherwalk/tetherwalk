@@ -3,8 +3,30 @@
 Tetherwalk is an unofficial co-op mod for Game Boy Advance Pokémon games: two players, two games, one story. This is an **alpha** release:
 it is playable and under active development, and it has the known issues listed below.
 
-This release is version `v0.1.0-alpha.3`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
+This release is version `v0.1.0-alpha.4`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
 **Settings > About** shows the build number, the one in the download file names. That number, not the tag, tells which of two builds is newer: it only grows.
+
+## What is new since 0.1.0-alpha.3
+
+- Pair battles are much quicker, and fast-forward speeds them up when everyone playing does it.
+- The app recognises your partner: another device using the same name cannot open or replace the saves you share.
+- Final Duel, skin tone and clothes color, choosing the three starters, "Play again" and a "Soul Link, random encounters" profile.
+- Fixes for playing together, among them Lt. Surge's gym, Radical Red locking when the two starter regions differ, "Reusable TMs" in FireRed and LeafGreen,
+  and Nuzlocke catches in pair battles.
+
+The [changelog](CHANGELOG.md) has the full list.
+
+**Both players update to this version.** The quicker pair battles, Lt. Surge's gym and Radical Red's starter regions need it on both,
+and so does going back from "each their own story" to playing it together in Emerald. A game left on 0.1.0-alpha.3 can also still end up
+with different story progress after a lost connection.
+
+**Do not trade or give Pokémon until both have updated.** While the two versions differ the games keep no shared checkpoint: if an app
+closes in the middle of a trade's save, one Pokémon can end up in both games and the other in none, and updating later does not bring it back.
+
+**The app asks "Is this <name>?" once** for each partner you already have saves with. Answer yes if it is them. A "No" by mistake loses
+nothing: **Saves > Older saves** takes you both back when you both say yes.
+
+**If you run your own game server** for "Play over the internet" (experimental, off by default), update the server and every app together.
 
 ## What this alpha contains
 
@@ -41,7 +63,7 @@ not yet tried with real players; a bug may block progress, so please report it.
 
 The 17 games are Emerald, FireRed and LeafGreen in English, Spanish, French, German and Italian, plus FireRed rev 1 and LeafGreen rev 1 in English. In the French, German and Italian games the app shows a **"Machine translation"** mark (see Languages below).
 
-**Experimental features** (marked with a label inside the app): speed x2 to x4, the randomizer, voice chat (PC only for now), playing with three players, a phone used as a controller (through its browser), the one-window view, achievements, game controllers, the OBS view (PC only), the streamer panel (phone and
+**Experimental features** (marked with a label inside the app): speed x2 to x8, the randomizer, voice chat (PC only for now), playing with three players, a phone used as a controller (through its browser), the one-window view, achievements, game controllers, the OBS view (PC only), the streamer panel (phone and
 tablet), the Extreme+ difficulty and the Android build. Extreme+ is available on English Emerald, English FireRed rev 0 and Radical Red 4.1 only, and plays only in pair battles, where the two opposing trainers plan their moves together. Single battles on Extreme
 play Extreme. The bike switch is available in Emerald and English FireRed rev 0 only.
 
@@ -57,7 +79,7 @@ experimental (see [Playing from two different homes](docs/guide.md#playing-from-
 - Your own ROM dump of a supported game (see "Bring your own ROM").
 - Both devices on the same Wi-Fi, one on the other's hotspot, or both on the same virtual network (experimental).
 
-This version, 0.1.0-alpha.3, was tested on Linux desktops. Its Android app was tested in an emulator, not yet on a phone, and its Windows package has only been started on Linux with Wine. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
+This version, 0.1.0-alpha.4, was tested on Linux desktops. Its Android app was tested in an emulator, not yet on a phone, and its Windows package has only been started on Linux with Wine. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
 
 ## Install
 
@@ -147,7 +169,7 @@ Built with AI-assisted development; every change is reviewed and tested before r
 - **Radical Red:** arena battles were not fully tested; treat long arena fights as untried. Some options do not apply to it and are greyed with a reason. How the story follows a partner on it is not
   measured yet.
 - **Translations and revision 1** (Spanish, French, German, Italian; FireRed and LeafGreen rev 1) got a short sweep, not the full story run, and can have bugs that block progress.
-- **Speed x2 to x4** was measured only in the test emulator, not on a phone: battery and heat are unknown.
+- **Fast-forward (x2 to x8)** has not been measured on a phone: battery and heat are unknown. A device that cannot keep up with x8 goes back to x4.
 - **Online rooms, and voice chat through them, are not offered yet.** Play is local, on the same Wi-Fi or a phone's hotspot, or over a virtual network between two homes (experimental); voice chat works there as an Experimental feature, PC only for now, off until you turn it on.
 - **Joining depends on your network.** A router that keeps devices apart (a guest network, client isolation) stops a join over the home Wi-Fi; join the host phone's own hotspot instead.
 - **"Delete game" is per device.** It removes the game from your device only. Your partner keeps theirs and is told, once, at the title

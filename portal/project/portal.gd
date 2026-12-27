@@ -126,6 +126,11 @@ static func default_server() -> String:
 	return env if env != "" else DEFAULT_SERVER
 
 
+## True for the placeholder address of a build that names no server of its own: it leads to this very device, where nothing may answer
+static func is_no_server(text: String) -> bool:
+	return text == DEFAULT_SERVER and DEFAULT_SERVER.begins_with("127.")
+
+
 ## "host:port" (the port is optional, 7777) -> {host, port, tls}, or {error}. "tls://host[:port]" (port 443) says the server is
 ## reached over TLS (online_bridge.gd). The text ends up inside Lua code, so only hostname/IPv4 characters are accepted.
 static func parse_server(text: String) -> Dictionary:
@@ -556,7 +561,9 @@ static func lua_string(text: String) -> String:
 ## Saved = 1 / 0, whether this slot's game holds a save on this device (rom_library.gd save_info),
 ## -1 = not said. A game with none tells the partner with its NEW GAME pick; a game with one is not dragged into it (lib/screen.lua on_tm).
 ## `pair` = the game's pair id (8 hex, made by the portal when the game was created; "" = none yet): the host's Lua starts from it.
-static func checkpoints_call(dir: String, solo: bool, saved := -1, pair := "") -> String:
+## `proof` = what the pair proof needs (lua/lib/coop/pairproof.lua _pp_open): rand (random bytes as hex, never written anywhere), known
+## ({ pair id: the partner's name }) and same (both games are on this device).
+static func checkpoints_call(dir: String, solo: bool, saved := -1, pair := "", proof := {}) -> String:
 	var root := dir.replace("\\", "/")
 	if not root.ends_with("/"):
 		root += "/"
@@ -565,6 +572,13 @@ static func checkpoints_call(dir: String, solo: bool, saved := -1, pair := "") -
 	var said := "" if saved < 0 else (", saved = %s" % ("true" if saved > 0 else "false"))
 	if pair.length() == 8 and pair.is_valid_hex_number():
 		said += ", pair = \"%s\"" % pair.to_lower()
+	var known: Dictionary = proof.get("known", {})
+	if not known.is_empty():
+		said += ", known = { %s }" % ", ".join(known.keys().map(func(p: String) -> String: return "[%s] = %s" % [lua_string(p), lua_string(known[p])]))
+	if proof.get("same", false):
+		said += ", same = true"
+	if str(proof.get("rand", "")) != "":
+		said += ", rand = \"%s\"" % proof.rand
 	return "coop.checkpoints([==[%s]==], { solo = %s%s })" % [root, "true" if solo else "false", said]
 
 
@@ -894,6 +908,11 @@ static func asleep_step() -> String:
 	return Lang.t("Ask your partner to open Tetherwalk and leave it on the screen: a phone pauses an app that is behind another one, or with its screen off.")
 
 
+## A Windows host answers nobody until its firewall lets the app through, on the home network as on a virtual one
+static func firewall_step() -> String:
+	return Lang.t("On a Windows host, search Windows for \"Allow an app through Windows Firewall\" and tick Tetherwalk under both Private and Public.")
+
+
 ## Why a join at `host` failed, as {title ("" keeps the screen's own), steps}. `seen` is what a TCP line to it did (lan_find.gd tcp_state);
 ## `pair`: a Continue, which asked for a saved game and no code. `button`: the words of the screen's button that tries again.
 static func far_fail(host: String, seen: String, ifaces: Array, pair := false, button := "", shown := "") -> Dictionary:
@@ -929,7 +948,7 @@ static func far_fail(host: String, seen: String, ifaces: Array, pair := false, b
 		return {"title": Lang.t("This device is not on the virtual network"), "steps": off}
 	return {"title": Lang.t("No answer from %s") % at, "steps": [Lang.t("Check that %s is on at your partner's end, and that you are both in the same network there.") % name,
 		Lang.t("Check that no firewall blocks the game."),
-		Lang.t("On a Windows host, search Windows for \"Allow an app through Windows Firewall\" and tick Tetherwalk under both Private and Public.")]}
+		firewall_step()]}
 
 
 ## What the Local game screen tells the player on this device (os_name: OS.get_name; "this device" because the screen

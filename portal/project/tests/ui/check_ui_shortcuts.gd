@@ -125,6 +125,8 @@ func phone() -> void:
 	ok("no_f1_on_a_phone", main.shortcuts_page == null)
 	main._open_shortcuts()
 	await frames()
+	var ground: ColorRect = main.shortcuts_page.get_node_or_null("ground")
+	ok("covers_what_is_behind", ground != null and ground.color.a == 1.0 and ground.get_global_rect().encloses(main.get_viewport_rect()))
 	ok("phone_touch_only", has_section("touch") and not has_section("keyboard") and not has_section("controller"))
 	ok("phone_double_tap", main.shortcuts_page.rows.any(func(r): return r[2] == "Double tap on the game picture"))
 	main.shortcuts_page.back()

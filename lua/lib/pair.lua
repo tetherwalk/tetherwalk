@@ -14,6 +14,7 @@ local mon = require("lib.mon")
 local mon_lib = mon
 local again = require("lib.again")
 local A, K = syms.addr, syms.const
+local PRINTER = require("lib.names")("sTextPrinters") -- printer 0: the message box
 
 local M = {}
 M.MON_BYTES = mon.BYTES            -- sizeof(struct Pokemon) of this game (100; 76 on a rebuilt game)
@@ -1071,7 +1072,8 @@ function Pair:pump(overworld, stub_free)
     -- sends its own, so the master's stub shares per player (patches/games/frlg.c share_flag, share_mon)
     self:tell({ t = "ps", sel = self.sel, sp = species_of(self.backup, self.sel), n = self.backup_count,
       r = self.o.id == 0 and rules.over(self.rules, self.host_rules) or nil, lt = self.lent and 1 or nil,
-      xs = K.RR_FLAG_EXP_SHARE and self.save:flag(K.RR_FLAG_EXP_SHARE) or nil })
+      xs = K.RR_FLAG_EXP_SHARE and self.save:flag(K.RR_FLAG_EXP_SHARE) or nil,
+      np = 1 }) -- this build can leave the parade of both parties out (patches/games/emerald.c pre_init)
     self.state = "ready"
   elseif self.state == "ready" and self.partner_sel then
     self.state = "queued"
@@ -1096,6 +1098,9 @@ function Pair:pump(overworld, stub_free)
     box:set_u8("PB_WILD", o.wild and 1 or 0)
     box:set_u8("PB_DUEL", o.duel or 0)
     box:set_u8("PB_DUEL_OUT", 0)
+    -- Emerald's parade of both parties goes only if both games leave it out: it exchanges a block and closes the link, so a
+    -- partner from a build without np (its "ps" has none) makes both parade
+    box:set_u8("PB_NOSHOW", self.partner_sel.np == 1 and 1 or 0)
     box:set_u8("RULES", o.duel and 0 or rules.encode(self.active_rules) | (self:trio3() and 16 or 0))
     if o.wild then
       self:_write_mon("WILD_A", unhex(o.wa))
@@ -1150,6 +1155,8 @@ function Pair:pump(overworld, stub_free)
   self:_switch_tick()
   self:_partner_tick()
   self:_down_tick()
+  self:_page_tick()
+  self:_cable_tick()
   if self.state == "heal" and stub_free then
     box:send({ cmd = mailbox.CMD.HEAL_PARTY, arg = 0 })
     self.state = "give"
@@ -1294,21 +1301,78 @@ end
 --- Read from the party alone, as above: in the joined game gBattleMons says nothing.
 function Pair:_down_tick()
   if not self.env.notify or self.state ~= "battle" or self.aborting or self.o.duel or self.down_said then return end
-  local party, own, mine, theirs = party_bytes(self.mem), false, false, false
-  for i = 0, K.PARTY_SIZE - 1 do
-    local one = party:sub(i * M.MON_BYTES + 1, (i + 1) * M.MON_BYTES)
+  -- one Pokemon at a time, this player's half first: the first one standing ends it, which is nearly every frame of a battle
+  local function at(i) return self.mem.readRange(A.gPlayerParty + i * M.MON_BYTES, M.MON_BYTES) end
+  local own, theirs = false, false
+  for i = self.base, self.base + K.MULTI_PARTY_SIZE - 1 do
+    local one = at(i)
     if mon.has(one) then
-      local here = i >= self.base and i < self.base + K.MULTI_PARTY_SIZE
-      own = own or here
-      if mon.hp(one) > 0 then
-        if here then mine = true else theirs = true end
-      end
+      if mon.hp(one) > 0 then return end
+      own = true
     end
   end
   -- not own: until the two games have traded parties the guest's Pokemon are still in slots 0-2 and its half is empty
-  if not own or mine or not theirs then return end
+  if not own then return end
+  for i = 0, K.PARTY_SIZE - 1 do
+    if i < self.base or i >= self.base + K.MULTI_PARTY_SIZE then
+      local one = at(i)
+      theirs = theirs or mon.has(one) and mon.hp(one) > 0
+    end
+  end
+  if not theirs then return end
   self.down_said = true
   self.env.notify(string.format(strings.get("note.all_down"), self:_who()))
+end
+
+-- struct TextPrinter (pret text.h): the wait counter, in use, the state; its states that wait at the end of a page
+local TP_WAITED, TP_ACTIVE, TP_STATE, TP_WAIT, TP_SCROLL_START = 0x16, 0x1B, 0x1C, 1, 3
+-- the count at which TextPrinterWaitAutoMode lets a page go (the same instruction in every language, and in Radical Red), and the
+-- count a page starts from here: FireRed's and LeafGreen's 120 (2 s) becomes Emerald's 49 (under 1 s)
+local PAGE_END = A.gQuestLogState and 120 or 49
+local PAGE_START = PAGE_END - 49
+local HELD_KEYS, KEYS_AB = 0x2C, 3 -- struct Main's heldKeys; A and B
+
+--- A link battle's text passes its pages by itself: the game counts frames and ignores the keys. Here the count of this player's
+--- own message box is moved on: it starts at Emerald's length in every game, and a new press of A or B ends it, as in a battle
+--- alone. Only this game's text goes faster. The two cannot part: the guest draws what the host's game sends, in its order, however
+--- far behind it is, and what needs an answer from both waits for both (patches/coop_battle_sync.h).
+function Pair:_page_tick()
+  if self.state ~= "battle" or not PRINTER then self.page_keys = nil return end
+  local m, keys = self.mem, self.mem.read16(A.gMain + HELD_KEYS) & KEYS_AB
+  local new = keys & ~(self.page_keys or keys) ~= 0
+  self.page_keys = keys
+  if m.read8(PRINTER + TP_ACTIVE) ~= 1 then return end
+  local st, n = m.read8(PRINTER + TP_STATE), m.read8(PRINTER + TP_WAITED)
+  if st < TP_WAIT or st > TP_SCROLL_START then return end
+  local to = new and PAGE_END or PAGE_START
+  if n < to then m.write8(PRINTER + TP_WAITED, to) end
+end
+
+-- struct Task (pret include/task.h): func, isActive, prev, next, priority, data[16]; and the two words of the battle's
+-- sending task (Task_HandleSendLinkBuffersData): data[11] its state, data[13] the frames it still waits
+local TASK, TASKS, T_ACTIVE, T_PREV, SEND_STATE, SEND_PAUSE = 0x28, 16, 4, 5, 8 + 11 * 2, 8 + 13 * 2
+local SEND_NEXT, PAUSE = 3, 5 -- the state that sends the next block; the frames the game waits before it
+
+--- Between two blocks of a battle the game waits 5 frames on purpose, for the other side of a real cable. Here a block waits
+--- in the queue until the game on the other side can take it (patches/coop_pair_battle.h), so the wait is cut: some 10 to 15
+--- seconds of a FireRed pair battle. The sending task is the one made just before the task that receives.
+function Pair:_cable_tick()
+  local recv = A.Task_HandleCopyReceivedLinkBuffersData
+  if self.state ~= "battle" or not recv then return end
+  local m = self.mem
+  for i = 0, TASKS - 1 do
+    local t = A.gTasks + i * TASK
+    if m.read8(t + T_ACTIVE) == 1 and m.read32(t) == (recv | 1) then
+      local prev = m.read8(t + T_PREV)
+      if prev >= TASKS then return end
+      local s = A.gTasks + prev * TASK
+      local wait = m.read16(s + SEND_PAUSE)
+      if m.read8(s + T_ACTIVE) == 1 and m.read16(s + SEND_STATE) == SEND_NEXT and wait > 0 and wait <= PAUSE then
+        m.write16(s + SEND_PAUSE, 0)
+      end
+      return
+    end
+  end
 end
 
 -- The caught Pokémon, to the thrower: party or, if full, box (GiveMonToPlayer, like givecaughtmon).

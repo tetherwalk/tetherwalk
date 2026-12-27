@@ -4,7 +4,7 @@
 // on Emerald, Pewter City's lass on FireRed). A below him, B to his right.
 // (1) both games show him on the same tile;
 // (2) A talks to him: in B's game he stays on his tile, faces A's ghost (down) and is held (busy) while A's talk lasts;
-// (3) B's A on him meanwhile is refused (no script starts in B) and B is told "<partner> is talking to them.";
+// (3) B's A on him meanwhile is refused (no script starts in B) and B is told why (the `npc.busy` text);
 // (4) A's talk ends: he is released in B within a network delay;
 // (5) B talks to him now: the talk starts, and in A's game he faces B's ghost (right) and is held; after B's talk he has his own
 // movement type back in A's game;

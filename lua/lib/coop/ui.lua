@@ -90,9 +90,11 @@ end
 function Coop:_invite_send(pos, p, ask)
   if self.free or not self:_partner_ok() then return end
   local o = self.invite_out
-  if o and o.p == p and (o.ask == (ask == true) or o.ok) then return end
+  local said -- a trio: accepted while a seat was away that is back and never answered; only that one is asked
+  if o and o.p == p and o.ok and ask and self.trio and self:_trio_invite_lacks(o) then said = o.oks
+  elseif o and o.p == p and (o.ask == (ask == true) or o.ok) then return end
   local new = { s = self.invite_n + 1, p = p, at = { group = pos.group, map = pos.map, x = pos.x, y = pos.y }, ask = ask == true }
-  local to = self.trio and self:_trio_invite_to(new, ask) or nil -- a trio: those missing
+  local to = self.trio and self:_trio_invite_to(new, ask, said) or nil -- a trio: those missing
   -- a trio's only missing seat is not in the room: an "iv" with no `to` would invite the one already here
   if self.trio and not next(new.need) then return end
   self.invite_n, self.invite_out = new.s, new
@@ -129,6 +131,8 @@ function Coop:_on_invite_clear(msg, from)
     local i = self.invite_in
     self.invite_in = i.also and { s = i.also.s, p = i.p, go = false, ask = true, from = i.also.from } or nil -- the other one still asks
     if msg.why == "away" then self:notify(say("note.invite_away_them", who)) end
+  elseif self.invite_in and self.invite_in.also and self.invite_in.also.s == s and self.invite_in.also.from == from then
+    self.invite_in.also = nil -- a trio: the other of the two askers took its question back
   elseif self.invite_next and self.invite_next.s == s and self.invite_next.from == from then -- not shown yet
     self.invite_next = nil
   end

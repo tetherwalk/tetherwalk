@@ -5,6 +5,7 @@
 # sets its own Origin, does the v2 handshake and decodes what comes back. It steers this script through a command file, one word a line:
 #   change  -> this player's first Pokémon loses HP (a new Party) and one more of them falls (a PokemonDeath and a GraveyardUpdate)
 #   hp <n>  -> this player's first Pokémon has n HP (the rate test sends several within a quarter second)
+#   hoenn   -> both players' parties become Pokémon numbered past 251 (the game's own numbers), the second one's first being an egg
 #   off     -> the switch goes off (live sockets are closed, a new one is refused)
 #   quit
 # Prints "PLWS ready <port>" when listening and "PLWS done" at the end. Never run by the portal; excluded from the export (tests/).
@@ -74,6 +75,11 @@ func _process(_dt: float) -> bool:
 			feed.graveyard.append(fallen)
 		elif c.begins_with("hp "):
 			feed.me.party[0].hp = int(c.substr(3))
+		elif c == "hoenn":
+			# the game's own numbers: Torchic 280, Gardevoir 394 / Mudkip 283, Shedinja 303
+			feed.me.party = [_mon(280, "TORCHIC"), _mon(394, "GARDEVOIR")]
+			feed.partner.party = [_mon(283, "MUDKIP"), _mon(303, "SHEDINJA")]
+			feed.partner.party[0].merge({"egg": true, "type_ids": [11], "types": ["WATER"]}, true)
 		elif c == "off":
 			control.set_pokelink(false)
 		elif c == "quit":
@@ -81,3 +87,8 @@ func _process(_dt: float) -> bool:
 			return true
 		print("PLWS did %s" % c)
 	return false
+
+
+func _mon(species: int, name: String) -> Dictionary:
+	return {"species": species, "name": name, "nick": "", "level": 5, "hp": 20, "max": 20, "status": [], "shiny": false, "egg": false,
+		"pid": species * 1000, "gender": "", "held_item": 0, "type_ids": [], "types": [], "nature_id": -1, "nature": "", "item_name": ""}

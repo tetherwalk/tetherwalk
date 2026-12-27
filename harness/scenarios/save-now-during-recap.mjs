@@ -18,7 +18,7 @@ import { lua } from './joint-save.mjs';
 export const title = 'Save now while the Quest Log recap plays (FireRed family): the save gate must be closed, a checkpoint must not be taken';
 export const unlocked = true;
 
-const newest = (e) => lua(e, 'coop.client.cp.idx.solo[1] and coop.client.cp.idx.solo[1].id or ""');
+const newest = (e) => lua(e, 'coop.client.cp.idx.hand[1] and coop.client.cp.idx.hand[1].id or ""');
 
 export default async function (t, states) {
   const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot });

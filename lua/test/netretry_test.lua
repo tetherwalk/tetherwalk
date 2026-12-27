@@ -78,6 +78,45 @@ function T.reconnecting_ends_with_a_join()
   assert(w.c.in_room and w.c.reconnect_at == nil, "back in the room: not reconnecting any more")
 end
 
+-- "reconnecting" (the app's "This device lost the connection") is this client's own connection: a partner who says nothing for
+-- minutes (choosing an attack) does not set it, at any game speed, while the server answers; a server gone silent does
+function T.only_a_lost_connection_is_reconnecting()
+  for _, speed in ipairs({ 1, 4 }) do
+    local w = setup(); w.clocked(speed); w.host()
+    local partner = w.relay.socket()
+    partner:connect(); partner:send(json.encode({ t = "join", room = w.c.room }) .. "\n")
+    w.frames(3)
+    assert(w.c.partner_present, "the partner is in")
+    local made = w.made
+    for _ = 1, 180 do
+      w.seconds(1)
+      assert(w.c.in_room and w.c.reconnect_at == nil, "a silent partner is not a lost connection")
+    end
+    assert(w.made == made, "the same connection all along")
+    w.relay.handle = function() end -- now the line is dead: nothing this client sends gets an answer
+    w.seconds(40)
+    assert(not w.c.in_room and w.c.reconnect_at, "a dead line is")
+  end
+end
+
+-- A room nobody played in for two hours is put away by the relay, which tells its players and closes their lines: the game goes back
+-- to its own seat by itself, and the notice is given once for each time
+function T.a_room_put_away_as_idle_is_joined_again_by_itself()
+  local w = setup(); w.host()
+  local code = w.c.room
+  for time = 1, 3 do
+    w.c.sock.inbox[#w.c.sock.inbox + 1] = json.encode({ t = "error", code = "room_idle", msg = "x" }) .. "\n"
+    w.frames(1)
+    w.drop()
+    assert(w.until_connect(Coop.RECONNECT_EVERY * 3), "asks again, time " .. time)
+    w.frames(3)
+    assert(w.c.in_room and w.c.room == code and w.sent[#w.sent].t ~= "create", "back in its room, time " .. time)
+  end
+  local n, text = 0, require("lib.strings").get("note.room_idle")
+  for _, note in ipairs(w.notes) do if note == text then n = n + 1 end end
+  assert(n == 3, "told once each time, not " .. n)
+end
+
 function T.leaving_stops_reconnecting()
   local w = setup(); w.host(); w.drop()
   w.c:leave()
@@ -413,6 +452,65 @@ function T.a_pair_key_is_only_taken_from_a_relay_that_keeps_them()
   assert(asked == 0 and at == nil, "nothing is asked of a relay that would only forward it")
   got, asked, at = key_from_partner(true)
   assert(#got == 1 and asked == 1 and at, "the relay's own answer is taken")
+end
+
+-- "ok" from the relay: both hold the same pair key, so the partner is the one of that entry of the friends list
+function T.the_portal_is_told_that_both_hold_the_same_pair_key()
+  for _, keeps in ipairs({ true, false }) do
+    local w = setup()
+    w.relay.ga = keeps
+    local got = {}
+    w.env.pair = function(e) got[#got + 1] = e.code .. ":" .. tostring(e.room) end
+    w.c:pair_have(("ab"):rep(32))
+    w.host()
+    local p = w.relay.socket()
+    p:connect("127.0.0.1", 7777)
+    p:send(json.encode({ t = "join", room = w.c.room, v = Coop.PROTO, ga = true }) .. "\n")
+    w.frames(3)
+    got = {}
+    w.c:_handle({ t = "pairkey", ok = true })
+    assert(table.concat(got, ",") == (keeps and "pair_same:" .. w.c.room or ""), "an older relay would only forward the partner's word: " .. table.concat(got, ","))
+  end
+end
+
+-- "Remove player" in an online room (docs/protocol.md "Removing a player"): only the host asks; the relay's answer drops the pair
+-- key this game asked with and tells the portal the new invitation code
+function T.only_the_host_removes_and_the_answer_drops_the_pair_key()
+  local w = setup()
+  local told = {}
+  w.env.pair = function(e) told[#told + 1] = e end
+  w.c:pair_have(("cd"):rep(32))
+  assert(not w.c:remove(1), "no room yet")
+  w.host()
+  w.c.is_host = false
+  assert(not w.c:remove(1) and w.count("remove") == 0, "a guest does not ask")
+  w.c.is_host = true
+  assert(w.c:remove(1) and w.count("remove") == 1 and w.sent[#w.sent].seat == 1)
+  w.c:_handle({ t = "removed", seat = 1, invite = "NEWC" })
+  local e = told[#told]
+  assert(e and e.code == "removed" and e.invite == "NEWC" and e.seat == 1 and e.room == w.c.room, "the portal is told")
+  assert(w.c.pk == "" and w.c.pk_at == nil, "the old pair key is not said again")
+end
+
+-- The removed player: nothing is retried, with or without the portal telling the client to leave
+-- The mod keeps its usual retry: the app, which hears why, makes it leave (screens/game_flow.gd _removed_by_host)
+function T.a_removed_player_does_not_come_back_once_the_app_leaves()
+  local w = setup(); events(w); w.host()
+  w.c.sock.inbox[1] = json.encode({ t = "error", code = "removed" }) .. "\n"
+  w.frames(1)
+  local said
+  for _, e in ipairs(w.events) do if e.code == "server_refused" then said = e.reason end end
+  assert(said == "removed", "the portal hears why: " .. tostring(said))
+  w.c:leave()
+  assert(not w.c.in_room and w.c.link == nil and w.c.reconnect_at == nil and not w.until_connect(3000), "stays out")
+end
+
+-- The host's app was closed: the seat secret it kept leads back into the room's own code, which alone answers no more
+function T.a_join_can_show_the_seat_secret_kept_from_before()
+  local w = setup()
+  assert(w.c:join("AB23", "127.0.0.1", 7777, nil, "secret1"))
+  w.frames(2)
+  assert(w.sent[1].t == "join" and w.sent[1].k == "secret1", "the secret goes with the join")
 end
 
 return T

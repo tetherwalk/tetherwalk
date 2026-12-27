@@ -400,8 +400,7 @@ const PLACES = {
     pair: { a: 89, b: 105, names: 'Ben + Colton', levels: [11, 10], party: '11,11,10,10,10', tame: 2, share: 148, prize: '(176 from Ben + 120 from Colton) / 2 = 148' },
     loose: null,
     // Pewter City Gym (6:2): Brock at (6,5) facing south, Liam at (3,8) facing east (sight: row 8); B behind A, out of his row
-    // showcase false: design A skips CB2_PreInitMultiBattle's party showcase, so gMultiPartnerParty stays empty
-    gym: { group: 6, map: 2, a: [6, 6], b: [6, 7], leader: 414, partner: 142, names: 'Brock + Liam', mons: [2, 2], showcase: false,
+    gym: { group: 6, map: 2, a: [6, 6], b: [6, 7], leader: 414, partner: 142, names: 'Brock + Liam', mons: [2, 2],
       share: 810, prize: '(1400 from Brock + 220 from Liam) / 2 = 810' },
     // FireRed cancels by itself an evolution into a species above Mew while the National Pokédex is off (pret
     // evolution_scene.c): Treecko would never become Grovyle, so the evolver is Kanto's Bulbasaur
@@ -516,6 +515,7 @@ PLACES.rr41 = { ...PLACES.bpre,
   blocksStay: 'measured in save-block-pointers: three wild battles in a row kept SaveBlock1 and SaveBlock2 where they were',
   // the battle's party screen is CFRU's two-column multi layout, as on other CFRU builds (own 0, 2, 3; partner 1, 4, 5): RIGHT walks every slot
   partyNext: 'RIGHT',
+  uTurn: 442, // MOVE_UTURN (CFRU): a damaging move after which the user leaves
   // NPC sync: Radical Red moved Pallet Town's fat man to (19,17) (lid 2, wander 6 x 2), out of the object view at the
   // start tile (6,8), so npc-sync-walkers walks both players to (10,12), which holds him and the sign lady (lid 1, (3,10)); Viridian City's youngster
   // (lid 6) faces down here and its looker (lid 4, (21,6)) and boy (lid 7, (16,22)) are never in one view, so npc-sync-busy-maps's busy map is

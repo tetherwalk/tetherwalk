@@ -35,7 +35,7 @@ const WATCH = `local c = coop.client
     end
   end)
   return tostring(probe)`;
-const WRITER = `local c, P = coop.client, require("lib.flagpolicy")
+export const WRITER = `local c, P = coop.client, require("lib.flagpolicy")
   local W = { ids = {}, want = {}, i = 0, on = true, writes = 0 }
   _G.FLAG_WRITER = W
   for id = ${FIRST}, ${FIRST + COUNT - 1} do if P.flag(id) == 1 then W.ids[#W.ids + 1] = id; W.want[id] = c.save:flag(id) end end
@@ -50,7 +50,7 @@ const WRITER = `local c, P = coop.client, require("lib.flagpolicy")
   end)
   return tostring(#W.ids)`;
 const WANT = 'local o = {}; for _, id in ipairs(FLAG_WRITER.ids) do o[#o + 1] = FLAG_WRITER.want[id] end; return table.concat(o)';
-const HAVE = (ids) => `local o = {}; for _, id in ipairs({${ids}}) do o[#o + 1] = coop.client.save:flag(id) end; return table.concat(o)`;
+export const HAVE = (ids) => `local o = {}; for _, id in ipairs({${ids}}) do o[#o + 1] = coop.client.save:flag(id) end; return table.concat(o)`;
 
 export default async function (t, states) {
   t.note('invented setup: A crosses maps by the bench\'s teleport (the game\'s own warp command); B\'s trainer flags are written by hand, one a frame');

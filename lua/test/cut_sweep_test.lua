@@ -699,7 +699,7 @@ end
 -- lost or doubled, the trade both had saved is undone
 function T.known_back_past_a_trade_both_saved()
   known("no checkpoint of the save both have", try(repair({ i = 12, V = "b", len = "long" }, "trade a", "b"),
-    { i = 7, V = "a", way = "both", len = "long", after = "apart", how = "ab" }))
+    { i = 9, V = "a", way = "both", len = "long", after = "apart", how = "ab" }))
 end
 
 -- The whole search: every phase, every message, every kind of cut; then CONTINUE with a hurried player. Reds are listed, not raised

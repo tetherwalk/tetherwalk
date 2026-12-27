@@ -18,8 +18,9 @@ const FRLG = /^(bpr|bpg|rr)/.test(REC.id);
 const WHO = FRLG
   ? [{ name: 'Brock', group: 6, map: 2, at: [6, 6], key: 'UP', id: 414, near: [6, 8] },
      { name: 'Picnicker Kelsey', group: 3, map: 44, at: [22, 9], key: 'UP', id: 153, near: [22, 10] },
-     // the League's rooms: Radical Red keeps one trainer per difficulty there, so the row's flag is the room's own (0x4B8)
-     ...(REC.id === 'rr41' ? [{ name: 'Lorelei', group: 1, map: 75, at: [6, 6], key: 'UP', id: 410, done: 0x4B8, near: [6, 8] }] : [])]
+     // the League's rooms: Radical Red keeps one trainer per difficulty there, so the row's flag is the room's own (0x4B8).
+     // The room walks who comes in five steps up, once, as soon as the partner is there: `enter` is where A comes in then
+     ...(REC.id === 'rr41' ? [{ name: 'Lorelei', group: 1, map: 75, at: [6, 6], key: 'UP', id: 410, done: 0x4B8, near: [6, 8], enter: [6, 11] }] : [])]
   : [{ name: 'Roxanne', group: 11, map: 3, at: [5, 3], key: 'UP', id: 265, near: [5, 5] }];
 
 const boxb = async (e, n) => Number(await e.lua(`return coop.client.box:u8("${n}")`));
@@ -39,9 +40,9 @@ export default async function (t, states) {
     try {
       await d.connect();
       for (const e of [d.A, d.B]) for (let i = 0; i < 2; i++) await givePokemon(e, { species: SPECIES.TORCHIC ?? 280, level: 50, exp: 117360, hp: 200, stat: 300, moves: [[57, 15]], slot: i, count: 2 });
-      await warpVia(d.A, w.group, w.map, ...w.at, { key: PLACE.doorKey ?? 'UP', adv: (n) => d.step(n) });
+      await warpVia(d.A, w.group, w.map, ...(near && w.enter ? w.enter : w.at), { key: PLACE.doorKey ?? 'UP', adv: (n) => d.step(n) });
       if (near) await warpVia(d.B, w.group, w.map, ...w.near, { key: PLACE.doorKey ?? 'UP', adv: (n) => d.step(n) });
-      await d.step(90);
+      await d.step(200); // past the pause between two notices (NOTICE_EVERY): standing in another trainer's sight already told one
       const from = d.A.logs.length, label = `${w.name}, partner ${near ? 'near' : 'far'}`;
       t.check(`${label}: the gate is ${near ? 'open' : 'closed'}`, (await boxb(d.A, 'GATE_CLOSED')) === (near ? 0 : 1), await snap(d.A));
       await talk(d, w);

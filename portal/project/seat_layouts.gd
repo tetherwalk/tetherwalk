@@ -93,6 +93,37 @@ static func one_view(view: Vector2, n: int, insets: Array) -> Dictionary:
 	return {"rects": rects, "kind": "corner"}
 
 
+const TOUCH := 1.5 # pictures this close (window pixels) to each other read as one
+
+
+## The lines that tell two pictures apart: one along the edge two seats share, only where their game pictures both reach it (nothing
+## between them). rects: every seat's rectangle (empty: not shown); pics: every seat's game picture in window pixels (empty: none);
+## width: the line's. Seats that do not share an edge (hidden, or a small view over another) get none.
+static func dividers(rects: Array, pics: Array, width: float) -> Array:
+	var out := []
+	for i in rects.size():
+		for j in rects.size():
+			var a: Rect2 = rects[i]
+			var b: Rect2 = rects[j]
+			if i == j or not a.has_area() or not b.has_area() or not (pics[i] as Rect2).has_area() or not (pics[j] as Rect2).has_area():
+				continue
+			for axis in 2: # 0: a is left of b; 1: a is above b
+				var other := 1 - axis
+				if absf(a.end[axis] - b.position[axis]) > TOUCH or (pics[j] as Rect2).position[axis] - (pics[i] as Rect2).end[axis] > TOUCH:
+					continue
+				var from := maxf(a.position[other], b.position[other])
+				var to := minf(a.end[other], b.end[other])
+				if to - from <= TOUCH:
+					continue
+				var line := Rect2()
+				line.position[axis] = roundf(a.end[axis] - width / 2.0)
+				line.position[other] = roundf(from)
+				line.size[axis] = width
+				line.size[other] = roundf(to) - roundf(from)
+				out.append(line)
+	return out
+
+
 # A trio battle. The two fighters get the big tiles (the top RESERVE_SPLIT of the window: side by side in a wide window, stacked
 # in a tall one) and the reserve a smaller tile centred under them, at its own 3:2 shape. fighters: the two seats that fight (in
 # order); reserve: the seat that watches. Seats not named stay empty (not shown). Returns {rects: [...], kind: "top_side" | "top_stacked"}.

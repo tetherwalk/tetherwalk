@@ -934,7 +934,7 @@ local function npc_talk_case(net, seed, tA, tB, lenA, lenB)
       check((x.refused or 0) >= 1, name, x.who .. " was refused")
     end
     local told = 0
-    for _, n in ipairs(x.env.notices) do if type(n) == "table" and n.t:find("is talking to them", 1, true) then told = told + 1 end end
+    for _, n in ipairs(x.env.notices) do if type(n) == "table" and n.t:find("is talking to this person", 1, true) then told = told + 1 end end
     check((x.refused or 0) == 0 or told >= 1, name, x.who .. " is told why")
     check(told == 0 or (x.refused or 0) >= 1, name, x.who .. " told without a refusal")
     local B, O = mailbox.ADDR, mailbox.OFF

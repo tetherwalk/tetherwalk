@@ -34,6 +34,18 @@ function Coop:_scene_tick(speech)
   sc.who = self:_partner_name() -- for the join's wait text (story.wait_partner)
   -- the "both" rounds wait for every seat here (none in a duo, also after a trio room)
   if self.trio then sc.need, sc.seat = self:_trio_present(), self.seat else sc.need, sc.seat = nil, nil end
+  if sc.need then -- a seat that is back may have missed this game's part of the scene
+    local seen = {}
+    for _, s in ipairs(sc.need) do
+      seen[s] = true
+      local msg = not (self.sc_seen and self.sc_seen[s]) and sc:seat_back()
+      if msg then
+        msg.to = s
+        self:send(msg)
+      end
+    end
+    self.sc_seen = seen
+  end
   if speech then
     sc.shared = sc:partner_in_speech()
     if sc.need then sc.need = sc:speech_need(sc.need) end
@@ -150,11 +162,13 @@ function Coop:_tune_knobs_tick()
   local pair_battle = pr.state == "battle" and pr.o ~= nil
   local r = pair_battle and pr.active_rules or self:_rules()
   local ctx
-  if type(r) == "table" and (r.trainer_ai or "original") == "original" then
+  -- the runner plays on the game that runs the battle, against trainers: elsewhere no context, so nothing is worked out every frame
+  local idle = pair_battle and (pr.o.id ~= 0 or pr.o.wild or pr.o.duel)
+  if not idle and type(r) == "table" and (r.trainer_ai or "original") == "original" then
     local level = pair_battle and rules.pair_level(r) or r.ai_level
     local owned = pair_battle and aiplus_play.wanted(r, pr.o, aiplus_play.capable()) or (not pair_battle and self.aiplus_solo_want == true)
     -- Custom's categories take their own level (tweaks.level_of), read by the runner at the battle's first frame
-    ctx = { level = level, slave = pair_battle and (pr.o.id ~= 0 or not not (pr.o.wild or pr.o.duel)), owned = owned,
+    ctx = { level = level, owned = owned,
       level_of = function(id) return tweaks.level_of(r, level, id) end }
     local o = pair_battle and pr.o
     if o and o.a then
@@ -175,7 +189,7 @@ function Coop:_tune_knobs_tick()
   -- trainer's level (Custom: its category's) wants it (k.v.hook); this decides where the hook can run.
   local want, solo = false, not pair_battle
   local v = k.v
-  if ctx and not ctx.slave and not ctx.owned and aiplus_play.capable() and tune.wants_search(v) then
+  if ctx and not ctx.owned and aiplus_play.capable() and tune.wants_search(v) then
     local key = pair_battle and pr.o or SOLO
     if self.knobs_o ~= key then
       self.knobs_o = key

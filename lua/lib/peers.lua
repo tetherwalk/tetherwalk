@@ -22,7 +22,7 @@ M.CLASSES = {
   fq = "broadcast",
   tw = "broadcast",
   tx = "broadcast",
-  ts = "broadcast", th = "broadcast", tm = "broadcast", ig = "broadcast", te = "broadcast",
+  ts = "broadcast", th = "broadcast", tm = "broadcast", ig = "broadcast", te = "broadcast", td = "broadcast",
   ru = "broadcast", ro = "broadcast", rt = "broadcast", rd = "broadcast", ck = "broadcast", cl = "broadcast", sc = "broadcast",
   sk = "broadcast", iv = "broadcast", ix = "broadcast", iy = "broadcast", sf = "broadcast", sf_no = "broadcast", sb = "broadcast", sb_a = "broadcast", lf = "broadcast", pk = "broadcast",
   bb = "broadcast",
@@ -47,15 +47,17 @@ M.CLASSES = {
   hi = "barrier", state = "barrier",
   sv = "barrier", sr = "barrier", sg = "barrier", sx = "barrier", sd = "barrier",
   kl = "barrier", kp = "barrier", kq = "barrier", ky = "barrier", kg = "barrier", kn = "barrier", kd = "barrier", kx = "barrier", ku = "barrier",
-  kw = "barrier", kz = "barrier",
+  kw = "barrier", kz = "barrier", kv = "barrier", kk = "barrier", kr = "barrier",
   zq = "barrier", zr = "barrier", zg = "barrier", zx = "barrier", zn = "barrier", zu = "barrier", zb = "barrier", tb = "barrier",
 }
 -- The relay's own messages: never classed (the relay answers them, they never reach a game)
-M.RELAY = { create = true, join = true, leave = true, ping = true, view = true, meet = true, pairkey = true }
+M.RELAY = { create = true, join = true, leave = true, ping = true, view = true, meet = true, pairkey = true, remove = true }
 
 -- What the host alone acts on: a guest sends these to seat 0 (the checkpoints' hello, take and load answers and requests; a
 -- settings request; a pick's claim, )
-M.TO_HOST = { kl = true, ky = true, kd = true, kw = true, ku = true, rq = true, sk = true }
+M.TO_HOST = { kl = true, ky = true, kd = true, kw = true, ku = true, kv = true, kk = true, kr = true, rq = true, sk = true }
+-- What the host alone says of the checkpoints: a guest does not take it from the other guest
+M.OF_HOST = { kp = true, kq = true, kg = true, kn = true, kx = true, kz = true, kv = true, kk = true, kr = true }
 -- Answers to the one seat that asked: the host's refusal of a checkpoint request (kz) and of a settings request (ra)
 M.TO_ASKER = { kz = true, ra = true }
 

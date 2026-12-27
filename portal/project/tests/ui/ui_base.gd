@@ -660,7 +660,8 @@ func perf_screen() -> void:
 	await process_frame
 	var view: Vector2 = root.get_visible_rect().size
 	var worst := ""
-	for text in ["Room HVW5 (you host). Partner: connected", "Room HVW5 (you host). Partner: disconnected (game paused)", "Connection lost. Reconnecting..."]:
+	for text in ["Room HVW5 (you host). Partner: connected", "Room HVW5 (you host). Partner: disconnected (game paused)", "This device lost the connection. Reconnecting by itself...",
+			"No connection to your partner's device. Trying again by itself..."]:
 		main.hud.text = text
 		await process_frame
 		await process_frame

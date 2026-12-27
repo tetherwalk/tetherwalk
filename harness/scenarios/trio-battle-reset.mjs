@@ -71,7 +71,8 @@ export default async function (t, states) {
         // out of A's row: a partner's sprite on the tile to A's left stops A, who would then talk to it
         // (PLACE.trainer.aside: the steps, where another trainer watches one of the two sides)
         const steps = PLACE.trainer.aside?.[e.name];
-        if (steps) for (const dir of steps) await d.walk(e, dir, 1);
+        // on a slow network the partner's figure may still be drawn on the tile it has just left: press again, as a player does
+        if (steps) for (const dir of steps) for (let i = 0, was = posStr(await pos(e)); i < 8 && posStr(await d.walk(e, dir, 1)) === was; i++) await d.step(30);
         else for (const dir of ['DOWN', 'UP', 'DOWN', 'UP']) if ((await pos(e)).y === PLACE.trainer.y) await d.walk(e, dir, 1);
       }
       await d.step(120);

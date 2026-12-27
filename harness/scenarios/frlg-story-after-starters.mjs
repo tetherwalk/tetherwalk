@@ -48,8 +48,8 @@ async function sendOutKey(e) {
   const slot = await e.r8(PARTY_CURSOR);
   return slot < 6 && (await e.r16(PLAYER_PARTY + slot * 100 + 86)) === 0 ? KEY.RIGHT : KEY.A;
 }
-export async function playBoth(d, done, seen = null) {
-  for (let used = 0; used < BOUND; used += 18) {
+export async function playBoth(d, done, seen = null, bound = BOUND) {
+  for (let used = 0; used < bound; used += 18) {
     const ok = [];
     for (const e of [d.A, d.B]) ok.push((await free(e)) && (await done(e)));
     if (ok[0] && ok[1]) return used;

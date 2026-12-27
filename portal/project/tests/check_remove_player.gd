@@ -69,6 +69,7 @@ class Shell extends Control:
 	var roms_ctl := Ctl.new()
 	var panels_ctl := Ctl.new()
 	var flow_ctl: RefCounted
+	var playing_local := true # every case here is a Local game
 
 
 func _row(name: String, ok: bool) -> void:

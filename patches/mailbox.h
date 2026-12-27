@@ -152,6 +152,9 @@
  * alone. The code cancels a story start that is not its own CMD_SCENE (BLOCKED_KIND 4) and Lua agrees a joint start. */
 #define MB_OFF_LOCKSTEP      0x654 /* u8   Lua: 1 = lock-step on (together, partner connected) */
 #define MB_OFF_STORY_N       0x655 /* u8   Lua: entries in STORY_LIST */
+/* Pair battle entry. Lua sets it before every CMD_PAIR_BATTLE: 1 = the partner's game leaves the parade of both parties
+ * out too (its "ps" says np). Emerald only: FireRed never parades. */
+#define MB_OFF_PB_NOSHOW     0x656 /* u8 */
 #define MB_OFF_STORY_LIST    0x658 /* STORY_MAX x u32: Lua: the current map's story scripts (start addresses) */
 #define STORY_MAX            32
 #define MB_OFF_UI_SCRIPT     0x6D8 /* 8 bytes: Lua: the per-player step's stand-in (waitstate; goto) */
@@ -282,6 +285,10 @@
                               the map offset); arg low nibble 1 = open, 2 = close, high nibble = the ghost's facing (an open that finds no door
                               there tries the tile ahead). CMD_RESULT 0 = animated on x, y, 2 = on the tile ahead, 1 = no door. Needs no object
                               and starts no script. Only where the ROM's data name both functions */
+#define CMD_CROWN       25 /* the Final Duel's crown over an object (made from the game's icon of item gfx (Lua draws our crown on it), followed by the stub): arg 1 = make it
+                              over object slot obj, moved x, y pixels from the object's sprite (CMD_OBJ out = the sprite id); refused
+                              (CMD_RESULT 1) during a fade, or when it would take the last free sprite palette; arg 0 = destroy sprite
+                              obj and free its tiles and palette. Only where the ROM's data name the item icon function */
 #define CMD_SET_GENDER  19 /* arg = gender: Player 2 becomes Player 1's character (the avatar changes if on foot) */
 #define CMD_PC          20 /* arg = 0 Pokémon storage, 1 item storage: the native PC screens from anywhere; CMD_RESULT 1 = busy */
 #define CMD_SCENE       21 /* the partner's one-time scene (SCENE_GO) in this game, as the field starts one: controls locked and
@@ -308,6 +315,6 @@
  * the hook entries in this order (STUB_HOOKS in lua/lib/mailbox.lua). */
 #define STUB_MAGIC   0x54535043u /* "CPST" */
 #define STUB_VERSION 30u
-#define STUB_HOOK_COUNT 57u
+#define STUB_HOOK_COUNT 58u
 
 #endif

@@ -244,6 +244,16 @@ func _handlers() -> void:
 			if j.parse(t) == OK and j.data is Dictionary:
 				voice.state = VoiceChat.State.ON
 				voice.on_line(j.data))
+	# a room has three seats at most: a partner that names others leaves nothing behind and gets no answer
+	voice._peer_input.clear()
+	voice._peer_pk.clear()
+	var said := [0]
+	voice.send_line = func(_m): said[0] += 1
+	for i in 50:
+		voice.on_line({"t": "vc", "k": "in", "seat": 3 + i})
+		voice.on_line({"t": "vc", "k": "pk", "seat": 3 + i, "pk": hex})
+	ok("voice_seats_outside_the_room", voice._peer_input.is_empty() and voice._peer_pk.is_empty() and said[0] == 0,
+			"%d kept, %d answers" % [voice._peer_input.size() + voice._peer_pk.size(), said[0]])
 	voice.free()
 
 

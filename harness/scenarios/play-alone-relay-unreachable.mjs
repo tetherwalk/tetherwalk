@@ -14,7 +14,7 @@ import { KEY } from '../lib/emu.mjs';
 import { msgRe } from '../lib/msg.mjs';
 
 const lua = (e, x) => e.lua(`return tostring(${x})`);
-const newest = (e) => lua(e, 'coop.client.cp.idx.solo[1] and coop.client.cp.idx.solo[1].id or ""');
+const newest = (e) => lua(e, 'coop.client.cp.idx.hand[1] and coop.client.cp.idx.hand[1].id or ""');
 const press = (e) => lua(e, 'coop.cp_save_solo()');
 const refused = (e, from) => e.logs.slice(from).filter((l) => /not saved: /.test(l)).length;
 const noticed = (e, from) => { const re = msgRe('note.cp_no_save'); return e.logs.slice(from).filter((l) => re.test(l)).length; };

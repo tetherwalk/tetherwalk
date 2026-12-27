@@ -11,8 +11,9 @@ local flagsync = require("lib.flagsync")
 local mailbox = require("lib.mailbox")
 local trade = require("lib.trade")
 local policy = require("lib.flagpolicy")
+local challenge = require("lib.challenge")
 local syms = require("data.symbols")
-local A = syms.addr
+local A, K = syms.addr, syms.const
 local T = {}
 
 local here = debug.getinfo(1, "S").source:sub(2):gsub("\\", "/"):match("^(.*)/[^/]*$") or "."
@@ -27,7 +28,7 @@ local function trio(n, opts)
   opts = opts or {}
   local relay = F.trio_relay()
   local w = { relay = relay, env = {}, c = {} }
-  local spots = { { 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 1, 1 }, { 0, 9, 14, 10, 1, 0 } }
+  local spots = opts.spots or { { 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 1, 1 }, { 0, 9, 14, 10, 1, 0 } }
   for i = 1, 3 do
     local env = F.rom_env()
     F.game_boot(env, table.unpack(spots[i]))
@@ -142,6 +143,69 @@ local function routed(w, t, from, i)
       return table.concat(e.to, ","), e.msg
     end
   end
+end
+
+-- the host asks for a locked rule of a started game: one guest's word decides it for the three
+function T.one_guests_answer_to_a_locked_rule_closes_the_others_question()
+  for _, yes in ipairs({ true, false }) do
+    local w = trio()
+    for _, c in ipairs(w.c) do
+      c.screen.where = "game"
+      F.set_flag(c.env, K.FLAG_SYS_POKEMON_GET)
+    end
+    w.frames(10)
+    assert(not w.a:set_rule("permadeath", true), "it needs a guest's yes")
+    w.frames(5)
+    assert(#w.b.reqs == 1 and #w.cc.reqs == 1, "both guests are asked")
+    assert(w.b:answer_request(w.b.reqs[1].id, yes))
+    w.frames(5)
+    assert(#w.b.reqs == 0 and #w.cc.reqs == 0 and #w.a.mine == 0, "answered: nobody is left with the question")
+    for i, c in ipairs(w.c) do
+      assert((c:_rules().permadeath == true) == yes, "the same rule in game " .. i)
+      assert(challenge.modified(c.save) == (yes and 1 or 0), ("game %d: modified %d"):format(i, challenge.modified(c.save)))
+    end
+    -- and a guest's own request that the host accepts counts in the three saves too
+    local v = not yes
+    assert(w.cc:request_rule("permadeath", v))
+    w.frames(5)
+    assert(w.a:answer_request(w.a.reqs[1].id, true))
+    w.frames(5)
+    for i, c in ipairs(w.c) do
+      assert((c:_rules().permadeath == true) == v, "asked by a guest: game " .. i)
+      assert(challenge.modified(c.save) == (yes and 2 or 1), ("asked by a guest, game %d: modified %d"):format(i, challenge.modified(c.save)))
+    end
+  end
+end
+
+-- the host asks for a locked rule; the two guests answer within the same moment, one no and one yes
+function T.two_guests_answer_a_locked_rule_at_once()
+  local out = {}
+  for _, order in ipairs({ "no first", "yes first" }) do
+    local w = trio()
+    for _, c in ipairs(w.c) do
+      c.screen.where = "game"
+      F.set_flag(c.env, K.FLAG_SYS_POKEMON_GET)
+    end
+    w.frames(10)
+    w.a:set_rule("permadeath", true)
+    w.frames(5)
+    assert(#w.b.reqs == 1 and #w.cc.reqs == 1, "both guests are asked")
+    if order == "no first" then
+      assert(w.cc:answer_request(w.cc.reqs[1].id, false))
+      assert(w.b:answer_request(w.b.reqs[1].id, true))
+    else
+      assert(w.b:answer_request(w.b.reqs[1].id, true))
+      assert(w.cc:answer_request(w.cc.reqs[1].id, false))
+    end
+    w.frames(10)
+    local s = order .. ": rule"
+    for i, c in ipairs(w.c) do s = s .. " " .. tostring(c:_rules().permadeath == true) end
+    s = s .. " modified"
+    for i, c in ipairs(w.c) do s = s .. " " .. challenge.modified(c.save) end
+    out[#out + 1] = s
+  end
+  local all = table.concat(out, " | ")
+  assert(all == "no first: rule false false false modified 0 0 0 | yes first: rule true true true modified 1 1 1", all)
 end
 
 function T.each_class_goes_where_its_row_says()
@@ -927,6 +991,79 @@ function T.the_third_players_heartbeats_do_not_end_the_pair_battle()
   assert(lost, "the battle's own partner, out of it for 10 s, still ends it")
 end
 
+-- The seat this game was paired with drops in a shared scene: the answer the third already gave at the menu is kept
+function T.a_paired_seat_that_drops_leaves_the_third_seat_s_answer_at_a_shared_menu()
+  local SCR = require("lib.screen").A
+  local w = trio()
+  for i = 1, 3 do
+    local m, t = w.env[i].mem, SCR.gTasks + 3 * 0x28
+    m.write8(A.sGlobalScriptContextStatus, 1); m.write8(A.sLockFieldControls, 1); m.write32(SCR.ctx + 8, 0x08200000)
+    m.write32(t, SCR.Task_HandleYesNoInput); m.write8(t + 4, 1); m.write16(t + 12, 5); m.write8(SCR.sMenu + 2, 0)
+    w.c[i].scene = { p = 0x08200000, sid = 1, state = "shared", role = i == 1 and "lead" or "follow" }
+  end
+  w.frames(3)
+  local function press(i) w.c[i].screen:filter(0); w.c[i].screen:filter(1); w.frames(3) end
+  w.a.ally = 1
+  press(3)
+  w.drop(2)
+  for _ = 1, 900 do
+    if w.synced() then break end
+    w.frames(1)
+  end
+  w.frames(30)
+  press(2); press(1)
+  w.frames(30)
+  for i = 1, 3 do assert(not w.c[i].screen.waiting, "seat " .. (i - 1) .. " waits for ever at the menu") end
+end
+
+-- A request or its answer lost with the host's connection: the guest's does not stay waiting for ever
+function T.a_settings_request_lost_with_the_host_s_connection_does_not_wait_for_ever()
+  for _, lost in ipairs({ "rq", "ra" }) do
+    local w = trio()
+    local handle = w.relay.handle
+    w.relay.handle = function(s, m) if m.t ~= lost then return handle(s, m) end end
+    assert(w.b:request_rule("seen", "shared"))
+    w.frames(5)
+    if lost == "ra" then w.a:answer_request(w.a.reqs[1].id, false); w.frames(5) end
+    assert(#w.b.mine == 1, lost .. ": waiting")
+    w.relay.handle = handle
+    w.drop(1)
+    w.frames(900)
+    assert(w.synced(), "back together")
+    assert(#w.b.mine == 0, lost .. ": the guest waits for ever for an answer")
+  end
+end
+
+-- A and B crossed at once, each taking C along: B follows A (the lower seat), so C goes with A in whichever order the two arrive
+function T.two_crossings_at_once_take_the_third_with_the_one_that_leads()
+  local function sf(from, g, m, lh)
+    local eight = { 0, 0, 0, 0, 0, 0, 0, 0 }
+    return { t = "sf", from = from, g0 = 0, m0 = 9, g = g, m = m, w = 1, x = 1, y = 1, dw = eight, ew = eight, lh = lh, ls = lh and { 0, 1, 2 } or nil }
+  end
+  for _, order in ipairs({ { 0, 1 }, { 1, 0 } }) do
+    local c = trio().cc
+    for _, s in ipairs(order) do c:_on_follow(sf(s, 1, s, true)) end
+    assert(c.follow_in.from == 0, "C goes with A, order " .. table.concat(order, " "))
+  end
+  local c = trio().cc -- a story crossing goes before a leash one
+  c:_on_follow(sf(1, 1, 1, nil)); c:_on_follow(sf(0, 1, 0, true))
+  assert(c.follow_in.from == 1, "C follows B's story crossing")
+  c = trio().cc -- C is already on its way with A when B's older crossing arrives
+  local pos = c.save:position()
+  local late = sf(1, 1, 1, true)
+  late.g0, late.m0 = pos.group, pos.map
+  c:_on_follow(sf(0, 1, 0, true))
+  assert(c:_follow_start(pos), "C follows A")
+  c:_on_follow(late)
+  assert(c.follow_in == nil, "B's crossing, made from the map C is leaving, is not followed")
+  c.follow, c.frame = nil, c.frame + 5000
+  c:_on_follow(late)
+  assert(c.follow_in and c.follow_in.from == 1, "a crossing made later is")
+  c = trio().cc -- the same player crossing again: the newest counts
+  c:_on_follow(sf(0, 1, 0, true)); c:_on_follow(sf(0, 1, 3, true))
+  assert(c.follow_in.m == 3, "A's newest crossing")
+end
+
 -- What is the remaining partner's stays when the ally leaves
 function T.the_allys_leaving_keeps_what_the_other_seat_said()
   local w = trio()
@@ -947,8 +1084,12 @@ function T.an_invitation_goes_through_when_the_seat_it_still_lacked_leaves()
   local w = trio()
   local a = w.a
   a.invite_out = { s = 5, need = { [1] = true, [2] = true }, oks = { [2] = true }, ask = true, who = "x" }
+  local said = {}
+  a.notify = function(_, t) said[#said + 1] = t end
   a:_handle({ t = "peer_left", seat = 1, quit = true })
   assert(a.invite_out and a.invite_out.ok, "everyone left had said Go")
+  -- the story waits for the one who left, so nobody may be told to go on
+  assert(#said == 1 and said[1]:find("Player 2", 1, true), "only that Player 2 left: " .. table.concat(said, " | "))
 end
 
 function T.crossed_moments_tell_a_trio_too()
@@ -1257,6 +1398,226 @@ function T.the_stories_after_a_scene_taken_back_stay_out_of_the_one_who_went_bac
   assert(not w.b.rb_told, "both answered")
   F.set_var(w.env[3], V, 7); w.frames(Coop.SYNC_EVERY + 5)
   assert(F.var(w.env[2], V) == 7, "C's story reaches B again")
+end
+
+-- Two ask about the same moment; the one asked first takes its question back, then the other
+function T.a_second_asker_that_takes_it_back_first_leaves_no_ghost()
+  local w = two_ask_the_third()
+  w.a:_invite_clear("away"); w.frames(3)
+  assert(w.cc.invite_in and w.cc.invite_in.from == 1, "B's question stays")
+  w.b:_invite_clear("away"); w.frames(3)
+  assert(w.cc.invite_in == nil, "nobody asks any more")
+end
+
+-- The guests asked for a load and left the room: the question goes with them, as with two players
+function T.a_load_question_goes_with_the_guests_who_left()
+  local w = trio()
+  w.a.cp_req = { id = "x", label = "x" }
+  for s = 1, 2 do w.a:_handle({ t = "peer_left", seat = s, quit = true }) end
+  assert(not w.a.partner_present and w.a.cp_req == nil, "no question left")
+end
+
+-- ---- a shared scene's menu with one seat cut off -------------------------------------------------------------------------
+
+local SCR = require("lib.screen").A
+-- Game i at a yes/no of a shared scene, at script position ptr
+local function scene_menu(w, i, ptr)
+  local m, t = w.env[i].mem, SCR.gTasks + 3 * 0x28
+  m.write8(A.sGlobalScriptContextStatus, 1); m.write8(A.sLockFieldControls, 1); m.write32(SCR.ctx + 8, ptr)
+  m.write32(t, SCR.Task_HandleYesNoInput); m.write8(t + 4, 1); m.write16(t + 12, 5); m.write8(SCR.sMenu + 2, 0)
+  w.c[i].scene = w.c[i].scene or { p = ptr, sid = 1, state = "shared", role = i == 1 and "lead" or "follow" }
+end
+-- its player presses A; true when the menu took a press (the player's own or the client's)
+local function scene_press(w, i)
+  local s = w.c[i].screen
+  s:filter(0)
+  local through = s:filter(1) & 1 == 0
+  w.frames(2)
+  local inj = s:take_inject()
+  return through or inj ~= 0
+end
+local function scene_close(w, i) -- the menu is gone, the script runs on
+  w.env[i].mem.write8(SCR.gTasks + 3 * 0x28 + 4, 0)
+  w.frames(2)
+end
+local function scene_end(w, i)
+  w.env[i].mem.write8(SCR.gTasks + 3 * 0x28 + 4, 0)
+  w.env[i].mem.write8(A.sGlobalScriptContextStatus, 2)
+  w.env[i].mem.write8(A.sLockFieldControls, 0)
+  w.c[i].scene = nil
+  w.frames(2)
+end
+local function scene_back(w)
+  for _ = 1, 900 do
+    if w.synced() then break end
+    w.frames(1)
+  end
+  assert(w.synced(), "back together")
+  w.frames(30)
+end
+
+-- One seat is cut at a shared menu; the other two answer and their scenes end while it is away. Back, it answers its own menu:
+-- nobody is left to answer with, so the answer has to go through.
+function T.a_shared_menu_the_others_ended_while_a_seat_was_cut_is_still_answered()
+  for v = 1, 3 do
+    local w = trio()
+    for i = 1, 3 do scene_menu(w, i, 0x08200000) end
+    w.frames(3)
+    w.drop(v); w.frames(2)
+    for i = 1, 3 do if i ~= v then assert(scene_press(w, i)); scene_end(w, i) end end
+    scene_back(w)
+    assert(scene_press(w, v), "seat " .. (v - 1) .. " waits for ever for two scenes that are over")
+  end
+end
+
+-- The same, but the other two are at their next menu when the seat comes back: nobody waits for ever
+function T.a_shared_menu_the_others_passed_while_a_seat_was_cut_is_still_answered()
+  for v = 1, 3 do
+    local w = trio()
+    for i = 1, 3 do scene_menu(w, i, 0x08200000) end
+    w.frames(3)
+    w.drop(v); w.frames(2)
+    for i = 1, 3 do if i ~= v then assert(scene_press(w, i)); scene_close(w, i); scene_menu(w, i, 0x08200010) end end
+    scene_back(w)
+    for i = 1, 3 do if i ~= v then scene_press(w, i) end end -- the two ahead press and wait
+    assert(scene_press(w, v), "the cut seat " .. (v - 1) .. " waits for ever at the first menu")
+    scene_close(w, v); scene_menu(w, v, 0x08200010)
+    w.frames(3)
+    scene_press(w, v)
+    w.frames(30)
+    for i = 1, 3 do
+      local s = w.c[i].screen
+      assert(not s.waiting, "seat " .. (i - 1) .. " still waits at the second menu, cut " .. (v - 1))
+    end
+  end
+end
+
+-- The same menu a second time (talking to someone again): what was passed, and who ended, the first time says nothing about this
+-- one. Each seat presses alone, with and without a cut before it (cut 0: none).
+function T.a_menu_seen_before_waits_for_the_others_again()
+  for v = 1, 3 do
+    for _, cut in ipairs({ 0, v }) do
+      local w = trio()
+      for i = 1, 3 do scene_menu(w, i, 0x08200000) end
+      w.frames(3)
+      for i = 1, 3 do scene_press(w, i) end
+      for i = 1, 3 do w.c[i].screen:take_inject(); scene_end(w, i) end
+      w.frames(30)
+      for i = 1, 3 do scene_menu(w, i, 0x08200000) end
+      w.frames(3)
+      if cut > 0 then w.drop(cut); scene_back(w) end
+      assert(not scene_press(w, v), "seat " .. (v - 1) .. " goes on without the others' answer, cut " .. cut)
+    end
+  end
+end
+
+-- A seat's scene ended and its "te" was lost with its connection: the seat still at the menu does not wait for it for ever
+function T.a_scene_end_lost_in_a_cut_is_told_again()
+  for v = 1, 3 do
+    local w = trio()
+    for i = 1, 3 do scene_menu(w, i, 0x08200000) end
+    w.frames(3)
+    local handle = w.relay.handle
+    w.relay.handle = function(s, m) if m.t ~= "te" or s.seat ~= v - 1 then return handle(s, m) end end
+    scene_end(w, v)
+    w.relay.handle = handle
+    w.drop(v)
+    scene_back(w)
+    for i = 1, 3 do if i ~= v then scene_press(w, i) end end
+    w.frames(30)
+    for i = 1, 3 do
+      if i ~= v then assert(not w.c[i].screen.waiting, "seat " .. (i - 1) .. " waits for the ended scene of " .. (v - 1)) end
+    end
+  end
+end
+
+-- A seat cut past the grace in the middle of a shared scene goes back to before it. The two that finished it and have made a joint
+-- save since keep their game: what is in their battery is never taken back by the one who returns.
+function T.a_joint_save_after_a_scene_is_not_taken_back_by_the_seat_that_returns()
+  local CTX, VAR, P = require("lib.coop.common").CTX, 0x92, 0x081E811F
+  local w = trio(3, { spots = { { 0, 9, 10, 10, 1, 0 }, { 0, 9, 10, 10, 1, 1 }, { 0, 9, 10, 10, 1, 0 } } })
+  for i = 1, 3 do
+    local env, kept = w.env[i], nil
+    env.state_mem_save = function()
+      kept = {}
+      for a, v in pairs(env.mem.bytes) do if a < 0x08000000 then kept[a] = v end end
+      return "s"
+    end
+    env.state_mem_load = function()
+      for a in pairs(env.mem.bytes) do if a < 0x08000000 then env.mem.bytes[a] = nil end end
+      for a, v in pairs(kept) do env.mem.bytes[a] = v end
+      return true
+    end
+    F.set_var(env, VAR, 5)
+  end
+  w.frames(Coop.SYNC_EVERY + 2)
+  F.field_start(w.env[1], P)
+  for _ = 1, 60 do if w.a.scene and w.b.scene and w.cc.scene then break end; w.frames(1) end
+  assert(w.a.scene and w.b.scene and w.cc.scene, "the scene runs in all three")
+  w.drop(3)
+  w.cc:gate_reconnects(true)
+  w.frames(60)
+  for i = 1, 2 do
+    F.set_var(w.env[i], VAR, 6)
+    w.env[i].mem.write8(A.sGlobalScriptContextStatus, 2)
+    w.env[i].mem.write8(A.sLockFieldControls, 0)
+  end
+  w.frames(20)
+  ask_save(w.env[1])
+  w.frames(60)
+  assert(F.var(w.env[1], SAVE_VAR) == 4 and F.var(w.env[2], SAVE_VAR) == 4, "the two saved")
+  w.frames(Coop.SCENE_GRACE)
+  w.cc:reach(true)
+  for _ = 1, 1200 do
+    if w.cc.rbf and w.cc.rbf.loaded then w.env[3].mem.write32(CTX + 8, mailbox.ADDR + mailbox.OFF.FOLLOW + 6) end
+    w.frames(1)
+  end
+  assert(w.synced(), "back together")
+  for i = 1, 2 do
+    assert(F.var(w.env[i], VAR) == 6 and F.var(w.env[i], SAVE_VAR) == 4,
+      string.format("seat %d taken back past its own save: story %d, save %d", i - 1, F.var(w.env[i], VAR), F.var(w.env[i], SAVE_VAR)))
+  end
+  assert(F.var(w.env[3], VAR) == 6, "and the one that returns has the story of the two")
+end
+
+-- The join merge against live writes, three players (lua/test/coop_test.lua has the pair's): a flag cleared by the one who was out,
+-- and one cleared by any of them while the snapshots are still on their way to the one who returns
+function T.a_rejoin_leaves_the_three_games_with_the_same_story()
+  local FLAG, VAR = 0x500, 0x92
+  local function same(w, what)
+    local f, v = {}, {}
+    for i = 1, 3 do f[i], v[i] = F.flag(w.env[i], FLAG), F.var(w.env[i], VAR) end
+    assert(f[1] == f[2] and f[2] == f[3] and v[1] == v[2] and v[2] == v[3],
+      what .. ": the games differ (flag " .. table.concat(f, "/") .. ", var " .. table.concat(v, "/") .. ")")
+    return f[1], v[1]
+  end
+  local w = trio()
+  w.frames(30); F.set_flag(w.env[1], FLAG); F.set_var(w.env[1], VAR, 2); w.frames(30)
+  assert(same(w, "before") == 1)
+  w.drop(3); w.frames(3)
+  F.clear_flag(w.env[3], FLAG); F.set_var(w.env[3], VAR, 3); F.set_var(w.env[1], VAR, 5)
+  w.frames(Coop.RECONNECT_EVERY + 60)
+  assert(w.synced(), "back")
+  local _, v = same(w, "written while away")
+  assert(v == 5, "the story further on stays: " .. v)
+  for writer = 1, 3 do
+    w = trio()
+    w.frames(30); F.set_flag(w.env[1], FLAG); F.set_var(w.env[1], VAR, 5); w.frames(30)
+    same(w, "before")
+    w.drop(3); w.frames(3)
+    local late, holding, handle = {}, true, w.cc._handle
+    w.cc._handle = function(self, msg)
+      -- the first snapshot and all that follows it, in their order
+      if holding and (late[1] or msg.t == "state") then late[#late + 1] = msg else handle(self, msg) end
+    end
+    w.frames(Coop.RECONNECT_EVERY + 60)
+    F.clear_flag(w.env[writer], FLAG); F.set_var(w.env[writer], VAR, 4); w.frames(30)
+    holding = false
+    for _, m in ipairs(late) do w.cc:_handle(m) end
+    w.frames(90)
+    local f, x = same(w, "seat " .. writer - 1 .. " wrote")
+    assert(f == 0 and x == 4, "seat " .. writer - 1 .. "'s write stands")
+  end
 end
 
 return T

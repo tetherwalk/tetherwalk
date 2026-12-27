@@ -7,6 +7,7 @@ const Portal := preload("res://portal.gd")
 const HackCfg := preload("res://hack_cfg.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const UIScale := preload("res://ui_scale.gd")
+const SpeciesNames := preload("res://species_names.gd")
 
 const SECTION := "settings"
 # The settings of the player's own game (save slot 2, "Alone") live in a section of their own, so changing them never touches the
@@ -25,6 +26,7 @@ const NOT_SUPPORTED := "Not supported by %s"
 const PAGE_COMMON := "Common settings"
 const PAGE_CONVENIENCE := "Convenience"
 const PAGE_CHEATS := "Cheats"
+const PAGE_MYGAME := "My game"
 const CHEAT_PHRASE := "enable cheat mode"
 # Options that only FireRed and LeafGreen can offer: on any other game the row is shown, selectable and explained,
 # and the game receives its default. The Lua client ignores them there too (lib/screen.lua mixed_ok), so a value that arrives by
@@ -61,6 +63,8 @@ const WHY := {
 	"rr41/hm_forget": "This game rewrote how moves are forgotten, so the mod cannot change it. The game's own rule applies.",
 	"rr41/tm_reusable": "This game rewrote how TMs are used, so the mod cannot change it. The game's own rule applies.",
 	"rr41/own_autorun": "This game rewrote how the player runs, so the mod cannot change it. Use the game's own running.",
+	"rr41/own_skin": "This game has characters of its own, so the mod leaves their colors as they are.",
+	"rr41/own_clothes": "This game has characters of its own, so the mod leaves their clothes as they are.",
 	"rr41/safari_balls": "This game rewrote the Safari Zone, so the mod cannot change its balls or steps.",
 	"rr41/safari_steps": "This game rewrote the Safari Zone, so the mod cannot change its balls or steps.",
 	"rr41/candy_cap": "This game rewrote how Rare Candies work, so the mod cannot make them stop at the level cap.",
@@ -71,6 +75,9 @@ const WHY := {
 	"rr41/friendly_fire": "This game decides who wide moves hit, and the mod cannot change it. Moves that hit everyone still hit your partner.",
 	"rr41/own_text_speed=fast": "On this game Fast shows the text at once, with no typing effect.",
 	"rr41/randomizer": "Radical Red has its own randomizer, chosen when you start a new game. The mod's randomizer is off: switch on \"The mod's randomizer instead of the game's\" to use it instead. Only one of the two works at a time.",
+	"rr41/starter_1": "Radical Red has its own starter screen and randomizer, so the mod does not choose the starters there.",
+	"rr41/starter_2": "Radical Red has its own starter screen and randomizer, so the mod does not choose the starters there.",
+	"rr41/starter_3": "Radical Red has its own starter screen and randomizer, so the mod does not choose the starters there.",
 	"rr41/rnd_moves": "Radical Red has no room to keep the original move lists, so the mod cannot shuffle moves here. Moves stay as the game sets them.",
 	"rr41/rnd_tms": "The mod does not know yet how Radical Red stores which Pokémon can learn each TM. TM compatibility stays as the game sets it.",
 	"rr41/randomizer_profiles": "Randomizer profiles change the mod's randomizer, not the game's own: they apply only while \"The mod's randomizer instead of the game's\" is on.",
@@ -196,7 +203,8 @@ static func set_ui_size(cfg: ConfigFile, id: String) -> void:
 const SECTIONS: Array = [
 	["A", "A. Story and progress"], ["B", "B. Pair battles"], ["C", "C. Wild Pokémon and captures"], ["D", "D. EXP and levels"],
 	["E", "E. Money and rewards"], ["F", "F. Items, gifts and trades"], ["G", "G. Pokédex and information"], ["H", "H. Difficulty"],
-	["I", "I. Quality of life"], ["J", "J. Challenges"], ["K", "K. Final Duel"],
+	["I", "I. Quality of life"], ["J", "J. Challenges"], ["K", "K. Final Duel"], ["L", "L. Randomizer"],
+	["M", "Text, battles and looks"], ["N", "Moving around"],
 ]
 
 const CATALOG: Array[Dictionary] = [
@@ -210,10 +218,10 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Unique legendaries", "desc": "Whether each player can catch their own copy of a unique legendary.",
 		"values": [["each", "Each player can catch their own"], ["thrower", "Only the thrower; the encounter closes for both"]]},
 	{"id": "siblings", "owner": "slot", "page": PAGE_COMMON, "section": "A", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "same", "name": "Siblings",
-		"label": "Siblings: Player 2's gender (FireRed and LeafGreen)", "desc": "Whether Player 2 keeps the gender they choose in the intro or takes Player 1's. Player 1 decides.",
+		"label": "Player 2's gender (FireRed and LeafGreen)", "desc": "Whether Player 2 keeps the gender they choose in the intro or takes Player 1's. Player 1 decides.",
 		"values": [["same", "Same (default): Player 2 takes Player 1's gender"], ["mixed", "Mixed: each keeps the gender they choose"]]},
 	{"id": "free_mode", "owner": "slot", "page": PAGE_COMMON, "section": "A", "kind": "choice", "group": "root", "live": true, "default": false, "shared": true, "name": "Story",
-		"label": "Story: together (default) / individual", "desc": "Whether the story waits for both players. It does not mark the save.",
+		"label": "Story together or individual", "desc": "Whether the story waits for both players. It does not mark the save.",
 		"values": [[false, "Together (default): the story needs both players"], [true, "Individual: the story does not wait for the partner; each plays it on their own"]]},
 	{"id": "dialogue", "owner": "slot", "page": PAGE_COMMON, "section": "A", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "both", "name": "Dialogue",
 		"label": "Text boxes of a shared scene", "desc": "Who has to press A for a shared text box to go on.",
@@ -336,9 +344,11 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Final Duel between the two champions", "desc": "Two champions in their home town can invite each other to a duel."},
 	{"id": "final_duel_first_double", "owner": "slot", "page": PAGE_COMMON, "section": "K", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": true, "name": "First duel a double",
 		"label": "First Final Duel is a double", "desc": "The first duel of either player is a double; off, it is chosen like a rematch."},
-	{"id": "conv_heal_cooldown", "owner": "slot", "page": PAGE_COMMON, "section": "I", "kind": "number", "group": "rules", "live": true, "shared": false, "default": 300,
+	{"id": "final_duel_crown", "owner": "slot", "page": PAGE_COMMON, "section": "K", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": true, "name": "Crown of the Final Duel",
+		"label": "The winner of the Final Duel wears a crown", "desc": "A crown with a ruby and sapphires on the head of whoever won the last duel. A map with no free color for it shows none."},
+	{"id": "conv_heal_cooldown", "owner": "slot", "page": PAGE_CONVENIENCE, "section": "I", "kind": "number", "group": "rules", "live": true, "shared": false, "default": 300,
 		"min": 0, "max": 900, "step": 5, "unit": " s", "name": "Heal cooldown",
-		"label": "Seconds between two heals anywhere", "desc": "The wait after the Menu heal (Convenience) before it can be used again."},
+		"label": "Wait between two heals", "desc": "After healing the party from the Menu, how long before you can do it again."},
 	{"id": "trainer_level", "owner": "slot", "page": PAGE_COMMON, "section": "H", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0,
 		"min": -10, "max": 10, "step": 1, "unit": " levels", "zero": "Original", "name": "Trainer levels",
 		"label": "Trainer Pokémon level", "desc": "Levels added to every trainer's Pokémon (1 to 100). The boss level cap follows."},
@@ -386,27 +396,33 @@ const CATALOG: Array[Dictionary] = [
 		"values": [["level", "As the opponent level"], ["very_easy", "Very Easy"], ["easy", "Easy"], ["original", "Original"], ["hard", "Hard"], ["extreme", "Extreme"]]},
 	{"id": "ai_plus", "owner": "slot", "page": PAGE_COMMON, "section": "H", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": true, "name": "Extreme+", "experimental": "plus",
 		"label": "Extreme+ in pair battles", "desc": "On Extreme, the two trainers of a pair battle plan their moves together. Single battles play Extreme. Off: every battle plays Extreme."},
-	# Quality of life (I), personal unless marked shared, and challenges (J), shared
-	{"id": "own_indoors", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "choice", "group": "rules", "live": true, "default": "original", "name": "Indoors",
-		"label": "Running and cycling indoors", "desc": "Your own game: also where the map does not allow it.",
-		"values": [["original", "Only where the game allows it (original)"], ["run", "Running everywhere"], ["both", "Running and the bike everywhere"]]},
-	{"id": "own_text_speed", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "choice", "group": "rules", "live": true, "default": "option", "name": "Text speed",
-		"label": "Text speed", "desc": "Your own game: kept over the Options menu.",
-		"values": [["option", "The Options menu (original)"], ["slow", "Slow"], ["mid", "Mid"], ["fast", "Fast"]]},
-	{"id": "own_text_auto", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "number", "group": "rules", "live": true, "default": 0,
+	# My game (M, N): personal. Then quality of life (I), challenges (J) and the randomizer (L), shared
+	{"id": "own_text_speed", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "choice", "group": "rules", "live": true, "default": "option", "name": "Text speed",
+		"label": "Text speed", "desc": "How fast the game writes its text. It wins over the speed in the game's own Options menu.",
+		"values": [["option", "As in the game's own Options menu (original)"], ["slow", "Slow"], ["mid", "Mid"], ["fast", "Fast"]]},
+	{"id": "own_text_auto", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "number", "group": "rules", "live": true, "default": 0,
 		"min": 0, "max": 5, "step": 1, "unit": " s", "zero": "Off", "name": "Automatic text",
 		"label": "Automatic text advance", "desc": "A text box in the field goes on by itself after this many seconds (not in a shared scene)."},
-	{"id": "own_battle_anim", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "choice", "group": "rules", "live": true, "default": "option", "name": "Battle animations",
-		"label": "Battle animations", "desc": "Your own game: the Options menu's Battle Scene.",
-		"values": [["option", "The Options menu (original)"], ["off", "Off"]]},
-	{"id": "own_autorun", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "bool", "group": "rules", "live": true, "default": false, "name": "Auto-run",
+	{"id": "own_battle_anim", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "choice", "group": "rules", "live": true, "default": "option", "name": "Battle animations",
+		"label": "Battle animations", "desc": "The animations of the moves. It wins over Battle Scene in the game's own Options menu.",
+		"values": [["option", "As in the game's own Options menu (original)"], ["off", "Off"]]},
+	{"id": "own_skin", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "choice", "group": "rules", "live": true, "default": "game", "name": "Skin tone",
+		"label": "Skin tone", "desc": "Your character's skin, on the map and in battle. Your partner sees it too, if their Tetherwalk has this setting. Nothing else about the character changes.",
+		"values": [["game", "As in the game"], ["light", "Light tone"], ["tan", "Tan tone"], ["brown", "Brown tone"], ["dark", "Dark tone"]], "icons": "skin"},
+	{"id": "own_clothes", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "choice", "group": "rules", "live": true, "default": "game", "name": "Clothes color",
+		"label": "Clothes color", "desc": "The color of your character's clothes, on the map and in battle. Your partner sees it too, if their Tetherwalk has this setting. In a game for three, choose a different one each to tell yourselves apart.",
+		"values": [["game", "As in the game"], ["red", "Red"], ["blue", "Blue"], ["green", "Green"], ["yellow", "Yellow"], ["purple", "Purple"]], "icons": "clothes"},
+	{"id": "own_autorun", "owner": "portal", "page": PAGE_MYGAME, "section": "N", "kind": "bool", "group": "rules", "live": true, "default": false, "name": "Auto-run",
 		"label": "Auto-run", "desc": "With the Running Shoes you run without holding B; hold B to walk."},
-	{"id": "own_repel_renew", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "bool", "group": "rules", "live": true, "default": false, "name": "Repel renewal",
+	{"id": "own_indoors", "owner": "portal", "page": PAGE_MYGAME, "section": "N", "kind": "choice", "group": "rules", "live": true, "default": "original", "name": "Indoors",
+		"label": "Running and cycling indoors", "desc": "Also in buildings and caves where the game makes you walk.",
+		"values": [["original", "Only where the game allows it (original)"], ["run", "Running everywhere"], ["both", "Running and the bike everywhere"]]},
+	{"id": "own_repel_renew", "owner": "portal", "page": PAGE_MYGAME, "section": "N", "kind": "bool", "group": "rules", "live": true, "default": false, "name": "Repel renewal",
 		"label": "Renew Repel from the bag", "desc": "A Repel about to run out is renewed with another of the same kind."},
-	{"id": "own_watchable", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "bool", "group": "rules", "live": true, "default": true, "name": "Watchable battles",
-		"label": "Let my partner watch my battles", "desc": "Your own game: when you battle alone, your partner can open a panel that follows it (the two Pokémon on the field and the battle text). Off: they are told you would rather not."},
-	{"id": "own_achievements", "owner": "portal", "page": PAGE_COMMON, "section": "I", "kind": "bool", "group": "rules", "live": false, "default": true, "name": "Achievements",
-		"label": "Record achievements", "desc": "Your own game: the achievements you unlock are kept on this device."},
+	{"id": "own_watchable", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "bool", "group": "rules", "live": true, "default": true, "name": "Watchable battles",
+		"label": "Let my partner watch my battles", "desc": "When you battle alone, your partner can open a panel that follows it (the two Pokémon on the field and the battle text). Off: they are told you would rather not."},
+	{"id": "own_achievements", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "bool", "group": "rules", "live": false, "default": true, "name": "Achievements",
+		"label": "Record achievements", "desc": "The achievements you unlock are kept on this device."},
 	{"id": "egg_hatch", "owner": "slot", "page": PAGE_COMMON, "section": "I", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 100,
 		"min": 100, "max": 200, "step": 100, "unit": "%", "name": "Egg hatching",
 		"label": "Egg hatching speed", "desc": "200 %: eggs hatch in half the steps (Flame Body halves it again)."},
@@ -460,88 +476,98 @@ const CATALOG: Array[Dictionary] = [
 		"min": 0, "max": 5, "step": 1, "unit": " lives", "zero": "None", "name": "Lives per badge",
 		"label": "Lives gained per badge", "desc": "With lives on: the lives each badge gives."},
 	# The randomizer (lua/lib/randomizer.lua): fixed once the game has started
-	{"id": "rnd_wild", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random wild Pokémon",
+	{"id": "rnd_wild", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random wild Pokémon",
 		"label": "Random wild Pokémon", "desc": "Each species of a route becomes another. Similar: one with about the same base stats. Scaled: one that suits the route's level, so the choice widens along the game. Fixed once the game has started.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["similar", "Similar strength"], ["scaled", "Scaled to the area's level"]]},
-	{"id": "rnd_starters", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random starters",
-		"label": "Random starters", "desc": "The professor's three Pokémon; the rival's follows. Types: a Grass, a Fire and a Water one that evolves.",
+	{"id": "rnd_starters", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random starters",
+		"label": "Random starters", "desc": "The professor's three Pokémon; the rival's follows. Types: a Grass, a Fire and a Water one that evolves. A ball you fill keeps your choice.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["types", "Keep Grass, Fire, Water"]]},
-	{"id": "rnd_trainers", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random trainers",
+	# The player's own choice of the three (National Dex number, 0 = the game's own); fixed with the randomizer's keys
+	{"id": "starter_1", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0, "name": "First starter",
+		"min": 0, "max": 386, "step": 1, "zero": "Game's own", "pick": "species", "label": "First starter",
+		"desc": "The Pokémon in the first ball from the left. The rival takes one of the three. An empty box keeps the game's own, or is random with Random starters on. Fixed once the game has started. Both players need the same version of the app."},
+	{"id": "starter_2", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0, "name": "Second starter",
+		"min": 0, "max": 386, "step": 1, "zero": "Game's own", "pick": "species", "label": "Second starter",
+		"desc": "The Pokémon in the second ball from the left. It works like the first one."},
+	{"id": "starter_3", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0, "name": "Third starter",
+		"min": 0, "max": 386, "step": 1, "zero": "Game's own", "pick": "species", "label": "Third starter",
+		"desc": "The Pokémon in the third ball from the left. It works like the first one."},
+	{"id": "rnd_trainers", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random trainers",
 		"label": "Random trainer Pokémon", "desc": "Every trainer's Pokémon, same levels. Similar: about the same base stats.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["similar", "Similar strength"]]},
-	{"id": "rnd_abilities", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random abilities",
+	{"id": "rnd_abilities", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random abilities",
 		"label": "Random abilities", "desc": "Never Wonder Guard. Family: an evolution line keeps the same ones.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["family", "Per evolution line"]]},
-	{"id": "rnd_types", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random types",
+	{"id": "rnd_types", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random types",
 		"label": "Random types", "desc": "A single-type Pokémon stays single-type. Family: an evolution line shares them.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["family", "Per evolution line"]]},
-	{"id": "rnd_moves", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random moves",
+	{"id": "rnd_moves", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random moves",
 		"label": "Random level-up moves", "desc": "Same levels; the first moves always deal damage. Type: half of them of the Pokémon's own types.",
 		"values": [["off", "Off (original)"], ["total", "Total"], ["type", "Favor its types"]]},
-	{"id": "rnd_tms", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random TM compatibility",
+	{"id": "rnd_tms", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random TM compatibility",
 		"label": "TM and tutor compatibility", "desc": "Which Pokémon can learn each TM and tutor move. HMs never change.",
 		"values": [["off", "Off (original)"], ["random", "Random (half)"], ["full", "Every Pokémon learns all"]]},
-	{"id": "rnd_evos", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random evolutions",
+	{"id": "rnd_evos", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random evolutions",
 		"label": "Random evolutions", "desc": "Each evolution leads to another Pokémon of about the same strength, at the same level or item.",
 		"values": [["off", "Off (original)"], ["random", "Random"]]},
-	{"id": "rnd_stats", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random base stats",
+	{"id": "rnd_stats", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random base stats",
 		"label": "Random base stats", "desc": "Shuffle: the same six numbers in another order per evolution line. Random: the same total.",
 		"values": [["off", "Off (original)"], ["shuffle", "Shuffle"], ["random", "Random, same total"]]},
-	{"id": "rnd_items", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random items",
+	{"id": "rnd_items", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random items",
 		"label": "Random items on the ground", "desc": "The items in Poké Balls on the ground swap places. Key items and HMs stay.",
 		"values": [["off", "Off (original)"], ["balls", "Item balls"], ["hidden", "Item balls and hidden items"]]},
-	{"id": "rnd_seed", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0,
+	{"id": "rnd_seed", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0,
 		"min": 0, "max": 999, "step": 1, "zero": "Random, from the room", "name": "Randomizer seed",
 		"label": "Randomizer seed", "desc": "The same seed gives the same game. The room's is shown once the game starts."},
 	# The later randomizer settings, hidden (live: false); kept in the save as RND2. Some are live:
 	# live the ones the mod's randomizer runs today (rnd_wild_style ... rnd_evo_change, and rnd_ours, shown only where OURS_OFFERED); the
 	# others (start moves, bans, Metronome, trades, TM moves, statics, shops) stay hidden until they work
-	{"id": "rnd_wild_style", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Wild Pokémon variant",
+	{"id": "rnd_wild_style", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Wild Pokémon variant",
 		"label": "Random wild Pokémon variant", "desc": "How the random wild Pokémon are drawn.",
 		"values": [["off", "Off (original)"], ["zone_type", "One type per area"], ["global", "Each species always becomes the same one"], ["all", "Every species at least once"]]},
-	{"id": "rnd_legend", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Legendaries for legendaries",
+	{"id": "rnd_legend", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Legendaries for legendaries",
 		"label": "Legendaries only by legendaries", "desc": "A legendary Pokémon is replaced only by another legendary.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_leaders", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Themed leaders",
+	{"id": "rnd_leaders", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Themed leaders",
 		"label": "Gym Leaders keep a type", "desc": "Each Gym Leader and Elite Four member gets a team of one type.",
 		"values": [["off", "Off (original)"], ["type", "One type each"]]},
-	{"id": "rnd_held", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random held items",
+	{"id": "rnd_held", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random held items",
 		"label": "Random trainer held items", "desc": "Trainers' Pokémon hold random items.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_evolved", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Trainers' Pokémon evolve",
+	{"id": "rnd_evolved", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Trainers' Pokémon evolve",
 		"label": "Trainers' Pokémon evolve", "desc": "Each trainer Pokémon is evolved as far as its level allows.",
 		"values": [["off", "Off (original)"], ["level", "With their level"], ["30", "Fully evolved from level 30"], ["40", "Fully evolved from level 40"], ["50", "Fully evolved from level 50"]]},
-	{"id": "rnd_start_moves", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Damaging first moves",
+	{"id": "rnd_start_moves", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Damaging first moves",
 		"label": "Four damaging moves at the start", "desc": "Every Pokémon starts with four moves that deal damage.",
 		"values": [["off", "Off (original)"], ["damaging", "Four damaging moves"]]},
-	{"id": "rnd_ban_moves", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "No broken moves",
+	{"id": "rnd_ban_moves", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "No broken moves",
 		"label": "No broken moves", "desc": "One-hit KO moves, Dragon Rage and Sonic Boom are never drawn.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_metronome", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Metronome only",
+	{"id": "rnd_metronome", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Metronome only",
 		"label": "Metronome only", "desc": "Every Pokémon knows only Metronome.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_evo_type", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Evolutions keep a type",
+	{"id": "rnd_evo_type", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Evolutions keep a type",
 		"label": "Random evolutions share a type", "desc": "An evolution shares a type with the Pokémon it comes from.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_evo_stages", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Evolutions keep stages",
+	{"id": "rnd_evo_stages", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Evolutions keep stages",
 		"label": "Random evolutions keep the stages", "desc": "An evolution line keeps its number of stages.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_evo_change", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Evolutions always change",
+	{"id": "rnd_evo_change", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Evolutions always change",
 		"label": "Random evolutions always change", "desc": "A Pokémon never evolves into itself.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_trades", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random trades",
+	{"id": "rnd_trades", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random trades",
 		"label": "Random in-game trades", "desc": "The Pokémon that people trade with you.",
 		"values": [["off", "Off (original)"], ["given", "What they give"], ["both", "What they give and ask for"]]},
-	{"id": "rnd_tm_moves", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random TM moves",
+	{"id": "rnd_tm_moves", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random TM moves",
 		"label": "Random TM moves", "desc": "Each TM teaches another move.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_statics", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random gifts and statics",
+	{"id": "rnd_statics", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random gifts and statics",
 		"label": "Random gifts and static Pokémon", "desc": "The Pokémon you are given and the ones standing on the map.",
 		"values": [["off", "Off (original)"], ["gifts", "Gifts"], ["all", "Gifts and static Pokémon"]]},
-	{"id": "rnd_shops", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random shops",
+	{"id": "rnd_shops", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": false, "shared": true, "default": "off", "name": "Random shops",
 		"label": "Random shops", "desc": "What each Poké Mart sells. Key items are never sold.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
-	{"id": "rnd_ours", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Our randomizer",
+	{"id": "rnd_ours", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Our randomizer",
 		"label": "The mod's randomizer instead of the game's", "desc": "This game has a randomizer of its own: use the mod's instead (one at a time).",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
 	# The hack's own configuration (rr41; lua/lib/rules.lua). `custom`: the slot editor draws
@@ -572,6 +598,8 @@ var catalog: Array[Dictionary] = []  # CATALOG, plus whatever add_entry put ther
 var values: Dictionary = {}      # id -> value
 var unavailable: Dictionary = {} # id -> reason: shown, switched off (the selected game cannot offer it yet); set from the ROM's record
 var lacks: Array = []           # ids the selected ROM cannot offer (its record's `lacks`, lua/data/roms.lua): sent as their default; shown and explained when WHY has a reason
+var rom_file := ""              # the selected original ROM and its species_offsets.gd id: the species pickers read the names there
+var rom_game := ""
 var scopes: Array = []          # The selected game's WHY scopes, most specific first (scope_of); [] while no game is selected
 var game_name := ""             # The selected game's name, for the title of the explaining popup
 var cheats_activated := false    # typed "enable cheat mode" and accepted (permanent for this profile)
@@ -800,7 +828,7 @@ func is_listed(id: String) -> bool:
 
 
 # The stand-in row's entry: not an option (no value, never sent), only a name and the tag that explains
-const STAND_IN := {"id": "randomizer", "label": "Randomizer", "name": "Randomizer", "section": "J", "stand_in": true}
+const STAND_IN := {"id": "randomizer", "label": "Randomizer", "name": "Randomizer", "section": "L", "stand_in": true}
 
 
 ## This game has its own randomizer, so the mod's rnd_* rows are replaced by one stand-in row (keyed on the section: any rnd_* key
@@ -835,9 +863,9 @@ func sections_of(page: String, owner := "") -> Array[Dictionary]:
 	var live := live_entries(page, owner)
 	for s in SECTIONS:
 		var in_it := live.filter(func(e): return e.get("section", "") == s[0])
-		if s[0] == "J" and page == PAGE_COMMON and randomizer_stand_in() and owner != OWNER_PORTAL:
+		if s[0] == "L" and page == PAGE_COMMON and randomizer_stand_in() and owner != OWNER_PORTAL:
 			in_it.insert(0, STAND_IN) # The game's own randomizer, one row where the mod's eleven are not offered
-		if s[0] == "J" and page == PAGE_COMMON and ours_offered():
+		if s[0] == "L" and page == PAGE_COMMON and ours_offered():
 			var pos := in_it.find_custom(func(e): return e.id == "rnd_ours")
 			if pos > 0:
 				in_it.insert(0, in_it.pop_at(pos)) # The choice comes first, the game's own note after it
@@ -1160,7 +1188,7 @@ func repair_from_run(report: Dictionary, cfg: ConfigFile) -> Array:
 	var rnd: Dictionary = report.rnd
 	var typed: Variant = values.get("rnd_seed", 0) # a seed the player typed before: the same number in the save keeps it typed
 	for e in catalog:
-		if owner_of_entry(e) != OWNER_SLOT or not (e.id.begins_with("rnd_")):
+		if owner_of_entry(e) != OWNER_SLOT or not (e.id.begins_with("rnd_") or e.has("pick")):
 			continue
 		var v: Variant = _clean(e, rnd[e.id]) if rnd.has(e.id) else e.default
 		if values[e.id] != v:
@@ -1274,6 +1302,8 @@ func value_text(id: String, v: Variant) -> String:
 	if kind_of(e) == "number" and (v is int or v is float):
 		if e.has("zero") and v == 0:
 			return Lang.t(e.zero)
+		if e.has("pick"):
+			return SpeciesNames.title(rom_file, rom_game, int(v))
 		return "%s%s%s" % [e.get("prefix", ""), _num_text(v), Lang.t(e.get("unit", ""))]
 	for pair in e.get("values", []):
 		if pair[0] == v:

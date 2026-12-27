@@ -161,7 +161,7 @@ func checks() -> void:
 	var kinds_win := ["browser_source", "window_capture", "dshow_input", "xcomposite_input", "v4l2_input", "av_capture_input", "macos-avcapture"]
 	var sp := ObsSetup.spec({"format": "landscape", "preset": "top-right", "os": "Windows", "kinds": kinds_win, "overlay_url": "http://127.0.0.1:38125/view/scene?cam=top-right",
 		"theme_url": "https://example.com/t", "camera_device": "cam-1"})
-	ok("spec_names_and_order", sp.ok and sp.scene == "Tetherwalk" and sp.items.map(func(i): return i.name) == ["Tetherwalk game", "Tetherwalk camera", "Tetherwalk overlay", "Tetherwalk theme"], JSON.stringify(sp))
+	ok("spec_names_and_order", sp.ok and sp.scene == "Tetherwalk" and sp.items.map(func(i): return i.name) == ["Tetherwalk game", "Tetherwalk camera", "Tetherwalk overlay", "Tetherwalk theme", "Tetherwalk theme me", "Tetherwalk theme partner"], JSON.stringify(sp))
 	ok("spec_windows_kinds", sp.items[0].kind == "window_capture" and sp.items[0].settings.method == 2 and sp.items[1].kind == "dshow_input" and sp.items[1].settings.video_device_id == "cam-1"
 		and sp.items[2].kind == "browser_source" and sp.items[3].kind == "browser_source")
 	ok("spec_overlay_is_the_whole_canvas", sp.items[2].rect.w == 1920 and sp.items[2].rect.h == 1080 and sp.items[2].settings.width == 1920 and sp.items[2].settings.url.contains("cam=top-right"))

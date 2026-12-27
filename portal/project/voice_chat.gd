@@ -28,6 +28,7 @@ const SoundPrefs := preload("res://sound_prefs.gd")
 
 const VERSION := 1
 const T_AUDIO := 0x01
+const SEATS := 3 # a room has no more: a partner's message about any other seat is nobody's
 const T_HELLO := 0x02
 const T_AUDIO_OUT := 0x81
 const T_HELLO_ACK := 0x82
@@ -106,6 +107,7 @@ var _was_open := false
 var _pre_roll: Array = [] # the last PRE_ROLL_FRAMES packets the closed gate kept back (PackedByteArray each)
 var _pre_back := 0 # a pre-roll packet being sent: how many 20 ms frames before the current one it was made (the checks place it on the clock)
 var _last_hello := 0
+var _proof := PackedByteArray() # the number the forwarder asked back from this address (docs/protocol.md, "UDP packets")
 var _hello_pending := 0 # when the unanswered hello went out (0 = none)
 var _sent_at := 0 # when the last audio packet went out (0 = none since the chat was joined)
 var _asked_at := 0 # a lost hello answer asked for a new token then: GIVE_UP_MS counts from there, not from the old grant
@@ -314,10 +316,13 @@ func _granted(msg: Dictionary) -> void:
 	if msg.get("seat") is int or msg.get("seat") is float:
 		seat = int(msg.seat)
 	_udp.close()
-	if _udp.connect_to_host(host, port) != OK:
+	# a UDP socket takes only an address, and a real server is given by its name; IPv4 because the relay's voice socket is (server/voice.mjs)
+	var ip := host if host.is_valid_ip_address() else IP.resolve_hostname(host, IP.TYPE_IPV4)
+	if _udp.connect_to_host(ip, port) != OK:
 		leave("left")
 		return
 	udp_ok = false
+	_proof = PackedByteArray()
 	_joined_at = _now()
 	_last_hello = 0
 	_hello_pending = 0
@@ -501,7 +506,7 @@ func _on_vc(msg: Dictionary) -> void:
 	# a trio relay stamps `from` on what it forwards: that, not the claimed seat, says who sent it
 	var who: Variant = msg.get("from", msg.get("seat"))
 	var from := int(who) if (who is int or who is float) else -1
-	if from < 0 or from == seat:
+	if from < 0 or from >= SEATS or from == seat:
 		return
 	match str(msg.get("k", "")):
 		"in":
@@ -570,7 +575,7 @@ func _process(_delta: float) -> void:
 
 
 func _hello() -> void:
-	_put(T_HELLO, PackedByteArray())
+	_put(T_HELLO, _proof)
 	hellos += 1
 	_last_hello = _now()
 	if _hello_pending == 0:
@@ -617,7 +622,11 @@ func _receive(now: int) -> void:
 				seat = p[2]
 				acks += 1
 				_hello_pending = 0
-				if not udp_ok:
+				if p.size() > 5: # the online forwarder sends no voice to an address before it brings this number back
+					if not udp_ok and _proof != p.slice(5):
+						_proof = p.slice(5)
+						_hello()
+				elif not udp_ok:
 					udp_ok = true
 					blocked = false
 					_last_hello = now

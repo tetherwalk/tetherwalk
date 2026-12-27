@@ -60,7 +60,24 @@ const USERS := {"me": "P1", "partner": "P2"}
 const PARTY_SLOTS := 6
 const BADGES := 8
 const HOST := "$POKELINK_HOST" # the page replaces it with http://<server>:<port>, i.e. the portal's own server
+const SHEDINJA := 303 # the game's own species number, the one the feed carries (lua/lib/mon.lua)
 const FALLBACK_BIT := 0x80000000 # set on every fallback pid, so a key made up locally is told apart from a real personality at a glance
+const EGG_SPRITE := "https://assets.pokelink.xyz/assets/sprites/egg.png" # the themes' own egg picture, named by address, never copied
+# The National Dex number of the game's species 277..411 (the Hoenn ones: the game numbers them in its own order, 1..251 are already
+# national). Themes name their pictures by the national number. Facts of the game's sSpeciesToNationalPokedexNum, the same in Emerald
+# and FireRed.
+const HOENN_FIRST := 277
+const HOENN_NATIONAL: Array[int] = [
+	252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266,
+	267, 268, 269, 270, 271, 272, 273, 274, 275, 290, 291, 292, 276, 277, 285,
+	286, 327, 278, 279, 283, 284, 320, 321, 300, 301, 352, 343, 344, 299, 324,
+	302, 339, 340, 370, 341, 342, 349, 350, 318, 319, 328, 329, 330, 296, 297,
+	309, 310, 322, 323, 363, 364, 365, 331, 332, 361, 362, 337, 338, 298, 325,
+	326, 311, 312, 303, 307, 308, 333, 334, 360, 355, 356, 315, 287, 288, 289,
+	316, 317, 357, 293, 294, 295, 366, 367, 368, 359, 353, 354, 336, 335, 369,
+	304, 305, 306, 351, 313, 314, 345, 346, 347, 348, 280, 281, 282, 371, 372,
+	373, 374, 375, 376, 377, 378, 379, 382, 383, 384, 380, 381, 385, 386, 358,
+]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -150,10 +167,22 @@ static func key_pid(pid: int, fallback_uid: String) -> int:
 	return fnv1a(fallback_uid) | FALLBACK_BIT
 
 
-## The uid of a party slot (Pokemon.uid; themes key on uid before pid): the personality in decimal, else "slot<i>-<species>"
+## The personality as a key: Shedinja has the personality of the Ninjask it came with, so its key also carries its number
+static func _pid_key(pid: int, species: int) -> String:
+	return "%d-%d" % [pid, species] if species == SHEDINJA else str(pid)
+
+
+## The uid of a party slot (Pokemon.uid; themes key on uid before pid): the personality (_pid_key), else "slot<i>-<species>"
 static func party_uid(e: Dictionary, slot: int) -> String:
 	var pid := int(e.get("pid", 0))
-	return str(pid) if pid > 0 and pid <= 0xFFFFFFFF else "slot%d-%d" % [slot, int(e.get("species", 0))]
+	var sp := int(e.get("species", 0))
+	return _pid_key(pid, sp) if pid > 0 and pid <= 0xFFFFFFFF else "slot%d-%d" % [slot, sp]
+
+
+## The game's species number -> the National Dex number. A number past the Hoenn ones (a ROM hack's own additions) is left as it is.
+static func national(species: int) -> int:
+	var i := species - HOENN_FIRST
+	return HOENN_NATIONAL[i] if i >= 0 and i < HOENN_NATIONAL.size() else species
 
 
 ## The v2 user name of a side: "P1" / "P2", or the streamer's typed name when "Show names" is on (obs_prefs.gd)
@@ -175,7 +204,7 @@ static func graves(feed: Dictionary, side: String) -> Array:
 		if not d is Dictionary or d.get("side", "") != side:
 			continue
 		var pid := int(d.get("pid", 0))
-		var id := "%s-%d" % [side, pid] if pid > 0 and pid <= 0xFFFFFFFF else "%s-%d-%d-%s" % [side, int(d.get("species", 0)), int(d.get("level", 0)), str(d.get("area", ""))]
+		var id := "%s-%s" % [side, _pid_key(pid, int(d.get("species", 0)))] if pid > 0 and pid <= 0xFFFFFFFF else "%s-%d-%d-%s" % [side, int(d.get("species", 0)), int(d.get("level", 0)), str(d.get("area", ""))]
 		var n: int = seen.get(id, 0) + 1
 		seen[id] = n
 		var e: Dictionary = d.duplicate()
@@ -229,27 +258,30 @@ static func _translations(species_name: String, status_word: String, area: Strin
 
 ## One Pokémon of the feed (a party entry, or a grave from graves when grave is true) -> a v2 Pokemon message.
 ## uid: the key (party_uid or the grave id); english: the ROM's species names are English (else english.speciesName stays empty and the
-## theme falls back to the icon); tints: feed.tints.
+## theme falls back to the icon); tints: feed.tints. The message's species is the National Dex number (national); the icon address and the
+## key keep the game's own. An egg is "Egg" with the themes' egg picture: like the OBS view, it does not say what will hatch.
 static func pokemon(e: Dictionary, uid: String, english := true, tints := {}, grave := false) -> PackedByteArray:
 	var sp := int(e.get("species", 0))
 	var lv := int(e.get("level", 0))
 	var st: Array = e.get("status", []) if e.get("status", []) is Array else []
 	var st_name: String = st[0] if not st.is_empty() and STATUS.has(st[0]) else ""
+	var egg: bool = e.get("egg", false) == true
+	var icon := EGG_SPRITE if egg else "%s/icon/%d.png" % [HOST, sp]
 	var out := PackedByteArray()
 	out.append_array(enc_varint(f("Pokemon", "pid"), key_pid(int(e.get("pid", 0)), uid)))
-	out.append_array(enc_varint(f("Pokemon", "species"), sp))
+	out.append_array(enc_varint(f("Pokemon", "species"), national(sp)))
 	out.append_array(enc_varint(f("Pokemon", "level"), lv))
 	# hp and status are written for a grave too (zeros): a theme reads pokemon.hp.current with no guard
 	var hp := enc_varint(f("HP", "max"), int(e.get("max", 0)))
 	hp.append_array(enc_varint(f("HP", "current"), int(e.get("hp", 0))))
 	out.append_array(enc_bytes(f("Pokemon", "hp"), hp))
 	out.append_array(enc_varint(f("Pokemon", "status"), STATUS[st_name]))
-	out.append_array(enc_bytes(f("Pokemon", "translations"), _translations(str(e.get("name", "")), STATUS_WORDS[STATUS[st_name]], str(e.get("area", "")) if grave else "", english, e)))
-	var tint: Variant = tints.get(str(sp))
+	out.append_array(enc_bytes(f("Pokemon", "translations"), _translations("Egg" if egg else str(e.get("name", "")), STATUS_WORDS[STATUS[st_name]], str(e.get("area", "")) if grave else "", english or egg, {} if egg else e)))
+	var tint: Variant = null if egg else tints.get(str(sp))
 	if tint is String and tint != "":
 		out.append_array(enc_string(f("Pokemon", "color"), tint))
-	out.append_array(enc_string(f("Pokemon", "fallbackSprite"), "%s/icon/%d.png" % [HOST, sp]))
-	out.append_array(enc_string(f("Pokemon", "fallbackPartySprite"), "%s/icon/%d.png" % [HOST, sp]))
+	out.append_array(enc_string(f("Pokemon", "fallbackSprite"), icon))
+	out.append_array(enc_string(f("Pokemon", "fallbackPartySprite"), icon))
 	var nick := str(e.get("nick", ""))
 	if nick != "":
 		out.append_array(enc_string(f("Pokemon", "nickname"), nick))
@@ -260,7 +292,7 @@ static func pokemon(e: Dictionary, uid: String, english := true, tints := {}, gr
 	var nat_id := int(e.get("nature_id", -1))
 	if nat_id >= 0 and nat_id < NATURE_WORDS.size(): # the game's own nature id (Hardy = 0); digital-hex tests it as truthy, so Hardy shows no nature there
 		out.append_array(enc_varint(f("Pokemon", "nature"), nat_id))
-	out.append_array(enc_bool(f("Pokemon", "isEgg"), e.get("egg", false) == true))
+	out.append_array(enc_bool(f("Pokemon", "isEgg"), egg))
 	out.append_array(enc_bool(f("Pokemon", "isShiny"), e.get("shiny", false) == true))
 	if grave:
 		out.append_array(enc_varint(f("Pokemon", "levelMet"), lv))

@@ -48,7 +48,7 @@ function T.rr41_data_carry_the_cfru_block()
   assert(#R.cfru.pool > 0 and #R.cfru.legend > 100 and #R.cfru.abilities > 200)
   local n = 0
   for _ in pairs(R.absent) do n = n + 1 end
-  assert(n == #ABSENT)
+  assert(n == #ABSENT + 3, "and the three chosen starters")
   for _, k in ipairs(ABSENT) do assert(R.absent[k] and #R.absent[k] > 40, k .. " absent, with its reason") end
   for _, r in ipairs(dofile(here .. "/../data/roms.lua")) do
     if r.id == "rr41" then

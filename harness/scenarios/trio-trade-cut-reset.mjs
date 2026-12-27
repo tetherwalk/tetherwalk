@@ -9,22 +9,12 @@
 // Invented memory setup (it does not exist in the game): as in trio-trade-first-save.
 import { Emu, LUA_MAIN, KEY } from '../lib/emu.mjs';
 import { Duo, checkpointsOn } from '../lib/duo.mjs';
-import { warpVia, inOverworld } from '../lib/game.mjs';
+import { warpVia } from '../lib/game.mjs';
 import { PLACE } from '../lib/addr.mjs';
-import { lua, joint, free, tap } from './joint-save.mjs';
+import { lua, joint, free } from './joint-save.mjs';
+import { goBack } from './duel-reset.mjs';
 import { continueGame } from './reset-without-saving.mjs';
 import { step, UI, drive, talk, last, journals, setParty, readMon, otherTrainer, PARTY_COUNT, SHINY, ZIG, FILLER } from './pair-trade.mjs';
-
-// The app sends this player back to a save: read the message, then press Continue.
-async function goBack(d, e) {
-  const asked = await d.until(async () => (await lua(e, 'coop.client.must_reload')) === 'true', { max: 1200 });
-  if (asked < 0) return false;
-  for (let i = 0; i < 30 && (await inOverworld(e)); i++) {
-    if ((await step(e))?.ui === UI.SAY) await tap(d, e, KEY.A);
-    await d.step(20);
-  }
-  return (await continueGame(d, e)) >= 0;
-}
 
 export const title = 'trio: a cut between the saves after a trade and a reset of the other trader: no Pokémon twice, none lost';
 export const unlocked = true;
@@ -34,7 +24,8 @@ const pids = async (e) => { const l = []; for (let i = 0; i < (await e.r8(PARTY_
 const hex = (l) => l.map((p) => p.toString(16)).join('+');
 
 // `closed`: instead of B's connection, it is A's app that goes: closed before the "save now" reaches it and opened again
-export async function run(t, states, { closed = false } = {}) {
+// `writing`: that many frames after the "save now" instead, with A's save half written
+export async function run(t, states, { closed = false, writing = 0 } = {}) {
   const T = PLACE.trade;
   if (!T) { t.note('no trade place on this game'); return; }
   const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot });
@@ -87,10 +78,17 @@ export async function run(t, states, { closed = false } = {}) {
         stop: async () => Y.hasLog(/^joint save 2$/, 0),
       });
     }
+    if (writing) {
+      d.net.heal(Y, 'up'); await d.step(writing);
+      // Radical Red: the partner is still on a text when the link comes back, and the other two write only once it is closed. A on
+      // the texts, a frame at a time, until both have a new number (elsewhere they already do)
+      for (let i = 0; i < 900 && (await Promise.all([X, Z].map(joint))).some((n) => n === 1); i++) { await read(d.all); await d.step(1); }
+    }
     const [x1, y1] = [await pids(X), await pids(Y)];
     const nums = await Promise.all(d.all.map(joint));
-    t.check('cut: both hold the trade, B has written joint save 2 and the other two have not (precondition)',
-      trap?.hit === true && nums.join() === '1,2,1' && x1.includes(y0[0]) && y1.includes(x0[0]),
+    // a game that is writing already has the new number in memory
+    t.check(`cut: both hold the trade, B has written joint save 2 and the other two ${writing ? 'are writing theirs' : 'have not'} (precondition)`,
+      trap?.hit === true && (writing ? nums.every((n) => n >= 2) : nums.join() === '1,2,1') && x1.includes(y0[0]) && y1.includes(x0[0]),
       `started ${started}, trap ${trap?.hit}; joint ${nums}; A ${hex(x1)}, B ${hex(y1)}`);
 
     d.chunk = 6;

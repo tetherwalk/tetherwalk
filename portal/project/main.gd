@@ -75,6 +75,7 @@ const OverlayEditor := preload("res://overlay_editor.gd")
 const ExtrasPrefs := preload("res://extras_prefs.gd")
 const SoundPrefs := preload("res://sound_prefs.gd")
 const GamePicture := preload("res://game_picture.gd")
+const ProblemShot := preload("res://problem_shot.gd")
 const GameClip := preload("res://game_clip.gd")
 const ObsControl := preload("res://obs_control.gd")
 const ExtrasOverlay := preload("res://extras_overlay.gd")
@@ -140,6 +141,7 @@ var partner_prefs := PartnerPrefs.new() # the partner indicator's options of thi
 var overlay_prefs := OverlayPrefs.new() # the overlays' look, places and timing on this device (overlay_prefs.gd): the [overlay] section
 var extras_prefs := ExtrasPrefs.new() # the extras, all off by default (extras_prefs.gd): the [extras] section
 var picture_dir := "" # test seam: where save_picture writes instead of Pictures/Tetherwalk
+var _shot_core: Variant = null # the core the report picture was last cleared for
 var clip_job := GameClip.new() # "Save a clip": this seat's file while it is being made
 var moving := false # two_players.gd is taking this node out of the tree to put it back under its shell
 var window_kept := false # this process remembers where its window was left (sound_prefs.gd remembers)
@@ -235,6 +237,7 @@ var obs_ctl: Node = null # ObsControl: the local page for OBS (obs_control.gd)
 var settings_view := {} # the client's part of the status line (guest, shared, reqs, mine, answer): who decides the shared settings
 var last_answer_n := 0 # the last answer to this player's requests already shown
 var last_refused_n := 0 # the last change the client refused already undone here
+var last_who_key := ""
 var last_req_key := ""
 var game_settings: SettingsScreen # the settings screen opened from the game's Menu
 var game_settings_bg: ColorRect
@@ -405,7 +408,7 @@ func _ready() -> void:
 		if window_kept:
 			sound_prefs.restore_place() # before full screen: leaving it goes back to this window
 		elif Seats.seat > 1 and SoundPrefs.remembers(SoundPrefs.has_window(), DisplayServer.get_name(), args, faked, 1):
-			sound_prefs.offset_second_window(Seats.seat)
+			sound_prefs.offset_second_window(Seats.seat, Seats.from_screen())
 	sound_prefs.apply_at_start()
 	stream_prefs.load_from(cfg)
 	ach_on = not is_same(cfg.get_value("achievements", "on", true), false)
@@ -437,6 +440,7 @@ func _ready() -> void:
 	PhoneRow.seat_nodes[seat_no()] = phone_seat
 	friends.load_from(cfg)
 	UiPrefs.attach(self, cfg, config_path, UITheme.rebuild) # the [ui] look prefs; the theme follows the system where it is "System"
+	online_rooms = online_rooms or UiPrefs.online_rooms() # the player switched them on (Settings > Network)
 	VideoPrefs.on_change = game_ctl._apply_video # the picture's size, edges and position, and the screen lock, follow the Settings rows at once
 	game_ctl._sync_keep_on()
 	AudioPrefs.on_change = game_ctl._apply_audio_gate
@@ -458,7 +462,9 @@ func _ready() -> void:
 	lobby_ctl._refresh_setup_banner()
 	updater = UpdateFlow.new(self)
 	updater.start()
-	if SetupAssistant.due(cfg, false, core != null): # the first launch of the lobby; never inside Play, never a guest joining
+	if seat > 0: # hosted in the shared window: the first player was welcomed there, and a page left open would cover this one's game
+		pass
+	elif SetupAssistant.due(cfg, false, core != null): # the first launch of the lobby; never inside Play, never a guest joining
 		lobby_ctl._show_setup() # its end shows the release notice
 	else:
 		lobby_ctl._maybe_beta_notice()
@@ -526,7 +532,8 @@ func open_window() -> String:
 	var n := Seats.free_seat()
 	if n == 0:
 		return "full"
-	return "" if OS.create_process(OS.get_executable_path(), Seats.child_args(n)) > 0 else "failed"
+	var from := DisplayServer.window_get_current_screen() if DisplayServer.get_screen_count() > 1 else -1
+	return "" if OS.create_process(OS.get_executable_path(), Seats.child_args(n, from)) > 0 else "failed"
 
 # A fourth window: one line and a way out, in seat 1's language
 func _seats_full() -> void:
@@ -802,14 +809,21 @@ func _process(delta: float) -> void:
 	solo_ctl.poll(status)
 	if (core == null or panel_covered) and ((gamepad.in_use and not _mouse_since_pad) or _by_keys):
 		game_ctl._pad_focus() # a screen came back with nothing focused: a pad or a keyboard in use gets its ring at once
+	if core != _shot_core: # a game just started: the report picture of the one before is not about it
+		if core != null:
+			ProblemShot.clear(config_path)
+		_shot_core = core
 	if core == null or screen == null or app_paused or closed: # in the background the game waits (Android rarely runs this then anyway); once closed the core is unloaded and has no picture
 		return
 	var covered := menu.visible or game_settings != null or saves_screen != null or ach_screen != null or route_guide != null or shortcuts_page != null # a panel is over the game: the keys go to it
+	if covered and not panel_covered: # the player stopped on what is there, maybe to report it
+		ProblemShot.keep(config_path, core.get_image())
 	panel_covered = covered
 	if TwoPlayers.active != null and covered != _panel_told: # One view: an open panel of this seat needs its own picture in the shell
 		_panel_told = covered
 		core.run_lua(Portal.panel_lua(covered))
 	var asked := covered or ChoiceDialog.current(self) != null # a question over the game takes the buttons too: walking through its answers never walks the player
+	panels_ctl.watch_keys(gamepad.keyboard_mask(), asked or not screens.top().is_empty())
 	if pad != null:
 		pad.visible = not gamepad.hides_touch() # a controller is in use: the touch keys step aside until the screen is touched
 		pad.covered = asked or not pad.visible
@@ -1339,6 +1353,9 @@ func _refresh_hud() -> void:
 	flow_ctl._refresh_hud()
 
 func _on_event(ev: Dictionary) -> void:
+	if str(ev.get("code", "")) == "lost_server" and core != null and not closed:
+		ProblemShot.keep(config_path, core.get_image())
+		ProblemShot.say(config_path, "Lost the connection to your partner" if playing_local else "Lost the connection to the server")
 	flow_ctl._on_event(ev)
 
 func _voice_fail(why: String) -> void:

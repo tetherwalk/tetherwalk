@@ -48,7 +48,7 @@ func _init() -> void:
 			hidden[h.id] = h.get("lacks", [])
 			s2.lacks = h.get("lacks", [])
 			var ids := []
-			for p in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE]:
+			for p in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_MYGAME]:
 				for e in s2.live_entries(p):
 					ids.append(e.id)
 			page[h.id] = ids

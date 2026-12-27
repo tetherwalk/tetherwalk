@@ -6,6 +6,8 @@ const Settings := preload("res://settings.gd")
 const OptionMeta := preload("res://option_meta.gd")
 const OptionRow := preload("res://option_row.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
+const GameLanguage := preload("res://game_language.gd")
+const LANG_ROMS := "user://check_reach_roms" # invented images only (see _tree)
 
 # Ids no screen shows, each with its reason (an id that is neither reachable nor here fails the check)
 const HIDDEN := {
@@ -114,9 +116,12 @@ func _results(sc: Control, prefix: String) -> int:
 	return k
 
 
-func _screen(m: Node, scope: String, in_game: bool, size := Vector2(1280, 720), st: Settings = null, parent: Node = null) -> Control:
+func _screen(m: Node, scope: String, in_game: bool, size := Vector2(1280, 720), st: Settings = null, parent: Node = null, game_sha1 := "") -> Control:
 	var cfg := ConfigFile.new()
 	var sc := SettingsScreen.new()
+	if game_sha1 != "":
+		sc.game_lib = m.library
+		sc.game_sha1 = game_sha1
 	sc.scope = scope
 	sc.save_slot = 1 if scope == SettingsScreen.SCOPE_SAVE else 0
 	sc.slot_started = scope == SettingsScreen.SCOPE_SAVE
@@ -129,9 +134,24 @@ func _screen(m: Node, scope: String, in_game: bool, size := Vector2(1280, 720), 
 
 
 func _tree() -> void:
+	OS.set_environment("COOP_PORTAL_ROMS", LANG_ROMS)
 	var m = load("res://main.tscn").instantiate()
 	root.add_child(m)
 	await process_frame
+	# the Game language card exists only for an original game the library also holds in another language: two invented headers
+	# stand for such a pair
+	var records_was: Array = GameLanguage.records
+	var pair := {"a".repeat(40): "BPEE", "b".repeat(40): "BPES"}
+	GameLanguage.records = pair.keys().map(func(h: String) -> Dictionary: return {"code": pair[h], "revision": 0, "sha1": h})
+	DirAccess.make_dir_recursive_absolute(m.library.dir)
+	for h: String in pair:
+		var data := PackedByteArray()
+		data.resize(0x200)
+		for i in 4:
+			data[0xAC + i] = str(pair[h]).unicode_at(i)
+		var f := FileAccess.open(m.library.rom_path(h), FileAccess.WRITE)
+		f.store_buffer(data)
+		f.close()
 	m.settings.cheats_activated = true # the Cheats rows are only drawn once the profile has them on
 	var exposed := OptionMeta.catalog_keys()
 	# a hack game that offers the mod's randomizer (rr41): its rnd_* rows and the hack card exist only there
@@ -146,12 +166,15 @@ func _tree() -> void:
 	var obs: Node = preload("res://obs_control.gd").instance
 	if obs != null:
 		obs.set_enabled(true) # the camera row exists only while the OBS view is on
+		obs.set_pokelink(true) # and the two theme drop-downs only with Pokélink themes on
 	var entries := {"lobby": [SettingsScreen.SCOPE_LOBBY, false, null], "save": [SettingsScreen.SCOPE_SAVE, false, null], "game": [SettingsScreen.SCOPE_GAME, true, null],
-		"save_rr41": [SettingsScreen.SCOPE_SAVE, false, hs]}
+		"save_rr41": [SettingsScreen.SCOPE_SAVE, false, hs],
+		"two_languages": [SettingsScreen.SCOPE_LOBBY, false, null, pair.keys()[0]]}
 	var reached := {} # id -> the first entry point that shows it
 	var counts := {}
 	for name in entries:
-		var sc := _screen(m, entries[name][0], entries[name][1], Vector2(1280, 720), entries[name][2])
+		var sc := _screen(m, entries[name][0], entries[name][1], Vector2(1280, 720), entries[name][2], null,
+			entries[name][3] if entries[name].size() > 3 else "")
 		await process_frame
 		sc.set_level("advanced")
 		await process_frame
@@ -174,7 +197,12 @@ func _tree() -> void:
 		await process_frame
 	preload("res://beta_scope.gd").active = beta_was
 	if obs != null:
+		obs.set_pokelink(false)
 		obs.set_enabled(false)
+	for h: String in pair:
+		DirAccess.remove_absolute(m.library.rom_path(h))
+	DirAccess.remove_absolute(m.library.dir)
+	GameLanguage.records = records_was
 	var lost := []
 	var hidden_n := 0
 	for k in exposed:

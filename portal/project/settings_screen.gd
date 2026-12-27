@@ -29,6 +29,7 @@ signal setup_requested                       # Settings > About > Run setup agai
 signal ui_size_changed                       # the "UI size" was changed (main.gd re-fits the window's scale at once)
 signal language_changed                      # the portal language was changed (main.gd rebuilds the screens in the new one)
 signal restored(cfg_changed: bool)             # a report or a save was restored (or undone): main reloads portal.cfg and redraws what it shows
+signal game_switched(sha1: String)        # My game > Game language copied a save: main.gd picks that copy and closes the screen
 signal two_players_requested                  # Settings > Controller > Two players in one window (main.gd opens the shell)
 signal voice_changed                          # a voice chat choice changed (main.gd applies it to the voice node)
 signal extras_changed                        # an option of the extras page changed (main.gd tells the client)
@@ -99,7 +100,7 @@ const PAGE_SOUND := "Sound and window" # likewise: this window's output device, 
 const PAGE_OBS := "OBS view" # likewise: the local page for the streaming program (obs_page.gd, obs_prefs.gd)
 const PAGE_ABOUT := "About" # how the last session ended, and its crash log to copy (crash_log.gd)
 # Pages added behind About (so About keeps its tab index): the device's look, the servers, the achievements switch, the search results
-const PAGE_MYGAME := "My game"
+const PAGE_MYGAME := Settings.PAGE_MYGAME
 const PAGE_GENERAL := "General"
 const PAGE_NETWORK := "Network"
 const PAGE_SEARCH := "Search results"
@@ -122,6 +123,11 @@ const CAT_PAGES := {
 	"Help and about": [PAGE_ABOUT],
 }
 
+# Game language (settings/settings_game_language.gd), set by main.gd before setup(): the library, the picked game and whether a game or
+# a room holds it (inside a game, `in_game` says so)
+var game_lib: RefCounted = null
+var game_sha1 := ""
+var game_busy := false
 var allow_update_check := false # main.gd sets it on the lobby's Settings before the screen is built: shows About > Check for updates
 var settings: Settings
 var prefs: TouchPrefs
@@ -356,7 +362,7 @@ func setup(s: Settings, c: ConfigFile, path: String, game_view: Dictionary = {},
 		scroll.add_child(box)
 		UI.touch_scroll(scroll)
 		tabs.add_child(scroll)
-		if page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS]:
+		if page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS, PAGE_MYGAME]:
 			pages[page] = {"scroll": scroll, "box": box, "note": null, "sections": null, "empty": null}
 			scroll.resized.connect(_rows._set_columns.bind(page))
 		if page == PAGE_CONTROLLER:
@@ -366,6 +372,8 @@ func setup(s: Settings, c: ConfigFile, path: String, game_view: Dictionary = {},
 	# method's connection is dropped when the screen is freed (a lambda would run on the freed screen at the next hot-plug: a crash)
 	pad_conf.changed.connect(_on_pad_changed)
 	pad_conf.last_input_changed.connect(_on_last_input)
+	if scope == SCOPE_LOBBY: # no save file is chosen yet, so the rules page would be empty: the player's own options come first
+		tabs.current_tab = page_buttons.get_node(NodePath(PAGE_MYGAME)).get_index()
 	tabs.tab_changed.connect(_on_page)
 	_on_page(tabs.current_tab)
 	_booting = false
@@ -485,8 +493,10 @@ func _on_page(i: int) -> void:
 	_sync_pages()
 	page_title.text = Lang.t(SoundPrefs.page_text(name)) if i != search_page else Lang.t("Search results")
 	_fill_rules_head(cat)
-	if not _booting:
-		at_home = false # a page was opened (the category list is the first screen of a compact view only)
+	# a page was opened (the category list is the first screen of a compact view only). Not before the screen is ready: setup() may run
+	# outside the tree, and the TabContainer then reports its starting page only as it enters (show_page() says so by itself)
+	if not _booting and is_node_ready():
+		at_home = false
 	_sync_home()
 
 
@@ -891,7 +901,7 @@ func _fill(page: String, box: VBoxContainer) -> void:
 			_controls._fill_overlays(box)
 		PAGE_EXTRAS:
 			box.add_child(_rows._note(Lang.t("Extras for this player and this device: all off until you turn one on, and none changes the game's rules. The ones that show your partner's data work only while you are in a room together.")))
-			_controls._pref_rows(box, ExtrasPrefs.CATALOG, extras.value, _change_extras, "extras/", PAGE_EXTRAS)
+			_controls._pref_rows(box, ExtrasPrefs.on_page(PAGE_EXTRAS), extras.value, _change_extras, "extras/", PAGE_EXTRAS)
 		PAGE_OBS:
 			box.add_child(_controls._experimental("stream"))
 			ObsPage.fill(box, func(): _later(_fill.bind(PAGE_OBS, box)))

@@ -49,6 +49,14 @@ function M.page(beat, names)
   return trade.fmt(T("sib." .. beat .. (n == 2 and "_trio" or "")), table.unpack(names))
 end
 
+--- The beats that are the League's last words (Emerald: Wallace; the FireRed family: Oak in the Hall of Fame)
+M.LEAGUE = { wallace = true, hof = true }
+
+--- The hint of the Final Duel after the siblings' page of a League beat: two more pages, the second naming the home town
+---@param town string the town's name in the game's charset
+---@return string pages
+function M.league_hint(town) return M.PAGE_BREAK .. trade.fmt(T("duel.hint2")) .. M.PAGE_BREAK .. trade.fmt(T("duel.hint3"), town) end
+
 --- The records' data for this game or nil: the ROM's own sibs.lua (a record without one would get Emerald's from data/sibs.lua)
 ---@return table? data
 function M.load()
@@ -114,6 +122,12 @@ function Sib:payload(i, page)
   if #kept.out > self.data.slot then return nil end
   return kept.out
 end
+
+--- Does beat i's slot take the game's own text and this page?
+---@param i integer
+---@param page string
+---@return boolean
+function Sib:fits(i, page) return self.data.beats[i].len + 2 + #page <= self.data.slot end
 
 --- Beat i shows `page` (bytes): true when it does (or already did)
 ---@param i integer

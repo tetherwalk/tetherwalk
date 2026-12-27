@@ -12,13 +12,15 @@
 ## puts a value on show without committing it.
 ## 
 ## spec keys (strings already translated by the caller, so lang.mjs finds the literals there):
-##   id, kind ("bool" | "choice" | "number"), label, default
+##   id, kind ("bool" | "choice" | "number" | "pick"), label, default
 ##   desc        the description behind the info button ("" for none)
 ##   scope       the badge text ("" for none); scope_name = the node name of the badge (default "badge_<id>")
 ##   values      choice: [[value, shown text], ...]
+##   icon_of     choice, optional: Callable(value) -> Texture2D, the sample drawn beside each choice and on the closed control
 ##   min, max, step, fmt (Callable value -> text of the chip), clamp (Callable value -> value, default identity), on_min
 ##               number; on_min is a number that is "off" at min and otherwise at least on_min (settings.gd leash_tiles): the minus
 ##               button from the lowest "on" step goes to min, never through the values in between
+##               pick: a button that shows fmt(value) and runs open() (the caller's list; it commits the choice itself)
 ##   commit      Callable(value)
 extends RefCounted
 
@@ -77,7 +79,7 @@ static func build(spec: Dictionary) -> Dictionary:
 		card.add_child(badge)
 	h.reset = reset
 	var differs := func(v: Variant) -> bool:
-		if kind == "number":
+		if kind == "number" or kind == "pick":
 			return not is_equal_approx(float(v), float(default))
 		return v != default
 	h.differs = differs
@@ -92,6 +94,8 @@ static func build(spec: Dictionary) -> Dictionary:
 		var values: Array = spec.values
 		for i in values.size():
 			opt.add_item(values[i][1], i)
+			if spec.has("icon_of"):
+				opt.set_item_icon(i, spec.icon_of.call(values[i][0]))
 		opt.item_selected.connect(func(i: int): commit.call(values[i][0]))
 		UI.speak_option(opt, spec.label)
 		opt.accessibility_description = desc
@@ -102,6 +106,19 @@ static func build(spec: Dictionary) -> Dictionary:
 			for i in values.size():
 				if values[i][0] == v:
 					opt.select(i)
+			reset.visible = differs.call(v) and not h.locked
+	elif kind == "pick":
+		var pick := UI.button("", func(): spec.open.call())
+		pick.name = "ctl_" + id
+		pick.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		pick.accessibility_description = desc
+		card.add_child(pick)
+		h.ctl = pick
+		h.controls.append(pick)
+		var shown: Callable = spec.fmt
+		h.show = func(v: Variant):
+			pick.text = shown.call(v)
+			UI.speak(pick, "%s: %s" % [title.text, pick.text])
 			reset.visible = differs.call(v) and not h.locked
 	elif kind == "number":
 		var clamp_fn: Callable = spec.get("clamp", func(v): return v)

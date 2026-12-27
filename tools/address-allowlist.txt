@@ -26,6 +26,7 @@ harness/scenarios/screen-sync-shared-scene.mjs|0x0203f100|mod-owned scratch area
 harness/scenarios/screen-sync-shared-scene.mjs|0x0203f140|mod-owned scratch area of the stub (patches/coop.c layout)
 harness/scenarios/screen-sync-shared-scene.mjs|0x0203f180|mod-owned scratch area of the stub (patches/coop.c layout)
 harness/scenarios/randomizer-basics.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+harness/scenarios/chosen-starters.mjs|0x08000000|ROM base (GBA hardware, identical on every ROM)
 harness/scenarios/route-guide.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
 harness/scenarios/together-center-alone.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
 harness/scenarios/balance-leader-ai.mjs|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)

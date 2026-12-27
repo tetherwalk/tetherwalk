@@ -28,6 +28,7 @@ M.defaults = {
   -- The Final Duel: the host's rule counts in both games
   final_duel = true,        -- two champions in their home town (Littleroot Town, Pallet Town) can invite each other to a duel
   final_duel_first_double = true, -- the first duel (of either player) is a double; false: it is chosen like a rematch
+  final_duel_crown = true,  -- whoever won the last duel wears a crown (lib/crownart.lua) on their head
   -- Settings: wild Pokémon (C), EXP and levels (D), money (E). Every default is the original game.
   wild_pairs = 100,         -- percent of the wild encounters met together that become a 2v2 (else the original 1v1)
   shiny = "gen3",           -- "gen3" 1/8192; "gen6" 1/4096; "charm" 1/1365 (wild Pokémon from a table, Feebas)
@@ -120,6 +121,8 @@ M.defaults = {
   own_text_speed = "option", -- "option" (the Options menu); "slow"; "mid"; "fast" kept in force
   own_text_auto = 0,        -- seconds after which a field text box waiting for A goes on by itself (0: off)
   own_battle_anim = "option", -- "option" (the Options menu); "off" battle animations off
+  own_skin = "game",        -- this player's character's skin tone (lib/skin.lua): "game"; "light", "tan", "brown", "dark"
+  own_clothes = "game",     -- this player's character's clothes colour (lib/skin.lua): "game"; "red", "blue", "green", "yellow", "purple"
   own_autorun = false,      -- running without holding B (B walks), once the Running Shoes are had
   own_repel_renew = false,  -- a Repel about to run out is renewed from the bag (the same kind)
   own_watchable = true,     -- WB: the partner may watch this player's solo battles (a panel; off: the partner is told it is refused)
@@ -193,6 +196,8 @@ M.VALUES = {
   own_text_speed = { "option", "slow", "mid", "fast" },
   own_text_auto = { min = 0, max = 5, step = 1 },
   own_battle_anim = { "option", "off" },
+  own_skin = { "game", "light", "tan", "brown", "dark" },
+  own_clothes = { "game", "red", "blue", "green", "yellow", "purple" },
   ai_level = { "very_easy", "easy", "original", "hard", "extreme", "custom" },
   ai_pair = { "level", "very_easy", "easy", "original", "hard", "extreme" },
 }
@@ -207,6 +212,7 @@ for i = 0, 17 do if i ~= 9 then M.VALUES.mono_p1[#M.VALUES.mono_p1 + 1] = M.TYPE
 M.VALUES.mono_p1[#M.VALUES.mono_p1 + 1] = "fairy"
 M.VALUES.mono_p2 = M.VALUES.mono_p1
 for _, k in ipairs(rnd.SAVED) do M.defaults[k], M.VALUES[k] = "off", rnd.VALUES[k] end -- with 's hidden ones
+for _, k in ipairs(rnd.PICKS) do M.defaults[k], M.VALUES[k] = 0, { min = 0, max = 386, step = 1 } end
 M.VALUES.rnd_seed = { min = 0, max = rnd.SEED_MAX, step = 1 }
 M.VALUES.rnd_room = M.VALUES.rnd_seed
 

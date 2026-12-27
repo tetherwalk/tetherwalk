@@ -35,9 +35,11 @@ const romAsScript = (id) => `COOP_ROM_BASE = "${id}"\n`;
 // Between two chunks the harness drains the in-process relay until it is idle (Duo.settle) instead of sleeping, the default
 // off Windows. It needs the host's `nodelay` (harness/host/coophost.c: the game's sockets send at once instead of waiting for an ACK
 // that comes a wall-clock time later); a host built before it answers =ERR and the pair sleeps as before (Duo.start says so).
-// COOP_SLEEP_MS (any value) sleeps instead; COOP_SETTLE=1/0 forces either; a relay outside this process (COOP_SERVER) cannot be drained.
+// COOP_SLEEP_MS (any value) sleeps instead; COOP_SETTLE=1/0 forces either; a relay outside this process (COOP_SERVER) cannot be drained,
+// and neither can one behind TLS (COOP_TLS=1, lib/tlsroom.mjs): its bytes are not counted end to end.
+export const TLS_ROOM = process.env.COOP_TLS === '1';
 export const SETTLE = process.env.COOP_SETTLE ? process.env.COOP_SETTLE === '1'
-  : !process.env.COOP_SLEEP_MS && process.platform !== 'win32' && !process.env.COOP_SERVER;
+  : !process.env.COOP_SLEEP_MS && process.platform !== 'win32' && !process.env.COOP_SERVER && !TLS_ROOM;
 
 // GBA buttons (mGBA key mask)
 export const KEY = { A: 1, B: 2, SELECT: 4, START: 8, RIGHT: 16, LEFT: 32, UP: 64, DOWN: 128, R: 256, L: 512 };
@@ -120,7 +122,7 @@ export class Emu {
     e.exited = new Promise((res) => e.proc.on('exit', (code) => { live.delete(e); e.dead = true; e._failAll(`emulator ${name} ended (code ${code})`); res(code); }));
     await e._reply(); // "=OK ready ..." after loading the ROM and the startup scripts
     // netbytes: the host's `frames` also waits for the bytes written to the game and reports what the game wrote
-    if (SETTLE) { const r = await e.cmd('nodelay').catch(() => null); e.nodelay = r !== null; e.netbytes = /\bnetbytes\b/.test(r ?? ''); }
+    if (SETTLE || TLS_ROOM) { const r = await e.cmd('nodelay').catch(() => null); e.nodelay = r !== null; e.netbytes = /\bnetbytes\b/.test(r ?? ''); }
     return e;
   }
 

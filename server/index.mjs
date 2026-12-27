@@ -10,8 +10,10 @@
  *   MAX_BACKLOG_KB (bytes waiting on one socket), STATS_S (seconds between counters lines, default 60),
  *   NO_ROOM_S (a connection in no room, 60), CODE_LENGTH (4), MIN_PROTO, VIEW_KEY=required, MAINTENANCE=1 (also SIGUSR2), MAX_CONNS, MUTE_S, BAD_JOINS_MAX_LOCK_S, GUESS_GLOBAL_MAX,
  *   TLS_CERT + TLS_KEY + TLS_PORT, PLAIN_HOST (where the port without TLS listens, default HOST), HEALTH_PORT + HEALTH_HOST,
- *   MAX_LINE (bytes), IDLE_S (a silent connection), ROOM_TTL_H (a room nobody is connected to), EXEMPT_LOOPBACK=0 (count 127.0.0.1 too: behind a local proxy)
+ *   MAX_LINE (bytes), IDLE_S (a silent connection), ROOM_TTL_H (a room nobody is connected to), EXEMPT_LOOPBACK=0 (count 127.0.0.1 too: behind a local proxy),
+ *   ADMIN_SOCKET (a Unix socket for the operator: admin.mjs lists the rooms and closes one; off unless set)
  */
+import { serveAdmin } from './admin.mjs';
 import { createServer } from './server.mjs';
 import { createVoiceForwarder } from './voice.mjs';
 import { createTlsListener } from './tls.mjs';
@@ -37,7 +39,7 @@ const log = (m) => {
 const num = (name, scale = 1) => { const v = process.env[name]; return v === undefined || v === '' || !Number.isFinite(Number(v)) || Number(v) < 0 ? undefined : Number(v) * scale; };
 const voice = process.env.VOICE === 'off' ? null : createVoiceForwarder({ log, maxSlots: num('MAX_SLOTS'), maxSlotsPerIp: num('MAX_SLOTS_PER_IP'), exemptLoopback: process.env.EXEMPT_LOOPBACK !== '0' });
 if (voice) await voice.start(Number(process.env.VOICE_PORT ?? port), host);
-const { server, onConnection, setMaintenance, status, saveState, loadState, persist } = createServer({
+const { server, onConnection, setMaintenance, status, saveState, loadState, persist, list, closeRoom } = createServer({
   log, voice, maxRooms: num('MAX_ROOMS'),
   codeLength: num('CODE_LENGTH') || undefined, minProto: num('MIN_PROTO'), requireViewKey: process.env.VIEW_KEY === 'required', maintenance: process.env.MAINTENANCE === '1',
   maxConns: num('MAX_CONNS'), muteMs: num('MUTE_S', 1000), badJoinsMaxLockMs: num('BAD_JOINS_MAX_LOCK_S', 1000), guessGlobalMax: num('GUESS_GLOBAL_MAX'),
@@ -63,6 +65,9 @@ secure?.listen(tlsPort, host, () => console.log(`TLS listener on ${host}:${tlsPo
 // Maintenance switch: `kill -USR2` (docker kill -s USR2) turns "no new rooms" on and off; the running rooms carry on
 let maintenance = process.env.MAINTENANCE === '1';
 process.on('SIGUSR2', () => setMaintenance((maintenance = !maintenance)));
+
+// The operator's socket on this machine (admin.mjs: list the rooms, close one), off unless ADMIN_SOCKET names a path
+if (process.env.ADMIN_SOCKET) serveAdmin({ list, closeRoom }, process.env.ADMIN_SOCKET, log).catch((e) => log(`no operator socket (${e.code ?? e.name})`));
 
 // Counts for monitoring, off unless HEALTH_PORT is set; on the loopback address unless HEALTH_HOST says otherwise
 const health = process.env.HEALTH_PORT ? createHealth(status) : null;

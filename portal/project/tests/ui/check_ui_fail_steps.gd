@@ -137,18 +137,34 @@ func judge(name: String, s: Node, view: Vector2) -> void:
 	var r := fail.get_global_rect()
 	ok(name + "_steps_inside", box.encloses(r) and r.size.y >= minf(60.0, fail._list.get_combined_minimum_size().y), str(r))
 	var fits: bool = r.size.y + 0.5 >= fail._list.get_combined_minimum_size().y
+	ok(name + "_says_there_is_more", fits or r.size.y <= fail.MIN_H + 0.5 or cuts_a_line(rows, r.end.y), "ends at %d" % r.end.y)
 	var end := 0.0
 	for b: Control in s.wait_buttons.get_children():
 		end = maxf(end, b.get_global_rect().end.y) if b.is_visible_in_tree() else end
-	ok(name + "_no_room_wasted", fits or view.y - end <= 64.0, "%d of %d steps px, %d px empty under the buttons" % [r.size.y, fail._list.get_combined_minimum_size().y, view.y - end])
+	var a_line := 25.0 # what ending halfway through a line may take
+	ok(name + "_no_room_wasted", fits or view.y - end <= 64.0 + a_line, "%d of %d steps px, %d px empty under the buttons" % [r.size.y, fail._list.get_combined_minimum_size().y, view.y - end])
 	var cut := clipped(s.wait_box)
 	ok(name + "_nothing_cut", cut.is_empty() and too_wide(s.wait_box, view.x, view.x, view.x).is_empty(), str(cut))
 	var focus: Control = s.get_viewport().gui_get_focus_owner()
 	ok(name + "_first_button_focused", focus != null and focus.get_parent() == s.wait_buttons, str(focus))
 
 
+# The height `y` goes through the middle of a line of the steps, so the eye sees that they go on
+func cuts_a_line(rows: Array, y: float) -> bool:
+	for row in rows:
+		var what := row.get_child(1) as Label
+		var line := (what.size.y + what.get_theme_constant("line_spacing")) / maxi(1, what.get_line_count())
+		var from_top := y - what.global_position.y
+		if from_top > 0.0 and from_top < what.size.y:
+			var part := fposmod(from_top, line) / line
+			return part > 0.25 and part < 0.75
+	return false
+
+
 func dialogs(tag: String, view: Vector2) -> void:
 	var said := []
+	for at_home: Array in [Notices.spec("D29").steps, JoinGame.not_found_steps("Ana")]:
+		ok(tag + "_same_home_names_the_windows_firewall", at_home.has(Portal.firewall_step()), str(at_home))
 	said.append(Notices.spec("D29").steps)
 	for game in ["deadbeef", str(RomLibrary.SUPPORTED[0].sha1)]:
 		said.append(JoinGame.missing_steps(game))

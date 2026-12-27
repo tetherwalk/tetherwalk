@@ -6,26 +6,29 @@
  * Created by index.mjs and driven by server.mjs through `handle` and `drop`.
  *
  * - A seat gets a voice token over its TCP relay line (`voice`); a UDP packet is accepted only with a live token, and only from
- *   the address that first used it (anything else is dropped without an answer: no reflection, no amplification).
+ *   the address that first proved it reads what is sent to it: the first hello is answered with a number, and the next one brings it
+ *   back (anything else is dropped, and only that shorter answer goes to an address that has proved nothing: no reflection, no amplification).
  * - Room-scoped: a packet reaches the other seats of the same room that are in the voice chat, nobody else.
  * - Rate cap per seat (a token bucket over packets and bytes) and a size cap per packet.
  * - The payload is opaque: the forwarder never reads, logs or stores it (clients encrypt it end to end).
  * - A room's slots are released after idleMs in which none of its seats spoke and no game message went (keepalives do not count, and who
  *   only listens keeps the slot); maxSlots caps the voice seats of the whole
  *   server and the requests beyond it wait in a queue that is served as slots free up.
+ * - A voice packet that reaches another seat counts as activity of its room, as a game message does; one that nobody is there to hear does not.
  */
 import dgram from 'node:dgram';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { addressKey } from './server.mjs';
 
 export const VERSION = 1;
 export const T_AUDIO = 0x01; // client -> forwarder: a voice packet for the room
-export const T_HELLO = 0x02; // client -> forwarder: bind this address / keep the NAT mapping open (not forwarded)
+export const T_HELLO = 0x02; // client -> forwarder: bind this address (with the number it was answered) / keep the NAT mapping open (not forwarded)
 export const T_AUDIO_OUT = 0x81; // forwarder -> client: a voice packet from `seat`
-export const T_HELLO_ACK = 0x82; // forwarder -> client: your hello arrived (UDP works), with your seat
+export const T_HELLO_ACK = 0x82; // forwarder -> client: your hello arrived, with your seat; with a number after it: say hello again with it
 export const TOKEN_BYTES = 16;
 export const IN_HEADER = 2 + TOKEN_BYTES + 2; // version, type, token, seq (u16 big-endian)
 export const OUT_HEADER = 2 + 1 + 2; // version, type, seat, seq
+const PROOF_BYTES = 8; // the number an address must bring back: with it the answer (13 bytes) is still shorter than the hello (20)
 
 export const MAX_PACKET = 512; // bytes, header included (24 kbit/s Opus at 20 ms is about 60 B + FEC + a 16 B AEAD tag)
 const RECV_BUFFER = 4 * 1024 * 1024; // bytes of the socket's receive buffer
@@ -35,6 +38,7 @@ export const RATE_BPS = 16_000; // bytes per second per seat (about 128 kbit/s, 
 export const IDLE_MS = 600_000; // the voice slots of a room where nobody talked nor played for 10 minutes are released
 export const MAX_SLOTS = 400; // voice seats held at once on the whole server
 export const MAX_SLOTS_PER_IP = 64; // and by one address (32 pairs behind one carrier address), so that a few cannot take them all
+const TOUCH_MS = 1000; // a voice somebody hears marks its room as in use at most this often (server.mjs, roomIdleMs)
 const QUEUE_NEWS_MS = 1000; // the places in the queue are told at most this often: each change goes to everybody in it
 const ERROR_LOG_MS = 60_000; // a socket error is logged at most this often (a peer can cause one per packet)
 
@@ -68,6 +72,8 @@ export function createVoiceForwarder({
   const stats = { rx: 0, fwd: 0, hello: 0, dropUnknown: 0, dropAddr: 0, dropRate: 0, dropSize: 0, released: 0 };
   let port = 0;
   let timer = null;
+  const secret = randomBytes(32); // of this run: what an address must bring back is made from it, so nothing is kept for one that never answers
+  const proof = (e, from) => createHmac('sha256', secret).update(`${e.token} ${from.address} ${from.port}`).digest().subarray(0, PROOF_BYTES);
   const budgets = new WeakMap(); // relay socket -> { tokens, bytes, at }: it outlives the token, or each new token would bring a new burst
   const byIp = new Map(); // address -> voice seats it holds
   let newsAt = 0; // when the queue was last told its places
@@ -173,8 +179,7 @@ export function createVoiceForwarder({
     if (buf.length > maxPacket) { stats.dropSize++; return; }
     const e = byToken.get(buf.toString('hex', 2, 2 + TOKEN_BYTES));
     if (!e) { stats.dropUnknown++; return; }
-    if (e.addr === null) { e.addr = rinfo.address; e.port = rinfo.port; }
-    else if (e.addr !== rinfo.address || e.port !== rinfo.port) { stats.dropAddr++; return; }
+    if (e.addr === null ? buf[1] !== T_HELLO : e.addr !== rinfo.address || e.port !== rinfo.port) { stats.dropAddr++; return; }
     const now = Date.now();
     const b = e.budget;
     refill(b, now);
@@ -188,7 +193,14 @@ export function createVoiceForwarder({
     const seq = buf.readUInt16BE(2 + TOKEN_BYTES);
     if (buf[1] === T_HELLO) {
       stats.hello++;
-      socket.send(Buffer.from([VERSION, T_HELLO_ACK, e.sock.seat, seq >> 8, seq & 0xff]), e.port, e.addr);
+      const ack = Buffer.from([VERSION, T_HELLO_ACK, e.sock.seat, seq >> 8, seq & 0xff]);
+      if (e.addr === null) {
+        const want = proof(e, rinfo);
+        const said = buf.subarray(IN_HEADER);
+        if (said.length !== PROOF_BYTES || !timingSafeEqual(said, want)) { socket.send(Buffer.concat([ack, want]), rinfo.port, rinfo.address); return; }
+        e.addr = rinfo.address; e.port = rinfo.port;
+      }
+      socket.send(ack, e.port, e.addr);
       return;
     }
     e.lastAudio = now;
@@ -196,11 +208,14 @@ export function createVoiceForwarder({
     out[0] = VERSION; out[1] = T_AUDIO_OUT; out[2] = e.sock.seat; // the seat as it is now (a promoted host is seat 0)
     out.writeUInt16BE(seq, 3);
     buf.copy(out, OUT_HEADER, IN_HEADER);
+    let heard = false;
     for (const o of byRoom.get(e.code) ?? []) {
       if (o === e || o.addr === null) continue;
       stats.fwd++;
+      heard = true;
       socket.send(out, o.port, o.addr);
     }
+    if (heard && now - e.room.active >= TOUCH_MS) e.room.active = now;
   });
   // the code only: the message carries the address of the player it was going to
   socket.on('error', (err) => {

@@ -87,7 +87,8 @@ function T.hooks_cover_stub_entries()
   local names = {}
   for _, h in ipairs(expected.hooks) do
     names[h[1]] = true
-    assert(h[2] == "bl" and #h[4] == 8 or h[2] == "entry" and #h[4] == 16 and h[3] % 4 == 0, h[1])
+    assert(h[2] == "bl" and #h[4] == 8 or h[2] == "entry" and #h[4] == 16 and h[3] % 4 == 0 or h[2] == "word" and #h[4] == 8 and h[3] % 4 == 0,
+      h[1])
   end
   for _, n in ipairs(mailbox.STUB_HOOKS) do assert(names[n], n .. " has no place in expected.hooks") end
   assert(#expected.hooks == #mailbox.STUB_HOOKS)

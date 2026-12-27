@@ -16,7 +16,7 @@ const MAX_S := 2.0
 const CATALOG: Array[Dictionary] = [
 	{"id": "kind", "kind": "choice", "default": "dpad", "label": "Direction control",
 		"values": [["dpad", "D-pad"], ["stick", "Analog stick (8 directions)"]]},
-	{"id": "floating", "kind": "bool", "default": false, "label": "Floating stick: it appears where the thumb lands (stick only)"},
+	{"id": "floating", "kind": "bool", "default": false, "label": "Floating stick", "desc": "It appears where the thumb lands. For the stick only."},
 	{"id": "deadzone", "kind": "range", "default": 25, "min": 10, "max": 50, "step": 5, "unit": "%", "label": "Dead zone of the D-pad and the stick"},
 	{"id": "diagonals", "kind": "bool", "default": true, "label": "Allow diagonals"},
 	{"id": "style", "kind": "choice", "default": "pixel", "label": "Style",
@@ -29,7 +29,7 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "haptic_ms", "kind": "range", "default": 20, "min": 5, "max": 60, "step": 5, "unit": " ms", "label": "How long a press vibrates"},
 	{"id": "menu_double_tap", "kind": "bool", "default": true, "label": "Double tap on the game picture opens the menu"},
 	{"id": "menu_back", "kind": "bool", "default": true, "label": "The Android back button or gesture opens the menu"},
-	{"id": "menu_handle", "kind": "choice", "default": "fades", "label": "Menu handle (a small translucent key at the top)",
+	{"id": "menu_handle", "kind": "choice", "default": "fades", "label": "Menu handle", "desc": "A small translucent key at the top.",
 		"values": [["off", "Off"], ["fades", "Shown for a few seconds, then it fades"], ["always", "Always shown"]]},
 ]
 

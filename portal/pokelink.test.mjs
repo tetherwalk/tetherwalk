@@ -131,20 +131,23 @@ function graveIds(feed, side) {
 }
 function expectPokemon(e, uid, tints, grave) {
   const st = STATUS[e.status?.[0]] ?? 0;
+  const egg = e.egg === true; // an egg says "Egg", with no types, no nature, no item name and the themes' egg picture
+  if (egg) e = { ...e, name: 'Egg', type_ids: [], nature_id: e.nature_id, item_name: '' };
+  const icon = egg ? 'https://assets.pokelink.xyz/assets/sprites/egg.png' : `$POKELINK_HOST/icon/${e.species}.png`;
   const tr = { speciesName: e.name, status: STATUS_WORDS[st], ...(grave && e.area ? { locationMetName: e.area } : {}) };
   // Feed API v1.1: English type/nature words are a fixed table by id; the locale ones are the ROM's, the English ones when it has none
   const ids = (e.type_ids ?? []).filter((t) => t !== 9 && t >= 0 && t < TYPE_WORDS.length);
   const en = { ...tr }, lo = { ...tr };
   if (ids.length) { en.types = ids.map((t) => TYPE_WORDS[t]); lo.types = ids.map((t, i) => (e.types?.[i] ? e.types[i] : TYPE_WORDS[t])); }
-  const nat = Number.isInteger(e.nature_id) && e.nature_id >= 0 && e.nature_id < NATURE_WORDS.length ? e.nature_id : -1;
+  const nat = !egg && Number.isInteger(e.nature_id) && e.nature_id >= 0 && e.nature_id < NATURE_WORDS.length ? e.nature_id : -1;
   if (nat >= 0) { en.natureName = NATURE_WORDS[nat]; lo.natureName = e.nature || NATURE_WORDS[nat]; }
   if (e.item_name) { en.heldItemName = e.item_name; lo.heldItemName = e.item_name; }
   const out = {
     pid: keyPid(e.pid, uid), species: e.species, level: e.level, hp: { max: e.max ?? 0, current: e.hp ?? 0 }, status: st,
-    translations: { english: en, locale: lo }, fallbackSprite: `$POKELINK_HOST/icon/${e.species}.png`,
-    fallbackPartySprite: `$POKELINK_HOST/icon/${e.species}.png`, heldItem: e.held_item, isEgg: e.egg === true, isShiny: e.shiny === true, uid,
+    translations: { english: en, locale: lo }, fallbackSprite: icon,
+    fallbackPartySprite: icon, heldItem: e.held_item, isEgg: e.egg === true, isShiny: e.shiny === true, uid,
   };
-  if (tints[String(e.species)]) out.color = tints[String(e.species)];
+  if (!egg && tints[String(e.species)]) out.color = tints[String(e.species)];
   if (e.nick) out.nickname = e.nick;
   if (e.gender in GENDER) out.gender = GENDER[e.gender];
   if (nat >= 0) out.nature = nat;
@@ -478,6 +481,25 @@ test('fake theme: the WebSocket on a headless Godot', { skip: !existsSync(GODOT)
       assert.equal(c.closeCode(), 1008);
       assert.equal(c.binary().length, 0);
       assert.match(g.out(), /refused: version 3$/m);
+    });
+
+    await t.test('two teams past species 251: a theme gets the National Dex numbers, and an egg does not say what is inside', async () => {
+      await g.send('hoenn');
+      const c = await connect(g.port);
+      c.text(HANDSHAKE);
+      // the newest Party of a user: the first one after the handshake may still hold the old team
+      const team = (user) => (c.binary().findLast((m) => m.type === 'Party' && m.base.username === user)?.msg.party ?? []).filter((p) => p.pokemon).map((p) => p.pokemon);
+      assert.ok(await c.until(() => ['P1', 'P2'].every((u) => team(u).length === 2)));
+      assert.deepEqual(team('P1').map((p) => p.species), [255, 282]); // Torchic, Gardevoir: the themes name their pictures by this
+      assert.deepEqual(team('P2').map((p) => p.species), [258, 292]); // Mudkip (an egg), Shedinja
+      assert.equal(team('P1')[0].fallbackSprite, '$POKELINK_HOST/icon/280.png'); // our own icons keep the game's number
+      const egg = team('P2')[0];
+      assert.equal(egg.translations.english.speciesName, 'Egg');
+      assert.equal(egg.translations.locale.speciesName, 'Egg');
+      assert.equal(egg.translations.english.types, undefined);
+      assert.equal(egg.fallbackPartySprite, 'https://assets.pokelink.xyz/assets/sprites/egg.png');
+      assert.equal(egg.nickname, undefined);
+      c.end();
     });
 
     await t.test('refused: the switch off closes the live socket and answers 404', async () => {

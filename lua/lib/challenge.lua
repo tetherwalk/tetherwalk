@@ -12,7 +12,8 @@
 --   a species this player owns, one of another type than the player's or one the partner owns does
 --      not count and cannot be caught; a shiny always counts and can be caught.
 --   Soul Link: the areas where this player's fallen were met go to the partner ("cl"); a party Pokémon of the partner's met
---      in one of them falls too. Soul Link includes permadeath.
+--      in one of them falls too. Soul Link includes permadeath. The two starters are a pair of their own ("cl" s): a failed or
+--      fallen encounter in the area they were received in leaves them alone, and theirs leaves that area's encounters alone.
 --   Nurse heals, "none": the nurse's heal is undone (the party as it was when the game counted the visit is written back). "limit": the
 --      same once the save's GAME_STAT_USED_POKECENTER is over centers_max (IronMON Survival's heal counter).
 --
@@ -199,6 +200,27 @@ function M.center_mark(save, sec)
   local a = home + M.CENTER_OFF + sec // 8
   save.mem.write8(a, save.mem.read8(a) | (1 << (sec % 8)))
 end
+M.STARTER_OFF, M.STARTER_MAGIC, M.STARTER_LEVEL = 0x60, 0x4C53, 5
+M.STARTER_FELL, M.STARTER_SETTLED, M.STARTER_KNOWN = 1, 2, 4
+local has_ex, EX = pcall(require, "data.expected")
+-- map section of the starter by game family: MAPSEC_ROUTE_101, MAPSEC_PALLET_TOWN
+M.STARTER_SECS = { BPE = 0x10, BPR = 0x58, BPG = 0x58 }
+M.STARTER_SEC = has_ex and M.STARTER_SECS[(EX.gameCode or ""):sub(1, 3)] or nil
+local function starter_flags(save)
+  local home = M.HOME and save:home()
+  if not home then return nil end
+  local a = home + M.STARTER_OFF
+  return save.mem.read16(a) == M.STARTER_MAGIC and save.mem.read8(a + 2) or 0, a
+end
+local function starter_flag(save, v)
+  local flags, a = starter_flags(save)
+  if not flags or flags & v ~= 0 then return end
+  if save.mem.read16(a) ~= M.STARTER_MAGIC then
+    for k = 0, 8, 4 do save.mem.write32(a + k, 0) end -- an old save's leftovers
+    save.mem.write16(a, M.STARTER_MAGIC)
+  end
+  save.mem.write8(a + 2, flags | v)
+end
 local MON = pair.MON_BYTES
 
 local function ewram(p) return p >= 0x02000000 and p < 0x02040000 end
@@ -215,7 +237,7 @@ C.__index = C
 ---@return table
 function M.new(mem, save)
   return setmetatable({ mem = mem, save = save, own = {}, fell = {}, no_catch = false, battle = false, areas = nil,
-    peer_f = nil, peer_c = nil, peer_t = nil, peers = {}, seen_lives = {}, sent = nil, center = nil, center_stat = nil, scan_at = 0, known = nil,
+    peer_f = nil, peer_c = nil, peer_t = nil, peer_s = false, starter_fell = nil, peers = {}, seen_lives = {}, sent = nil, center = nil, center_stat = nil, scan_at = 0, known = nil,
     lives = nil, lives_max = nil, zero_said = false }, C)
 end
 
@@ -280,6 +302,58 @@ function C:_said_kept()
   return strings.get("note.kept_party")
 end
 
+-- Is this Pokémon (party or box bytes) a starter, this player's or a traded one?
+function C:_is_starter(raw)
+  if met(raw) ~= M.STARTER_SEC or mon.origins(raw) & 0x7F ~= M.STARTER_LEVEL then return false end
+  local flags, at = starter_flags(self.save)
+  if (flags or 0) & M.STARTER_KNOWN == 0 then return true end
+  local pid, otid = string.unpack("<I4I4", raw)
+  return pid == self.mem.read32(at + 4) or otid ~= self.mem.read32(at + 8)
+end
+
+-- The starter alone in the party, before the first Poké Ball: note which one it is. Not on a packed PC's game (Radical Red):
+-- its items change a Pokémon's personality.
+function C:_note_starter()
+  local m = self.mem
+  if M.PACKED_PC or m.read8(A.gPlayerPartyCount) ~= 1 then return end
+  local flags = starter_flags(self.save)
+  if not flags or flags & M.STARTER_KNOWN ~= 0 then return end
+  local raw = m.readRange(A.gPlayerParty, MON)
+  if not mon.has(raw) or not self:_is_starter(raw) or self:_has_ball() then return end
+  starter_flag(self.save, M.STARTER_KNOWN)
+  local _, at = starter_flags(self.save)
+  m.write32(at + 4, m.read32(A.gPlayerParty)); m.write32(at + 8, m.read32(A.gPlayerParty + 4))
+end
+
+-- Once per save. In the first versions a failed or fallen encounter in the starter's area took both starters: they are still marked in
+-- those saves. When that area did fail for the pair, the mark is taken off (in the box too: the player takes it out). It waits until
+-- the partner told its areas. Not on a packed PC's game: there a starter that really fell had failed its area as well.
+-- Returns a notice or nil.
+function C:_settle_starter()
+  local flags = starter_flags(self.save)
+  if not (flags and M.STARTER_SEC) or flags & M.STARTER_SETTLED ~= 0 then return nil end
+  if not (self.peer_f or M.area_failed(self.save, M.STARTER_SEC)) then return nil end
+  local m, back = self.mem, false
+  local base = storage(m)
+  if not M.PACKED_PC and not ewram(base) then return nil end
+  if not M.PACKED_PC and (bit(self.peer_f, M.STARTER_SEC) or bit(self:_fallen_areas(), M.STARTER_SEC)) then
+    local function look(a, size)
+      if mon.has_at(m, a) and mon.marked_at(m, a) and self:_is_starter(m.readRange(a, size)) then
+        mon.unmark_at(m, a)
+        back = true
+      end
+    end
+    for i = 0, M.BOXES * M.SLOTS - 1 do look(base + 4 + i * M.BOX_MON, M.BOX_MON) end
+    for i = 0, math.min(m.read8(A.gPlayerPartyCount), 6) - 1 do look(A.gPlayerParty + i * MON, MON) end
+  end
+  starter_flag(self.save, M.STARTER_SETTLED)
+  self.scan_at = 0
+  -- told once while this app runs: a joint checkpoint loaded on joining takes the save back, and it is settled again
+  if not back or self.starter_told then return nil end
+  self.starter_told = true
+  return strings.get("note.starter_back")
+end
+
 -- A game whose boxes the mod does not write (PACKED_PC): the fallen stay where they are, marked, and at 0 HP whatever healed them.
 -- The player may put them in the PC by hand; its records may not keep the mark (not measured), so this session also
 -- knows them by identity (self.laid; mon.ident), and Soul Link's area is kept in the save.
@@ -294,7 +368,9 @@ function C:_lay(list, go, kept, soul, linked)
     if not self.laid[p.id] then
       self.laid[p.id] = true
       if i ~= kept then new = new + 1 end
-      if soul then M.mark_failed(self.save, met(m.readRange(p.a, MON))) end
+      local raw = soul and m.readRange(p.a, MON)
+      if raw and self:_is_starter(raw) then starter_flag(self.save, M.STARTER_FELL)
+      elseif raw then M.mark_failed(self.save, met(raw)) end
     end
   end
   if kept then lay(kept) end
@@ -319,7 +395,11 @@ function C:_bury(soul)
   for i, p in ipairs(list) do
     local is_mon = p.has and not p.egg
     local dead = is_mon and (p.hp == 0 or self.fell[p.id] or p.marked or M.PACKED_PC and self.laid and self.laid[p.id])
-    if is_mon and not dead and soul and self.peer_f and bit(self.peer_f, met(m.readRange(p.a, MON))) then dead, linked = true, true end
+    if is_mon and not dead and soul and self.peer_f then
+      local raw = m.readRange(p.a, MON)
+      if self:_is_starter(raw) then dead = self.peer_s else dead = bit(self.peer_f, met(raw)) end
+      linked = linked or dead
+    end
     if dead then go[#go + 1] = i - 1 elseif is_mon then alive = alive + 1 end
   end
   self.fell = {}
@@ -347,7 +427,8 @@ function C:_bury(soul)
   return boxed == 1 and strings.get("note.boxed_one") or string.format(strings.get("note.boxed_many"), boxed)
 end
 
--- the areas where this player's fallen were met (party and boxes) and, from the areas whose encounter failed: 32 bytes
+-- the areas where this player's fallen were met (party and boxes) and, from the areas whose encounter failed: 32 bytes.
+-- A fallen starter is told apart from its area (self.starter_fell), once the save is settled (_settle_starter).
 function C:_fallen_areas()
   local m = self.mem
   local base = storage(m)
@@ -358,11 +439,16 @@ function C:_fallen_areas()
   if home then
     for i = 0, 31 do t[i + 1] = m.read8(home + M.FAILED_OFF + i) end
   end
+  local flags = starter_flags(self.save) or M.STARTER_SETTLED
+  local fell = flags & M.STARTER_FELL ~= 0
   local function look(a, size)
-    if mon.marked_at(m, a) and mon.has_at(m, a) then set_bit(t, met(m.readRange(a, size))) end
+    if not (mon.marked_at(m, a) and mon.has_at(m, a)) then return end
+    local raw = m.readRange(a, size)
+    if self:_is_starter(raw) then fell = true else set_bit(t, met(raw)) end
   end
   if not M.PACKED_PC then for i = 0, M.BOXES * M.SLOTS - 1 do look(base + 4 + i * M.BOX_MON, M.BOX_MON) end end
   for i = 0, math.min(m.read8(A.gPlayerPartyCount), 6) - 1 do look(A.gPlayerParty + i * MON, MON) end
+  self.starter_fell = fell and flags & M.STARTER_SETTLED ~= 0
   return string.char(table.unpack(t))
 end
 
@@ -459,16 +545,22 @@ function C:_enc_done()
   return false
 end
 
---- A pair wild battle ended in a capture, by either player: it is the pair's encounter and only one of the two can be
---- caught, so nobody's area is failed (the caught one must not fall through the partner's empty hands)
-function C:caught() self.enc = nil end
+--- A pair wild battle ended in a capture, by either player. Nobody's area is failed by it. Only one of the two wild
+--- Pokémon can be caught, so it is the thrower's encounter of the area: the other player's is still to come (each player
+--- has a first encounter of their own, and with Soul Link the caught one gets its partner or falls with that one)
+---@param mine boolean this player threw the Ball that caught
+function C:caught(mine)
+  if not mine and self.marked then area_unmark(self.save, self.marked) end
+  self.marked, self.enc = nil, nil
+end
 
 --- A game was loaded (or started): what this tracker held in memory belongs to the game before it, the partners' too
 --- (both games load together: each tells the other again, Coop:_on_hi)
 function C:reset()
   self.own, self.fell, self.battle, self.no_catch, self.marked, self.enc = {}, {}, false, false, nil, nil
+  self.starter_fell = nil
   self.areas, self.sent, self.known, self.center, self.center_stat, self.scan_at = nil, nil, nil, nil, nil, 0
-  self.laid = nil -- the fallen known by identity: another game's may stand here
+  self.laid = nil -- the fallen known by identity (_lay)
   self.lives, self.lives_max, self.lives_at, self.zero_said, self.wait = nil, nil, nil, false, nil
   self:forget()
 end
@@ -626,6 +718,10 @@ function C:tick(r, free, p1, frame)
   -- in and out of battle: a last Pokémon that faints of poison is healed by the whiteout before the player is free again
   self:faints(r)
   if pd and not inb and free and m.read8(A.sGlobalScriptContextStatus) == 2 then
+    if soul then
+      self:_note_starter()
+      note = self:_settle_starter() or note
+    end
     note = self:_bury(soul) or note
     if soul and frame >= self.scan_at then
       self.scan_at = frame + M.SCAN_EVERY
@@ -660,10 +756,11 @@ function C:message(r, life)
   local f = r.soul_link and self.areas or nil
   local c = r.species_clause and self:owned_bits() or nil
   local ty = r.unique_type and self:party_types() or nil
-  local key = (f or "") .. "|" .. (c or "") .. "|" .. tostring(ty)
+  local s = r.soul_link and self.starter_fell and 1 or nil
+  local key = (f or "") .. "|" .. (c or "") .. "|" .. tostring(ty) .. "|" .. tostring(s)
   if key == self.sent then return nil end
   self.sent = key
-  return { t = "cl", f = f and pair.hex(f) or nil, c = c and pair.hex(c) or nil, ty = ty, l = life }
+  return { t = "cl", f = f and pair.hex(f) or nil, c = c and pair.hex(c) or nil, ty = ty, s = s, l = life }
 end
 
 --- Forgets the last message sent, so the next one is sent again.
@@ -684,6 +781,7 @@ function C:on_message(msg)
     f = hexok(msg.f, 32) and pair.unhex(msg.f) or nil,
     c = hexok(msg.c, M.DEX_BYTES) and pair.unhex(msg.c) or nil,
     t = math.type(msg.ty) == "integer" and msg.ty >= 0 and msg.ty < (1 << 24) and msg.ty or nil, -- types 0..23: CFRU adds Fairy 23
+    s = msg.s == 1, -- its starter fell
   }
   self:_combine()
 end
@@ -698,11 +796,13 @@ end
 function C:_combine()
   -- a room of three has two partners: what either of them says counts
   local f, c, t
+  local s = false
   for _, p in pairs(self.peers) do
+    s = s or p.s
     f, c = union(f, p.f), union(c, p.c)
     if p.t then t = (t or 0) | p.t end
   end
-  self.peer_f, self.peer_c, self.peer_t = f, c, t
+  self.peer_f, self.peer_c, self.peer_t, self.peer_s = f, c, t, s
 end
 
 return M

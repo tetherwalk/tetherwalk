@@ -16,6 +16,7 @@ const UITheme := preload("res://ui_theme.gd")
 const Gamepad := preload("res://gamepad.gd")
 const Tutorial := preload("res://tutorial.gd")
 const FileGuess := preload("res://file_guess.gd")
+const Portal := preload("res://portal.gd")
 const Seats := preload("res://seats.gd")
 const SoundPrefs := preload("res://sound_prefs.gd")
 const BetaNotice := preload("res://beta_notice.gd")
@@ -164,9 +165,7 @@ static func topics(device_kinds: Array, key_map: Dictionary, in_game: bool) -> A
 		["line", Lang.t("Playing from two homes? Both join the same virtual network: How to play from two homes shows the steps.")]]
 	if Seats.supported() and not SoundPrefs.on_phone(): # a PC: one window can hold both players
 		friend += [["head", Lang.t("Two players in one window")],
-			_choose(Lang.t("Settings")),
-			_choose(Lang.t("Controls")),
-			_choose(Lang.t("Controller")),
+			_choose(Lang.t("New game")),
 			_choose(Lang.t("Two players in one window")),
 			_choose(Lang.t("Play together on this PC"))]
 	var not_found: Array = [
@@ -177,7 +176,7 @@ static func topics(device_kinds: Array, key_map: Dictionary, in_game: bool) -> A
 		["step", Lang.t("If the host created a new game, its Wi-Fi changed: choose Cancel and scan its new code.")],
 		["step", Lang.t("If the other phone made a hotspot, scan its QR instead: the code alone cannot find it.")],
 		["step", Lang.t("Check that no firewall blocks the game.")],
-		["step", Lang.t("On a Windows host, search Windows for \"Allow an app through Windows Firewall\" and tick Tetherwalk under both Private and Public.")]]
+		["step", Portal.firewall_step()]]
 	var waits: Array = [
 		["line", Lang.t("In the game's Menu, choose %s: it says what is being waited for.") % Lang.t("We are stuck")],
 		["line", Lang.t("“Link standby...” in a battle means the game is waiting for your partner's choice.")],

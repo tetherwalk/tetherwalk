@@ -4,7 +4,7 @@
 // are sent as connection-awkward's relayCase sends them (a game gives no Potion by itself): the giver keeps nothing to get back.
 import { Emu, LUA_MAIN } from '../lib/emu.mjs';
 import { createServer } from '../../server/server.mjs';
-import { Duo, checkpointsOn } from '../lib/duo.mjs';
+import { BENCH_RELAY, Duo, checkpointsOn } from '../lib/duo.mjs';
 import { givePokemon, giveItem, bagCount, partyMon, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
 import { SPECIES } from '../lib/addr.mjs';
 import { synced, joint, lua, saveFromMenu } from './joint-save.mjs';
@@ -76,7 +76,7 @@ export default async function (t, states) {
     t.check('the fourth gift waits in the guest\'s outbox', waiting === '2', `${waiting} waiting (item and Pokemon)`);
 
     // the app is opened again: an empty relay at the same address, CONTINUE, a new room
-    d.srv = createServer({ log: (m) => { d.serverLog.push(m); } });
+    d.srv = createServer({ log: (m) => { d.serverLog.push(m); }, ...BENCH_RELAY });
     await new Promise((res) => d.srv.server.listen(d.serverPort, '127.0.0.1', res));
     d.net.up(d.B);
     await e.lua('coop.client:set_rule("dialogue", "either")');

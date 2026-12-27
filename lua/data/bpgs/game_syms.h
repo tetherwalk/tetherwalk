@@ -274,6 +274,13 @@
 #define ADDR_FldEff_Dust 0x080DCA25u
 #define ADDR_FieldAnimateDoorOpen 0x0805B3E5u
 #define ADDR_FieldAnimateDoorClose 0x0805B3A5u
+#define ADDR_sMugshotsTrainerPicIDsTable 0x083F456Cu
+#define ADDR_sOpponentMugshotsPals 0x083F4818u
+#define ADDR_GetSpriteTileStartByTag 0x08008771u
+#define ADDR_FreeSpriteTilesByTag 0x080086B9u
+#define ADDR_FreeSpritePaletteByTag 0x0800899Du
+#define ADDR_IndexOfSpritePaletteTag 0x08008955u
+#define ADDR_AddItemIconObject 0x08098905u
 #define ADDR_RunTasks 0x080775B1u
 #define ADDR_AnimateSprites 0x08006AC9u
 #define ADDR_BuildOamBuffer 0x08006B15u
@@ -305,8 +312,6 @@
 #define ADDR_InitLinkBtlControllers 0x0800D405u
 #define ADDR_SpriteCallbackDummy 0x08007579u
 #define ADDR_IsCryPlayingOrClearCrySongs 0x08072229u
-#define ADDR_FreeSpriteTilesByTag 0x080086B9u
-#define ADDR_FreeSpritePaletteByTag 0x0800899Du
 #define ADDR_m4aMPlayVolumeControl 0x081DDBF1u
 #define ADDR_OpponentHandleTrainerSlide 0x08037D91u
 #define ADDR_OpponentBufferExecCompleted 0x0803641Du
@@ -415,6 +420,10 @@
 #define GAME_B_OUTCOME_RAN 4u
 #define GAME_PLAYER_NAME_LENGTH 7u
 #define GAME_ITEM_AMULET_COIN 189u
+#define GAME_MUS_VS_CHAMPION 299u
+#define GAME_ITEM_KINGS_ROCK 187u
+#define GAME_TRAINER_PIC_PARTNER_M 135u
+#define GAME_TRAINER_PIC_PARTNER_F 136u
 #define GAME_STATUS2_FOCUS_ENERGY 1048576u
 #define GAME_SWITCH_IGNORE_ESCAPE_PREVENTION 128u
 #define GAME_STATUS2_WRAPPED 57344u

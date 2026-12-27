@@ -83,7 +83,7 @@ fi
 sh_files=$(git ls-files '*.sh')
 if command -v shellcheck >/dev/null 2>&1; then
   for f in $sh_files; do
-    shellcheck -S warning "$f" || fail=1
+    shellcheck -S warning "$f" || { echo "FAIL: shellcheck $f"; fail=1; }
   done
 else
   echo "WARNING: shellcheck not installed, skipping"

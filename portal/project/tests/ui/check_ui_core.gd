@@ -75,7 +75,7 @@ func logic() -> void:
 	# settings: defaults, what the client gets, the typed phrase, storage
 	var s := Settings.new()
 	var c := s.for_client()
-	ok("defaults_rules", c.rules == {"capture": "free", "exp": "original", "legendaries": "each", "siblings": "same", "dialogue": "both", "answer_conflict": "agree", "story_follow": "auto",
+	ok("defaults_rules", c.rules == {"starter_1": 0, "starter_2": 0, "starter_3": 0, "capture": "free", "exp": "original", "legendaries": "each", "siblings": "same", "dialogue": "both", "answer_conflict": "agree", "story_follow": "auto",
 		"friendly_fire": true, "per_player": 3, "last_mon_turns": false, "items": "yes", "pair_flee": "anyone", "together_tiles": 6, "leash_tiles": 0, "leash_shape": "radius", "prize_split": 50,
 		"wild_pairs": 100, "shiny": "gen3", "encounter_rate": 100, "wild_even": false, "catch_mult": 100, "catch_min": "off", "wild_level": 0, "exp_share": "held",
 		"exp_mult": 100, "level_cap": "off", "level_cap_margin": 0, "level_cap_effect": "half", "exp_pair": 175, "exp_p1": 100, "exp_p2": 100,
@@ -85,7 +85,7 @@ func logic() -> void:
 		"ai_level": "original", "ai_cat_route": "original", "ai_cat_gym": "original", "ai_cat_leader": "original", "ai_cat_rival": "original",
 		"ai_cat_evil": "original", "ai_cat_elite": "original", "ai_cat_post": "original", "ai_plus": true,
 		"battle_style": "option", "clause_ohko": false, "clause_evasion": false,
-		"own_indoors": "original", "own_text_speed": "option", "own_text_auto": 0, "own_battle_anim": "option", "own_autorun": false, "final_duel": true, "final_duel_first_double": true, "conv_heal_cooldown": 300,
+		"own_indoors": "original", "own_text_speed": "option", "own_text_auto": 0, "own_battle_anim": "option", "own_skin": "game", "own_clothes": "game", "own_autorun": false, "final_duel": true, "final_duel_first_double": true, "final_duel_crown": true, "conv_heal_cooldown": 300,
 		"own_repel_renew": false, "own_watchable": true, "egg_hatch": 100, "egg_rate": 100, "safari_steps": 500, "safari_balls": 30, "permadeath": false,
 		"first_encounter": false, "dupes_clause": false, "shiny_clause": false, "nickname": false, "wipe": "whiteout", "soul_link": false,
 		"mono_p1": "any", "mono_p2": "any", "species_clause": false, "centers": "unlimited",
@@ -134,6 +134,75 @@ func logic() -> void:
 	f3.remember("s", "D", "d")
 	f3.remember("s", "E", "d")
 	ok("friends_no_name_twice", f3.list.map(func(e: Dictionary) -> String: return e.name) == ["Partner 4", "Partner 1", "Partner 3", "Partner 2"], str(f3.list))
+
+	friends_of_a_pair()
+
+
+# What a stranger may and may not take in the friends list (friends.gd settled, new_key): room "R" is the one Ana's saves are played in
+func ana(local := false) -> Friends:
+	var f := Friends.new()
+	f.remember("" if local else "a:1", "" if local else "R", "d1", local, "aaaaaaaa")
+	f.list[0].name = "Ana"
+	f.list[0]["pair"] = "aaaaaaaa"
+	if not local:
+		f.list[0]["secret"] = "ab".repeat(32)
+	return f
+
+
+func friends_of_a_pair() -> void:
+	var k2 := "cd".repeat(32)
+	# a stranger in her room, who could not prove to be her: an entry of their own, with the new key and seat; hers as it was
+	var f := ana()
+	var hers: Dictionary = f.list[0].duplicate()
+	f.set_seat("a:1", "R", 0, "vk1")
+	hers["seat"] = 0
+	hers["vk"] = "vk1"
+	f.remember("a:1", "R", "d2")
+	ok("friends_new_key_waits_for_the_proof", not f.new_key("a:1", "R", k2, false) and f.list[0].secret == "ab".repeat(32) and f.have_of("a:1", "R") == k2.sha256_text(), str(f.list))
+	ok("friends_a_stranger_gets_an_entry", f.settled("a:1", "R", "bbbbbbbb", true) and f.list.size() == 2 and f.list[0].pair == "bbbbbbbb" and f.list[0].name != "Ana"
+		and f.list[0].secret == k2 and f.list[0].vk == "vk1" and f.list[0].room == "R", str(f.list))
+	ok("friends_the_friend_stays_as_it_was", f.list[1] == hers, "%s / %s" % [f.list[1], hers])
+	ok("friends_settled_twice_is_nothing", not f.settled("a:1", "R", "bbbbbbbb", true) and not f.set_pair("a:1", "R", "bbbbbbbb") and f.list.size() == 2)
+	# the same stranger another day, then Ana: each comes to the top with their own
+	f.nobody()
+	f.remember("a:1", "R", "d3")
+	ok("friends_ana_comes_back", f.settled("a:1", "R", "aaaaaaaa", false) and f.list.size() == 2 and f.list[0].name == "Ana" and f.list[0].secret == "ab".repeat(32) and f.list[1].secret == k2, str(f.list))
+	f.lead(f.list[1])
+	ok("friends_lead", f.list[0].pair == "bbbbbbbb" and f.find("a:1", "R") == 0 and f.list[1].name == "Ana")
+	# Ana with a new key (the server forgot the old one): it is hers once the game has shown who she is
+	f = ana()
+	f.remember("a:1", "R", "d2")
+	f.new_key("a:1", "R", k2, false)
+	ok("friends_her_new_key", f.settled("a:1", "R", "aaaaaaaa", false) and f.list.size() == 1 and f.list[0].secret == k2 and f.list[0].name == "Ana", str(f.list))
+	# a key that waited and was never settled is dropped with the partner
+	f = ana()
+	f.new_key("a:1", "R", k2, false)
+	f.nobody()
+	ok("friends_an_unsettled_key_is_dropped", not f.settled("a:1", "R", "aaaaaaaa", false) and f.list[0].secret == "ab".repeat(32))
+	# with no shared saves in the game nothing will settle it
+	ok("friends_key_with_the_saves_off", f.new_key("a:1", "R", k2, true) and f.list[0].secret == k2)
+	# a new game with her: the relay says that both hold the same key, so the entry goes on with the new pair
+	f = ana()
+	f.same_key("a:1", "R")
+	ok("friends_new_game_same_key", not f.settled("a:1", "R", "cccccccc", false) and f.set_pair("a:1", "R", "cccccccc") and f.list.size() == 1 and f.list[0].name == "Ana" and f.list[0].pair == "cccccccc", str(f.list))
+	f = ana()
+	f.remember("a:1", "R", "d2")
+	ok("friends_new_game_without_it", f.settled("a:1", "R", "cccccccc", false) and f.list.size() == 2 and f.list[1].name == "Ana" and f.list[1].pair == "aaaaaaaa" and f.list[1].last == "d1", str(f.list))
+	# a first meeting, and a known partner of another room met through a new code: as before
+	f = ana()
+	f.remember("a:1", "S", "d2")
+	ok("friends_first_meeting", not f.settled("a:1", "S", "dddddddd", true) and f.set_pair("a:1", "S", "dddddddd") and f.list.size() == 2, str(f.list))
+	f = ana()
+	f.remember("a:1", "S", "d2")
+	ok("friends_met_through_another_code", not f.settled("a:1", "S", "aaaaaaaa", false) and f.set_pair("a:1", "S", "aaaaaaaa") and f.list.size() == 1 and f.list[0].name == "Ana" and f.list[0].room == "S", str(f.list))
+	# a Local game
+	f = ana(true)
+	f.remember("", "", "d2", true, "aaaaaaaa")
+	ok("friends_local_stranger", f.settled("", "", "bbbbbbbb", true, true) and f.list.size() == 2 and f.list[0].local and f.list[0].pair == "bbbbbbbb" and f.list[1].name == "Ana" and f.list[1].last == "d1", str(f.list))
+	f = ana(true)
+	f.remember("", "", "d2", true, "aaaaaaaa")
+	ok("friends_local_friend", not f.settled("", "", "aaaaaaaa", false, true) and f.list.size() == 1 and f.list[0].last == "d2", str(f.list))
+
 
 func library_logic() -> void:
 	var lib := RomLibrary.new()
@@ -740,6 +809,13 @@ func hack_update_carries_the_save() -> void:
 	wipe("user://check_ui_roms")
 	wipe("user://check_ui_pick")
 
+# What the rest of the app reads of a stored hack: its name to the partner, where its saves are, its saved games, what it lacks and its title
+func hack_way(main: Node, sha: String) -> Array:
+	var games: int = range(1, RomLibrary.MAX_SLOTS + 1).filter(func(slot): return main.library.slot_has_game(sha, slot)).size()
+	return [main.play_ctl._game_identity(sha), main.library.save_path(sha), main.library.checkpoints_path(sha), games, main._lacks_of(sha),
+		main.hacks.list().filter(func(x): return x.sha1 == sha).map(func(x): return x.name)]
+
+
 # Each of the shipped records, rebuilt from synthetic files: its name, lacks and original keep the record's own, its hashes are the
 # stand-ins'. The card, the missing pieces, the refusals at the start, the settings and the delete.
 func hacks_in_the_lobby() -> void:
@@ -756,6 +832,11 @@ func hacks_in_the_lobby() -> void:
 	var bases := {}
 	for code in ["BPEE", "BPRE"]:
 		bases[code] = blank_base(code)
+	main.roms_ctl._show_supported()
+	await process_frame
+	ok("supported_list_names_the_hack", dlg_named("supported_dumps") != null and dlg_text(dlg_named("supported_dumps")).contains(str(real[0].name)), dlg_text(dlg_named("supported_dumps")))
+	clear_dialogs()
+	var hack_ways := {} # what a hack added with its patch is to the app, to compare with the same hack brought already patched
 	var n := 0
 	for h in real:
 		n += 1
@@ -819,6 +900,7 @@ func hacks_in_the_lobby() -> void:
 		fake_save(main.library.save_path(out_sha), [4])
 		main._fill_roms()
 		ok("hack_%s_card_shows_its_save" % tag, has_label(main.roms_box, "1 save file"))
+		hack_ways[tag] = hack_way(main, out_sha)
 		# 3. the settings use the record's lacks
 		var want: Array = h.get("lacks", []).duplicate()
 		for fid in Settings.FRLG_ONLY:
@@ -827,7 +909,7 @@ func hacks_in_the_lobby() -> void:
 		ok("hack_%s_lacks" % tag, main._lacks_of(out_sha) == want, str(main._lacks_of(out_sha)))
 		main._open_slot_settings()
 		await process_frame
-		var shown: Array = main.settings.live_entries(Settings.PAGE_COMMON).map(func(e): return e.id)
+		var shown: Array = (main.settings.live_entries(Settings.PAGE_COMMON) + main.settings.live_entries(Settings.PAGE_MYGAME)).map(func(e): return e.id) # the player's own options are on My game
 		# A lacked option stays on the page, explained, when the WHY table has its text; the mod's rnd_* rows give way to the one stand-in row
 		var odd: Array = want.filter(func(id): return shown.has(id) != (main.settings.entry(id).get("live", false) and (main.settings.why(id) != "" or (main.settings.show_unsupported and not Settings.is_rnd(id))) and (not Settings.is_rnd(id) or (Settings.OURS_OFFERED.has(str(h.get("id", ""))) and Settings.WHY.has("%s/%s" % [h.id, id])))))
 		ok("hack_%s_settings_lacks" % tag, main.settings.lacks == want and want.all(func(id): return shown.has(id) == (main.settings.entry(id).get("live", false) and (main.settings.why(id) != "" or (main.settings.show_unsupported and not Settings.is_rnd(id))) and (not Settings.is_rnd(id) or (Settings.OURS_OFFERED.has(str(h.get("id", ""))) and Settings.WHY.has("%s/%s" % [h.id, id]))))), str(odd) + str(main.settings.lacks == want))
@@ -911,11 +993,29 @@ func hacks_in_the_lobby() -> void:
 		main.library.delete(base_sha)
 		main.library.validator = func(d): return "" if RomLibrary.sha1_of(d) == base_sha else "not an original" # as the real one does
 		write_bytes("user://check_ui_pick/%s_whole.gba" % tag, patched)
+		# the same file where a join asks for the game: "Add it" takes it from there too, and the patch button does as well
+		var by_patch: Array = hack_ways[tag]
+		var picked_from := [Callable(main.roms_ctl, "_picked_patch"), Callable(main.roms_ctl, "_picked_game")]
+		for i in picked_from.size():
+			clear_dialogs()
+			ok("hack_%s_picker_%d_exists" % [tag, i], picked_from[i].is_valid())
+			if picked_from[i].is_valid():
+				picked_from[i].call("user://check_ui_pick/%s_whole.gba" % tag)
+			await process_frame
+			ok("hack_%s_patched_file_from_picker_%d" % [tag, i], main.hacks.exists(out_sha) and dlg_named("D7") == null and main._missing_of(out_sha) == "")
+			main.roms_ctl._delete_rom(out_sha)
+		# what neither of them takes is still refused as before
+		main.roms_ctl._picked_patch("user://check_ui_pick/%s_base.gba" % tag)
+		await process_frame
+		ok("hack_%s_other_game_as_a_patch_is_refused" % tag, main.hacks.list().is_empty() and (dlg_named("D7") != null or dlg_named("D8") != null))
+		clear_dialogs()
 		main._picked_rom("user://check_ui_pick/%s_whole.gba" % tag)
 		await process_frame
 		ok("hack_%s_patched_file_is_taken" % tag, main.selected_rom == out_sha and main._missing_of(out_sha) == "" and main._has_rom()
 			and has_label(main.roms_box, h.name) and dlg_named("D4") == null and main.library.list().is_empty(), "%s %s" % [main.selected_rom, main._missing_of(out_sha)])
 		ok("hack_%s_patched_file_starts" % tag, main.hacks.image(main.library, out_sha).get("data", PackedByteArray()) == patched)
+		# both ways are one game: the same saves (the one played before is there), the same name to the partner, the same settings
+		ok("hack_%s_both_ways_are_one_game" % tag, hack_way(main, out_sha) == by_patch and by_patch[0] == str(h.id) and int(by_patch[3]) > 0, "%s / %s" % [hack_way(main, out_sha), by_patch])
 		ok("hack_%s_patched_file_is_named_in_the_setup" % tag, main.lobby_ctl._setup_rom_name() == h.name)
 		clear_dialogs()
 		# its own copy damaged: said so, asking for the file and not for a patch nobody added; the file again repairs it
@@ -931,7 +1031,7 @@ func hacks_in_the_lobby() -> void:
 		ok("hack_%s_patched_file_again_repairs_it" % tag, main.hacks.image(main.library, out_sha).has("data"))
 		# the original and the patch added later join it; without them it still plays
 		main._picked_rom("user://check_ui_pick/%s_base.gba" % tag)
-		main._picked_patch("user://check_ui_pick/%s.ips" % tag)
+		main.roms_ctl._picked_game("user://check_ui_pick/%s.ips" % tag)
 		await process_frame
 		ok("hack_%s_pieces_added_later" % tag, main.hacks.list().size() == 1 and main.hacks.status(main.library, out_sha).has_patch)
 		main.library.delete(base_sha)
@@ -1488,6 +1588,8 @@ func joint_checkpoints() -> void:
 	ok("cp_call_solo", Portal.checkpoints_call("/data/user/0/p/files/checkpoints/abc/", true) == "coop.checkpoints([==[/data/user/0/p/files/checkpoints/abc/]==], { solo = true })")
 	ok("cp_call_says_saved", Portal.checkpoints_call("/x/cp", false, 1) == "coop.checkpoints([==[/x/cp/]==], { solo = false, saved = true })"
 		and Portal.checkpoints_call("/x/cp", false, 0).ends_with("{ solo = false, saved = false })"))
+	ok("cp_call_proof", Portal.checkpoints_call("/x/cp", false, 1, "ABCDEF01", {"known": {"abcdef01": "A\"b"}, "same": true, "rand": "ab12"})
+		== "coop.checkpoints([==[/x/cp/]==], { solo = false, saved = true, pair = \"abcdef01\", known = { [%s] = %s }, same = true, rand = \"ab12\" })" % [Portal.lua_string("abcdef01"), Portal.lua_string("A\"b")])
 	ok("cp_call_refuses_what_a_long_string_cannot_carry", Portal.checkpoints_call("/a]==]b", false) == "" and Portal.checkpoints_call("/a\nb", false) == "")
 	ok("cp_dates", SavesScreen.date_text(0) == "unknown date" and SavesScreen.date_text(1791636740).length() >= 11, SavesScreen.date_text(1791636740))
 

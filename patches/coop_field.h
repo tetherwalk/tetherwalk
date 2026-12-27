@@ -80,6 +80,80 @@ static void icon_cb(u32 sp)
 }
 #endif
 
+#if defined(ADDR_AddItemIconSprite)
+#define GAME_ADD_ITEM_ICON ADDR_AddItemIconSprite
+#elif defined(ADDR_AddItemIconObject)
+#define GAME_ADD_ITEM_ICON ADDR_AddItemIconObject
+#endif
+#ifdef GAME_ADD_ITEM_ICON
+/* the Final Duel's crown (CMD_CROWN): an item icon over an object. data[0] its slot, data[1] its local id, data[2], data[3] the
+ * offset, data[7] CROWN_MARK; CROWN_TAG names its tiles and palette, freed with it (a map load frees both by itself). The icon
+ * is only what the sprite is made from: lua/lib/crownart.lua writes our crown over its picture and colours */
+#define CROWN_TAG  0x4B5B
+#define CROWN_MARK 0x4B5C
+static void crown_free(u32 sp)
+{
+    ((void (*)(u32))ADDR_DestroySprite)(sp);
+    ((void (*)(u32))ADDR_FreeSpriteTilesByTag)(CROWN_TAG);
+    ((void (*)(u32))ADDR_FreeSpritePaletteByTag)(CROWN_TAG);
+}
+
+static void crown_cb(u32 sp)
+{
+    volatile u16 *s = (volatile u16 *)sp; /* halfword indices: x 0x20, y 0x22, x2, y2; data[] from 0x2E */
+    volatile u16 *g;
+    struct ObjectEvent *o = &OBJECT_EVENTS[s[0x17]];
+
+    if (!(o->flags0 & 1) || o->localId != s[0x18] || o->spriteId >= MAX_SPRITES) {
+        crown_free(sp);
+        return;
+    }
+    g = (volatile u16 *)(ADDR_gSprites + o->spriteId * SPRITE_SIZE);
+    s[0x10] = g[0x10] + s[0x19];
+    s[0x11] = g[0x11] + s[0x1A];
+    s[0x12] = g[0x12];
+    s[0x13] = g[0x13];
+    s[2] = (s[2] & ~0x0C00) | (g[2] & 0x0C00); /* OAM priority: under the same layers as the character */
+    /* flags: coordOffsetEnabled and invisible as the character's */
+    ((volatile u8 *)sp)[0x3E] = (((volatile u8 *)sp)[0x3E] & ~6) | (((volatile u8 *)g)[0x3E] & 6);
+    ((volatile u8 *)sp)[0x43] = ((volatile u8 *)g)[0x43] ? ((volatile u8 *)g)[0x43] - 1 : 0; /* in front of it */
+}
+
+static void crown_command(void)
+{
+    u32 sp;
+    u8 i;
+
+    if (!MB8(MB_OFF_CMD_ARG)) {
+        crown_free(ADDR_gSprites + MB8(MB_OFF_CMD_OBJ) * SPRITE_SIZE);
+        MB8(MB_OFF_CMD_RESULT) = 0;
+        return;
+    }
+    if (MB8(MB_OFF_CMD_OBJ) >= OBJECT_EVENTS_COUNT || (*(volatile u8 *)(ADDR_gPaletteFade + 7) & 0x80))
+        return;
+    i = ((u8 (*)(u16, u16, u16))GAME_ADD_ITEM_ICON)(CROWN_TAG, CROWN_TAG, MB8(MB_OFF_CMD_GFX));
+    if (i >= MAX_SPRITES)
+        return;
+    sp = ADDR_gSprites + i * SPRITE_SIZE;
+    /* the icon got tiles and a palette, and one sprite palette is still free for the game: a crown never takes the last one */
+    if (((u16 (*)(u16))ADDR_GetSpriteTileStartByTag)(CROWN_TAG) == 0xFFFF
+            || ((u8 (*)(u16))ADDR_IndexOfSpritePaletteTag)(CROWN_TAG) == 0xFF
+            || ((u8 (*)(u16))ADDR_IndexOfSpritePaletteTag)(0xFFFF) == 0xFF) {
+        crown_free(sp);
+        return;
+    }
+    *(volatile u32 *)(sp + 0x1C) = (u32)crown_cb | 1;
+    *(volatile u16 *)(sp + 0x2E) = MB8(MB_OFF_CMD_OBJ);
+    *(volatile u16 *)(sp + 0x30) = OBJECT_EVENTS[MB8(MB_OFF_CMD_OBJ)].localId;
+    *(volatile u16 *)(sp + 0x32) = MB16(MB_OFF_CMD_X);
+    *(volatile u16 *)(sp + 0x34) = MB16(MB_OFF_CMD_Y);
+    *(volatile u16 *)(sp + 0x3C) = CROWN_MARK;
+    crown_cb(sp);
+    MB8(MB_OFF_CMD_OBJ) = i;
+    MB8(MB_OFF_CMD_RESULT) = 0;
+}
+#endif
+
 /* Runs the pending mailbox command (one per frame). */
 static void run_command(void)
 {
@@ -163,6 +237,10 @@ static void run_command(void)
             ((void (*)(u32))ADDR_DestroySprite)(ADDR_gSprites + MB8(MB_OFF_CMD_OBJ) * SPRITE_SIZE);
             MB8(MB_OFF_CMD_RESULT) = 0;
         }
+#endif
+#ifdef GAME_ADD_ITEM_ICON
+    } else if (cmd == CMD_CROWN) {
+        crown_command();
 #endif
 #ifdef ADDR_FldEff_QuestionMarkIcon
     } else if (cmd == CMD_ICON) {

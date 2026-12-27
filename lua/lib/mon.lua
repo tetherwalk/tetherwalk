@@ -231,6 +231,10 @@ function M.layout(const)
   ---@param m table memory object with read16 and write16
   ---@param a integer address of the struct
   function L.mark_at(m, a) m.write16(a + M.MARK_AT, L.mark16(m.read16(a + M.MARK_AT))) end
+  --- Takes the fallen mark off the Pokémon at an address in the game's memory; the other bits stay.
+  ---@param m table memory object with read16 and write16
+  ---@param a integer address of the struct
+  function L.unmark_at(m, a) m.write16(a + M.MARK_AT, m.read16(a + M.MARK_AT) & ~MARK_MASK & 0xFFFF) end
   --- True when the Pokémon at an address in the game's memory carries the fallen mark.
   ---@param m table memory object with read16
   ---@param a integer address of the struct
@@ -374,6 +378,10 @@ function M.flat_layout(const, L, MARK_MASK, MARK)
   ---@param m table memory object with read16 and write16
   ---@param a integer address of the struct
   function L.mark_at(m, a) m.write16(a + MARK_AT, L.mark16(m.read16(a + MARK_AT))) end
+  --- Takes the fallen mark off the Pokémon at an address in the game's memory; the other bits stay.
+  ---@param m table memory object with read16 and write16
+  ---@param a integer address of the struct
+  function L.unmark_at(m, a) m.write16(a + MARK_AT, m.read16(a + MARK_AT) & ~MARK_MASK & 0xFFFF) end
   --- True when the Pokémon at an address in the game's memory carries the fallen mark.
   ---@param m table memory object with read16
   ---@param a integer address of the struct

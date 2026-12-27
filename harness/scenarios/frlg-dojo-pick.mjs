@@ -26,7 +26,7 @@ export const title = 'FireRed dojo: Hitmonlee / Hitmonchan picked like the start
 const BOUND = 2400; // frames a whole pick may take (both played, the park released): 40 s; beyond it the wait is endless
 const marks = (d) => [d.A.logs.length, d.B.logs.length];
 // Radical Red's dojo flags are CFRU's own (0x900 and up, in PLACE.extFlags): frlg-starters-pick's clearFlag reads SaveBlock1 only
-async function unset(e, f) {
+export async function unset(e, f) {
   if (!(PLACE.extFlags && f >= 0x900)) return clearFlag(e, f);
   const at = PLACE.extFlags + ((f - 0x900) >> 3);
   await e.w8(at, (await e.r8(at)) & ~(1 << (f & 7)));
@@ -95,7 +95,7 @@ async function outcome(t, d, P, what, from, [ia, ib], label) {
 }
 
 // `e` picks object i and nobody else does anything: true when its yes/no opens and it gets to YES
-async function pickAlone(d, e, i) {
+export async function pickAlone(d, e, i) {
   await e.press(KEY.A, 4, 4);
   const n = await awaitConfirm(d, [[e, i]]);
   if (n < 0) return false;
@@ -105,7 +105,7 @@ async function pickAlone(d, e, i) {
 }
 
 // A presses through `e`'s messages until it is free with the choice closed (B on a nickname's yes/no); false past BOUND
-async function playOut(d, e, P) {
+export async function playOut(d, e, P) {
   for (let used = 0; used < BOUND; used += 18) {
     if ((await free(e)) && (await flag(e, P.done)) === 1) return true;
     await e.keys((await yesno(e)) && (await confirming(e)) === 'nil' ? KEY.B : KEY.A);

@@ -376,16 +376,26 @@ function M.labels(list)
   return table.concat(out)
 end
 
--- The player's own record over the menu, and their pick: 1 single, 2 double, nil = cancelled
-local function pick_format(dl)
-  ui(TR.SHOW, { text = M.text(string.format(T("duel.record"), dl.wins, dl.played)) })
+local PAGE = "\251" -- the game's "wait for A, then a clean box"
+
+-- The count both players read before a duel, the inviter first ("JAVI 3 - 2 ANA" and, under it, whose the crown is), the
+-- same bytes on both screens. nil when the other side's app sends no count. holder: from this player's side (lib/duel.lua)
+local function score(first, first_wins, second, second_wins, holder_name)
+  local out = first .. M.text(string.format(" %d - %d ", first_wins, second_wins)) .. second
+  if holder_name then out = out .. M.text("\n") .. M.fmt(T("duel.crown"), holder_name) end
+  return out
+end
+
+-- The player's pick over their own record (or, once the two counts were read, over the question alone): 1 single, 2 double, nil = cancelled
+local function pick_format(dl, over)
+  ui(TR.SHOW, { text = M.text(over and T("duel.which") or string.format(T("duel.record"), dl.wins, dl.played)) })
   local a = ui(TR.MENU, { text = M.labels(formats()), arg = 3 })
   return (a == 0 or a == 1) and a + 1 or nil
 end
 
 function Trade:_duel_initiator(s, dl)
   s.kind, s.t0 = "duel", self.frame
-  self.send({ t = "tq", s = s.sid, k = "duel", d = dl.played, n = pair.hex(self:_my_name()) })
+  self.send({ t = "tq", s = s.sid, k = "duel", d = dl.played, w = dl.wins, c = dl.crown, n = pair.hex(self:_my_name()) })
   ui(TR.SHOW, { text = M.fmt(T("trade.waiting")) })
   local r, why = wait({ ta = true, tn = true }, { cancel = true })
   if r and r.t == "ta" and not (name_hex(r.n) and int(r.d) and int(r.f)) then
@@ -397,8 +407,16 @@ function Trade:_duel_initiator(s, dl)
     return self:_fail(r and r.why or why)
   end
   local f = duel.forced(dl.first_double, dl.played, int(r.d))
+  local holder, over = dl.crown, nil
+  local their_wins, their_crown = duel.counts(int(r.d), r.w, r.c)
+  if their_wins then
+    local me, them = cut(self:_my_name()), cut(pair.unhex(r.n))
+    holder = duel.holder(dl.played, dl.crown, int(r.d), their_crown)
+    over = score(me, dl.wins, them, their_wins, holder == duel.ME and me or holder == duel.THEM and them or nil)
+    ui(TR.SAY, { text = over })
+  end
   if not f then
-    local mine = pick_format(dl)
+    local mine = pick_format(dl, over)
     if not mine then
       self.send({ t = "tn", s = s.sid, why = "no" })
       return self:_fail("no")
@@ -411,7 +429,7 @@ function Trade:_duel_initiator(s, dl)
   end
   self.send({ t = "tp", s = s.sid, f = f })
   s.result, s.format = "done", f
-  main(self.peer.duel_go, f)
+  main(self.peer.duel_go, f, holder)
   ui(TR.END)
 end
 
@@ -431,10 +449,17 @@ function Trade:_duel_partner(s, q)
   local forced = duel.forced(dl.first_double, dl.played, q.played)
   local ask = forced and M.fmt(T("duel.invite_double"), q.name)
     or M.fmt(T("duel.invite"), q.name)
+  local holder, over = dl.crown, nil
+  if q.wins then
+    local me = cut(self:_my_name())
+    holder = duel.holder(dl.played, dl.crown, q.played, q.crown)
+    over = score(q.name, q.wins, me, dl.wins, holder == duel.ME and me or holder == duel.THEM and q.name or nil)
+    ask = over .. PAGE .. ask
+  end
   local f = 0
   local yes = ui(TR.ASK, { text = ask }) == 1
   if yes and not forced then
-    f = pick_format(dl)
+    f = pick_format(dl, over)
     yes = f ~= nil
   end
   if not yes then
@@ -442,7 +467,7 @@ function Trade:_duel_partner(s, q)
     s.result = "no"
     return ui(TR.END)
   end
-  self.send({ t = "ta", s = s.sid, d = dl.played, f = f, n = pair.hex(self:_my_name()) })
+  self.send({ t = "ta", s = s.sid, d = dl.played, w = dl.wins, c = dl.crown, f = f, n = pair.hex(self:_my_name()) })
   ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), q.name) })
   local r, why = wait({ tp = true, tn = true }, { cancel = true })
   if not r or r.t == "tn" then
@@ -455,7 +480,7 @@ function Trade:_duel_partner(s, q)
     return self:_fail("invalid")
   end
   s.result, s.format = "done", go
-  main(self.peer.duel_allow, go)
+  main(self.peer.duel_allow, go, holder)
   ui(TR.END)
 end
 
@@ -1391,7 +1416,9 @@ function Trade:_on_request(msg, sid)
   if not ok then return self.send({ t = "tn", s = sid, why = "invalid" }) end
   if k == "duel" then
     if self.s or not self.peer.free() or not self.peer.duel() then return self.send({ t = "tn", s = sid, why = "busy" }) end
-    return self:_start("P", sid, Trade._duel_partner, { played = int(msg.d), name = cut(pair.unhex(msg.n)) })
+    local wins, crown = duel.counts(int(msg.d), msg.w, msg.c)
+    return self:_start("P", sid, Trade._duel_partner, { played = int(msg.d), wins = wins, crown = crown,
+        name = cut(pair.unhex(msg.n)) })
   end
   if k == "reunite" then
     if self.s or not self.peer.free() or not self.peer.reunite(true) then return self.send({ t = "tn", s = sid, why = "busy" }) end

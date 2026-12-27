@@ -12,6 +12,8 @@ const PL := preload("res://pokelink_feed.gd")
 const ExtrasPrefs := preload("res://extras_prefs.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const ObsImport := preload("res://obs_import.gd")
+const ObsSetup := preload("res://obs_setup.gd")
+const ObsThemes := preload("res://obs_themes.gd")
 const Notices := preload("res://notices.gd")
 const RouteGuideData := preload("res://route_guide_data.gd")
 const Catalog := preload("res://achievements_catalog.gd")
@@ -734,8 +736,127 @@ func _init() -> void:
 	squat.stop()
 	control.free()
 	ok("freeing_the_node_stops_everything", refused("127.0.0.1", port + 1))
+	check_theme_slots()
 	print("OBS done failed=%d" % failed)
 	quit(1 if failed else 0)
+
+
+static func overlap(a: Dictionary, b: Dictionary) -> bool:
+	return a.x < b.x + b.w - 0.5 and b.x < a.x + a.w - 0.5 and a.y < b.y + b.h - 0.5 and b.y < a.y + a.h - 0.5
+
+
+static func within(a: Dictionary, b: Dictionary) -> bool:
+	return a.x >= b.x - 0.5 and a.y >= b.y - 0.5 and a.x + a.w <= b.x + b.w + 0.5 and a.y + a.h <= b.y + b.h + 0.5
+
+
+# The Pokelink themes in our slots: the table, where each pick goes in every layout, the sources OBS gets and the old setting's migration
+func check_theme_slots() -> void:
+	var bad := ""
+	for id in ObsThemes.THEMES:
+		var t: Dictionary = ObsThemes.THEMES[id]
+		var b: Array = t.box
+		if b.size() != 4 or b[0] < 0 or b[1] < 0 or b[2] <= 0 or b[3] <= 0 or b[0] + b[2] > ObsThemes.PAGE[0] or b[1] + b[3] > ObsThemes.PAGE[1]:
+			bad += " box:" + id
+		if not t.slot in ["strip", "column"] or ObsThemes.SMALL_OR_BROKEN.has(id):
+			bad += " slot:" + id
+		# the default layout has room for every theme offered, at one scale on both axes
+		var p := ObsSetup.place({"picks": {"me": id, "partner": id}, "has_camera": true})
+		for side in ["me", "partner"]:
+			if not p.sides.has(side) or p.sides[side].column != (t.slot == "column"):
+				bad += " room:%s:%s" % [id, side]
+	ok("themes_every_offered_one_has_a_box_a_slot_and_a_fitting_scale", bad == "", bad)
+
+	var rs := ObsSetup.rects("landscape", "gba", false, "side", true)
+	var one := ObsSetup.place({"has_camera": true, "picks": {"me": "gameboy"}})
+	ok("themes_stand_in_the_slots_of_rects", one.sides.me.frame == rs.side)
+	var picks: Array = [""] + ObsThemes.THEMES.keys()
+	var wrong := {}
+	var placed := 0
+	for format in ["landscape", "vertical"]:
+		for screen in ["gba", "ds"]:
+			for mirror in [false, true]:
+				for preset in ObsSetup.PRESETS:
+					for has_cam in [false, true]:
+						var rc := ObsSetup.rects(format, screen, mirror, preset, has_cam)
+						var taken: Array = [rc.game]
+						if has_cam:
+							taken.append(rc.cam)
+						if screen == "ds": # the second screen's zone, where obs.css puts it
+							if format == "landscape":
+								var side_x: float = 14.4 if mirror else 14.4 + rc.game.w + 12.0
+								var side_w: float = 1920.0 - 28.8 - 12.0 - rc.game.w
+								var top: float = rc.cam.y + rc.cam.h + 14.4 if has_cam and preset == "side" else 14.4
+								taken.append({"x": side_x + side_w * 0.09, "y": top, "w": side_w * 0.82, "h": side_w * 0.82 * 0.75})
+						for me in picks:
+							for partner in picks:
+								var p := ObsSetup.place({"format": format, "screen": screen, "mirror": mirror, "preset": preset, "has_camera": has_cam,
+									"picks": {"me": me, "partner": partner}})
+								var all: Array = []
+								for side in p.sides:
+									var f: Dictionary = p.sides[side]
+									placed += 1
+									all.append(f.frame)
+									var cw: float = ObsThemes.PAGE[0] - f.crop.left - f.crop.right
+									var ch: float = ObsThemes.PAGE[1] - f.crop.top - f.crop.bottom
+									if not within(f.rect, f.frame) or not within(f.frame, rc.canvas):
+										wrong["outside"] = [format, screen, preset, me, partner]
+									if absf(f.rect.w / cw - f.rect.h / ch) > 0.0001 or f.scale < ObsSetup.MIN_SCALE:
+										wrong["distorted"] = [me, partner, f]
+								for side in p.own:
+									all.append(p.own[side])
+								for i in all.size():
+									for t in taken:
+										if overlap(all[i], t):
+											wrong["covers"] = [format, screen, mirror, preset, has_cam, me, partner, all[i], t]
+									for j in range(i + 1, all.size()):
+										if overlap(all[i], all[j]):
+											wrong["on_each_other"] = [format, screen, mirror, preset, me, partner, all[i], all[j]]
+	ok("themes_never_cover_the_game_the_camera_or_each_other_and_never_stretch", wrong.is_empty() and placed > 0, str(wrong))
+
+	# what OBS is told: a cut, scaled source per themed player and one for the badges, with our page told where they are
+	var prefs := ObsPrefs.new()
+	prefs.pokelink = true
+	prefs.theme_me = "sword-shield-team"
+	prefs.theme_partner = "gameboy"
+	var sp := ObsSetup.spec({"os": "Linux", "kinds": ["xcomposite_input", "v4l2_input", "browser_source"], "canvas": {"w": 1280, "h": 720},
+		"overlay_url": "http://127.0.0.1:1/view/scene", "picks": prefs.picks(), "pick_urls": prefs.pick_urls()})
+	var by := {}
+	for it in sp.items:
+		by[it.key] = it
+	ok("themes_sources_one_per_player", by.has("theme me") and by["theme me"].enabled and by["theme partner"].enabled
+		and not by["theme"].enabled, str(by.keys()))
+	ok("themes_source_addresses", by["theme me"].settings.url.contains("/themes/sword-shield-team/") and by["theme partner"].settings.url.contains("/themes/gameboy/"))
+	var u: String = by["overlay"].settings.url
+	ok("themes_the_page_is_told", u.contains("?plf_me=") and u.contains("&plf_partner=") and u.contains("&plp_partner=") and not u.contains("plp_me=")
+		and u.contains("&plcol=true"), u)
+	var tr := ObsSetup.transform_of(by["theme me"])
+	var kept_w: float = ObsThemes.PAGE[0] - tr.cropLeft - tr.cropRight
+	var kept_h: float = ObsThemes.PAGE[1] - tr.cropTop - tr.cropBottom
+	ok("themes_transform_cuts_and_scales_evenly", tr.boundsType == ObsSetup.BOUNDS_INNER and absf(tr.boundsWidth / kept_w - tr.boundsHeight / kept_h) < 0.0001, str(tr))
+	prefs.pokelink = false
+	ok("themes_none_while_the_switch_is_off", prefs.picks().me == "" and prefs.pick_urls().me == "")
+	# both scenes in OBS at once, each with the largest mix, stay under the feed's connection limit
+	ok("themes_largest_mix_fits_the_feed", 2 * 2 <= ObsServer.WS_MAX, str(ObsServer.WS_MAX))
+
+	# the old single theme address (it covered the whole canvas) moves into both slots; other addresses stay
+	var old := func(url: String) -> ObsPrefs:
+		var cfg := ConfigFile.new()
+		cfg.set_value(ObsPrefs.SECTION, "theme_url", url)
+		var p := ObsPrefs.new()
+		p.load_from(cfg)
+		return p
+	var m: ObsPrefs = old.call("https://assets.pokelink.xyz/v2/themes/gameboy/?server=127.0.0.1&port=38125&users=a,b")
+	ok("themes_old_setting_moves_into_both_slots", m.theme_me == "gameboy" and m.theme_partner == "gameboy" and m.theme_url == "", m.theme_url)
+	var m2: ObsPrefs = old.call("https://assets.pokelink.xyz/v2/themes/friday/?users=a,b")
+	ok("themes_old_unreadable_one_leaves_our_teams", m2.theme_me == "" and m2.theme_partner == "" and m2.theme_url == "")
+	var m3: ObsPrefs = old.call("https://themes.example/mine")
+	ok("themes_old_other_address_stays", m3.theme_me == "" and m3.theme_url == "https://themes.example/mine")
+	var saved := ConfigFile.new()
+	m.theme_partner = ""
+	m.save_to(saved)
+	var again := ObsPrefs.new()
+	again.load_from(saved)
+	ok("themes_picks_are_saved", again.theme_me == "gameboy" and again.theme_partner == "")
 
 
 # A 32x32 icon as lib/obs.lua sends it: pixel (0,0) is colour 1 (pure red in BGR555), (1,0) colour 2 (pure blue), the rest colour 0
@@ -1478,6 +1599,12 @@ func pl_checks() -> void:
 	var gp := PL.graves(feed, "partner")
 	ok("pl_grave_ids_unique_and_keyed", gm.size() == 1 and gm[0].grave_id == "me-77" and gp.size() == 2 and gp[0].grave_id == "partner-12-5-Route 102"
 		and gp[1].grave_id == "partner-12-5-Route 102-2", str(gp))
+	# a Ninjask and the Shedinja that came with it share the personality: two cards, two graves, whichever fell first
+	var ninjask := {"side": "me", "species": 302, "pid": 88}
+	var shedinja := {"side": "me", "species": 303, "pid": 88}
+	var both: Array = [[ninjask, shedinja], [shedinja, ninjask]].map(func(y): return PL.graves({"graveyard": y}, "me").map(func(e): return e.grave_id))
+	ok("pl_shedinja_has_its_own_key", PL.party_uid(ninjask, 0) == "88" and PL.party_uid(shedinja, 1) == "88-303"
+		and both == [["me-88", "me-88-303"], ["me-88-303", "me-88"]], str(both))
 	var g0 := pb(pb_all(pb(msgs[2].bytes), 3)[0])
 	var meta := pb(pb_one(g0, 32, PackedByteArray()))
 	ok("pl_grave_pokemon", pb_one(g0, 1) == 77 and pb_one(g0, 2) == 25 and pb_one(g0, 31) == 4 and pb_one(meta, 2).get_string_from_utf8() == "me-77"

@@ -64,7 +64,7 @@ end
 
 -- Every key the sources use exists, and every key in the table is used (dead keys rot).
 function T.keys_match_the_sources()
-  local src = read("lib/trade.lua") .. require("test.coop_src").text(function(name) return read("lib/" .. name .. ".lua") end) .. read("lib/coop_trio.lua") .. read("lib/screen.lua") .. read("lib/story.lua") .. read("lib/challenge.lua")
+  local src = read("lib/trade.lua") .. read("lib/sibtext.lua") .. require("test.coop_src").text(function(name) return read("lib/" .. name .. ".lua") end) .. read("lib/coop_trio.lua") .. read("lib/screen.lua") .. read("lib/story.lua") .. read("lib/challenge.lua")
     .. read("lib/gifts.lua") .. read("lib/extras.lua") .. read("lib/pair.lua") .. read("lib/coop_ko.lua") .. read("data/intro.lua") .. read("data/bpre/intro.lua") -- the intro's per-ROM wait texts
   local used = {}
   for k in src:gmatch('T%("([%w_.]+)"') do used[k] = true end
@@ -183,6 +183,14 @@ function T.join_notices_fit_the_box()
       local n = utf8.len(t[k])
       assert(n <= 150, lang .. " " .. k .. ": " .. n .. " characters")
     end
+  end
+end
+
+-- A talk to a character the partner is talking to: who is busy, and when one can talk (two sentences, one name)
+function T.a_busy_character_notice_is_complete()
+  for _, lang in ipairs({ "en", table.unpack(LANGUAGES) }) do
+    local s = (lang == "en" and en or load_language(lang))["npc.busy"]
+    assert(holes(s) == "s" and s:match("^%%s .+%.\n.+%.$") and utf8.len(s) <= 150, lang .. " npc.busy: " .. s)
   end
 end
 

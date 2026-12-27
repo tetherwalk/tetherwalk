@@ -143,7 +143,7 @@ local function random_pair() return string.format("%08x", math.random(0, 0x7FFFF
 ---@return boolean
 local function pos_changed(a, b)
   return not a or a.group ~= b.group or a.map ~= b.map or a.x ~= b.x or a.y ~= b.y or a.dir ~= b.dir or a.gender ~= b.gender
-    or a.v ~= b.v or a.f ~= b.f
+    or a.v ~= b.v or a.f ~= b.f or a.k ~= b.k or a.c ~= b.c
 end
 
 local FACE = { [1] = K.FACE_DOWN, [2] = K.FACE_UP, [3] = K.FACE_LEFT, [4] = K.FACE_RIGHT }

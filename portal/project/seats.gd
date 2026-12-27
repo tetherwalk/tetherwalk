@@ -19,6 +19,7 @@ const DIR := "seats"
 const STALE_S := 5   # a lock not rewritten for this long belongs to no window
 const BEAT_MS := 1000
 const SEAT_ARG := "--seat=" # the window that opens another one names the seat it saw free (the new one takes it if it still is)
+const SCREEN_ARG := "--from-screen=" # and the monitor it is on, so the new one can take another (sound_prefs.gd other_monitor)
 
 static var seat := 1 # this window's seat (1 also where there are no seats: a phone, the checks)
 static var base := "user://" # where the locks live (the checks point it at a scratch folder)
@@ -95,6 +96,14 @@ static func asked_seat(args: PackedStringArray = OS.get_cmdline_user_args()) -> 
 			if n >= 1 and n <= MAX:
 				return n
 	return 0
+
+
+## The monitor of the window that opened this one (-1 = not told): `-- --from-screen=N` on the command line
+static func from_screen(args: PackedStringArray = OS.get_cmdline_user_args()) -> int:
+	for a in args:
+		if a.begins_with(SCREEN_ARG) and a.trim_prefix(SCREEN_ARG).is_valid_int():
+			return int(a.trim_prefix(SCREEN_ARG))
+	return -1
 
 
 ## Takes a seat for this process: the one asked for if it is free, else the lowest free one. Returns it, 0 when every seat is taken.
@@ -195,7 +204,8 @@ static func tmp_suffix(n := -1) -> String:
 
 ## The command line of another window: the same program and project, the seat it should take, and its Godot log in that seat's
 ## folder (the engine opens its log before any script runs, so only the command line can move it). Headless stays headless (the checks).
-static func child_args(n: int) -> PackedStringArray:
+## from: the monitor the opening window is on, told only when there is more than one.
+static func child_args(n: int, from := -1) -> PackedStringArray:
 	var args := PackedStringArray()
 	if not OS.has_feature("template"): # run from a source tree (godot --path portal/project): the new process needs the project too
 		args.append_array(["--path", ProjectSettings.globalize_path("res://")])
@@ -205,6 +215,8 @@ static func child_args(n: int) -> PackedStringArray:
 	DirAccess.make_dir_recursive_absolute(log_dir)
 	args.append_array(["--log-file", ProjectSettings.globalize_path(log_dir.path_join("godot.log"))])
 	args.append_array(["--", SEAT_ARG + str(n)])
+	if from >= 0:
+		args.append(SCREEN_ARG + str(from))
 	return args
 
 

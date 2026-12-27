@@ -40,14 +40,14 @@ const free = async (e) => (await inOverworld(e)) && (await e.r8(SYM.sGlobalScrip
 const count = (e) => e.r8(SYM.gPlayerPartyCount);
 const tail = (e, from = 0) => e.logs.slice(from).filter((l) => !l.startsWith('@@')).slice(-8).join(' / ');
 // the fourth's card list in this game ("nil" off seat 2 or on a family with none) and the stub's trade UI step
-const fourthIds = (e) => e.lua('local ids = coop.client:_fourth_list(); return ids and table.concat(ids, ",") or "nil"');
+export const fourthIds = (e) => e.lua('local ids = coop.client:_fourth_list(); return ids and table.concat(ids, ",") or "nil"');
 const cardUi = (e) => e.lua(`local s = coop.client.trade.s
   if not (s and s.kind == "card") then return "-" end
   local y = s.y
   return tostring(y and y.sent and y.ui or 0)`);
 const MENU = 4;
 // a game's claims as it knows them, for a failure's detail
-const claims = (e) => e.lua(`local c = coop.client
+export const claims = (e) => e.lua(`local c = coop.client
   local b = c:_trio_balls()
   local sc = {}
   for s = 0, 2 do local x = c.peers and c.peers[s] and c.peers[s].sc; sc[#sc + 1] = x and (tostring(x.p) .. "/" .. tostring(x.k)) or "-" end
@@ -60,7 +60,7 @@ const claims = (e) => e.lua(`local c = coop.client
     tostring(f.pick), tostring(f.ball), tostring(f.species))`);
 
 // The three emulators on one relay, in one trio room (A seat 0, B seat 1, C seat 2)
-async function start(st) {
+export async function start(st) {
   const d = await Duo.start({ stateA: st, stateB: st });
   d.C = await Emu.start({ name: 'C', scripts: [LUA_MAIN] });
   d.ports.set(d.C, await d.net.portFor(d.C));
@@ -80,7 +80,7 @@ async function start(st) {
 }
 
 // The third player's card: it shows in C alone (never in A or B); C moves `downs` rows and takes it with A. Returns the row picked.
-async function card(t, d, downs, label) {
+export async function card(t, d, downs, label) {
   const { A, B, C } = d;
   const from = C.logs.length;
   const up = await d.until(async () => (await cardUi(C)) === String(MENU), { max: 1800 });
@@ -166,38 +166,41 @@ async function momScene(t) {
   } finally { await d.close(); }
 }
 
+// starters-in-parallel's playThrough for the three games at once (the per-player step barrier holds the first ones back until the last is done):
+// A on every box, B on each game's first yes/no (the nickname), until the three are free with a starter
+export async function playBag(d, max) {
+  const YESNO_WAIT = sym('Std_MsgboxYesNo') + 9;
+  const games = d.all.map((x) => ({ x, asked: 0, prev: 0 }));
+  const done = async (x) => (await free(x)) && (await count(x)) > 0;
+  for (let i = 0; i < max; i++) {
+    const fin = [];
+    for (const g of games) fin.push(await done(g.x));
+    if (fin.every(Boolean)) return i;
+    for (const [k, g] of games.entries()) {
+      const ptr = await g.x.r32(SYM.sGlobalScriptContext + 8);
+      if (ptr === YESNO_WAIT && g.prev !== YESNO_WAIT) g.asked++;
+      g.prev = ptr;
+      await g.x.keys(fin[k] ? 0 : ptr === YESNO_WAIT && g.asked === 1 ? KEY.B : KEY.A);
+    }
+    await d.step(4);
+    for (const g of games) await g.x.keys(0);
+    await d.step(10);
+  }
+  return -1;
+}
+
+// the ball under the cursor of the starter choice (-1: the balls are not being chosen in this game)
+export async function choosing(e) {
+  const TASK = SYM.Task_HandleStarterChooseInput | 1;
+  const b = await e.rr(SYM.gTasks, 16 * 0x28);
+  for (let i = 0; i < 16; i++) if (b.readUInt32LE(i * 0x28) === TASK && b[i * 0x28 + 4]) return b.readInt16LE(i * 0x28 + 8);
+  return -1;
+}
+
 async function bagScene(t, states) {
   const startersInParallel = await import('./starters-in-parallel.mjs');
   const { FLAG, VAR, clearFlag } = startersInParallel;
-  // starters-in-parallel's playThrough for the three games at once (the per-player step barrier holds the first ones back until the last is done):
-  // A on every box, B on each game's first yes/no (the nickname), until the three are free with a starter
-  const YESNO_WAIT = sym('Std_MsgboxYesNo') + 9;
-  const playAll = async (d, max) => {
-    const games = d.all.map((x) => ({ x, asked: 0, prev: 0 }));
-    const done = async (x) => (await free(x)) && (await count(x)) > 0;
-    for (let i = 0; i < max; i++) {
-      const fin = [];
-      for (const g of games) fin.push(await done(g.x));
-      if (fin.every(Boolean)) return i;
-      for (const [k, g] of games.entries()) {
-        const ptr = await g.x.r32(SYM.sGlobalScriptContext + 8);
-        if (ptr === YESNO_WAIT && g.prev !== YESNO_WAIT) g.asked++;
-        g.prev = ptr;
-        await g.x.keys(fin[k] ? 0 : ptr === YESNO_WAIT && g.asked === 1 ? KEY.B : KEY.A);
-      }
-      await d.step(4);
-      for (const g of games) await g.x.keys(0);
-      await d.step(10);
-    }
-    return -1;
-  };
   const { TREECKO, TORCHIC, MUDKIP } = SPECIES;
-  const TASK = SYM.Task_HandleStarterChooseInput | 1;
-  const choosing = async (e) => {
-    const b = await e.rr(SYM.gTasks, 16 * 0x28);
-    for (let i = 0; i < 16; i++) if (b.readUInt32LE(i * 0x28) === TASK && b[i * 0x28 + 4]) return b.readInt16LE(i * 0x28 + 8);
-    return -1;
-  };
   const sites = (e) => e.lua('local m = coop.client.env.mem; local o = {}; for _, a in ipairs(require("lib.randomizer").starter_addrs()) do o[#o + 1] = m.read8(a) | m.read8(a + 1) << 8 end; return table.concat(o, ",")');
   t.note('invented setup (2): the three new games at Birch\'s bag on Route 101 (the rescue scene), A south of it, B east, C west');
   const d = await start(states.littleroot);
@@ -237,7 +240,7 @@ async function bagScene(t, states) {
     await C.press(KEY.A, 4, 4); await d.step(60); await C.press(KEY.A, 4, 4); await d.step(30); // Treecko's ball, YES
     t.check('(2) C takes the ball left over (Treecko\'s)', (await choosing(C)) < 0, `choosing ${await choosing(C)}; C: ${tail(C, from[2])}`);
     // each plays its own first battle and the rest of the scene (the three games pressed together, each with its own keys)
-    const used = await playAll(d, 2400);
+    const used = await playBag(d, 2400);
     t.check('(2) each plays its own first battle and the scene to its end; the three are free with a starter', used >= 0,
       `${used} presses; ${(await Promise.all(d.all.map(async (e) => `${e.name} ${posStr(await pos(e))} party ${await count(e)}`))).join(', ')}`);
     const mons = await Promise.all(d.all.map(async (e) => (await partyMon(e, 0)).species));

@@ -168,7 +168,7 @@ func nobody_has(code: String) -> LocalGame:
 func a_code_that_finds_nobody() -> void:
 	var s := await nobody_has("AB12")
 	var text: String = s.fail.text()
-	ok("first_step_covers_both_causes", text.contains("A new game, or reopening the app, makes a new code") and text.contains("leave it on the screen"), text)
+	ok("first_step_covers_both_causes", text.contains("keep Tetherwalk on the screen") and text.contains("it may have changed"), text)
 	s.queue_free()
 	await process_frame
 

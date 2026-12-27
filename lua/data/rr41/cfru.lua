@@ -1,6 +1,7 @@
 return {
   functions = {
     DestroySprite = { 0x08007280, "entry", 0x09042595 },
+    IndexOfSpritePaletteTag = { 0x080089E8, "entry", 0x0908FAF1 },
     CB2_InitBattleInternal = { 0x0800FE24, "inside", 12, 3 },
     CreateNPCTrainerParty = { 0x080112E0, "inside", 16, 4 },
     BattleStartClearSetData = { 0x08012434, "inside", 4, 1 },

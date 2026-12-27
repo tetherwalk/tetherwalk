@@ -77,6 +77,15 @@ func _initialize() -> void:
 	ok("kind_create_disabled", (ng.find_child("ng_create", true, false) as Button).disabled and (ng.find_child("ng_rules_change", true, false) as Button).disabled)
 	ng._create()
 	ok("kind_create_refused", fired.is_empty() and ng.slot == 0 and not st.exists(SHA_A, 1, cfg) and ng.message != "")
+	ok("one_window_not_offered_here", ng.find_child("ng_two_here", true, false) == null)
+	ng.one_window = true
+	ng._draw()
+	var here: Button = ng.find_child("ng_two_here", true, false)
+	var asked := []
+	ng.two_here.connect(func(): asked.append(1))
+	if here != null:
+		here.pressed.emit()
+	ok("one_window_asks_and_makes_nothing", asked.size() == 1 and fired.is_empty() and ng.slot == 0 and not st.exists(SHA_A, 1, cfg))
 	ok("rules_line", (ng.find_child("ng_rules", true, false) as Label).text.begins_with("Rules: "))
 
 	# the choice enables Create; the slot is the first free one, named after the game
@@ -112,6 +121,13 @@ func _initialize() -> void:
 	var named := st.get_slot(SHA_A, 1, cfg)
 	ok("slot_named_by_the_player", named.get("name", "") == "Our Emerald run" and named.get("partner", "") == "Ana" and named.get("kind", "") == "together", str(named))
 	_drop(ng)
+
+	# a game together is there already: one window would go on with that one, so the wizard does not offer it as a new game
+	var second := _wizard(st, cfg, settings, games, prep)
+	second.one_window = true
+	second.find_child("ng_game_0", true, false).pressed.emit()
+	ok("one_window_not_offered_over_a_saved_pair", second.step == "how" and second.find_child("ng_two_here", true, false) == null)
+	_drop(second)
 
 	# alone takes the next one (slot 1 is configured, though nobody started it)
 	fired.clear()

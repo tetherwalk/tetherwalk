@@ -7,7 +7,7 @@
 # next start; nothing else is written, so a read-only root filesystem works. SIGTERM (docker stop) exits in under a second.
 FROM node:22-alpine
 WORKDIR /app
-COPY index.mjs server.mjs tls.mjs health.mjs restart.mjs deliveries.mjs pairkeys.mjs voice.mjs healthcheck.mjs ./
+COPY index.mjs admin.mjs server.mjs tls.mjs health.mjs restart.mjs deliveries.mjs pairkeys.mjs voice.mjs healthcheck.mjs ./
 # The container is the public relay: longer room codes and the viewer channel only for the room's players
 ENV PORT=7777 HOST=0.0.0.0 CODE_LENGTH=6 VIEW_KEY=required
 EXPOSE 7777 7777/udp

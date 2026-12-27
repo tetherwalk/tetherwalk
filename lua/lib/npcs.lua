@@ -393,7 +393,7 @@ end
 ---   saving (bool): a save may happen now (the changed objects' bytes carry their own types)
 ---   script (bool): a script runs in this game; ours (bool): it is one of ours or a shared scene (not a talk to report)
 ---   asking = the local id of the object whose shared scene this game asks the partner for, or nil
----   talk_check(objs) -> the local id of the object the player talks to, or nil; refused() shows the busy notice
+---   talk_check(objs) -> the local id of the object the player talks to, or nil; refused(seat) shows the busy notice
 --- Returns the messages to send (a list).
 ---@param ctx table
 ---@return table[]
@@ -413,7 +413,7 @@ function S:tick(ctx)
     self.busy_key = nil
   end
   local objs = M.read_objects(mem, pos.group, pos.map)
-  self:_refused(ctx, box)
+  self:_refused(ctx, box, objs)
   if self.heal then self:_heal(ctx, objs) end
   if self.back then self:_came_back(objs) end
   for lid, b in pairs(self.busy) do -- a lost "ne": the talker says it is free, or nothing at all for a minute
@@ -1090,14 +1090,29 @@ function S:_svc_tick(ctx, objs)
 end
 
 -- A talk the stub refused (a busy NPC): ctx.refused() shows the notice (the caller rate-limits it).
-function S:_refused(ctx, box)
+function S:_refused(ctx, box, objs)
   local n = box:u8("NPC_REFUSED_N")
   if self.refused_seen == nil then self.refused_seen = n end
   if n == self.refused_seen then return end
   self.refused_seen = n
   box:set_u8("NPC_REFUSED", 0)
   self.stats.refused = self.stats.refused + 1
-  if ctx.refused then ctx.refused() end
+  if ctx.refused then ctx.refused(self:_talker(ctx, objs)) end
+end
+
+local AHEAD = { { 0, 1 }, { 0, -1 }, { -1, 0 }, { 1, 0 } } -- by facing: down, up, left, right
+
+-- The seat that talks to the busy NPC in front of this player (or behind the counter in front), nil in a duo or when none is there.
+function S:_talker(ctx, objs)
+  local pos, best, far = ctx.pos, nil, nil
+  local a = AHEAD[pos.dir]
+  for lid, b in pairs(self.busy) do
+    local o = objs[lid]
+    for n = 1, a and o and 2 or 0 do
+      if o.x - pos.x == n * a[1] and o.y - pos.y == n * a[2] and (not far or n < far) then best, far = b.from, n end
+    end
+  end
+  return best
 end
 
 --- What this game holds of the map's self-moving objects, at most SNAP_MAX: { lid, x, y, d } (zg's `n`).

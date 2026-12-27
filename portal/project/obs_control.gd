@@ -3,6 +3,7 @@
 extends Node
 
 const ObsPrefs := preload("res://obs_prefs.gd")
+const ObsThemes := preload("res://obs_themes.gd")
 const ObsServer := preload("res://obs_server.gd")
 const ObsAssets := preload("res://obs_assets.gd")
 const ObsState := preload("res://obs_state.gd")
@@ -278,11 +279,29 @@ func set_setup_format(f: String) -> void:
 	changed.emit()
 
 
+## The mix of the stream view: a theme ("" = our own team) for "me" or "partner"
+func set_theme(side: String, id: String) -> void:
+	var v := id if ObsThemes.offered(id) else ""
+	if side == "me":
+		prefs.theme_me = v
+	else:
+		prefs.theme_partner = v
+	_save()
+	changed.emit()
+
+
 ## False when the address cannot be used: the stored one stays. An empty text takes the theme away.
 func set_theme_url(u: String) -> bool:
 	var clean := ObsPrefs.clean_theme_url(u)
 	if clean == "" and u.strip_edges() != "":
 		return false
+	var pl := ObsPrefs.pokelink_theme_of(clean) # a Pokelink theme goes into the slots, never over the whole canvas
+	if pl != "":
+		if not ObsThemes.offered(pl):
+			return false
+		prefs.theme_me = pl
+		prefs.theme_partner = pl
+		clean = ""
 	prefs.theme_url = clean
 	_save()
 	return true

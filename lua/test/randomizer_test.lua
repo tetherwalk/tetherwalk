@@ -1072,7 +1072,7 @@ end
 -- none starts inside another's span. the trades once shared 0xB200 with the trainer_ai table (855 x 4 bytes): whichever ran second
 -- took the other's bytes for its originals.
 function T.backup_blocks_apart()
-  local span = { trainer_ai = 4 * 855, rnd_trades = 135, rnd_tm_moves = 300, rnd_statics = 2 * 50, rnd_shops = 2 * 233 }
+  local span = { trainer_ai = 4 * 855, rnd_trades = 135, rnd_tm_moves = 300, rnd_statics = 2 * 50, rnd_shops = 2 * 233, rnd_starter_texts = 401 }
   local by = {}
   for _, d in ipairs(tweaks.DATA) do
     local b = d[3] // 0x100

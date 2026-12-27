@@ -117,6 +117,17 @@ if PK then T_BYTES, T_N, T_PARTY, T_CLASS = PK.trainer.bytes, PK.trainer.n, PK.t
 M.ABIL_SIZE = PK and 2 or 1 -- the bytes of one ability (1.9.2: u16)
 M.ABSENT = PK and PK.absent or (CF and RX.absent) or {} -- { key = why }: an option this game's tables do not carry yet
 local STARTER_TYPES = RX and RX.starterTypes or { GRASS, FIRE, WATER } -- the order of the game's starters
+-- The game's own texts that name a starter (data/<rom>/startertexts.lua, tools/gen-starter-texts.mjs). A ROM without the file
+-- (other languages so far, Radical Red, hacks) falls back to Emerald's, which names its image: nothing is rewritten there.
+local has_st, ST = pcall(require, "data.startertexts")
+if not (has_st and ST.species_names == M.NAMES) then ST = nil end
+M.STARTER_TEXTS = ST and ST.texts
+local TYPE_NAME_AT = ST and N("gTypeNames") -- 7 bytes per type
+-- The chosen starters: national Pokédex numbers, 0 = the game's own; box N is the game's starter slot N
+M.PICKS = { "starter_1", "starter_2", "starter_3" }
+local IS_PICK = { starter_1 = true, starter_2 = true, starter_3 = true }
+local NATIONAL_MAX = 386
+local NATDEX = N("sSpeciesToNationalPokedexNum")
 -- the rival's starter lines in the trainer table: Emerald's 277-285 are only his; another game says which species (slots) and which
 -- trainer classes (trainerClass is the byte at +1 of a trainer)
 -- (stage is the line's step of each species when the lines are not three consecutive ids, as on CFRU hacks)
@@ -182,6 +193,72 @@ function M.starter_gifts(P)
   end
   return out
 end
+--- Every byte of the starters' texts, box after box; group: the box. Empty where the game has none known.
+function M.starter_text_addrs()
+  local t, g = {}, {}
+  for box, x in ipairs(M.STARTER_TEXTS or {}) do
+    for i = 0, x[2] - 1 do t[#t + 1], g[#g + 1] = x[1] + i, box end
+  end
+  return t, g
+end
+
+-- a name of the ROM, up to its terminator
+local function rom_word(mem, at, max)
+  local t = {}
+  for i = 0, max - 1 do
+    local b = mem.read8(at + i)
+    if b == 0xFF then break end
+    t[#t + 1] = string.char(b)
+  end
+  return table.concat(t)
+end
+local function swap(s, old, new) -- plain bytes, no patterns
+  local out, at = {}, 1
+  while true do
+    local i, j = s:find(old, at, true)
+    if not i then break end
+    out[#out + 1] = s:sub(at, i - 1) .. new
+    at = j + 1
+  end
+  return table.concat(out) .. s:sub(at)
+end
+
+-- The planned bytes of the starters' texts, from the originals `was`: a box whose species changed names the new one. "drop"
+-- (Oak's lab): the old type word and its space go. "retype" (the talk about types in Petalburg): a new first type takes the old one's place and
+-- the text ends at its first page, the advice being false; so does a text the longer name no longer fits. A text that cannot
+-- be rewritten within its own bytes stays.
+local function starter_texts(was, own, new, types, planned, mem)
+  local t, base = {}, 0
+  for i = 1, #was do t[i] = was[i] end
+  for box, x in ipairs(M.STARTER_TEXTS) do
+    local size, o, s = x[2], own[box], new[box]
+    if o and s and s ~= o then
+      local bytes = {}
+      for i = 1, size do bytes[i] = string.char(was[base + i]) end
+      local text = table.concat(bytes):match("^[^\xFF]*")
+      local old, name = rom_word(mem, M.NAMES + o * 11, 11), rom_word(mem, M.NAMES + s * 11, 11)
+      if old ~= "" and name ~= "" and text:find(old, 1, true) then
+        local ot, nt = types[o * 2 + 1], planned[s * 2 + 1]
+        local old_type = rom_word(mem, TYPE_NAME_AT + ot * 7, 7)
+        local page = false
+        if ST.style == "drop" then
+          if old_type ~= "" then text = swap(text, old_type .. "\0", "") end
+        elseif nt ~= ot then
+          if old_type ~= "" then text = swap(text, old_type, rom_word(mem, TYPE_NAME_AT + nt * 7, 7)) end
+          page = true
+        end
+        text = swap(text, old, name)
+        if ST.style == "retype" and (page or #text >= size) then text = text:match("^[^\xFB]*") end
+        if #text < size then
+          for i = 1, size do t[base + i] = text:byte(i) or 0xFF end
+        end
+      end
+    end
+    base = base + size
+  end
+  return t
+end
+
 -- the value of each starter slot from a list of that many addresses' values (the first address of the slot)
 local function by_slot(list)
   local out = {}
@@ -704,7 +781,7 @@ function M.effective(r)
   if not CF then return r end
   local o = {}
   for k, v in pairs(r) do o[k] = v end
-  for k in pairs(M.ABSENT) do o[k] = "off" end
+  for k in pairs(M.ABSENT) do if IS_PICK[k] then o[k] = 0 else o[k] = "off" end end
   if M.GATED and r.rnd_ours ~= "on" then for _, k in ipairs(M.KEYS) do o[k] = "off" end end
   return o
 end
@@ -716,6 +793,23 @@ function M.any(r)
   for _, k in ipairs(M.KEYS) do if (not M.MODIFIERS[k] or M.HOSTS[k]) and M.on(r, k) then return true end end
   return false
 end
+local function choice(r)
+  local t, any = {}, false
+  for i, k in ipairs(M.PICKS) do
+    local n = math.tointeger(r[k]) or 0
+    if n < 0 or n > NATIONAL_MAX then n = 0 end
+    t[i], any = n, any or n ~= 0
+  end
+  return any and t or nil
+end
+--- The chosen starters in force as { box 1, box 2, box 3 } (0 = empty), or nil when every box is empty.
+---@param r table rules
+---@return integer[]?
+function M.picked(r) return choice(M.effective(r)) end
+--- True when there is something to plan: a randomizer option or a chosen starter.
+---@param r table rules
+---@return boolean
+function M.plans(r) return M.any(r) or M.picked(r) ~= nil end
 --- The seed in force: the explicit seed, else the room seed, else 0.
 ---@param r table rules
 ---@return integer
@@ -723,7 +817,7 @@ function M.seed(r) return (r.rnd_seed or 0) ~= 0 and r.rnd_seed or (r.rnd_room o
 --- True when `k` is a randomizer rule key.
 ---@param k string
 ---@return boolean
-function M.is_key(k) return k == "rnd_seed" or k == "rnd_room" or M.VALUES[k] ~= nil end
+function M.is_key(k) return k == "rnd_seed" or k == "rnd_room" or M.VALUES[k] ~= nil or IS_PICK[k] == true end
 
 --- what the plan depends on
 ---@param r table rules
@@ -732,7 +826,18 @@ function M.signature(r)
   r = M.effective(r)
   local t = { tostring(M.seed(r)) }
   for _, k in ipairs(M.KEYS) do t[#t + 1] = tostring(r[k]) end
+  local picks = choice(r)
+  if picks then t[#t + 1] = "p:" .. table.concat(picks, ",") end
   return table.concat(t, ",")
+end
+
+-- this game's species of a national number; an unknown one is an empty box
+local function internal(n, mem)
+  if n == 0 then return nil end
+  if PK then return valid(n) and n or nil end
+  for s = 1, SPECIES - 1 do
+    if valid(s) and mem.read16(NATDEX + (s - 1) * 2) == n then return s end
+  end
 end
 
 -- ---- the plan --------------------------------------------------------------------------------------------------------
@@ -1102,36 +1207,59 @@ function M.plan(r, get, mem)
   end
 
   local starters = by_slot(get("rnd_starters"))
-  if M.on(r, "rnd_starters") then -- (three, or a hack's own screen's nine), never one twice
+  local rolled, picks, chosen = M.on(r, "rnd_starters"), M.picked(r), {}
+  for i = 1, picks and #picks or 0 do chosen[i] = internal(picks[i], mem) end
+  if rolled or next(chosen) then -- (three, or a hack's own screen's nine), never one twice
     local R, t, taken = rng(seed, 13), {}, {}
+    local function place(i, s) t[i], taken[s] = s, true end
+    local function first_own()
+      for i = 1, #STARTER_TYPES do if not taken[starters[i]] then return starters[i] end end
+    end
+    for i = 1, #STARTER_TYPES do -- the filled boxes come first
+      if chosen[i] and not taken[chosen[i]] then place(i, chosen[i]) end
+    end
     for i, ty in ipairs(STARTER_TYPES) do
-      local c = {}
-      if r.rnd_starters == "types" then
-        for _, s in ipairs(POOL) do
-          if root(s) == s and first_evo[s] and (tin[s * 2 + 1] == ty or tin[s * 2 + 2] == ty)
-            and not taken[s] then c[#c + 1] = s end
+      if not t[i] then
+        if chosen[i] then place(i, first_own()) -- a repeated box
+        elseif not rolled then place(i, not taken[starters[i]] and starters[i] or first_own())
+        else
+          local c = {}
+          if r.rnd_starters == "types" then
+            for _, s in ipairs(POOL) do
+              if root(s) == s and first_evo[s] and (tin[s * 2 + 1] == ty or tin[s * 2 + 2] == ty)
+                and not taken[s] then c[#c + 1] = s end
+            end
+          end
+          if #c == 0 then for _, s in ipairs(POOL) do if not taken[s] then c[#c + 1] = s end end end
+          place(i, pick(R, c))
         end
       end
-      if #c == 0 then for _, s in ipairs(POOL) do if not taken[s] then c[#c + 1] = s end end end
-      t[i] = pick(R, c)
-      taken[t[i]] = true
     end
     P.rnd_starters = {} -- one value per address (a starter can have several: M.STARTER_SLOT)
     for i, slot in ipairs(M.STARTER_SLOT) do P.rnd_starters[i] = t[slot] end
-    -- The third player's card in a trio room (lib/story.lua FOURTH) on a stream of its own: three first stages, none of
-    -- the starters above (the other streams draw what they drew before)
-    local RF, f = rng(seed, 313), {}
-    for _ = 1, 3 do
-      local c = {}
-      for _, s in ipairs(POOL) do if root(s) == s and not taken[s] then c[#c + 1] = s end end
-      if #c == 0 then for _, s in ipairs(POOL) do if not taken[s] then c[#c + 1] = s end end end
-      f[#f + 1] = pick(RF, c)
-      taken[f[#f]] = true
-    end
-    P.rnd_fourth = f
     starters = t
+    if rolled then
+      -- The third player's card in a trio room (lib/story.lua FOURTH) on a stream of its own: three first stages, none of
+      -- the starters above (the other streams draw what they drew before)
+      local RF, f = rng(seed, 313), {}
+      for _ = 1, 3 do
+        local c = {}
+        for _, s in ipairs(POOL) do if root(s) == s and not taken[s] then c[#c + 1] = s end end
+        if #c == 0 then for _, s in ipairs(POOL) do if not taken[s] then c[#c + 1] = s end end end
+        f[#f + 1] = pick(RF, c)
+        taken[f[#f]] = true
+      end
+      P.rnd_fourth = f
+    end
   end
   local sin = starters
+
+  if M.STARTER_TEXTS and P.rnd_starters then -- the game's own texts name the new ones
+    local ok, was = pcall(get, "rnd_starter_texts") -- (no such row in a plan over made-up originals)
+    if ok then
+      P.rnd_starter_texts = starter_texts(was, by_slot(get("rnd_starters")), starters, types, P.rnd_types or types, mem)
+    end
+  end
 
   if M.on(r, "rnd_wild") then -- Wild Pokémon (including scaled, styles and legendaries)
     local ws, tbl = get("rnd_wild")
@@ -1262,7 +1390,7 @@ function M.plan(r, get, mem)
   end
 
   local evolve = not (PK or CF) and M.EVO and M.on(r, "rnd_evolved")
-  local restage = M.on(r, "rnd_trainers") or M.on(r, "rnd_starters") or M.on(r, "rnd_leaders")
+  local restage = M.on(r, "rnd_trainers") or rolled or M.on(r, "rnd_leaders") or next(chosen) ~= nil
   if restage or evolve then -- the rival's starter line follows the three starters
     local ts, owner = get("rnd_trainers")
     local R, t = rng(seed, 14), copy(ts)
@@ -1637,6 +1765,15 @@ local SLOTS = 32
 M.SIZE = 8 + SLOTS // 2 -- 24: the whole record (RND1 is 18 of them)
 assert(#M.SAVED <= SLOTS)
 for _, k in ipairs(M.SAVED) do assert(#M.VALUES[k] <= 16, k) end
+-- The chosen starters, a record of their own: u32 "STR1", three u16 national numbers. Without the magic the bytes there are
+-- not ours (legacy data) and are left as they are.
+M.PICK_SAVE = UNUSED and 0x100 or nil
+local PICK_MAGIC, PICK_SIZE = "STR1", 10
+
+local function pick_record(r)
+  local t = choice(r)
+  return t and PICK_MAGIC .. string.pack("<I2I2I2", t[1], t[2], t[3]) or ""
+end
 
 local function index(r, k)
   for i, v in ipairs(M.VALUES[k]) do if v == r[k] then return i - 1 end end
@@ -1652,7 +1789,7 @@ function M.encode(r)
     local lo, hi = M.SAVED[i * 2 - 1], M.SAVED[i * 2]
     nib[i] = string.char((lo and index(r, lo) or 0) | (hi and index(r, hi) or 0) << 4)
   end
-  return string.pack("<I4I2I2", MAGIC2, r.rnd_room or 0, r.rnd_seed or 0) .. table.concat(nib)
+  return string.pack("<I4I2I2", MAGIC2, r.rnd_room or 0, r.rnd_seed or 0) .. table.concat(nib) .. pick_record(r)
 end
 
 --- Encodes the configuration in the RND1 layout, kept for saves started with it; tests build one with it.
@@ -1670,6 +1807,13 @@ end
 function M.decode(s)
   local out = { rnd_room = 0, rnd_seed = 0 }
   for _, k in ipairs(M.SAVED) do out[k] = "off" end
+  for _, k in ipairs(M.PICKS) do out[k] = 0 end
+  if #s >= M.SIZE + PICK_SIZE and s:sub(M.SIZE + 1, M.SIZE + 4) == PICK_MAGIC then
+    local t = { string.unpack("<I2I2I2", s, M.SIZE + 5) }
+    if math.max(t[1], t[2], t[3]) <= NATIONAL_MAX then
+      for i, k in ipairs(M.PICKS) do out[k] = t[i] end
+    end
+  end
   local magic = #s >= 8 and string.unpack("<I4", s)
   local v1, v2 = magic == MAGIC1 and #s >= 18, magic == MAGIC2 and #s >= M.SIZE
   if not (v1 or v2) then return out end
@@ -1690,7 +1834,7 @@ end
 function M.read(save)
   local home = save:home()
   if not M.SAVE then return save:sb1() and M.decode("") or nil end
-  return home and M.decode(save.mem.readRange(home + M.SAVE, M.SIZE))
+  return home and M.decode(save.mem.readRange(home + M.SAVE, M.SIZE) .. save.mem.readRange(home + M.PICK_SAVE, PICK_SIZE))
 end
 
 local function any_saved(r)
@@ -1704,10 +1848,16 @@ end
 function M.write(save, r)
   local home = save:home()
   if not (home and M.SAVE) then return end
-  local m, at = save.mem, home + M.SAVE
-  local want = any_saved(r) and M.encode(r) or string.rep("\0", M.SIZE)
-  if m.readRange(at, M.SIZE) == want then return end
-  for i = 1, M.SIZE do m.write8(at + i - 1, want:byte(i)) end
+  local m = save.mem
+  local function put(at, want)
+    if m.readRange(at, #want) == want then return end
+    for i = 1, #want do m.write8(at + i - 1, want:byte(i)) end
+  end
+  put(home + M.SAVE, any_saved(r) and M.encode(r):sub(1, M.SIZE) or string.rep("\0", M.SIZE))
+  if M.ABSENT.starter_1 then return end
+  local at, want = home + M.PICK_SAVE, pick_record(r)
+  if want ~= "" then put(at, want)
+  elseif m.readRange(at, #PICK_MAGIC) == PICK_MAGIC then put(at, string.rep("\0", PICK_SIZE)) end
 end
 
 -- The table walks above are pret's: its species ids, row sizes and party layouts. A game whose data say MON_PACKED (1.9.2: another

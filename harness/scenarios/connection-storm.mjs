@@ -204,7 +204,7 @@ export async function press(d, keys) {
 // Until both games are free, in the overworld, with no return to a save pending: A in battles (the strong lead wins) and on texts,
 // B/A elsewhere. A game the mod sends back to the joint save gets A on the text, then CONTINUE. Returns { ok, reloaded }.
 export async function settle(d, from, rounds = 900, each = async () => {}) {
-  const reloaded = {}, done = {};
+  const reloaded = {}, done = {}, tries = {};
   let calm = 0;
   for (let i = 0; i < rounds; i++) {
     const keys = [];
@@ -215,7 +215,11 @@ export async function settle(d, from, rounds = 900, each = async () => {}) {
       if (must || e.hasLog(msgRe('note.cp_peer_back'), from[e.name])) reloaded[e.name] = true;
       const over = await inOverworld(e), l = await look(e);
       if (l.free && !must && !(reloaded[e.name] && !done[e.name] && !over)) { free++; keys.push([e, 0]); }
-      else if (reloaded[e.name] && !done[e.name] && !over && !l.bat) { done[e.name] = (await continueAndSettle(d, e)) >= 0 ? 'ok' : 'failed'; keys.push([e, 0]); }
+      else if (reloaded[e.name] && !done[e.name] && !over && !l.bat) {
+        // the wait for its title may run out while its last battle screen waits for the other game's keys: it is tried again, three times
+        if ((await continueAndSettle(d, e)) >= 0) done[e.name] = 'ok'; else if ((tries[e.name] = (tries[e.name] ?? 0) + 1) >= 3) done[e.name] = 'failed';
+        keys.push([e, 0]);
+      }
       // (a game that must go back gets B only: it reads the mod's text and leaves a start menu on SAVE, which A would open again and again)
       else keys.push([e, l.bat || (!must && i % 3 === 2) ? KEY.A : KEY.B]);
     }
@@ -243,7 +247,10 @@ export const where = async (e) => {
 
 // ---- phases -----------------------------------------------------------------------------------
 
-export const strong = (species) => ({ species, level: 50, exp: 117360, hp: 200, stat: 300, moves: [[57, 15]], ...PLACE.pair?.strong });
+export const strong = (species) => ({ species, level: 50, exp: 117360, hp: 200, stat: 300, moves: [[57, 15]], ...PLACE.pair?.strong,
+  // Radical Red: a given Pokémon counts as traded and a level 50 one mostly disobeys ("won't obey!"), so a battle cut off by
+  // the network may not end inside the rounds of settle; at level 10 (same HP and stats) it obeys
+  ...(REC.id === 'rr41' ? { level: 10, exp: 1000 } : {}) });
 
 async function prepare(states, phase) {
   const state = phase === 'trainer' ? states.route102 : states.littleroot;

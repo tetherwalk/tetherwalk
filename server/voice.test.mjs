@@ -52,7 +52,11 @@ async function start(opts = {}, relayOpts = {}) {
       const u = dgram.createSocket('udp4');
       await new Promise((r) => u.bind(0, '127.0.0.1', r));
       u.got = [];
-      u.on('message', (b) => u.got.push(b));
+      u.asked = 0; // answers that asked for their number back
+      u.on('message', (b) => {
+        if (b[1] === T_HELLO_ACK && b.length > OUT_HEADER) { u.asked++; if (u.token) u.out(T_HELLO, u.token, 0, b.subarray(OUT_HEADER)); return; }
+        u.got.push(b);
+      });
       u.out = (type, token, seq, payload = Buffer.alloc(0)) => {
         const b = Buffer.concat([Buffer.from([VERSION, type]), Buffer.from(token, 'hex'), Buffer.from([seq >> 8, seq & 0xff]), payload]);
         u.send(b, vport, '127.0.0.1');
@@ -87,6 +91,7 @@ async function room(env, n = 2) {
     const v = await line.next((m) => m.t === 'voice' && m.token);
     assert.equal(v.port, env.vport);
     const udp = await env.udp();
+    udp.token = v.token;
     udp.out(T_HELLO, v.token, 0);
     seats.push({ line, udp, token: v.token, seat: v.seat, code });
   }
@@ -164,6 +169,59 @@ test('unknown tokens, foreign addresses, bad headers and oversized packets are d
     assert.equal(env.voice.stats.dropUnknown, 3);
     assert.equal(env.voice.stats.dropAddr, 1);
     assert.equal(env.voice.stats.dropSize, 1);
+  } finally { await env.stop(); }
+});
+
+test('no voice goes to an address that has not given back the number it was sent, and one that never does cannot keep the player out', async () => {
+  const env = await start();
+  try {
+    const [a, b] = await room(env);
+    b.line.say({ t: 'voice' }); // a new token, first used from an address that cannot read what comes back
+    const { token } = await b.line.next((m) => m.t === 'voice' && m.token);
+    const victim = await env.udp();
+    const sent = 20; // the hello, without its UDP header
+    let back = 0;
+    victim.on('message', (m) => { back += m.length; });
+    victim.out(T_HELLO, token, 0);
+    await until(() => victim.asked === 1);
+    victim.out(T_HELLO, token, 0, Buffer.alloc(8)); // a guess
+    victim.out(T_AUDIO, token, 1, Buffer.from('from nowhere'));
+    await until(() => victim.asked === 2);
+    for (let i = 0; i < 20; i++) a.udp.out(T_AUDIO, a.token, i, Buffer.from('voice'));
+    await until(() => env.voice.stats.rx >= 27);
+    await wait(50);
+    assert.equal(audio(victim).length, 0, 'no voice to it');
+    assert.equal(audio(a.udp).length, 0, 'none from it');
+    assert.ok(back <= 2 * sent, 'the answers are smaller than what asked for them');
+    const home = await env.udp();
+    home.token = token;
+    home.out(T_HELLO, token, 0);
+    await until(() => home.got.some((m) => m[1] === T_HELLO_ACK));
+    a.udp.out(T_AUDIO, a.token, 99, Buffer.from('hello again'));
+    await until(() => audio(home).length === 1);
+    assert.equal(audio(victim).length, 0);
+  } finally { await env.stop(); }
+});
+
+test('a number is good for its own address and token only', async () => {
+  const env = await start();
+  try {
+    const [a] = await room(env);
+    a.line.say({ t: 'voice' });
+    const { token } = await a.line.next((m) => m.t === 'voice' && m.token);
+    const [x, y] = [await env.udp(), await env.udp()];
+    let number;
+    x.on('message', (m) => { number ??= m.subarray(OUT_HEADER); });
+    x.out(T_HELLO, token, 0);
+    await until(() => number);
+    y.out(T_HELLO, token, 0, number);
+    await until(() => y.asked === 1);
+    assert.equal(y.got.length, 0, 'another address');
+    a.line.say({ t: 'voice' });
+    const again = await a.line.next((m) => m.t === 'voice' && m.token);
+    x.out(T_HELLO, again.token, 0, number);
+    await until(() => x.asked === 2);
+    assert.equal(x.got.length, 0, 'another token');
   } finally { await env.stop(); }
 });
 
@@ -245,6 +303,9 @@ test('asking again gives a new token (a changed network) and the old one stops w
     const v = await a.line.next((m) => m.t === 'voice' && m.token);
     assert.notEqual(v.token, a.token);
     const moved = await env.udp(); // the same player behind a new address
+    moved.token = v.token;
+    moved.out(T_HELLO, v.token, 0);
+    await until(() => moved.got.length === 1);
     moved.out(T_AUDIO, v.token, 1, Buffer.from('new address'));
     a.udp.out(T_AUDIO, a.token, 2, Buffer.from('old token'));
     await until(() => audio(b.udp).length === 1);
@@ -302,6 +363,46 @@ test('with nobody talking nor playing for idleMs the slots are released, keepali
   } finally { await env.stop(); }
 });
 
+// two hours of the relay's idle rule in small: 5 s, by the test's clock. `talks` says who sends a voice packet at each step
+async function idleRoom(t, talks, { n = 2, hears = true } = {}) {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: Date.now() });
+  const env = await start({}, { roomIdleMs: 5000, statsMs: 0 });
+  try {
+    const seats = await room(env, n);
+    if (!hears) { seats[1].line.say({ t: 'voice', off: true }); await seats[1].line.next((m) => m.t === 'voice' && m.off); }
+    let ms = 0;
+    const put = () => seats[0].line.msgs.some((m) => m.code === 'room_idle');
+    for (; ms < 20_000 && !put(); ms += 500) {
+      const seen = env.voice.stats.rx;
+      if (talks) seats[0].udp.out(T_AUDIO, seats[0].token, ms / 500, Buffer.from('x'));
+      seats[0].line.say({ t: 'ping' });
+      await until(() => !talks || env.voice.stats.rx > seen);
+      await seats[0].line.next((m) => m.t === 'pong');
+      t.mock.timers.tick(500);
+      await wait(10); // what a sweep closed reaches the client
+    }
+    return { ms, slots: env.voice.slots(), put: put() };
+  } finally { await env.stop(); }
+}
+
+test('a room whose players only talk is not put away as idle', async (t) => {
+  assert.deepEqual(await idleRoom(t, true), { ms: 20_000, slots: 2, put: false });
+});
+
+test('a room of three where one talks is not put away as idle', async (t) => {
+  assert.deepEqual(await idleRoom(t, true, { n: 3 }), { ms: 20_000, slots: 3, put: false });
+});
+
+test('a room with neither play nor voice is still put away', async (t) => {
+  const r = await idleRoom(t, false);
+  assert.ok(r.put && r.ms < 9000 && r.slots === 0, JSON.stringify(r));
+});
+
+test('a voice that nobody is there to hear does not keep a room', async (t) => {
+  const r = await idleRoom(t, true, { hears: false });
+  assert.ok(r.put && r.ms < 9000 && r.slots === 0, JSON.stringify(r));
+});
+
 test('beyond maxSlots a request waits in the queue and gets the first slot that frees', async () => {
   const env = await start({ maxSlots: 1 });
   try {
@@ -336,6 +437,7 @@ test('the header follows a promoted seat: the host quits, the guest becomes seat
     c.say({ t: 'voice' });
     const v = await c.next((m) => m.t === 'voice' && m.token);
     const cu = await env.udp();
+    cu.token = v.token;
     cu.out(T_HELLO, v.token, 0);
     await until(() => cu.got.length === 1);
     b.udp.out(T_AUDIO, b.token, 3, Buffer.from('promoted'));

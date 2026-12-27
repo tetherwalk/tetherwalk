@@ -51,7 +51,7 @@ if not drw then
     local mapkey = string.format("%d.%d", p.group, p.map)
     local scene = (c.scene ~= nil or c.ls_out ~= nil or c.ls_in ~= nil) and 1 or 0
     if mapkey ~= drw.last_map then drw.last_map = mapkey; drw.osince = 0; drw.msince = 0; drw.rsince = 0 end
-    if o.x ~= drw.ox or o.y ~= drw.oy then drw.ox, drw.oy, drw.osince = o.x, o.y, 0 else drw.osince = drw.osince + 1 end
+    if o.x ~= drw.ox or o.y ~= drw.oy then drw.fromx, drw.fromy = drw.ox, drw.oy; drw.ox, drw.oy, drw.osince = o.x, o.y, 0 else drw.osince = drw.osince + 1 end
     if p.x ~= drw.mx or p.y ~= drw.my then drw.mx, drw.my, drw.msince = p.x, p.y, 0 else drw.msince = drw.msince + 1 end
     if r.x ~= drw.rx or r.y ~= drw.ry then drw.rx, drw.ry, drw.rsince = r.x, r.y, 0 else drw.rsince = drw.rsince + 1 end
     if scene ~= drw.sc then drw.sc, drw.scsince = scene, 0 else drw.scsince = drw.scsince + 1 end
@@ -83,8 +83,9 @@ if not drw then
     end
     if o.x ~= r.x or o.y ~= r.y then drw.apart = drw.apart + 1 end
     -- a change of the drawn tile with everything else still: the previous tile is remembered in stable_d*
+    -- (only the first step off that tile: the later ones are the same walk, and it may end more than REST frames after the partner's own)
     -- (the previous tile having been taken since, by a person or a wall, is a reason to move, not a jump)
-    if drw.osince == 0 and drw.stable_dx and drw.rsince >= ${REST} and drw.msince >= ${REST} and drw.scsince >= ${REST}
+    if drw.osince == 0 and drw.stable_dx and drw.fromx == drw.stable_dx and drw.fromy == drw.stable_dy and drw.rsince >= ${REST} and drw.msince >= ${REST} and drw.scsince >= ${REST}
        and not drw.stable_blocked and drw.idle >= 10 then
       drw.jump = drw.jump + 1
       add("JUMP", c, key, string.format("%s (was %d,%d)", key, drw.stable_dx, drw.stable_dy))

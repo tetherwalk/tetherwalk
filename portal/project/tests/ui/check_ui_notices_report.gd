@@ -8,7 +8,7 @@ func notices_dialogs() -> void:
 	var host := Control.new()
 	root.add_child(host)
 	var ids: Array = Notices.IDS
-	ok("notices_cover_the_audit", ids.size() == 58 and ids.has("D56") and ids.has("D55") and ids.has("D54") and ids.has("D53") and ids.has("D52") and ids.has("D50") and ids.has("D45") and ids.has("D46") and ids.has("D49") and not ids.has("D44") and ids.has("D41") and ids.has("D42") and ids.has("D43") and ids.has("D1") and ids.has("D39") and ids.has("D40") and ids.has("N3"), str(ids.size()))
+	ok("notices_cover_the_audit", ids.size() == 60 and ids.has("D58") and ids.has("D57") and ids.has("D56") and ids.has("D55") and ids.has("D54") and ids.has("D53") and ids.has("D52") and ids.has("D50") and ids.has("D45") and ids.has("D46") and ids.has("D49") and not ids.has("D44") and ids.has("D41") and ids.has("D42") and ids.has("D43") and ids.has("D1") and ids.has("D39") and ids.has("D40") and ids.has("N3"), str(ids.size()))
 	for id: String in ids:
 		var sp := Notices.spec(id, {})
 		var strong: int = sp.actions.filter(func(a): return a.kind == "primary" or a.kind == "danger").size()

@@ -131,6 +131,12 @@ export const PICK_WHY = `local c = coop.client
   return require("lib.json").encode(o)`;
 const whyNoCard = async (t, d) => { for (const e of d.all) t.note(`${e.name} card: ${await e.lua(PICK_WHY)}`); };
 
+// The relay orders the presses as they reach it, and a slow link can bring a later one in first. The next press waits until this
+// one's echo is back in the presser's own game, so the order on the card is the order pressed here
+export const queued = (d, e) => d.until(async () => (await e.lua(`local c = coop.client
+  for _, s in ipairs(c.bp and c.bp.q or {}) do if s == c.seat then return "true" end end
+  return tostring(c.bp == nil)`)) === 'true', { max: 600 });
+
 export async function toBattle(t, d, n) {
   const { A, B, C } = d;
   if ((await lua(A, 'coop.client.RC_CAN()')) !== 'true') {
@@ -149,6 +155,7 @@ export async function toBattle(t, d, n) {
       await whyNoCard(t, d);
       throw new Error(`${e.name}'s pick_join gave ${r}`);
     }
+    await queued(d, e);
     await d.step(40);
   }
   const began = await d.until(async () => (await pairState(A)) === 'battle' && (await pairState(B)) === 'battle', { max: 1500 });

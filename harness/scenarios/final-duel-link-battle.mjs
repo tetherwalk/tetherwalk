@@ -43,7 +43,11 @@ export async function onlyFirst(e) {
   await e.w8(PLAYER_PARTY_COUNT, 1);
 }
 
+// The hint after the League opens a box in these setups: marked as already said, so the scenario is about the duel.
+export const noHint = (e) => e.lua('require("lib.duel").set_hinted(coop.client.save); return "ok"');
+
 export async function champions(d) {
+  for (const e of [d.A, d.B]) await noHint(e);
   for (const e of [d.A, d.B]) await setFlag(e, FLAG_SYS_GAME_CLEAR);
 }
 

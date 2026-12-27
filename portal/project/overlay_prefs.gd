@@ -24,19 +24,19 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "size", "kind": "choice", "default": "normal", "label": "Size of the text and the buttons",
 		"values": [["normal", "Normal"], ["large", "Large"], ["xlarge", "Extra large"]]},
 	{"id": "opacity", "kind": "range", "default": 90, "min": 30, "max": 100, "step": 5, "unit": "%", "label": "Opacity"},
-	{"id": "pos_invite", "kind": "choice", "default": "top", "heading": "Where they sit", "label": "Invitations (\"Go with Player 1?\", \"Waiting for Player 2...\")",
+	{"id": "pos_invite", "kind": "choice", "default": "top", "heading": "Where they sit", "label": "Place of the invitations", "desc": "\"Go with Player 1?\", \"Waiting for Player 2...\"",
 		"values": _POSITIONS},
-	{"id": "pos_notice", "kind": "choice", "default": "top", "label": "Notices (\"Together story mode is on...\", recovery messages)", "values": _POSITIONS},
-	{"id": "pos_hint", "kind": "choice", "default": "top", "label": "The partner indicator", "values": _POSITIONS},
+	{"id": "pos_notice", "kind": "choice", "default": "top", "label": "Place of the notices", "desc": "\"Together story mode is on...\", recovery messages.", "values": _POSITIONS},
+	{"id": "pos_hint", "kind": "choice", "default": "top", "label": "Place of the partner indicator", "values": _POSITIONS},
 	{"id": "invite_secs", "kind": "range", "default": 0, "min": 0, "max": 60, "step": 5, "unit": " s", "zero": "stays until answered or dismissed", "heading": "How long they stay",
 		"label": "An invitation hides after (the menu still lists it)"},
 	{"id": "notice_secs", "kind": "range", "default": 6, "min": 0, "max": 30, "step": 1, "unit": " s", "zero": "stays until dismissed", "label": "A notice hides after"},
 	{"id": "hint_secs", "kind": "range", "default": 0, "min": 0, "max": 60, "step": 5, "unit": " s", "zero": "stays while your partner is off the screen", "label": "The partner indicator hides after"},
-	{"id": "show_band", "kind": "bool", "default": false, "heading": "What shows while you play", "label": "The status band (\"Partner: connected\") during play; it always shows with the menu open"},
-	{"id": "band_room", "kind": "bool", "default": false, "label": "The room code in the status band (off: a stream does not show it)"},
-	{"id": "show_hint", "kind": "bool", "default": true, "label": "The partner indicator (when the Partner page lets it show)"},
+	{"id": "show_band", "kind": "bool", "default": false, "heading": "What shows while you play", "label": "Status band during play", "desc": "\"Partner: connected\" and the like. It always shows with the menu open."},
+	{"id": "band_room", "kind": "bool", "default": false, "label": "Room code in the status band", "desc": "Off: a stream does not show it."},
+	{"id": "show_hint", "kind": "bool", "default": true, "label": "Partner indicator", "desc": "When and how it shows is on the Partner page."},
 	# The one row that reaches the Lua client (main.gd _send_textbox: coop.textbox)
-	{"id": "game_box", "kind": "bool", "default": false, "label": "Notices and your partner's load requests in the game's own text box (not a panel)"},
+	{"id": "game_box", "kind": "bool", "default": false, "label": "Notices in the game's own text box", "desc": "Your partner's load requests too, instead of a panel."},
 ]
 
 # band_room once defaulted to on and save_to writes every value, so a stored "true" without this marker is the old default as often as

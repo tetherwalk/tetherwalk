@@ -65,6 +65,11 @@ const HOOKS = `local p = coop.client.${LEVEL === 'extreme_plus' ? 'aiplus' : 'kn
   local out = {}; for _, b in ipairs({ 1, 3 }) do local h = hs and hs[b]; if not h then return "none" end
     local bad = h.stats.fallback - (h.stats.whyd.search_no_damaging_move or 0); out[#out + 1] = h.stats.answered .. " " .. bad end
   return table.concat(out, " ")`;
+// why each of them left a turn to the game's own AI
+const WHY = `local p = coop.client.${LEVEL === 'extreme_plus' ? 'aiplus' : 'knobs_play'}; local out = {}
+  for _, b in ipairs({ 1, 3 }) do local h = p and p.team and p.team.hooks and p.team.hooks[b]
+    for k, n in pairs(h and h.stats.whyd or {}) do out[#out + 1] = b .. ":" .. k .. "=" .. n end end
+  table.sort(out); return #out > 0 and table.concat(out, ", ") or "none"`;
 
 export default async function (t, states) {
   const d = await Duo.start({ stateA: states.route102, stateB: states.route102 });
@@ -84,13 +89,15 @@ export default async function (t, states) {
       const [a, b] = (await d.A.lua('local o = coop.client.pair.o; return o.a .. " " .. (o.lone and o.a or o.b)')).split(' ').map(Number);
       await d.A.lua(recLua(a, b));
     }
-    let turns = 0, was = false, seen = 'none';
+    let turns = 0, was = false, seen = 'none', first = 'none';
     for (let n = 0; n < 1200 && turns <= TURNS; n++) {
       if ((await pairState(d.A)) !== 'battle' || (await d.A.r8(OUTCOME)) !== 0) break;
       if (await inMain(d.A)) {
         const is = await turnSelect(d);
         if (is && !was) {
           turns++;
+          // this scenario swaps the opponents' moves in turn 1, after they may have chosen: only what follows is judged
+          if (turns === 2 && LEVEL !== 'hard' && LEVEL !== 'very_easy') first = await d.A.lua(HOOKS);
           if (LEVEL !== 'very_easy') await d.A.lua(`pdl.turn = ${turns} return "ok"`);
           for (const b of [1, 3]) for (let i = 0; i < 4; i++) {
             await d.A.w16(bmon(b) + BM.moves + 2 * i, [TACKLE, GROWL, 0, 0][i]);
@@ -121,8 +128,8 @@ export default async function (t, states) {
         `rate ${rate}; turn:engine:trainerA:trainerB ${log}`);
       if (LEVEL === 'hard' && K.BT_TWO_OPPONENTS) t.check('the engine decides with them', rec.some((x) => x.engine), `rate ${rate}; ${log}`);
       if (LEVEL !== 'hard') {
-        const h = await d.A.lua(HOOKS), n = h.split(' ').map(Number);
-        t.check('the search answers both opponents', h !== 'none' && n[0] > 0 && n[2] > 0 && n[1] === 0 && n[3] === 0, `answered and fallbacks of battlers 1, 3: ${h}`);
+        const h = await d.A.lua(HOOKS), was1 = first.split(' ').map(Number), n = h.split(' ').map((v, i) => Number(v) - was1[i]);
+        t.check('the search answers both opponents', h !== 'none' && first !== 'none' && n[0] > 0 && n[2] > 0 && n[1] === 0 && n[3] === 0, `answered and fallbacks of battlers 1, 3: ${h}, in turn 1 ${first}; why: ${await d.A.lua(WHY)}`);
       }
     }
     t.check('the battle goes on in both games', (await pairState(d.A)) === 'battle' && (await pairState(d.B)) === 'battle' && turns > TURNS,

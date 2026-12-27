@@ -36,11 +36,12 @@ const MAX_TOTAL_CHARS := 4 * 1024 * 1024 # of all rooms: past it a seat already 
 const QUEUE_SHARE := 4096
 const MAX_REPLAYS := 5 # `hi` answered with over QUEUE_SHARE, in REPLAY_MS
 const REPLAY_MS := 10000
+const LATER_MAX := 4 # secrets one guest's seat keeps for who took it without its first holder's
 const MAX_VIEWS := 24 # viewer connections of one room
 const MAX_MISSES := 20 # joins and views of a Local game without its secret that one address may get refused in MISS_MS ...
 const MISS_MS := 60000 # ... and as long it is then told nothing about a code (as the beacon slows guesses: lan_beacon.gd)
 const REMOVED_GRACE_MS := 2000 # a removed player's connection stays this long after `error removed`
-const RELAY_ONLY := ["joined", "error", "promoted", "peer_joined", "peer_left", "trio", "voice_peer", "viewing", "pong", "removed"] # never forwarded
+const RELAY_ONLY := ["joined", "error", "promoted", "peer_joined", "peer_left", "trio", "voice_peer", "viewing", "pong", "removed", "ga", "looked"] # never forwarded
 const SEEN_MAX := 256 # delivery names (`gf` uid) remembered for each sending seat (server/deliveries.mjs)
 const ALPHABET := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # no 0/O or 1/I; 32 letters, so a random byte % 32 is unbiased
 
@@ -120,6 +121,8 @@ class Client: # compared by reference
 	var closing := false
 	var drop_at := 0 # tick at which a removed player's connection is closed (0 = never)
 	var greeted := false # its hi arrived since it took the seat
+	var key := "" # the secret of its seat ("": it was not told one)
+	var first := false # a guest's seat: nobody held it before, or it showed the first holder's secret (_guest_key)
 	var owner := false # seat 0 is its own: it may `remove` (_join)
 	var view = null # a viewer connection (view {room, seat}): {code, seat, pub, last, pending, next}; it holds no seat
 	var out := PackedByteArray() # what this client has not taken yet, in order (never a blocking write: the host's app would freeze)
@@ -371,11 +374,11 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 			# this device's own game: its old code alone leads nowhere
 			if not rooms.has(code):
 				code = door(code) if door(code) != "" else code
-			elif rooms[code].has("invite") and not (rooms[code].get("vk", {}).values().has(str(msg.get("k", ""))) or _key_ok(rooms[code], key) \
+			elif rooms[code].has("invite") and not (_seat_of(rooms[code], str(msg.get("k", ""))) >= 0 or _key_ok(rooms[code], key) \
 					or (single_room_join and _is_local(c))):
 				code = ""
 			# past too many refusals, only who has a secret of the room is told anything: otherwise a code could be found by trying
-			if single_room_join and _guessing(c) and not (rooms.has(code) and (_key_ok(rooms[code], key) or rooms[code].get("vk", {}).values().has(str(msg.get("k", ""))))):
+			if single_room_join and _guessing(c) and not (rooms.has(code) and (_key_ok(rooms[code], key) or _seat_of(rooms[code], str(msg.get("k", ""))) >= 0)):
 				_fail(c, "too_many_attempts", "too many wrong codes: wait a minute")
 				return
 			if not rooms.has(code):
@@ -386,18 +389,18 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 			var k: String = msg.k if msg.get("k") is String else ""
 			if k != "":
 				var keys: Dictionary = r.get("vk", {})
-				var own = keys.find_key(k)
-				if own != null:
+				var own := _seat_of(r, k)
+				if own >= 0:
 					if t == "look":
 						_looked(c, r, msg, own)
 						return
 					if r.seats[own] != null:
 						_drop(r.seats[own])
 					if rooms.has(code):
-						_join(c, code, r, own, msg, true)
+						_join(c, code, r, own, msg, k)
 						return
 				var claimed = _int(msg.get("seat", msg.get("was")))
-				if own == null and not keys.is_empty() and (claimed == null or keys.has(claimed)):
+				if own < 0 and not keys.is_empty() and (claimed == null or keys.has(claimed)):
 					_fail(c, "no_such_room", "that room does not exist")
 					return
 			if single_room_join and not _authorised(c, r, key):
@@ -616,7 +619,7 @@ func _start_view(c: Client, msg: Dictionary) -> void:
 	var code := str(msg.get("room", "")).strip_edges().to_upper()
 	var keys: Dictionary = rooms[code].get("vk", {}) if rooms.has(code) else {}
 	var k := str(msg.get("k", ""))
-	if single_room_join and not keys.values().has(k) and _guessing(c): # a made-up secret is held back like none
+	if single_room_join and not (rooms.has(code) and _seat_of(rooms[code], k) >= 0) and _guessing(c): # a made-up secret is held back like none
 		_fail(c, "too_many_attempts", "too many wrong codes: wait a minute")
 		return
 	var typed := code
@@ -626,7 +629,7 @@ func _start_view(c: Client, msg: Dictionary) -> void:
 		_miss(c)
 		_fail(c, "no_such_room", "that room does not exist")
 		return
-	if rooms[code].has("invite") and typed != str(rooms[code].invite) and not (rooms[code].get("vk", {}).values().has(str(msg.get("k", ""))) or (single_room_join and _is_local(c))):
+	if rooms[code].has("invite") and typed != str(rooms[code].invite) and not (_seat_of(rooms[code], str(msg.get("k", ""))) >= 0 or (single_room_join and _is_local(c))):
 		_miss(c)
 		_fail(c, "no_such_room", "that room does not exist")
 		return
@@ -645,8 +648,9 @@ func _start_view(c: Client, msg: Dictionary) -> void:
 		return
 	# The seat's own secret to publish its screen, any seat's of the room to watch. A missing one is accepted here (the public relay can require it)
 	if msg.has("k"):
-		if not (keys.get(seat, "") == k if pub else keys.values().has(k)):
-			if not keys.values().has(k):
+		var own := _seat_of(rooms[code], k)
+		if not (own == seat if pub else own >= 0):
+			if own < 0:
 				_miss(c)
 			_fail(c, "view_denied", "this device is not a player of that room")
 			return
@@ -828,11 +832,60 @@ func looker(code: String) -> Dictionary:
 	return {"name": seen.name}
 
 
-# `proven`: the connection showed the seat's secret. Seat 0 taken without it by another device, in a room that already has a host
+# A guest's seat has its first holder's secret (vk) and, in `later`, one for each who sat there afterwards without showing one, oldest
+# first (as server.mjs): none is told another's, and whoever comes back with a secret ends the ones given after it.
+func _seat_of(r: Dictionary, k: String) -> int:
+	if k == "":
+		return -1
+	var own = r.get("vk", {}).find_key(k)
+	if own != null:
+		return own
+	var later: Dictionary = r.get("later", {})
+	for seat: int in later:
+		if later[seat].has(k):
+			return seat
+	return -1
+
+
+func _drop_later(code: String, seat: int, from: int) -> void:
+	var l: Array = rooms[code].get("later", {}).get(seat, [])
+	while from >= 0 and l.size() > from:
+		_drop_views(code, l.pop_back())
+
+
+func _drop_keys(code: String, seat: int) -> void:
+	var r: Dictionary = rooms[code]
+	_drop_later(code, seat, 0)
+	if r.has("vk"):
+		_drop_views(code, r.vk.get(seat, ""))
+		r.vk.erase(seat)
+
+
+# The secret of whoever takes a guest's seat: the one shown, the first holder's when the seat has none yet, else a new one of its own
+func _guest_key(c: Client, code: String, r: Dictionary, seat: int, keyed: bool, shown: String) -> String:
+	var l: Array = r.get_or_add("later", {}).get_or_add(seat, [])
+	if shown != "" and shown != r.vk.get(seat, ""):
+		_drop_later(code, seat, l.find(shown) + 1)
+		c.first = false
+		return shown
+	c.first = shown != "" or not r.vk.has(seat)
+	if c.first:
+		_drop_later(code, seat, 0)
+		if keyed and not r.vk.has(seat):
+			r.vk[seat] = _crypto.generate_random_bytes(12).hex_encode()
+		return r.vk.get(seat, "")
+	if not keyed:
+		return ""
+	if l.size() >= LATER_MAX:
+		_drop_later(code, seat, LATER_MAX - 1)
+	l.append(_crypto.generate_random_bytes(12).hex_encode())
+	return l[-1]
+
+
+# `shown`: the seat's secret the connection showed. Seat 0 taken without it by another device, in a room that already has a host
 # secret or waits for this device's host, plays as before but is not the host's: it is not told the secret and cannot remove anybody.
-func _join(c: Client, code: String, r: Dictionary, seat: int, msg: Dictionary, proven := false) -> void:
-	c.owner = seat == 0 and (proven or _is_local(c) or (not r.get("vk", {}).has(0) and not r.get("hold", false)))
-	var mine := seat != 0 or c.owner
+func _join(c: Client, code: String, r: Dictionary, seat: int, msg: Dictionary, shown := "") -> void:
+	c.owner = seat == 0 and (shown != "" or _is_local(c) or (not r.get("vk", {}).has(0) and not r.get("hold", false)))
 	r.seats[seat] = c
 	if _occupied(r).size() > 1:
 		r["met"] = true # two have played here: what waits in it is worth keeping
@@ -849,9 +902,13 @@ func _join(c: Client, code: String, r: Dictionary, seat: int, msg: Dictionary, p
 	var keyed: bool = v != null and v != 0
 	if not r.has("vk"):
 		r.vk = {}
-	keyed = keyed and mine
-	if keyed and not r.vk.has(seat):
-		r.vk[seat] = _crypto.generate_random_bytes(12).hex_encode()
+	if seat != 0:
+		c.key = _guest_key(c, code, r, seat, keyed, shown)
+	else:
+		if keyed and c.owner and not r.vk.has(0):
+			r.vk[0] = _crypto.generate_random_bytes(12).hex_encode()
+		c.key = r.vk.get(0, "") if c.owner else ""
+	keyed = keyed and c.key != ""
 	if r.n == 3:
 		var saved := 1 << 40
 		var others := []
@@ -861,7 +918,7 @@ func _join(c: Client, code: String, r: Dictionary, seat: int, msg: Dictionary, p
 				others.append(i)
 		var m := {"t": "joined", "room": code, "host": seat == 0, "peer": not others.is_empty(), "saved": saved, "n": 3, "seat": seat}
 		if keyed:
-			m["vk"] = r.vk[seat]
+			m["vk"] = c.key
 		_say_ga(m, msg)
 		_send(c, m)
 		for i: int in others:
@@ -871,7 +928,7 @@ func _join(c: Client, code: String, r: Dictionary, seat: int, msg: Dictionary, p
 	var other = r.seats[1 - seat]
 	var m := {"t": "joined", "room": code, "host": seat == 0, "peer": other != null, "saved": mini(r.saved[0], r.saved[1])}
 	if keyed:
-		m["vk"] = r.vk[seat]
+		m["vk"] = c.key
 	_say_ga(m, msg)
 	_send(c, m)
 	if other != null:
@@ -894,13 +951,19 @@ func _leave_room(c: Client, quit := false) -> void:
 	if not rooms.has(code):
 		return
 	var r: Dictionary = rooms[code]
+	# the host's seat taken with the room code alone: its leaving ends nothing, the host is still expected with its secret
+	if c.seat == 0 and not c.owner:
+		quit = false
+	# nor does it in a guest's seat somebody else held first: only its own secret goes
+	if quit and c.seat > 0 and not c.first:
+		_drop_later(code, c.seat, r.get("later", {}).get(c.seat, []).find(c.key))
+		quit = false
 	if r.n == 3:
 		_leave_trio(c, code, r, quit)
 		return
 	r.seats[c.seat] = null
-	if quit and r.has("vk"):
-		_drop_views(code, r.vk.get(c.seat, ""))
-		r.vk.erase(c.seat) # whoever left on purpose can watch the room no more
+	if quit:
+		_drop_keys(code, c.seat) # whoever left on purpose can watch the room no more
 	if quit:
 		r.seen[c.seat] = [] # nor is anything it sent remembered
 	var other = r.seats[1 - c.seat]
@@ -922,9 +985,11 @@ func _leave_room(c: Client, quit := false) -> void:
 	if c.seat == 0:
 		r.seats = [other, null]
 		r.seen = [r.seen[1], []] # the memory moves with its player
-		if r.has("vk") and r.vk.has(1):
-			r.vk[0] = r.vk[1]
-			r.vk.erase(1)
+		if r.has("vk"):
+			if r.vk.get(1, "") != other.key:
+				_drop_views(code, r.vk.get(1, ""))
+			r.vk = {0: other.key} if other.key != "" else {}
+			r.later = {}
 		other.seat = 0
 		other.owner = true
 		_send(other, {"t": "promoted"})
@@ -935,9 +1000,8 @@ func _leave_room(c: Client, quit := false) -> void:
 func _leave_trio(c: Client, code: String, r: Dictionary, quit: bool) -> void:
 	var seat := c.seat
 	r.seats[seat] = null
-	if quit and r.has("vk") and (seat != 0 or c.owner): # a secret is forgotten only by who holds it
-		_drop_views(code, r.vk.get(seat, ""))
-		r.vk.erase(seat)
+	if quit:
+		_drop_keys(code, seat)
 	r.away[seat] = not quit # a seat that only dropped stays reserved for its player until they quit or the room closes
 	if _occupied(r).is_empty():
 		if quit:
@@ -1031,9 +1095,8 @@ func remove_seat(code: String, seat: int) -> Dictionary:
 	var gone: Client = r.seats[seat]
 	var keys: Dictionary = r.get("vk", {})
 	var had: bool = gone != null or keys.has(seat)
-	var stay := keys.keys().filter(func(i: int) -> bool: return i != seat).map(func(i: int) -> String: return keys[i])
 	for w: Client in _clients.duplicate():
-		if w.view != null and w.view.code == code and not stay.has(w.view.key):
+		if w.view != null and w.view.code == code and _seat_of(r, w.view.key) in [-1, seat]:
 			_drop(w)
 	r["invite"] = _new_code()
 	r["key"] = _new_key()
@@ -1046,7 +1109,7 @@ func remove_seat(code: String, seat: int) -> Dictionary:
 		_fail(gone, "removed", "the host removed you from this room")
 		gone.drop_at = Time.get_ticks_msec() + REMOVED_GRACE_MS # time to read why, and to close by itself
 	r.seats[seat] = null
-	keys.erase(seat)
+	_drop_keys(code, seat)
 	r.q[seat] = []
 	r.held[seat] = 0
 	r.next[seat] = 0
@@ -1080,8 +1143,8 @@ func _remove(c: Client, msg: Dictionary) -> void:
 			return
 		code = str(msg.get("room", "")).strip_edges().to_upper()
 		var k := str(msg.get("k", ""))
-		var own = rooms[code].get("vk", {}).find_key(k) if k != "" and rooms.has(code) else null
-		if own == null:
+		var own := _seat_of(rooms[code], k) if rooms.has(code) else -1
+		if own < 0:
 			_miss(c)
 			_fail(c, "no_such_room", "that room does not exist")
 			return

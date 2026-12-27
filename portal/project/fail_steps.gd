@@ -96,9 +96,28 @@ func fit() -> void:
 	if page != null and page.size.y > 0.0:
 		var others := body.get_combined_minimum_size().y - get_combined_minimum_size().y
 		h = minf(want, maxf(MIN_H, page.size.y - others))
+		if h + 0.5 < want:
+			h = maxf(MIN_H, _peek(h))
 	if not is_equal_approx(custom_minimum_size.y, h):
 		custom_minimum_size.y = h
 	focus_mode = Control.FOCUS_ALL if h + 0.5 < want else Control.FOCUS_NONE
+
+
+## The tallest height up to `room` that ends halfway through a line: steps that end on a whole line look like all there are
+func _peek(room: float) -> float:
+	var best := room
+	var top := 0.0
+	for what in labels():
+		var tall := what.get_combined_minimum_size().y
+		var gap := float(what.get_theme_constant("line_spacing"))
+		var line := (tall + gap) / maxi(1, what.get_line_count())
+		for i in what.get_line_count():
+			var half := top + line * i + (line - gap) * 0.5
+			if half > room:
+				return best
+			best = half
+		top += (what.get_parent() as Control).get_combined_minimum_size().y + _list.get_theme_constant("separation")
+	return best
 
 
 func _gui_input(event: InputEvent) -> void:

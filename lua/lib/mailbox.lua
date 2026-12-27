@@ -32,7 +32,7 @@ local M = {
     "lvl_traded", "ot_check", "ball_emit", "ball_anim", "ball_anim_partner", "ball_task", "link_send", "link_recv",
     "gift_additem", "gift_removeitem", "gift_givemon", "gift_giveegg", "trade_talk", "save_message",
     "ff_first", "ff_next", "hm_knows", "hm_surf", "evo_item", "ai_setup",
-    "pic_draw_opp", "pic_draw_link" },
+    "pic_draw_opp", "pic_draw_link", "pre_init" },
   OFF = {
     MAGIC = 0x00, HEARTBEAT = 0x04, SAVED_CB1 = 0x08, TABLE_ADDR = 0x0C, TABLE_COUNT = 0x10,
     GATE_CLOSED = 0x14, CMD = 0x15, CMD_RESULT = 0x16, CMD_ARG = 0x17,
@@ -56,7 +56,7 @@ local M = {
     TR_ACTIVE = 0x5B8, TR_TALK = 0x5B9, TR_UI = 0x5BA, TR_WAIT = 0x5BB, TR_SEQ = 0x5BC, TR_CANCEL = 0x5BD, TR_CAN_B = 0x5BE,
     TR_ARG = 0x5BF, TR_ANS = 0x5C0, TR_ITEM = 0x5C2, TR_POS = 0x5C4, SV_PAIRED = 0x5C5, SV_STATE = 0x5C6, TR_TEXT = 0x5C8,
     SCENE_PTR = 0x648, SCENE_SEQ = 0x64C, SCENE_GO = 0x650,
-    LOCKSTEP = 0x654, STORY_N = 0x655, STORY_LIST = 0x658, UI_SCRIPT = 0x6D8, FOLLOW = 0x6E0,
+    LOCKSTEP = 0x654, STORY_N = 0x655, PB_NOSHOW = 0x656, STORY_LIST = 0x658, UI_SCRIPT = 0x6D8, FOLLOW = 0x6E0,
     XP_A = 0x720, XP_B = 0x722, CAP = 0x724, CAP_FX = 0x725, SHINY = 0x726, XFLAGS = 0x727,
     NPC_HEAD = 0x728, NPC_TAIL = 0x729, NPC_REFUSED = 0x72A, NPC_REFUSED_N = 0x72B, NPC_MAP = 0x72C, NPC_GROUP = 0x72D,
     NPC_FLUSH = 0x72E, SVC_REQ = 0x72F, NPC_APPLIED = 0x730, NPC_DROPPED = 0x732, NPC_HELD = 0x734, SVC_HOLD = 0x736, SVC_STATE = 0x737, NPC_RING = 0x738, NPC_BUSY = 0x778,
@@ -64,17 +64,17 @@ local M = {
   },
   -- NPC ring entry kinds and the flags bit (patches/mailbox.h, NPC_*)
   SVC = { HEAL = 1, ABORT = 2 },
-  -- Fields added into bytes the layout left free (CMD_LID, the reserve's RESERVE_FOR and RC_*, the ghosts' GQ1/GQ2): an older build's checkpoint holds zeros there, which is "inert", so they stay
+  -- Fields added into bytes the layout left free (CMD_LID, the reserve's RESERVE_FOR and RC_*, the ghosts' GQ1/GQ2, PB_NOSHOW): an older build's checkpoint holds zeros there, which is "inert", so they stay
   -- out of build.mailbox_hash() and a checkpoint of an older build still loads (lib/build.lua)
   COMPAT = { SVC_REQ = true, SVC_HOLD = true, SVC_STATE = true, SVC_DX = true, SVC_DY = true, CMD_LID = true,
-    RESERVE_FOR = true, RC_B = true, RC_KIND = true, RC_V = true, RC_RES = true, GQ1 = true, GQ2 = true },
+    RESERVE_FOR = true, RC_B = true, RC_KIND = true, RC_V = true, RC_RES = true, GQ1 = true, GQ2 = true, PB_NOSHOW = true },
   NPC = { STEP = 1, PLACE = 2, FACE = 3, TYPE = 4, DONE = 0x80 },
   GIFT = { ADD = 1, REMOVE = 2, MON = 3, EGG = 4, CUSTOM = 5 },
   GIFT_CUSTOM_SLOTS = 4,
   LM = { LEARN = 1, STOP = 2, BOX = 3, DEX = 4, DEXINFO = 5, NICK = 6, NONE = 0xFF },
   CMD = { NONE = 0, SPAWN = 1, WALK = 2, WARP = 3, FACE = 4, REMOVE = 5, PAIR_BATTLE = 6, TRAINER_BATTLE = 7,
     CHOOSE_HALF = 8, HEAL_PARTY = 9, PAIR_RELEASE = 10, WILD_BATTLE = 11, GIVE_MON = 12, EVOLVE = 13,
-    PICKUP = 14, GIFT = 15, REMOVE_OBJ = 16, TRADE_OPEN = 17, BLOB = 18, SET_GENDER = 19, PC = 20, SCENE = 21, ICON = 22, DUST = 23, DOOR = 24 },
+    PICKUP = 14, GIFT = 15, REMOVE_OBJ = 16, TRADE_OPEN = 17, BLOB = 18, SET_GENDER = 19, PC = 20, SCENE = 21, ICON = 22, DUST = 23, DOOR = 24, CROWN = 25 },
   -- The steps of our trade script (patches/mailbox.h, TR_*)
   TR = { SAY = 1, SHOW = 2, ASK = 3, MENU = 4, PARTY_MENU = 5, BAG = 6, SCENE = 7, CHECK = 8, STORE = 9, TAKE = 10,
     ADD_ITEM = 11, REMOVE_ITEM = 12, END = 13, SAVE = 14, RESET = 15, IN_PARTY = 0xFF, ROOM_PARTY = 1, ROOM_PC = 2, ROOM_BAG = 4, IMPORTANT = 8 },

@@ -12,6 +12,11 @@ const ARCHIVES := ["504b0304", "377abcaf", "52617221"] # zip, 7z, rar
 const PATCHES := ["PATCH", "UPS1", "BPS1"]
 const FAMILY := ["BPE", "BPR", "BPG"] # Emerald, FireRed, LeafGreen: the fourth letter is the language
 const LOGO_END := 0xB2 # every GBA cartridge has 0x96 here
+# "Radical Red" in the games' own character set, which it writes in its menus: looked for past the first 8 MiB, where no clean game
+# has it (a file that says so and is not the official 4.1 gets told how to make that one)
+const RR_TEXT := [0xCC, 0xD5, 0xD8, 0xDD, 0xD7, 0xD5, 0xE0, 0x00, 0xCC, 0xD9, 0xD8]
+const RR_FROM := 0x800000
+const RR_SIZES := [0x1000001, 0x2000400] # larger than any clean game, a copier header allowed
 
 
 ## "archive", "patch", "save", "japanese", "revision", "changed", "language", "other_game" or "" (nothing known)
@@ -55,11 +60,27 @@ static func game_name(code: String) -> String:
 	return ""
 
 
+## A Radical Red image, whatever was done to it
+static func radical_red(data: PackedByteArray) -> bool:
+	if data.size() < RR_SIZES[0] or data.size() > RR_SIZES[1]:
+		return false
+	var want := PackedByteArray(RR_TEXT)
+	var at := data.find(want[0], RR_FROM)
+	while at >= 0:
+		if data.slice(at, at + want.size()) == want:
+			return true
+		at = data.find(want[0], at + 1)
+	return false
+
+
 ## The sentence for a file the app did not take, "" for the general one
 static func why(path: String) -> String:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
 		return ""
+	if f.get_length() >= RR_SIZES[0] and f.get_length() <= RR_SIZES[1] and radical_red(f.get_buffer(f.get_length())):
+		return sentence("radical_red")
+	f.seek(0)
 	var data := f.get_buffer(HEAD)
 	var what := kind(data)
 	var header := RomLibrary.header(data)
@@ -74,6 +95,8 @@ static func of_file(path: String) -> String:
 ## The sentence for the notice; "" keeps the general one.
 static func sentence(what: String, game := "", revision := 0) -> String:
 	match what:
+		"radical_red":
+			return Lang.t("This is Radical Red, but not the official 4.1 file. Add the original English Pokémon FireRed first, and then the Radical Red 4.1 patch with \"Add a ROM hack patch...\".")
 		"archive":
 			return Lang.t("It is a compressed file (.zip, .7z or .rar). Extract it on this device and choose the .gba file inside.")
 		"patch":

@@ -16,6 +16,7 @@ const Lang := preload("res://lang.gd")
 const NoticeFilter := preload("res://notice_filter.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const Notices := preload("res://notices.gd")
+const PartnerSafety := preload("res://partner_safety.gd")
 const Portal := preload("res://portal.gd")
 const Settings := preload("res://settings.gd")
 const SettingsScreen := preload("res://settings_screen.gd")
@@ -63,7 +64,7 @@ func _change_address() -> void:
 		shell.slot_pick = was # the Local screen of the game that was running
 		shell.play_ctl._open_local()
 	else:
-		shell.play_ctl._open_settings()
+		shell.play_ctl._open_settings(SettingsScreen.PAGE_NETWORK)
 
 func _ask_leave() -> void:
 	if shell.status.get("partner", false) == true and UiPrefs.confirm_quit(): # [portal] confirm_quit off: it just goes
@@ -74,12 +75,20 @@ func _ask_leave() -> void:
 ## The code that leads to the room the game is in: the room keeps its own after the host removed somebody (relay.gd remove_seat)
 func _code_of(room: String) -> String:
 	var relay: Variant = shell.get("relay")
-	return relay.invite_code(room) if relay != null else room
+	if relay != null:
+		return relay.invite_code(room)
+	var friends: Variant = shell.get("friends") # an online room: what the server's "removed" answer said, kept with the partner
+	var door: String = friends.door_of(shell.server_text, room) if friends != null and shell.get("playing_local") != true else ""
+	return door if door != "" else room
 
 ## Takes a guest out of this device's Local game. The pair id of the saved game cannot change and the removed player knows it, so it gets
 ## a new find word: from now on, today or after the app is started again, discovery leads to the host only by that word (lobby_play.gd
 ## pair_lookup, lan_beacon.gd answer), which only those who join with the new code learn.
 func _remove_player(room: String, seat: int) -> void:
+	if shell.relay == null and not shell.playing_local: # an online room: only the mod talks to that relay, and its answer is _on_pair's
+		shell.core.run_lua("coop.remove(%d)" % seat)
+		shell.menu.hide()
+		return
 	if shell.relay == null or shell.relay.remove_seat(room, seat).is_empty():
 		return
 	var pair := str(shell.hosted.get(room, {}).get("pair", ""))
@@ -92,8 +101,77 @@ func _remove_player(room: String, seat: int) -> void:
 	shell.menu.hide()
 	shell.panels_ctl._notice(Lang.t("Removed. Share the new code to invite someone."))
 
+# "Block" on the Room page. A host takes them out (the relay keeps them out of the room) and plays on; a guest leaves their game and
+# from now on joins neither that room nor that saved game of theirs (friends.gd block).
+func _block_partner(room: String, seat: int, who: String) -> void:
+	if seat >= 0:
+		var trio: bool = shell.trio_room.active
+		_remove_player(room, seat)
+		shell.friends.block(who, shell.server_text, [])
+		if not trio and not shell.saves_view.has("who"): # in a room of three the others stay, and so does its row
+			shell.friends.hide(shell.server_text, room)
+		shell.roms_ctl._save_cfg()
+		return
+	_leave_blocked(who)
+	shell.panels_ctl._notice(Lang.t("Blocked. You left their game."))
+
+# This device is a guest in the game of a blocked player: out, and nothing kept leads back
+func _leave_blocked(who: String) -> void:
+	var room := str(shell.tracked_room)
+	var i: int = shell.friends.find(shell.server_text, room)
+	var pair: String = shell.pair_of_view(shell.saves_view)
+	if shell.saves_view.has("who"): # not known to be the friend whose entry this is: that one stays, and their pair is not blocked
+		i = -1
+	if pair == "" and i >= 0:
+		pair = str(shell.friends.list[i].get("pair", ""))
+	shell.friends.block(who, shell.server_text, [room, shell.friends.door_of(shell.server_text, room)], pair)
+	if i >= 0:
+		shell.friends.forget(i)
+	shell.friends.meeting = {}
+	shell.roms_ctl._save_cfg()
+	_leave_room()
+
+# A guest met a blocked host again by a way the join could not tell (a new code, the same saved game): out again. True when it left.
+func _refuse_blocked(room: String) -> bool:
+	if shell.playing_local or not shell.online_rooms:
+		return false
+	var i: int = shell.friends.blocked_pair(shell.pair_of_view(shell.saves_view))
+	if i < 0:
+		i = shell.friends.blocked_room(shell.server_text, room)
+	if i < 0:
+		return false
+	var was: Dictionary = shell.friends.blocked[i]
+	var k: int = shell.friends.find(shell.server_text, room)
+	if k >= 0 and ["", str(was.get("pair", ""))].has(str(shell.friends.list[k].get("pair", ""))): # not a friend met in the same room
+		shell.friends.forget(k)
+	if not was.rooms.has(room): # the block follows the new code, so that typing it again is refused at once
+		was.rooms.append(room)
+	shell.friends.meeting = {}
+	shell.roms_ctl._save_cfg()
+	_leave_room()
+	PartnerSafety.refused(shell)
+	return true
+
+# The server's operator closed the room (docs/protocol.md "room_closed"): the mod leaves, or it would knock again
+func _room_closed() -> void:
+	var room := str(shell.tracked_room)
+	if not shell.playing_local:
+		shell.friends.shut_out(shell.server_text, room)
+		shell.friends.meeting = {}
+		shell.roms_ctl._save_cfg()
+	_leave_room()
+	UI.choice(Lang.t("This game was closed"), Lang.t("The server's operator closed this room. Your own save stays as it is."), [
+		{"text": Lang.t("Quit to menu"), "name": "closed_quit", "on": _quit_to_lobby},
+		{"text": Lang.t("OK"), "cancel": true},
+	], {"name": "closed_dialog", "owner": shell})
+
 # The other side: the host removed this player. The mod is told to leave (it would try again otherwise) and nothing is retried.
 func _removed_by_host() -> void:
+	if not shell.playing_local: # an online room: the pair's key and this seat's secret are not used again
+		var room := str(shell.status.get("room", ""))
+		shell.friends.shut_out(shell.server_text, room if room != "" else str(shell.tracked_room))
+		shell.friends.meeting = {}
+		shell.roms_ctl._save_cfg()
 	shell.core.run_lua("coop.leave()")
 	shell.connect_started = 0
 	UI.choice(Lang.t("You are no longer in this game"), Lang.t("The host closed this game for you. Your own save stays as it is."), [
@@ -161,7 +239,7 @@ func _set_speed_hold(on: bool) -> void:
 var _speed_ran := false # the chosen speed has run faster than x1 once
 var _speed_scene_told := false # said once per session
 
-# The first time the chosen speed drops to x1 by itself (a battle, a menu, a shared scene: x.ff false), one notice says so
+# The first time the chosen speed drops to x1 by itself (a menu, a shared scene, a pair battle the partner does not speed up: x.ff false), one notice says so
 func _tell_speed_scene(want: int, covered: bool) -> void:
 	var x: Variant = shell.status.get("x")
 	if _speed_scene_told or covered or want <= 1 or not x is Dictionary:
@@ -170,7 +248,7 @@ func _tell_speed_scene(want: int, covered: bool) -> void:
 		_speed_ran = true
 	elif x.get("ff") == false and _speed_ran:
 		_speed_scene_told = true
-		shell.panels_ctl._notice(Lang.t("Battles, menus and shared scenes run at normal speed. Your chosen speed comes back afterwards"))
+		shell.panels_ctl._notice(Lang.t("Menus and shared scenes run at normal speed, and so do pair battles unless your partner fast-forwards too. Your chosen speed comes back afterwards"))
 
 # The first time the slower player holds this one back, one notice says why the chosen speed does not run
 func _tell_speed_held(want: int, covered: bool) -> void:
@@ -253,8 +331,12 @@ func _status_text(in_menu := false, cover: RefCounted = null) -> String:
 		if shell.status.get("host", false):
 			return _slow_line(Lang.t("Room %s (you host). Partner: %s") % [_room_shown(cover), Portal.partner_state(shell.status, shell.had_partner, in_menu)])
 		return _slow_line(Lang.t("Room %s. Partner: %s") % [_room_shown(cover), Portal.partner_state(shell.status, shell.had_partner, in_menu)])
-	if shell.status.get("reconnecting", false):
-		return Lang.t("Waiting for your partner... (reconnecting)") if shell.playing_local else Lang.t("Connection lost. Reconnecting...")
+	# The client says it only while this device is out of its room (lua/test/netretry_test.lua): it is this device's connection,
+	# never a partner who takes long over a move. A join that never got in has lost nothing: it says "Connecting..." below
+	if shell.status.get("reconnecting", false) and not (shell.connect_started > 0 and shell.tracked_room == ""):
+		if shell.playing_local: # the relay is in the host's app: it is gone too when the host closes it, with this device's network whole
+			return Lang.t("No connection to your partner's device. Trying again by itself...")
+		return Lang.t("This device lost the connection. Reconnecting by itself...")
 	if shell.connect_started > 0:
 		if Time.get_ticks_msec() - shell.connect_started < shell.CONNECT_PATIENCE_MS:
 			return Lang.t("Connecting...")
@@ -296,6 +378,23 @@ func _refresh_hud() -> void:
 	if shell.menu.visible:
 		shell.menu_ctl._fill_menu()
 
+var met_again := false # tried already: a relay without "meet" refuses the code again at once, and that second refusal is told
+
+## The server no longer has the room this game was playing in (it was away for long, or came back without its rooms): both players go back
+## with the key they share, as "Play again" does, and the server makes the room again for the first one. False when there is no such partner.
+func _meet_again(room: String) -> bool:
+	var with_partner: bool = shell.had_partner or shell.friends.meeting.get("room", "") == room # or made again a moment ago, the partner still on the way
+	if met_again or shell.core == null or shell.playing_local or not with_partner or room != shell.tracked_room:
+		return false
+	var i: int = shell.friends.find(shell.server_text, room)
+	if i < 0 or shell.friends.meet_request(i, 0).is_empty():
+		return false
+	met_again = true
+	CrashLog.note("game", "the server has no such room any more: back by the pair key")
+	shell.friends.meeting = {"server": shell.server_text, "room": room}
+	shell.play_ctl._connect(room)
+	return true
+
 # an event the client reported (portal.gd parse_event, notices.gd from_event): a dialog with the way on, or a one-line notice
 func _on_event(ev: Dictionary) -> void:
 	var code := str(ev.get("code", ""))
@@ -308,6 +407,11 @@ func _on_event(ev: Dictionary) -> void:
 		return # [achievements] toasts off: the unlock is recorded all the same, only the notice is left out
 	if code == "server_refused" and str(ev.get("reason", "")) == "removed":
 		_removed_by_host()
+		return
+	if code == "server_refused" and str(ev.get("reason", "")) == "room_closed":
+		_room_closed()
+		return
+	if code == "no_room" and _meet_again(str(ev.get("room", ""))):
 		return
 	var m := Notices.from_event(ev)
 	if m.has("note"):
@@ -326,7 +430,8 @@ func _on_event(ev: Dictionary) -> void:
 			h = {"retry": _retry_connect, "local": _go_local}
 		"D17", "D54":
 			p["local"] = shell.playing_local
-			h = {"quit": _quit_to_lobby}
+			p["report"] = shell.core != null
+			h = {"quit": _quit_to_lobby, "report": shell.panels_ctl._report_problem}
 		"D18":
 			h = {"retry": _repeat_save.bind(int(p.get("slot", 0)))}
 		"D19":
@@ -338,6 +443,8 @@ func _on_event(ev: Dictionary) -> void:
 				return # the client asks it in the game's own yes/no box (Coop:_cp_ask); the menu keeps Accept and Reject
 			p["who"] = Lang.t("Your partner")
 			h = {"load": shell.panels_ctl._answer_save.bind(true)}
+		"D57":
+			h = {"yes": shell.panels_ctl._answer_who.bind(true), "no": shell.panels_ctl._refuse_who}
 	p["interrupts"] = shell.core != null # nobody pressed anything to get here
 	Notices.open(str(m.id), shell, p, h)
 
@@ -538,6 +645,9 @@ func _on_status(st: Dictionary) -> void:
 		if not bsrv.has("error"):
 			bsrv = shell.play_ctl.dial(bsrv)
 		shell.battle_link.on_status(st, str(bsrv.get("host", "")), int(bsrv.get("port", 0)))
+		var b = st.get("battle")
+		var watched: int = int(b.get("watch", -1)) if b is Dictionary and b.get("watch") != null else -1
+		shell.battle_link.pic.set_who(shell.trio_room.name_of(watched) if shell.trio_room.active else "")
 	shell.menu_ctl._cmd_changed()
 	if shell.battle_link != null and shell.reserve_cmd.can_answer():
 		shell.battle_link.pic.show() # the status line hides the picture of a seat that is not watching; the open card needs it
@@ -572,6 +682,15 @@ func _on_status(st: Dictionary) -> void:
 			if str(d.opts.get("name", "")) == "D22":
 				d.dismiss()
 	shell.last_req_key = rkey
+	var wq: Variant = shell.saves_view.get("who")
+	var wkey := "%s|%s|%s|%s|%s" % [wq.get("p", ""), wq.get("seat", ""), wq.get("risk", false), wq.get("back", false), wq.get("q", "")] if wq is Dictionary else ""
+	if wkey != shell.last_who_key:
+		for d in ChoiceDialog.pending():
+			if ["D57", "D58"].has(str(d.opts.get("name", ""))):
+				d.dismiss()
+		if wkey != "":
+			ask_who(wq)
+	shell.last_who_key = wkey
 	if shell.route_guide != null:
 		shell.route_guide.refresh(st)
 	var ref: Variant = shell.settings_view.get("refused", {})
@@ -609,27 +728,52 @@ func _on_status(st: Dictionary) -> void:
 	shell.panels_ctl._ach_status(st)
 	if st.get("in_room", false):
 		shell.connect_started = 0
+		met_again = false
 		var room := str(st.room)
 		if room != shell.tracked_room:
 			shell.tracked_room = room
 			shell.had_partner = false
-		if st.get("partner", false):
+		if st.get("partner", false) and st.get("host", false) != true and _refuse_blocked(room):
+			pass
+		elif st.get("partner", false):
 			shell.solo_quiet = false # somebody joined this room after all: the partner boxes show
 			if not shell.had_partner:
-				shell.friends.remember(shell.server_text, room, Time.get_datetime_string_from_system(false, true), shell.playing_local)
+				var rec: Dictionary = shell.roms_ctl._slot_store().get_slot(shell.settings.sha1, shell.playing_slot, shell.cfg) if shell.playing_local and shell.playing_slot > 0 and shell.settings.sha1 != "" else {}
+				var known: String = shell.pair_of_view(shell.saves_view) # "" before the first joint save: the save file was told the pair when it joined
+				shell.friends.remember(shell.server_text, room, Time.get_datetime_string_from_system(false, true), shell.playing_local,
+					known if known != "" else str(rec.get("pair", "")), str(rec.get("partner", "")))
 				shell.roms_ctl._save_cfg()
 				_note_guest(room)
+			_settle_friend(room)
 			shell.had_partner = true
 			shell.diary.partner_seen()
 			if shell.friends.set_pair(shell.server_text, room, shell.pair_of_view(shell.saves_view), shell.playing_local): # the slot picker selects this game next time
 				shell.roms_ctl._save_cfg()
 			var pr = shell.pair_of_view(shell.saves_view)
+			if shell.saves_view.get("nw") == true: # somebody else than this game's partner: the slot goes on being the friend's
+				pr = ""
 			if pr != "" and pr != shell.noted_pair and shell.playing_slot > 0 and shell.settings.sha1 != "": # the slot record keeps it for Continue
 				shell.noted_pair = pr
 				JoinGame.note_pair(shell.roms_ctl._slot_store(), shell.cfg, shell.settings.sha1, shell.playing_slot, pr)
 			if pr != "" and shell.relay != null and shell.relay.has_room(room): # the live room answers the guest's Continue by this pair
 				JoinGame.adopt_pair(shell.hosted, room, pr)
+		else:
+			shell.friends.nobody()
 	_refresh_hud()
+
+# Whose saves the two play is known: the friend's entry stays theirs, whoever is here now (friends.gd settled)
+func _settle_friend(room: String) -> void:
+	var v: Dictionary = shell.saves_view
+	var pair := str(v.get("p", ""))
+	if v.get("together") == true and pair != "" and shell.friends.settled(shell.server_text, room, pair, v.get("nw") == true, shell.playing_local):
+		shell.roms_ctl._save_cfg()
+
+func ask_who(who: Dictionary) -> void:
+	_on_event({"code": "who_asked", "who": who_name(who), "risk": who.get("risk", false), "back": who.get("back", false)})
+
+# The name "Is this <name>?" asks about, cleaned as every name that is shown ("" = none)
+func who_name(who: Dictionary) -> String:
+	return NoticeFilter.name_for(str(who.get("name", "")))
 
 # the first partner joined the room this device holds: its slot records who (the guest told its name when it looked for the game)
 func _note_guest(room: String) -> void:
@@ -728,11 +872,27 @@ func _on_pair(raw: String) -> void:
 		return
 	var friends: RefCounted = shell.friends
 	var server: String = shell.server_text
+	if ev.get("code") == "removed": # the server's answer to _remove_player
+		var door := str(ev.get("invite", ""))
+		if not friends.door_ok(door):
+			return
+		if friends.find(server, room) < 0:
+			friends.remember(server, room, Time.get_datetime_string_from_system(false, true))
+		friends.removed_from(server, room, door)
+		NoticeFilter.remember_room(door) # nor is this code ever shown in a notice
+		shell.roms_ctl._save_cfg()
+		shell.panels_ctl._notice(Lang.t("Removed. Share the new code to invite someone."))
+		if shell.core != null:
+			shell.core.run_lua("coop.portal_status()") # the screen, the stream view and the cover read the new code
+		return
+	if ev.get("code") == "pair_same":
+		friends.same_key(server, room)
+		return
 	if ev.get("code") == "pair_key":
 		var key := str(ev.get("k", ""))
 		if friends.find(server, room) < 0:
 			friends.remember(server, room, Time.get_datetime_string_from_system(false, true))
-		if friends.set_secret(server, room, key):
+		if friends.new_key(server, room, key, shell.saves_view.is_empty()): # no shared saves in this game: nothing will settle it
 			shell.roms_ctl._save_cfg()
 		if shell.core != null:
 			shell.core.run_lua("coop.client:pair_have(%s)" % Portal.to_lua(friends.have_of(server, room)))
@@ -743,6 +903,7 @@ func _on_pair(raw: String) -> void:
 		friends.move(server, meeting.room, room)
 		friends.meeting = {"server": server, "room": room}
 	var seat: Variant = ev.get("seat")
+	friends.nobody()
 	friends.set_seat(server, room, int(seat) if seat is float else -1, str(ev.get("vk", "")))
 	if friends.find(server, room) >= 0:
 		shell.roms_ctl._save_cfg()

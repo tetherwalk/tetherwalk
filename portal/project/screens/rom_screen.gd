@@ -7,9 +7,11 @@
 
 extends RefCounted
 
+const SpeciesNames := preload("res://species_names.gd")
 const BgThemes := preload("res://bg_themes.gd")
 const CrashLog := preload("res://crash_log.gd")
 const FileGuess := preload("res://file_guess.gd")
+const BetaScope := preload("res://beta_scope.gd")
 const GameFile := preload("res://game_file.gd")
 const Lang := preload("res://lang.gd")
 const ModifiedScreen := preload("res://screens/modified_screen.gd")
@@ -74,7 +76,7 @@ func _take_rom(p: String, picked: String) -> void:
 
 # A ROM hack brought already patched: false when the file is not the exact game of a hack the app plays
 func _take_patched(p: String, picked: String) -> bool:
-	var r = shell.hacks.add_image(p)
+	var r = shell.hacks.add_image(p, shell.library)
 	if r.has("error"):
 		_rom_problem(r, p, picked)
 	elif not r.is_empty():
@@ -87,6 +89,20 @@ func _take_patched(p: String, picked: String) -> bool:
 func _browse_patch() -> void:
 	UI.native_open(shell, "*.ips,*.ups,*.bps,*.zip ; " + Lang.t("ROM hack patch"), _picked_patch)
 
+# A game a join asks for that is a ROM hack: the player may have it as the original and its patch, or already patched. One picker takes any
+# of them, so nobody has to know which button is which.
+func _browse_game() -> void:
+	UI.native_open(shell, "*.gba,*.ips,*.ups,*.bps,*.zip ; " + Lang.t("GBA ROM"), _picked_game)
+
+func _picked_game(p: String) -> void:
+	if GameFile.is_zip(p):
+		var got := GameFile.entries(p)
+		_open_zip(p, "rom" if got.has("error") or GameFile.candidates(got.entries, "patch").is_empty() else "patch")
+	elif FileGuess.of_file(p) == "patch":
+		_take_patch(p, p)
+	else:
+		_take_rom(p, p)
+
 func _picked_patch(p: String) -> void:
 	if GameFile.is_zip(p):
 		_open_zip(p, "patch")
@@ -94,6 +110,8 @@ func _picked_patch(p: String) -> void:
 		_take_patch(p, p)
 
 func _take_patch(p: String, picked: String) -> void:
+	if _take_patched(p, picked): # the game already patched, picked where the patch goes
+		return
 	var r = shell.hacks.add_patch(shell.library, p)
 	if r.has("error"):
 		if str(r.get("reason", "")) != "unsupported_hack" or not modified.take_patch(p):
@@ -230,6 +248,9 @@ func _show_supported() -> void:
 	var names := PackedStringArray()
 	for r in RomLibrary.offered():
 		names.append("%s (%s)" % [r.name, r.code])
+	for h in shell.hacks.hacks:
+		if h.get("playable", true) and BetaScope.hack_offered(h):
+			names.append(Lang.t("%s: the patched game, or its patch added over %s") % [h.name, shell.hacks.base_label(h.base)])
 	UI.choice(Lang.t("Supported dumps"), "\n".join(names), [{"text": Lang.t("OK"), "kind": "primary", "cancel": true, "name": "ok"}], {"name": "supported_dumps", "owner": shell})
 
 func _picked_name(p: String) -> String:
@@ -242,7 +263,7 @@ func _picked_name(p: String) -> String:
 # (Settings.SIBLINGS_OK, Radical Red) offers it.
 func _lacks_of(sha1: String) -> Array:
 	var rec = shell.library._record_of(sha1)
-	var hack := false
+	var hack := bool(rec.get("hack", false)) # a changed copy of a shipped hack that plays together
 	if rec.is_empty():
 		for h in shell.hacks.hacks:
 			if h.sha1 == sha1:
@@ -276,7 +297,7 @@ func _slot_store() -> SlotStore:
 # The options the selected game shows switched off, with why (settings.gd unavailable_for): none while no game is selected
 func _unavailable_of(sha1: String) -> Dictionary:
 	var rec = shell.library._record_of(sha1)
-	var hack := false
+	var hack := bool(rec.get("hack", false)) # a changed copy of a shipped hack that plays together
 	if rec.is_empty():
 		for h in shell.hacks.hacks:
 			if h.sha1 == sha1:
@@ -285,6 +306,8 @@ func _unavailable_of(sha1: String) -> Dictionary:
 	var hack_id := str(rec.get("id", "")) if hack else ""
 	shell.settings.scopes = Settings.scope_of(str(rec.get("code", "")), hack_id) # where the explaining texts are looked up
 	shell.settings.game_name = str(rec.get("name", rec.get("title", "")))
+	shell.settings.rom_game = "" if hack else SpeciesNames.game_of(rec)
+	shell.settings.rom_file = "" if hack or sha1 == "" else shell.library.rom_path(sha1)
 	return shell.settings.with_slot_limits(Settings.unavailable_for(str(rec.get("code", "")), hack, hack_id))
 
 func _select_rom(sha1: String) -> void:

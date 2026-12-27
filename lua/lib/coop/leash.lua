@@ -70,6 +70,7 @@ end
 -- takes the warp when no walk is found. The one who crossed first waits on the far side, held, until the partner arrives.
 
 M.STEP_FRAMES = 24 -- a step onto a tile ends (the field's warp check) this few frames after the tile changed, at most
+M.LED = 300 -- a trio: a crossing made from the map this game left with another player this few frames ago was made at the same time
 M.SHARED_WARP = 60 -- a shared scene that ran this few frames before a map change took both games there (its own warp)
 
 --- The live objects a player can talk to: { x, y, local_id } (not the player, not the partner's avatar)
@@ -116,6 +117,7 @@ function Coop:_moment_keys(pos)
   -- a duo stopped twice: the partner waits at a story moment on another map (their invitation is in), so neither would ever
   -- reach the other. An arrival with no scene opens (a lost battle sent one home from Route 103, the other at Oldale's exit).
   -- The same under "ask" (apart, a Go opens nothing: the partner must come near first) and in a trio, by the seat that invites.
+  if o and o.ok and self.trio and self:_trio_invite_lacks(o) then o = nil end -- accepted without somebody who is back now: asked
   local i = self.invite_in
   local from = i and not i.ask and (not self.trio and r or self.trio and i.from and self.peers[i.from].remote)
   local apart = from and (from.group ~= pos.group or from.map ~= pos.map)
@@ -734,6 +736,18 @@ function Coop:_on_follow(msg)
     self.lead, self.wait, d.over = nil, nil, true
     self.env.log("leash: both crossed at once, this game follows the partner's")
   end
+  -- a trio: another player's crossing is already waiting here, or just took this game along. Those two settle it between them by the same rule, so this game goes
+  -- with the one that leads: a story crossing before a leash one, else the lower seat
+  local fi, led = self.follow_in, self.led
+  if not fi and led and self.frame - led.at <= M.LED and led.g0 == d.g0 and led.m0 == d.m0 then
+    local pos = self.save:sb1() and self.save:position()
+    if self.follow or pos and not (pos.group == led.g0 and pos.map == led.m0) then fi = led end
+  end
+  if self.trio and fi and not fi.go and fi.from and d.from and fi.from ~= d.from and d.lh and (not fi.lh or fi.from < d.from) then
+    self:send({ t = "sf_no", g = d.g, m = d.m, why = "crossed", to = d.from })
+    self.env.log(string.format("leash: two crossings at once, this game goes with seat %d", fi.from))
+    return
+  end
   if self.ls_out then -- this game's own request is on the map the partner left: dropped, this game follows instead
     self:send({ t = "zx", s = self.ls_out.s })
     self.ls_out = nil
@@ -832,6 +846,7 @@ function Coop:_follow_start(pos)
   if not (pos.group == d.g and pos.map == d.m) then self.follow = { g = d.g, m = d.m, lh = lh or nil } end
   self.env.log(string.format("%s: following the partner to %d:%d (%s)", d.go and "go to my partner" or lh and "leash" or "story follow",
     d.g, d.m, dirs and (#dirs .. " steps") or "warp, no walk"))
+  if self.trio and d.from then self.led = { from = d.from, lh = lh, g0 = pos.group, m0 = pos.map, at = self.frame } end
   self:_hold_controls(true)
   return { cmd = mailbox.CMD.SCENE, go = at, follow = d }
 end

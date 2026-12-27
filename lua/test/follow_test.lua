@@ -372,76 +372,6 @@ function T.a_story_door_into_the_partners_map_is_never_held()
   assert(w.a.keys_off == 64, "B elsewhere: going on without them is held")
 end
 
--- Both stopped at a story moment, on different maps: one sent home by a lost pair battle, whose door leads to an arrival that only
--- writes the story (Littleroot after Route 103's rival), the other at the triggers that same write takes away (Oldale's south
--- exit). Neither can reach the other: the silent arrival opens. A scene behind the door is still held.
--- "ask" is no way out: apart, the door is held as in "auto" and a Go does not open it
-function T.a_silent_arrival_opens_when_both_are_stopped_on_different_maps()
-  for _, rule in ipairs({ "auto", "ask" }) do
-    local w = pair(4, 18)
-    w.a.pair.rules = { story_follow = rule }; w.b.pair.rules = { story_follow = rule }
-    F.place_player(w.envB, 2, 0, 3, 3, 2); w.frames(4)
-    local box = mailbox.new(w.envB.mem)
-    local function b_stopped(n)
-      box:set_u32("BLOCKED_ARG", 0x081E811F); box:set_u8("BLOCKED_KIND", 2); box:set_u32("BLOCKED_COUNT", n); w.frames(4)
-    end
-    b_stopped(1)
-    assert(w.a.invite_in and w.a.keys_off == 64, "a scene behind the door (Mom's): still held")
-    w.b:_invite_clear("away"); w.frames(2)
-    -- the house's arrival is now ON_TRANSITION: setvar INTRO 5; end
-    for i, b in ipairs({ 0x16, 0x92, 0x40, 0x05, 0x00, 0x02 }) do w.envA.mem.write8(0x08F17040 + i - 1, b) end
-    w.envA.mem.write8(0x08F14101, 3)
-    for i = 0, 3 do w.envA.mem.write8(0x08F14102 + i, (0x08F17040 >> (8 * i)) & 0xFF) end
-    w.frames(2)
-    assert(w.a.invite_in == nil and w.a.keys_off == 64, "B is not stopped: going on without them is held")
-    b_stopped(2)
-    assert(w.a.invite_in and w.a.keys_off == 0, "both stopped apart: the silent arrival opens")
-    F.place_player(w.envB, 0, 9, 4, 18, 2); w.frames(4)
-    assert(w.a.keys_off == 64, "B on this map: B can walk over, held")
-  end
-end
-
--- Three players: A sent home, B stopped at a story moment on another map, C with either of them
-function T.three_players_a_silent_arrival_opens_when_one_apart_is_stopped()
-  local relay = F.trio_relay()
-  local env, c, none = {}, {}, { poll = function() end }
-  for i = 1, 3 do
-    env[i] = F.rom_env()
-    F.game_boot(env[i], 0, 9, i == 1 and 5 or 4, i == 1 and 9 or 8 + i, 2, i % 2); F.world(env[i]); maps(env[i])
-    F.set_var(env[i], INTRO, 3); env[i].mem.write8(STATUS, 2)
-    env[i].socket, env[i].tr_auto = relay.socket, true
-    F.set_var(env[i], Coop.SAVE_VAR, 0)
-    -- the house's arrival is ON_TRANSITION: setvar INTRO 5; end
-    for k, b in ipairs({ 0x16, 0x92, 0x40, 0x05, 0x00, 0x02 }) do env[i].mem.write8(0x08F17040 + k - 1, b) end
-    env[i].mem.write8(0x08F14101, 3)
-    for k = 0, 3 do env[i].mem.write8(0x08F14102 + k, (0x08F17040 >> (8 * k)) & 0xFF) end
-    c[i] = Coop.new(env[i])
-  end
-  local function frames(n)
-    for _ = 1, n do
-      for i = 1, 3 do relay.pump(c[i].sock or none) end
-      for i = 1, 3 do c[i]:on_frame(); F.stub_frame(env[i]) end
-    end
-  end
-  assert(c[1]:host("127.0.0.1", nil, 3)); frames(1)
-  for i = 2, 3 do
-    assert(c[i]:connect("127.0.0.1"))
-    c[i].joining = { addr = "127.0.0.1", room = c[1].room }
-    c[i]:install(); c[i]:send({ t = "join", room = c[1].room, seat = i - 1 }); frames(3)
-  end
-  frames(5)
-  local box = mailbox.new(env[2].mem)
-  for n, with_a in ipairs({ true, false }) do
-    F.place_player(env[2], 2, 0, 3, 3, 2)
-    F.place_player(env[3], with_a and 0 or 2, with_a and 9 or 0, 4, with_a and 10 or 3, 2); frames(6)
-    assert(c[1].trio and c[1].invite_in == nil and c[1].keys_off == 64, "B is not stopped: held")
-    box:set_u32("BLOCKED_ARG", 0x081E811F); box:set_u8("BLOCKED_KIND", 2); box:set_u32("BLOCKED_COUNT", n); frames(6)
-    assert(c[1].invite_in and c[1].keys_off == 0, "B is stopped apart: the silent arrival opens")
-    F.place_player(env[2], 0, 9, 4, 18, 2); frames(6)
-    c[2]:_invite_clear("away"); frames(3)
-  end
-end
-
 function T.ask_holds_the_door_until_the_partner_accepts()
   local w = pair(6, 9)
   w.a.pair.rules = { story_follow = "ask" }; w.frames(4)
@@ -462,42 +392,6 @@ function T.ask_holds_the_door_until_the_partner_accepts()
   assert(w.a.invite_out == nil and not w.envA.notices[#w.envA.notices]:find("walked away"))
 end
 
-
--- "ask" with both players pressing into the same door: each asking the other is the answer; nobody is left waiting
-function T.ask_both_pressing_the_same_door_at_once_opens_it_in_both()
-  local w = pair(5, 9)
-  w.a.pair.rules = { story_follow = "ask" }; w.b.pair.rules = { story_follow = "ask" }; w.frames(4)
-  assert(w.a.keys_off == 64 and w.b.keys_off == 64, "both held at the door")
-  w.envA.held, w.envB.held = 64, 64
-  w.a:on_keys_read(); w.b:on_keys_read(); w.frames(4)
-  assert(w.a.invite_out and w.a.invite_out.ok, "A goes on")
-  assert(w.b.invite_out and w.b.invite_out.ok, "B goes on")
-  assert(w.a.view.invite == nil and w.b.view.invite == nil, "nobody is left waiting or asked")
-end
-
-function T.ask_walking_into_the_door_one_is_asked_about_is_the_go()
-  local w = pair(5, 9)
-  w.a.pair.rules = { story_follow = "ask" }; w.b.pair.rules = { story_follow = "ask" }; w.frames(4)
-  w.envA.held = 64; w.a:on_keys_read(); w.envA.held = 0; w.frames(3)
-  assert(w.b.view.invite and not w.b.view.invite.out, "B is asked")
-  w.envB.held = 64; w.b:on_keys_read(); w.frames(4)
-  assert(w.a.invite_out and w.a.invite_out.ok, "A goes on")
-  assert(w.b.invite_out and w.b.invite_out.ok, "B goes on")
-  assert(w.a.view.invite == nil and w.b.view.invite == nil)
-end
-
--- two different moments asked at once: the partner's question outranks the own wait, so it can still be answered
-function T.ask_the_partners_question_is_not_hidden_by_the_own_wait()
-  local w = pair(5, 9)
-  w.a.pair.rules = { story_follow = "ask" }; w.b.pair.rules = { story_follow = "ask" }; w.frames(4)
-  w.envA.held = 64; w.a:on_keys_read(); w.envA.held = 0; w.frames(3)
-  w.b:_invite_send({ group = 0, map = 9, x = 5, y = 9 }, 0x08123456, true); w.frames(3)
-  local ia, ib = w.a.view.invite, w.b.view.invite
-  assert(ia and not ia.out, "A still sees B's question")
-  assert(ib and not ib.out, "B still sees A's question")
-  assert(w.a:invite_answer(true) and w.b:invite_answer(true)); w.frames(4)
-  assert(w.a.invite_out.ok and w.b.invite_out.ok, "both go on")
-end
 
 -- The map proper is the layout's width and height; the live grid's border and a connection's rows are not in it
 function T.in_map_is_the_layouts_own_size()
@@ -677,6 +571,112 @@ function T.a_story_wait_ignores_b()
   arrive(w.envA, 1, 0, 8, 8); w.frames(2); w.envA.mem.write8(LOCK, 0); w.frames(3)
   assert(w.a.wait and w.a.wait.locked and not w.a.wait.lh, "a story wait")
   nothing_to_hold(w, "story")
+end
+
+-- Both stopped at a story moment, on different maps: one sent home by a lost pair battle, whose door leads to an arrival that only
+-- writes the story (Littleroot after Route 103's rival), the other at the triggers that same write takes away (Oldale's south
+-- exit). Neither can reach the other: the silent arrival opens. A scene behind the door is still held.
+-- "ask" is no way out: apart, the door is held as in "auto" and a Go does not open it
+function T.a_silent_arrival_opens_when_both_are_stopped_on_different_maps()
+  for _, rule in ipairs({ "auto", "ask" }) do
+    local w = pair(4, 18)
+    w.a.pair.rules = { story_follow = rule }; w.b.pair.rules = { story_follow = rule }
+    F.place_player(w.envB, 2, 0, 3, 3, 2); w.frames(4)
+    local box = mailbox.new(w.envB.mem)
+    local function b_stopped(n)
+      box:set_u32("BLOCKED_ARG", 0x081E811F); box:set_u8("BLOCKED_KIND", 2); box:set_u32("BLOCKED_COUNT", n); w.frames(4)
+    end
+    b_stopped(1)
+    assert(w.a.invite_in and w.a.keys_off == 64, "a scene behind the door (Mom's): still held")
+    w.b:_invite_clear("away"); w.frames(2)
+    -- the house's arrival is now ON_TRANSITION: setvar INTRO 5; end
+    for i, b in ipairs({ 0x16, 0x92, 0x40, 0x05, 0x00, 0x02 }) do w.envA.mem.write8(0x08F17040 + i - 1, b) end
+    w.envA.mem.write8(0x08F14101, 3)
+    for i = 0, 3 do w.envA.mem.write8(0x08F14102 + i, (0x08F17040 >> (8 * i)) & 0xFF) end
+    w.frames(2)
+    assert(w.a.invite_in == nil and w.a.keys_off == 64, "B is not stopped: going on without them is held")
+    b_stopped(2)
+    assert(w.a.invite_in and w.a.keys_off == 0, "both stopped apart: the silent arrival opens")
+    F.place_player(w.envB, 0, 9, 4, 18, 2); w.frames(4)
+    assert(w.a.keys_off == 64, "B on this map: B can walk over, held")
+  end
+end
+
+-- Three players: A sent home, B stopped at a story moment on another map, C with either of them
+function T.three_players_a_silent_arrival_opens_when_one_apart_is_stopped()
+  local relay = F.trio_relay()
+  local env, c, none = {}, {}, { poll = function() end }
+  for i = 1, 3 do
+    env[i] = F.rom_env()
+    F.game_boot(env[i], 0, 9, i == 1 and 5 or 4, i == 1 and 9 or 8 + i, 2, i % 2); F.world(env[i]); maps(env[i])
+    F.set_var(env[i], INTRO, 3); env[i].mem.write8(STATUS, 2)
+    env[i].socket, env[i].tr_auto = relay.socket, true
+    F.set_var(env[i], Coop.SAVE_VAR, 0)
+    -- the house's arrival is ON_TRANSITION: setvar INTRO 5; end
+    for k, b in ipairs({ 0x16, 0x92, 0x40, 0x05, 0x00, 0x02 }) do env[i].mem.write8(0x08F17040 + k - 1, b) end
+    env[i].mem.write8(0x08F14101, 3)
+    for k = 0, 3 do env[i].mem.write8(0x08F14102 + k, (0x08F17040 >> (8 * k)) & 0xFF) end
+    c[i] = Coop.new(env[i])
+  end
+  local function frames(n)
+    for _ = 1, n do
+      for i = 1, 3 do relay.pump(c[i].sock or none) end
+      for i = 1, 3 do c[i]:on_frame(); F.stub_frame(env[i]) end
+    end
+  end
+  assert(c[1]:host("127.0.0.1", nil, 3)); frames(1)
+  for i = 2, 3 do
+    assert(c[i]:connect("127.0.0.1"))
+    c[i].joining = { addr = "127.0.0.1", room = c[1].room }
+    c[i]:install(); c[i]:send({ t = "join", room = c[1].room, seat = i - 1 }); frames(3)
+  end
+  frames(5)
+  local box = mailbox.new(env[2].mem)
+  for n, with_a in ipairs({ true, false }) do
+    F.place_player(env[2], 2, 0, 3, 3, 2)
+    F.place_player(env[3], with_a and 0 or 2, with_a and 9 or 0, 4, with_a and 10 or 3, 2); frames(6)
+    assert(c[1].trio and c[1].invite_in == nil and c[1].keys_off == 64, "B is not stopped: held")
+    box:set_u32("BLOCKED_ARG", 0x081E811F); box:set_u8("BLOCKED_KIND", 2); box:set_u32("BLOCKED_COUNT", n); frames(6)
+    assert(c[1].invite_in and c[1].keys_off == 0, "B is stopped apart: the silent arrival opens")
+    F.place_player(env[2], 0, 9, 4, 18, 2); frames(6)
+    c[2]:_invite_clear("away"); frames(3)
+  end
+end
+
+-- "ask" with both players pressing into the same door: each asking the other is the answer; nobody is left waiting
+function T.ask_both_pressing_the_same_door_at_once_opens_it_in_both()
+  local w = pair(5, 9)
+  w.a.pair.rules = { story_follow = "ask" }; w.b.pair.rules = { story_follow = "ask" }; w.frames(4)
+  assert(w.a.keys_off == 64 and w.b.keys_off == 64, "both held at the door")
+  w.envA.held, w.envB.held = 64, 64
+  w.a:on_keys_read(); w.b:on_keys_read(); w.frames(4)
+  assert(w.a.invite_out and w.a.invite_out.ok, "A goes on")
+  assert(w.b.invite_out and w.b.invite_out.ok, "B goes on")
+  assert(w.a.view.invite == nil and w.b.view.invite == nil, "nobody is left waiting or asked")
+end
+
+function T.ask_walking_into_the_door_one_is_asked_about_is_the_go()
+  local w = pair(5, 9)
+  w.a.pair.rules = { story_follow = "ask" }; w.b.pair.rules = { story_follow = "ask" }; w.frames(4)
+  w.envA.held = 64; w.a:on_keys_read(); w.envA.held = 0; w.frames(3)
+  assert(w.b.view.invite and not w.b.view.invite.out, "B is asked")
+  w.envB.held = 64; w.b:on_keys_read(); w.frames(4)
+  assert(w.a.invite_out and w.a.invite_out.ok, "A goes on")
+  assert(w.b.invite_out and w.b.invite_out.ok, "B goes on")
+  assert(w.a.view.invite == nil and w.b.view.invite == nil)
+end
+
+-- two different moments asked at once: the partner's question outranks the own wait, so it can still be answered
+function T.ask_the_partners_question_is_not_hidden_by_the_own_wait()
+  local w = pair(5, 9)
+  w.a.pair.rules = { story_follow = "ask" }; w.b.pair.rules = { story_follow = "ask" }; w.frames(4)
+  w.envA.held = 64; w.a:on_keys_read(); w.envA.held = 0; w.frames(3)
+  w.b:_invite_send({ group = 0, map = 9, x = 5, y = 9 }, 0x08123456, true); w.frames(3)
+  local ia, ib = w.a.view.invite, w.b.view.invite
+  assert(ia and not ia.out, "A still sees B's question")
+  assert(ib and not ib.out, "B still sees A's question")
+  assert(w.a:invite_answer(true) and w.b:invite_answer(true)); w.frames(4)
+  assert(w.a.invite_out.ok and w.b.invite_out.ok, "both go on")
 end
 
 return T

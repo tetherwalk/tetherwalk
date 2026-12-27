@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from '../../server/server.mjs';
-import { checkpointsOn } from '../lib/duo.mjs';
+import { BENCH_RELAY, checkpointsOn } from '../lib/duo.mjs';
 import { Emu, LUA_MAIN } from '../lib/emu.mjs';
 import { pos, warpVia, bagCount } from '../lib/game.mjs';
 import { PLACE, REC } from '../lib/addr.mjs';
@@ -264,7 +264,7 @@ async function relayCase(states, r, bad, notes) {
     const potions = await bagCount(d.B, ITEM.POTION);
     await d.A.lua(`return coop.client:send({ t = "gf", k = 1, i = ${ITEM.POTION}, n = 1, b = coop.client:_n() })`);
     await d.step(120);
-    fresh = createServer({ log: (m) => d.serverLog.push(m) });
+    fresh = createServer({ log: (m) => d.serverLog.push(m), ...BENCH_RELAY });
     fresh.loadState(state);
     await new Promise((res) => fresh.server.listen(d.serverPort, '127.0.0.1', res));
     d.net.relay(fresh.server);

@@ -3,6 +3,7 @@
 // The ONLINE rooms of the lobby, end to end on real ROMs of every family (check_online_rooms.gd): "Create a room", the code the host shows, "Join",
 // both games load and link, a walk and a joint save, the guest dropping and rejoining the same room, a wrong code and a full room refused with their
 // dialogs. Against the REAL relay (server/index.mjs, a child process of this test) through a wall-clock latency proxy (ONLINE_LAT=one-way ms, ONLINE_JIT=jitter).
+// ONLINE_TLS=1 puts the loopback TLS front (loopback-tls.mjs) before the proxy and gives the app a tls:// address, as a real server has.
 // ONLINE_FAMILIES=bpee,bpre,rr41 picks families; ONLINE_PROFILES=0,80/30,150/60 picks the network (default 0 and 80/30). One family at a time under the Godot lock:
 //   ONLINE_FAMILIES=bpee flock -w 3600 ~/.cache/tetherwalk-godot.lock node --test portal/online-rooms.test.mjs
 import test from 'node:test';
@@ -15,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { findGodot, scratchEnv, ownPorts, freePort } from '../harness/lib/platform.mjs';
 import { findRom, readRoms } from '../tools/story-lib.mjs';
 import { hacksDir } from '../tools/report-load.mjs';
+import { startFront } from './loopback-tls.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
@@ -97,9 +99,11 @@ for (const [fam, def] of Object.entries(FAMILIES)) {
       const scratch = scratchEnv('fe5o');
       const relay = await startRelay();
       const proxy = await startProxy(relay.port, prof.lat, prof.jit);
+      const front = process.env.ONLINE_TLS ? await startFront(proxy.port) : null;
       try {
         const env = { ...scratch.env, ...ownPorts(), COOP_PORTAL_ROMS: join(dirname(scratch.env.COOP_PORTAL_CFG), 'roms') };
         delete env.COOP_PORTAL_CFG;
+        if (front) env.ONLINE_CA = front.ca;
         mkdirSync(env.COOP_PORTAL_ROMS, { recursive: true });
         if (!existsSync(join(PROJECT, '.godot', 'extension_list.cfg'))) spawnSync(GODOT, ['--headless', '--path', PROJECT, '--import'], { windowsHide: true, timeout: 180000 });
         if (!existsSync(sav)) {
@@ -108,7 +112,7 @@ for (const [fam, def] of Object.entries(FAMILIES)) {
         }
         const extra = patch ? [`--patch=${patch}`, `--id=${def.hack.dir}`] : [];
         const t0 = Date.now();
-        const r = await runGodot([`--rom=${base}`, `--sav=${sav}`, `--server=127.0.0.1:${proxy.port}`, ...extra], env, 1400000);
+        const r = await runGodot([`--rom=${base}`, `--sav=${sav}`, `--server=${front ? front.address : `127.0.0.1:${proxy.port}`}`, ...extra], env, 1400000);
         console.log(`ONLINE ${fam} ${label}: ${((Date.now() - t0) / 1000).toFixed(0)} s`);
         // ONLINE_ROOMS_DUMP=1 prints the check's ONLINEO/ONLINEP lines even when the case passes (to see the notes of a retry)
         if (process.env.ONLINE_ROOMS_DUMP) console.log(r.text.split('\n').filter((l) => /^ONLINE[OP] /.test(l)).join('\n'));
@@ -121,7 +125,7 @@ for (const [fam, def] of Object.entries(FAMILIES)) {
           assert.ok(lines.some((l) => l.startsWith(`ONLINEO ${row}=ok`)), `${row}: ${r.text.slice(-2500)}`);
         assert.ok(lines.some((l) => l.startsWith('ONLINEO done failed=0')), r.text.slice(-2500));
         assert.equal(r.status, 0, r.text.slice(-1500));
-      } finally { proxy.close(); relay.child.kill('SIGKILL'); scratch.cleanup(); }
+      } finally { front?.close(); proxy.close(); relay.child.kill('SIGKILL'); scratch.cleanup(); }
     });
   }
 }

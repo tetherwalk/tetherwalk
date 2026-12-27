@@ -6,6 +6,7 @@ local challenge = require("lib.challenge")
 local extras = require("lib.extras")
 local gamerules = require("lib.gamerules")
 local mailbox = require("lib.mailbox")
+local mon_lib = require("lib.mon")
 local options = require("lib.options")
 local pair = require("lib.pair")
 local rules = require("lib.rules")
@@ -20,11 +21,11 @@ local SB1, SB2 = 0x02025000, 0x02024000 -- test/fake.lua's save blocks
 local STORAGE = 0x02029808
 local LAST_BOX = STORAGE + 4 + 13 * 30 * 80 -- box 14, slot 0
 
--- A party Pokémon: o = { species, hp, egg, met, otid }
+-- A party Pokémon: o = { species, hp, egg, met, lvl (met level), otid }
 local function mon(pid, o)
   o = o or {}
   local subs = { G = string.pack("<I2I2I4I4", o.species or 25, 0, 100, 0), A = ("\0"):rep(12), E = ("\0"):rep(12),
-    M = "\0" .. string.char(o.met or 0x10) .. ("\0"):rep(10) }
+    M = "\0" .. string.char(o.met or 0x10) .. string.pack("<I2", o.lvl or 0) .. ("\0"):rep(8) }
   local base = ("\0"):rep(19) .. string.char(2 | (o.egg and 4 or 0)) .. ("\0"):rep(64) .. string.char(5) .. "\0"
     .. string.pack("<I2", o.hp or 20) .. ("\0"):rep(12)
   return pair.mon_pack(base, pid, o.otid or 7, subs)
@@ -93,7 +94,7 @@ function T.fairy_is_a_players_type_only_on_a_game_that_has_it()
 end
 
 function T.defaults_are_the_original_game()
-  for _, k in ipairs({ "own_indoors", "own_text_speed", "own_text_auto", "own_battle_anim", "own_autorun", "own_repel_renew",
+  for _, k in ipairs({ "own_indoors", "own_text_speed", "own_text_auto", "own_battle_anim", "own_skin", "own_autorun", "own_repel_renew",
       "egg_hatch", "egg_rate", "safari_steps", "safari_balls", "permadeath", "first_encounter", "dupes_clause", "shiny_clause",
       "nickname", "wipe", "soul_link", "mono_p1", "mono_p2", "species_clause", "centers", "conv_candies" }) do
     assert(rules.defaults[k] ~= nil, k)
@@ -400,6 +401,146 @@ function T.soul_link_a_caught_first_encounter_is_not_failed()
   battle(envA.mem, false); a:tick(r, true, true, 16)
   assert(challenge.area_seen(a.save, 0x13), "the area is spent")
   assert(not challenge.area_failed(a.save, 0x13), "a catch must not fail the area for the pair")
+end
+
+function T.a_pair_capture_leaves_the_other_players_encounter_to_come()
+  local env, c = world({ mon(1, { met = 0x11 }) })
+  local r = rules.merge({ soul_link = true, first_encounter = true })
+  c:tick(r, true, true, 0)
+  wild(env.mem, 25, 0x13, 0x777)
+  battle(env.mem, true); c:tick(r, false, true, 8)
+  assert(challenge.area_seen(c.save, 0x13), "used while the battle runs")
+  c:caught(false) -- the partner threw the Ball
+  assert(not challenge.area_seen(c.save, 0x13), "this player's encounter is still to come")
+  battle(env.mem, false); c:tick(r, true, true, 16)
+  assert(not challenge.area_failed(c.save, 0x13))
+  battle(env.mem, true); c:tick(r, false, true, 24)
+  assert(not c.no_catch and challenge.area_seen(c.save, 0x13), "the next one there counts")
+  c:caught(true) -- and this one threw it
+  assert(challenge.area_seen(c.save, 0x13), "the thrower's area stays used")
+end
+
+-- Two players who just left Route 101 with their starters (met there at level 5): { env, challenge } each, and `talk` hands each one's "cl" over
+local ROUTE_101 = 0x10
+local function starters()
+  local r = rules.merge({ soul_link = true, first_encounter = true })
+  local out = { r = r, frame = 0 }
+  for i, pid in ipairs({ 0xA1, 0xB1 }) do
+    local env, c = world({ mon(pid, { met = ROUTE_101, lvl = 5, otid = i }) })
+    out[i] = { m = env.mem, c = c, otid = i }
+  end
+  function out.walk() -- everybody free in the overworld, long enough for the slow look, then the messages
+    for _ = 1, 3 do
+      for i = 1, 2 do
+        out.frame = out.frame + 200
+        out[i].note = out[i].c:tick(r, true, i == 1, out.frame) or out[i].note
+      end
+      local a, b = out[1].c:message(r), out[2].c:message(r)
+      if a then out[2].c:on_message(a) end
+      if b then out[1].c:on_message(b) end
+    end
+  end
+  function out.meet(i, area, pid, caught, lvl) -- a first wild battle there, with a catch or without
+    local p = out[i]
+    wild(p.m, 30, area, pid, p.otid)
+    battle(p.m, true); p.c:tick(r, false, i == 1, out.frame)
+    if caught then
+      local n = p.m.read8(A.gPlayerPartyCount)
+      put(p.m, A.gPlayerParty + n * 100, mon(pid, { species = 30, met = area, lvl = lvl or 3, otid = p.otid }))
+      p.m.write8(A.gPlayerPartyCount, n + 1)
+    end
+    battle(p.m, false)
+  end
+  function out.faint(i, slot)
+    local p = out[i]
+    battle(p.m, true, true); p.m.write16(A.gPlayerParty + slot * 100 + 86, 0); p.c:tick(r, false, i == 1, out.frame)
+    battle(p.m, false)
+  end
+  function out.pids(i) return party_pids(out[i].m) end
+  function out.marked(i, slot) return mon_lib.marked_at(out[i].m, A.gPlayerParty + slot * 100) end
+  out.walk()
+  return out
+end
+
+function T.soul_link_a_failed_starter_area_leaves_both_starters()
+  local w = starters()
+  w.meet(1, ROUTE_101, 0xA2, false)
+  w.walk()
+  assert(challenge.area_failed(w[1].c.save, ROUTE_101), "the area is failed for the pair")
+  for i = 1, 2 do assert(not w.marked(i, 0), "starter of player " .. i .. " marked as fallen") end
+  w.meet(1, 0x11, 0xA3, true); w.walk()
+  w.meet(2, 0x11, 0xB3, true); w.walk()
+  assert(w.pids(1) == "161,163" and w.pids(2) == "177,179", "each keeps the starter and the catch: " .. w.pids(1) .. " / " .. w.pids(2))
+  for i = 1, 2 do assert(not w.marked(i, 0) and not w.marked(i, 1), "player " .. i) end
+end
+
+function T.soul_link_a_catch_in_the_starter_area_still_falls()
+  local w = starters()
+  w.meet(2, ROUTE_101, 0xB2, true); w.walk()
+  assert(w.pids(2) == "177,178")
+  w.meet(1, ROUTE_101, 0xA2, false); w.walk()
+  assert(w.pids(2) == "177" and w[2].m.read32(LAST_BOX) == 0xB2, "the partner's catch goes, the starter stays: " .. w.pids(2))
+  assert(not w.marked(1, 0) and not w.marked(2, 0))
+end
+
+-- settings.md wild_level can bring the wild Pokémon of the first route up to the starter's level
+function T.soul_link_a_level_5_catch_there_is_not_the_starter()
+  local w = starters()
+  w.meet(1, ROUTE_101, 0xA2, true, 5); w.meet(2, ROUTE_101, 0xB2, true, 5); w.walk()
+  w.faint(1, 1); w.walk()
+  assert(w.pids(1) == "161" and w.pids(2) == "177", "the two catches fall, the starters stay: " .. w.pids(1) .. " / " .. w.pids(2))
+end
+
+function T.soul_link_a_fallen_starter_takes_the_partners()
+  local w = starters()
+  w.meet(1, ROUTE_101, 0xA2, true); w.meet(2, ROUTE_101, 0xB2, true); w.walk()
+  assert(w.pids(1) == "161,162" and w.pids(2) == "177,178")
+  w.faint(1, 0); w.walk()
+  assert(w.pids(1) == "162", w.pids(1))
+  assert(w.pids(2) == "178" and w[2].m.read32(LAST_BOX) == 0xB1, "the starters are a pair, the two catches another: " .. w.pids(2))
+  assert(w[2].note:find("Soul Link"), tostring(w[2].note))
+end
+
+-- Before the starter was told apart, a failed encounter there marked both: player 1 still has only the starter (it stays, marked),
+-- player 2 caught another one and the starter went to box 14
+local function old_save(w)
+  challenge.mark_failed(w[1].c.save, ROUTE_101)
+  for i = 1, 2 do
+    w[i].c.save.mem.write8(w[i].c.save:home() + challenge.STARTER_OFF + 2, 0) -- not looked at yet
+    mon_lib.mark_at(w[i].m, A.gPlayerParty)
+    w[i].c:reset()
+  end
+  put(w[2].m, A.gPlayerParty + 100, mon(0xB3, { met = 0x11, otid = 2 })); w[2].m.write8(A.gPlayerPartyCount, 2)
+  w[2].c:_to_box(0, LAST_BOX)
+end
+
+function T.soul_link_an_old_save_gets_its_starters_back()
+  local w = starters()
+  old_save(w)
+  w.walk()
+  assert(not w.marked(1, 0) and w[1].note:find("starter"), "in the party: " .. tostring(w[1].note))
+  assert(w[2].m.read32(LAST_BOX) == 0xB1 and not mon_lib.marked_at(w[2].m, LAST_BOX) and w[2].note:find("starter"), "in the box: " .. tostring(w[2].note))
+  put(w[2].m, A.gPlayerParty + 100, mon(0xB1, { met = ROUTE_101, lvl = 5, otid = 2 })); w[2].m.write8(A.gPlayerPartyCount, 2) -- taken out
+  w.walk()
+  assert(w.pids(2) == "179,177" and not w.marked(2, 1), "it stays in the party: " .. w.pids(2))
+  w.faint(1, 0); w.walk() -- only once: from here on a fallen starter is a fallen starter
+  assert(w.marked(1, 0) and w.pids(2) == "179", "the partner's falls with it: " .. w.pids(2))
+end
+
+function T.soul_link_an_old_save_keeps_a_starter_that_really_fell()
+  local w = starters()
+  old_save(w)
+  w[1].m.write8(w[1].c.save:home() + challenge.FAILED_OFF + ROUTE_101 // 8, 0) -- no encounter failed there
+  w[1].note, w[2].note = nil, nil
+  w.walk()
+  assert(w.marked(1, 0) and mon_lib.marked_at(w[2].m, LAST_BOX), "both stay fallen")
+end
+
+function T.every_game_knows_the_area_of_its_starter()
+  assert(challenge.STARTER_SEC == ROUTE_101, "Emerald: Route 101")
+  for id, code in pairs({ bpre = "BPR", bpge = "BPG", rr41 = "BPR" }) do
+    assert(dofile("lua/data/" .. id .. "/expected.lua").gameCode:sub(1, 3) == code and challenge.STARTER_SECS[code] == 0x58, id .. ": Pallet Town")
+  end
 end
 
 function T.a_trio_keeps_both_partners_rule_state()

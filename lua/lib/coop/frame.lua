@@ -108,6 +108,11 @@ function Coop:_stub_collect_result()
       local ok = p.arg ~= 0 and box:u8("CMD_RESULT") == 0
       self.icons[p.slot] = ok and { sp = box:u8("CMD_OBJ"), obj = p.obj, arg = p.arg } or nil
       if p.arg ~= 0 and not ok then self.icon_at = self.icon_at or {}; self.icon_at[p.slot] = self.frame end -- no free sprite: later
+    elseif p.cmd == mailbox.CMD.CROWN then -- the Final Duel's crown (see Coop:_crown_cmd)
+      local ok = p.arg ~= 0 and box:u8("CMD_RESULT") == 0
+      self.crown_sp = ok and { sp = box:u8("CMD_OBJ"), obj = p.obj } or nil
+      if p.arg ~= 0 and not ok then self.crown_at = self.frame end
+      self:_crown_dress() -- the frame the sprite exists: our picture before the game draws it on screen
     elseif p.cmd == mailbox.CMD.DUST then
       table.remove(self.fx_q, 1)
     elseif p.cmd == mailbox.CMD.REMOVE_OBJ then
@@ -166,6 +171,12 @@ function Coop:_stub_gate(pos)
   local gate = self.trio and self:_trio_gate(pos, tiles, self.free) -- a trio's split play: only those together
     or together.gate_closed(pos, self.remote, self.in_room, tiles)
   self.real_gate = gate
+  -- who was with us when the script now running began (lib/coop/starters.lua: a delivery goes to them). Held while it runs:
+  -- they may walk off or drop while we are still reading, and the flags of what it gives are shared either way
+  local mem = self.env.mem
+  if mem.read8(A.sGlobalScriptContextStatus) == 2 and mem.read8(A.sLockFieldControls) == 0 then
+    self.with_me = not self.free and gate == 0 and self:_partner_ok()
+  end
   if self.free then gate = 0 end -- free mode: the story does not wait for the partner
   if gate ~= self.last_gate then
     box:set_u8("GATE_CLOSED", gate)
@@ -443,20 +454,33 @@ function Coop:_stub_start_command(pos)
 end
 
 --- A save that adopted the story past the roamer's release has none: the game's own `special InitRoamer` (lib/roamer.lua).
+--- CFRU (several roamers, data.roamers) takes one per command, its arguments in VAR_0x8000..0x8003.
 ---@return boolean sent
 function Coop:_stub_roamer_command()
   local g = roamer.game(K)
   if not g or self.frame % 60 ~= 0 or (self.seen and not self.synced) or self.cp_expect then return false end
-  local sb1 = self.save:sb1()
-  if not sb1 or not roamer.due(g, self.env.mem.read8(sb1 + g.at + roamer.LEVEL_OFF), self:_flag_reader(), self:_var_reader())
-    or not self:_free_for_pair() then return false end
+  local sb1, mem = self.save:sb1(), self.env.mem
+  if not sb1 then return false end
+  local m
+  if g.releases then
+    local ok, natdex = pcall(require("lib.names"), "sSpeciesToNationalPokedexNum")
+    local block = self.save:dex_block()
+    m = roamer.next(g, mem.read16, self:_flag_reader(), self:_var_reader(),
+      function(species) return roamer.met(K, mem, block, ok and natdex or nil, species) end)
+    if not m then return false end
+  elseif not roamer.due(g, mem.read8(sb1 + g.at + roamer.LEVEL_OFF), self:_flag_reader(), self:_var_reader()) then
+    return false
+  end
+  if not self:_free_for_pair() then return false end
   local at = mailbox.ADDR + mailbox.OFF.UI_SCRIPT
-  for i, b in ipairs(roamer.script(g)) do self.env.mem.write8(at + i - 1, b) end
-  if g.kind then self.env.mem.write16(A.gSpecialVar_0x8004, self.save:var(g.kind) or 0) end -- free: no script is using it
+  for i, b in ipairs(roamer.script(g)) do mem.write8(at + i - 1, b) end
+  -- the arguments are free to write: no script is using them
+  if g.kind then mem.write16(A.gSpecialVar_0x8004, self.save:var(g.kind) or 0) end
+  for i, v in ipairs(m or {}) do mem.write16(g.args + (i - 1) * 2, v) end
   local c = { cmd = mailbox.CMD.SCENE, go = at, roamer = true }
   self.box:send(c)
   self.pending = c
-  self.env.log("roamer: the story released it and this game has none, InitRoamer")
+  self.env.log("roamer: the story released it and this game has none, InitRoamer" .. (m and " " .. m[1] or ""))
   return true
 end
 
@@ -532,14 +556,14 @@ function Coop:_stub_ghost_plan(pos, gh)
   local shown1 = not hide and self:_shown_remote(pos, l1, 1) or nil
   self:_ghost_pass(pos, obj, shown1, l1)
   local cmd = (extra or not self.replaying) and partner.plan(pos, shown1, obj, v1 or viewer, extra) or nil -- a replayed step goes on
-  if cmd and cmd.cmd == mailbox.CMD.SPAWN then self:_ghost_style(cmd.gfx, shown1 and shown1.var, v1 or viewer) end
+  if cmd and cmd.cmd == mailbox.CMD.SPAWN then self:_ghost_style(cmd.gfx, shown1 and shown1.var, v1 or viewer, 1, shown1 and shown1.look) end
   if not cmd then
     local shown2 = not hide and self:_shown_remote(pos, l2, 2) or nil
     self:_ghost_pass(pos, obj2, shown2, l2)
     cmd = (extra2 or not self.replaying2) and partner.plan(pos, shown2, obj2, v2 or viewer, extra2) or nil
     if cmd and cmd.cmd == mailbox.CMD.SPAWN then
       cmd.lid = mailbox.GHOST2_LOCAL_ID
-      self:_ghost_style(cmd.gfx, shown2 and shown2.var, v2 or viewer, 2)
+      self:_ghost_style(cmd.gfx, shown2 and shown2.var, v2 or viewer, 2, shown2 and shown2.look)
     end
   end
   -- the followers come after both ghosts, so a crowded object table (16 slots; Radical Red fills 13) spends its last slots on people
@@ -553,8 +577,9 @@ function Coop:_stub_ghost_plan(pos, gh)
   end
   cmd = cmd or follower(r1, obj3, extra3, v1, mailbox.FOLLOWER_LOCAL_ID)
   cmd = cmd or follower(self.trio and r2 or nil, obj4, extra4, v2, mailbox.FOLLOWER2_LOCAL_ID)
-  cmd = cmd or self:_icon_cmd(obj, obj2) -- the icon waits for a frame the ghosts need nothing
+  cmd = cmd or self:_icon_cmd(obj, obj2) or self:_crown_cmd(obj, obj2) -- the icon waits for a frame the ghosts need nothing
   self:_icon_blink() -- a menu's icon blinks, whatever this frame sends
+  self:_crown_dress() -- and the crown keeps our picture
   if cmd then
     box:send(cmd)
     self.pending = cmd
@@ -572,6 +597,7 @@ function Coop:_run_stub(pos)
   self:_stub_gate(pos)
   self:_stub_blocked(pos)
   if self:_stub_step_back(pos) then return end
+  self:_skin_tick(pos)
   local gh = self:_stub_lookup_ghosts()
   self:_stub_replay_ghosts(pos, gh)
   self:_stub_battle_bytes()

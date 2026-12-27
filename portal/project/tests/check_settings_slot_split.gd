@@ -130,8 +130,8 @@ func owner_field() -> void:
 		if (o == Settings.OWNER_PORTAL) != e.id.begins_with("own_"):
 			bad.append(e.id + ":owner")
 	ok("owner_every_entry", bad.is_empty(), str(bad))
-	ok("owner_counts", portal_n == 8 and slot_n == s.catalog.size() - 8, "%d/%d/%d" % [slot_n, portal_n, s.catalog.size()])
-	ok("owner_ids_partition", s.slot_ids().size() == s.catalog.size() - 8 and s.portal_ids().size() == 8 and s.owner_of("own_text_speed") == "portal" and s.owner_of("exp") == "slot")
+	ok("owner_counts", portal_n == 10 and slot_n == s.catalog.size() - 10, "%d/%d/%d" % [slot_n, portal_n, s.catalog.size()])
+	ok("owner_ids_partition", s.slot_ids().size() == s.catalog.size() - 10 and s.portal_ids().size() == 10 and s.owner_of("own_text_speed") == "portal" and s.owner_of("exp") == "slot")
 	ok("owner_conveniences_cheats_are_slot", s.owner_of("repel") == "slot" and s.entry("money").get("group") == "cheats" and s.owner_of("money") == "slot")
 	ok("owner_text_speed_is_portal", s.is_portal_owned("own_text_speed"))
 	ok("owner_unknown_and_added_entries_are_slot", s.owner_of("no_such_id") == "slot")
@@ -257,6 +257,9 @@ func profiles(env: Dictionary) -> void:
 	ok("prof_seed_new_slot", r.get("slot", 0) == 6, str(r))
 	var rec: Dictionary = st.get_slot(SHA_N, 6, cfg)
 	ok("prof_seed_values", rec.settings.get("permadeath", false) == true and rec.preset == "nuzlocke" and rec.profile == "nuzlocke" and rec.kind == "together", str(rec))
+	# a profile that counts as a challenge seeds the slot as that challenge, as the settings screen does
+	var tc := Profiles.template(s, "soul_link_encounters")
+	ok("prof_template_counts_as", tc.preset == "soul_link" and tc.profile == "soul_link_encounters", str([tc.preset, tc.profile]))
 	# an empty slot with a record takes a second profile on top
 	var r2 := Profiles.seed_slot(st, s, SHA_N, 6, "together", "recommended", cfg)
 	var rec2: Dictionary = st.get_slot(SHA_N, 6, cfg)

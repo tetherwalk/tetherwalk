@@ -112,8 +112,8 @@ func together() -> void:
 		ChoiceDialog.reset()
 		s._commit(s.rows[pick], e.default)
 		ChoiceDialog.reset()
-	await open_section(s, "J", "randomizer" if game != "bpee" else "rnd_seed")
-	await shot("J-challenges")
+	await open_section(s, "L", "randomizer" if game != "bpee" else "rnd_seed")
+	await shot("L-randomizer")
 	var tagb: Node = s.find_child("why_randomizer", true, false)
 	if tagb != null:
 		tagb.pressed.emit()

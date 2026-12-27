@@ -108,6 +108,10 @@ static func fill(menu) -> void:
 			var b: Button = shell.roms_ctl._button(s.button, s.on)
 			b.name = s.id
 			box.add_child(b)
+	if not BetaScope.report_bundle_offered(): # a release: the public report, with the picture of the game
+		var say: Button = shell.roms_ctl._button(Lang.t("Report a problem"), shell.panels_ctl._report_problem, "primary")
+		say.name = "stuck_problem"
+		box.add_child(say)
 	if BetaScope.report_bundle_offered(): # the report of Settings > About: it says what it holds and asks before anything goes
 		var tell: Button = shell.roms_ctl._button(Lang.t("Tell us what happened"), func():
 			shell.panels_ctl._open_game_settings()

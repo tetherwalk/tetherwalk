@@ -34,6 +34,7 @@ func _initialize() -> void:
 	roundtrip()
 	conflict()
 	format2()
+	keys_of_the_pairs()
 	disk_fails()
 	d40()
 	d41()
@@ -120,6 +121,42 @@ func _collect(dir: String, tag: String, out: Dictionary) -> void:
 		out[tag + "/" + f] = FileAccess.get_sha256(dir.path_join(f))
 	for sub in DirAccess.get_directories_at(dir):
 		_collect(dir.path_join(sub), tag + "/" + sub, out)
+
+
+# The pairs' secrets (docs/protocol.md "Pair proof"): never in a report, and a restore leaves this device's own in place
+func keys_of_the_pairs() -> void:
+	var k1 := "ab".repeat(32)
+	var k2 := "cd".repeat(32)
+	var with := '{"v":1,"pairs":{"aaaaaaaa":{"seq":3,"keys":["%s","%s"],"kt":5,"nkeys":["%s"],"auto":[{"id":"aaaaaaaa-3","t":9,"zone":1,"n":3}],"slots":{}}}}' % [k1, k2, k2]
+	var d := device("keys")
+	var dir: String = d.lib.checkpoints_path(SHA)
+	_put(d.lib.save_path(SHA), _sav(1))
+	_put(dir.path_join("index.json"), _text(with))
+	_put(dir.path_join("index.json.bak"), _text(with))
+	_put(dir.path_join("aaaaaaaa-3.ss"), PackedByteArray([1, 2, 3]))
+	var r: Dictionary = d.b.build()
+	ok("keys_built", str(r.get("path", "")) != "", str(r))
+	var seen := false
+	var z := ZIPReader.new()
+	z.open(r.path)
+	for f in z.get_files():
+		var t := z.read_file(f).get_string_from_utf8()
+		if t.contains(k1) or t.contains(k2):
+			ok("keys_not_in_" + f.get_file(), false)
+		if f.ends_with("/index.json"):
+			seen = true
+			var j: Variant = JSON.parse_string(t)
+			ok("keys_the_rest_travels", j is Dictionary and j.pairs.aaaaaaaa.auto.size() == 1 and j.pairs.aaaaaaaa.keys == [] and j.pairs.aaaaaaaa.nkeys == [] and int(j.pairs.aaaaaaaa.seq) == 3, t)
+	z.close()
+	ok("keys_never_travel", seen)
+	ok("keys_cut_file", not ReportBundle.without_keys(_text(with.left(60))).get_string_from_utf8().contains("abab"), ReportBundle.without_keys(_text(with.left(60))).get_string_from_utf8())
+	ok("keys_none_same_bytes", ReportBundle.without_keys(_text('{"slots":[1]}')) == _text('{"slots":[1]}'))
+	var l: Dictionary = d.b.plan_restore(r.path)
+	var res: Dictionary = d.b.apply_restore(l)
+	var after: Variant = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join("index.json")))
+	var text := FileAccess.get_file_as_string(dir.path_join("index.json"))
+	ok("keys_restore_whole_numbers", not text.contains(".0") and text.contains('"seq":3'), text)
+	ok("keys_restore_keeps_this_devices", after is Dictionary and after.pairs.aaaaaaaa.keys == [k1, k2] and after.pairs.aaaaaaaa.auto.size() == 1, "%s %s" % [res, after])
 
 
 # A played device: slots 1 (together), 2 (alone) and 4 (alone, a custom setting), checkpoints in 1 and 4, a sidecar, a cfg with [personal]

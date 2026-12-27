@@ -93,6 +93,10 @@ const tweaks = {
     { fn: 'TryProduceOrHatchEgg', off: 0x7c, orig: 0x0600, key: 'egg_hatch', map: { 200: 0x0640 } },
     { fn: 'TryProduceOrHatchEgg', off: 0x7e, orig: 0x0E00, key: 'egg_hatch', map: { 200: 0x0E40 } },
     { fn: 'TryProduceOrHatchEgg', off: 0x80, orig: 0x28FF, key: 'egg_hatch', map: { 200: 0x287F } },
+    // reusable TMs: FireRed's teaching animation has two callbacks of its own that remove the TM, besides Task_LearnedMove
+    // (which Emerald has too, and which only the animation cut short with B reaches): the same bhi made unconditional
+    { fn: 'CB2_UseItem', off: 0x5e, orig: 0xD803, key: 'tm_reusable', map: { true: 0xE003 } },
+    { fn: 'CB2_UseTMHMAfterForgettingMove', off: 0x76, orig: 0xD803, key: 'tm_reusable', map: { true: 0xE003 } },
   ],
   counts: { trainers: 743, items: 375, money: 105 },
   // lib/coop.lua level_cap = "boss" (5a): the party (pret's sParty_ name; a list = the highest of them) whose strongest Pokemon is the
@@ -122,6 +126,7 @@ const tweaks = {
 // [key or hook, status, the work that fills it, why]. Status: absent = no counterpart in FireRed; new-shape = a counterpart
 // exists but the hook or the call must be written again; review = mapped above, to be re-read.
 const pendingSyms = [
+  ['AddItemIconSprite', 'absent', 'F3', 'FireRed calls it AddItemIconObject'],
   ['TrySetLinkBattleTowerEnemyPartyLevel', 'absent', 'F3', 'the multi-partner start has no counterpart in FireRed'],
   ['gTrainerBattleOpponent_B', 'absent', 'F3', 'FireRed has no second opponent (no BATTLE_TYPE_TWO_OPPONENTS)'],
   ['GetFrontierTrainerName', 'absent', 'F3', 'Battle Frontier; the stub reads the real trainer'],
@@ -158,7 +163,9 @@ const pendingKeys = new Set(pendingSyms.map(([k]) => k));
 // FireRed's own symbols for patches/games/frlg.c (true = Thumb code): design A's start and presentation,
 // and the rewritten hooks' callees
 const frSyms = {
+  AddItemIconObject: true, // FireRed's name for Emerald's AddItemIconSprite (the Final Duel's crown)
   RunTasks: true, AnimateSprites: true, BuildOamBuffer: true, IsLinkTaskFinished: true, CB2_InitBattleInternal: true,
+  SetCloseLinkCallback: true, SetLinkBattleEndCallbacks: true, // patches/coop_battle_sync.h close_again
   GetBlockReceivedStatus: true, SendBlock: true, BitmaskAllOtherLinkPlayers: true,
   GetMultiplayerId: true, gBlockRecvBuffer: false, gReceivedRemoteLinkPlayers: false,
   IsDma3ManagerBusyWithBgCopy: true, ShowBg: true, BattleInterfaceSetWindowPals: true, BufferPartyVsScreenHealth_AtStart: true,
@@ -283,6 +290,8 @@ const swap = {
   VAR_COOP_RIVAL: 'VAR_0x40C2',
   // the home town, where the Final Duel is offered (pret MAP_PALLET_TOWN: group 3, map 0; lib/duel.lua)
   HOME_GROUP: 3, HOME_MAP: 0,
+  // the two players' own front pictures (Red and Leaf)
+  TRAINER_PIC_PARTNER_M: 'TRAINER_PIC_RED', TRAINER_PIC_PARTNER_F: 'TRAINER_PIC_LEAF',
   // the mailbox: free EWRAM above FireRed's saveblocks, up to MB_SIZE
   MAILBOX: 0x0203F780,
   // below the mailbox is newlib's impure_data (not zero); from the mailbox on nothing writes

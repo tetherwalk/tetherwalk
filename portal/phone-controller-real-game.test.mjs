@@ -16,10 +16,12 @@ const PROJECT = join(ROOT, 'portal', 'project');
 const GODOT = findGodot();
 const EMERALD = readRoms().find((r) => r.id === 'bpee');
 const FIRERED = { gameCode: 'BPRE', revision: 0, sha1: '41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc' };
+const LEAFGREEN = readRoms().find((r) => r.id === 'bpge');
 // the START menu per family (decimal addresses: its action count and cursor) and gMain.callback2 (gMain + 4): the screen the game runs
 const FAMILIES = {
   bpee: { base: EMERALD, act: 33781264, cnt: 33781263, cur: 33781262, cb2: 0x030022c4 },
   bpre: { base: FIRERED, act: 33779958, cnt: 33779957, cur: 33779956, cb2: 0x030030f4 },
+  bpge: { base: LEAFGREEN, act: 33779958, cnt: 33779957, cur: 33779956, cb2: 0x030030f4 },
   rr41: { base: FIRERED, act: 33779958, cnt: 33779957, cur: 33779956, cb2: 0x030030f4, hack: { dir: 'radical-red-4.1', ext: 'ups' } },
 };
 const only = (process.env.PHONE_FAMILIES || 'bpee,bpre').split(',').filter(Boolean);

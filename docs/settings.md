@@ -9,7 +9,7 @@ played together, and challenges, harder difficulty levels, conveniences and chea
 - [Rules: Common settings](#rules-common-settings): [story](#a-story-and-progress), [pair battles](#b-pair-battles),
   [wild Pokémon](#c-wild-pokémon-and-captures), [EXP](#d-exp-and-levels), [money](#e-money-and-rewards),
   [items and trades](#f-items-gifts-and-trades), [Pokédex](#g-pokédex-and-information), [difficulty](#h-difficulty),
-  [quality of life](#i-quality-of-life), [challenges](#j-challenges), [randomizer](#randomizer), [Final Duel](#k-final-duel)
+  [quality of life](#i-quality-of-life), [challenges](#j-challenges), [Final Duel](#k-final-duel), [randomizer](#l-randomizer)
 - [Rules: Convenience and Cheats](#rules-convenience-and-cheats)
 - [Profiles](#profiles)
 - [My game](#my-game), [General](#general), [Controls](#controls), [Picture and sound](#picture-and-sound),
@@ -22,6 +22,8 @@ played together, and challenges, harder difficulty levels, conveniences and chea
 - **Whose option is it.** Options under Rules belong to one save file. Player 1, the room's host, owns them for both players;
   Player 2 sees the host's values and can ask for a change, which the host accepts or rejects in the Menu. Options marked
   "Yours" change only your own game. Everything outside Rules belongs to this device.
+  If Player 1's connection drops, the room's values stay in force until Player 1 is back; your own apply again only once
+  Player 1 or you leave the room.
 - **Changing mid-game.** Options change while you play, except as marked: "Locked" (once a game has started, changing it needs
   your partner's yes and marks the save as modified) and "Start" (fixed once the game has started).
 - **"Two"** marks an option that needs a partner: a game played alone does not list it.
@@ -35,7 +37,7 @@ played together, and challenges, harder difficulty levels, conveniences and chea
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Siblings | `siblings` | Same | Same: Player 2 takes Player 1's gender. Mixed: each keeps the gender they choose. FireRed, LeafGreen and Radical Red only. |
+| Player 2's gender | `siblings` | Same | Same: Player 2 takes Player 1's gender. Mixed: each keeps the gender they choose. FireRed, LeafGreen and Radical Red only. |
 | Story | `free_mode` | Together | Together: the story needs both players. Individual: it does not wait for your partner. Two. |
 | Text boxes of a shared scene | `dialogue` | Wait for both | Either player skips, or a box advances once both have pressed. Two. |
 | When your answers differ | `answer_conflict` | Must match | Both are asked again until the answers match, or the host's answer counts. Two. |
@@ -143,14 +145,6 @@ LeafGreen Easy differs from Original only for bosses; the Why? button gives the 
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Seconds between two heals anywhere | `conv_heal_cooldown` | 300 s | Yours. 0 to 900: the wait for Heal the party anywhere. |
-| Running and cycling indoors | `own_indoors` | Original | Yours. Original, running everywhere, or running and bike everywhere. |
-| Text speed | `own_text_speed` | Options menu | Yours. The game's option, slow, mid or fast. |
-| Automatic text advance | `own_text_auto` | 0 s | Yours. 0 (off) to 5 seconds. |
-| Battle animations | `own_battle_anim` | Options menu | Yours. The game's option, or off. |
-| Auto-run | `own_autorun` | Off | Yours. |
-| Renew Repel from the bag | `own_repel_renew` | Off | Yours. Offers another Repel when one wears off. |
-| Let my partner watch my battles | `own_watchable` | On | Yours. Two. |
 | Egg hatching speed | `egg_hatch` | 100% | 100 or 200%. |
 | Day Care egg chance | `egg_rate` | 100% | 100 or 150%. |
 | Safari Zone steps | `safari_steps` | 500 | 0 (no limit), 500 or 1000. |
@@ -161,12 +155,12 @@ LeafGreen Easy differs from Original only for bosses; the Why? button gives the 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
 | Permadeath: the box of the fallen | `permadeath` | Off | A fainted Pokémon is gone for good: it moves to the last PC box. On Radical Red it stays in the party at 0 HP, and you may leave it in the PC. Locked. |
-| One encounter per area | `first_encounter` | Off | Only the first wild Pokémon of an area can be caught. Locked. |
+| One encounter per area | `first_encounter` | Off | Only the first wild Pokémon of an area can be caught. Each player has their own: in a two-on-two wild battle only one Pokémon can be caught, so it uses the thrower's encounter of the area and the other player's is still to come. With Soul Link, an area that fails for one player fails for the pair; the two starters are left alone. Locked. |
 | Duplicates clause | `dupes_clause` | Off | Species you already have do not use up the encounter. Locked. |
 | Shiny clause | `shiny_clause` | Off | A shiny may always be caught. Locked. |
 | Mandatory nickname | `nickname` | Off | Locked. |
 | When the pair loses a battle | `wipe` | Back to the Center | Or retry from the last save together. Two, Locked. |
-| Soul Link | `soul_link` | Off | Each of your Pokémon is linked to one of your partner's and they share their fate. Two, Locked. |
+| Soul Link | `soul_link` | Off | Each of your Pokémon is linked to one of your partner's and they share their fate. The two starters are linked to each other, not to the area they were received in: a failed or fallen encounter on Route 101 (Pallet Town in FireRed, LeafGreen and Radical Red) does not touch them, and a starter that falls takes only the partner's starter. A gift is linked by the area it was received in, like a catch. Two, Locked. |
 | Player 1's type | `mono_p1` | Any type | Player 1 uses one type only. Locked. |
 | Player 2's type | `mono_p2` | Any type | Player 2 uses one type only. Two, Locked. |
 | Species clause between the two | `species_clause` | Off | The two of you cannot both have a species. Two, Locked. |
@@ -177,7 +171,19 @@ LeafGreen Easy differs from Original only for bosses; the Why? button gives the 
 | Lives | `lives` | 0 (off) | 0 to 50. Locked. |
 | Lives gained per badge | `lives_badge` | 0 | 0 to 5. Locked. |
 
-### Randomizer
+A save from a version before this rule, where a failed encounter in the starter's area made both starters count as fallen, gets them back
+once, when both players are connected with Soul Link on: the mark is taken off and a notice says so. A starter in the box of the fallen
+stays there until you take it out. If the starter had really fallen as well, it comes back too. This does not happen on Radical Red.
+
+### K. Final Duel
+
+| Setting | Key | Default | Values and effect |
+|---|---|---|---|
+| Final Duel between the two champions | `final_duel` | On | An invitation to battle each other once both are champions: the first in the home town, after that wherever the two are together. Both see the count and who holds the crown. After the League, one hint in the home town says somebody close is waiting. |
+| First Final Duel is a double | `final_duel_first_double` | On | |
+| The winner of the Final Duel wears a crown | `final_duel_crown` | On | A small crown with a ruby and sapphires on the head of whoever won the last duel, in both games. A map with no free color for it shows none. |
+
+### L. Randomizer
 
 Offered on Emerald, FireRed and LeafGreen. Not on Radical Red, which has its own. All of them are **Start** options.
 
@@ -187,6 +193,9 @@ Offered on Emerald, FireRed and LeafGreen. Not on Radical Red, which has its own
 | Random wild Pokémon variant | `rnd_wild_style` | Off | One type per area, each species always the same one, or every species at least once. |
 | Legendaries only by legendaries | `rnd_legend` | Off | |
 | Random starters | `rnd_starters` | Off | Total, or keeping Grass, Fire and Water. |
+| First starter | `starter_1` | Game's own (0) | The Pokémon in the first ball from the left, by National Dex number (0-386). A filled ball wins over Random starters; an empty one is drawn at random with it on. Fixed once the game has started. |
+| Second starter | `starter_2` | Game's own (0) | The second ball from the left. |
+| Third starter | `starter_3` | Game's own (0) | The third ball from the left. |
 | Random trainer Pokémon | `rnd_trainers` | Off | Total or similar strength. |
 | Gym Leaders keep a type | `rnd_leaders` | Off | One type each. |
 | Random trainer held items | `rnd_held` | Off | |
@@ -209,12 +218,12 @@ evolution asks its own level; friendship counts as level 25, a stone as 32, a tr
 30. The evolution table in force is followed (the random one with random evolutions on), two steps at most. A branched line
 (Wurmple, Eevee, Gloom...) is picked by the seed. The rival's starter follows its own stages, and a themed leader keeps the type.
 
-### K. Final Duel
-
-| Setting | Key | Default | Values and effect |
-|---|---|---|---|
-| Final Duel between the two champions | `final_duel` | On | An invitation to battle each other once both are champions. |
-| First Final Duel is a double | `final_duel_first_double` | On | |
+Chosen starters: the boxes follow the game's own order of starters (Emerald: Grass, Fire, Water; FireRed and LeafGreen: Grass,
+Water, Fire). They are shared settings (the host's are in force), fixed once the game has started. The rival takes one of the
+three as in the original game and his Pokémon follows that line's evolutions. With random starters on, a filled box wins and an
+empty one is drawn; with it off, an empty box keeps the game's own. The same Pokémon never appears twice: a box that repeats one
+takes the first of the game's own three that is still free. While a partner has another version of the app and the game has not
+started, the choice is off for everybody and the players are told. A filled box counts as an easier option.
 
 ## Rules: Convenience and Cheats
 
@@ -223,7 +232,8 @@ Yours: they change only your own game, and belong to the save file. Convenience 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
 | Infinite Repel | `repel` | Off | No wild encounters while on. |
-| Heal the party anywhere | `heal` | Off | From the Menu, with the wait set above. |
+| Heal the party anywhere | `heal` | Off | From the Menu, with the wait below. |
+| Wait between two heals | `conv_heal_cooldown` | 300 s | 0 to 900: how long after a heal from the Menu before the next one. |
 | PC from anywhere | `pc` | Off | |
 | Rare Candies up to the level cap | `candies` | Off | Not on Radical Red. |
 
@@ -249,7 +259,7 @@ top afterwards.
 | Relaxed | Recommended, and no friendly fire, more shinies, half the encounters, more EXP and money, no EVs, no money loss, easier trainers |
 | Challenge | Level cap, stronger and smarter trainers, no bag items against trainers, set battle style, both clauses, no Exp. Share |
 | Nuzlocke, Hardcore Nuzlocke, Randomlocke, Monolocke, Super Nuzlocke (lives) | The community challenges of those names |
-| Soul Link; Soul Link, randomized | Linked Pokémon with the Nuzlocke rules |
+| Soul Link; Soul Link, randomized; Soul Link, random encounters | Linked Pokémon with the Nuzlocke rules; "random encounters" draws only the wild and the trainers' Pokémon |
 | IronMON Standard, Ultimate, Kaizo, Survival | The community rule sets of those names |
 | Classic randomizer, Chaos, Random Nuzlocke, Scaled randomizer | Randomizer mixes |
 | Easy, Hard | Trainer level and opponent level |
@@ -266,6 +276,42 @@ and after a second confirmation.
 
 Save files: a game keeps up to six. Each is one run, **together** or **alone**, with its own save, copies and Rules options.
 From 0.1.0-alpha.2 on, the app calls them "Save files".
+
+The options of this page are yours only and apply to every save file you play, also in the middle of a game. They need no yes
+from your partner.
+
+**Game language**
+
+| Setting | Key | When it shows | What it does |
+|---|---|---|---|
+| Game language | `own_game_language` | Only for an original game you have also added in another language (Emerald, FireRed and LeafGreen are three games; Japanese copies, ROM hacks and modified games never show it). | Copies the saved game of one save file into a free save file of your other copy and picks that copy. The original stays as it is. Checkpoints and autosaves stay behind; box names and Pokémon names do not change. To play together, both need the same language. English and Spanish Emerald and FireRed (first release) are the tested pairs; any other says it is untested. Off while a game or a room is open. |
+
+**Text, battles and looks**
+
+| Setting | Key | Default | Values and effect |
+|---|---|---|---|
+| Text speed | `own_text_speed` | Options menu | The game's option, slow, mid or fast. |
+| Automatic text advance | `own_text_auto` | 0 s | 0 (off) to 5 seconds. |
+| Battle animations | `own_battle_anim` | Options menu | The game's option, or off. |
+| Skin tone | `own_skin` | As in the game | The game's own, light, tan, brown or dark: only the skin colours of your character, on the map and in battle. Your partner sees it too when their version has this setting; an older one sees the game's own. Your partner keeps their own tone on your screen, except where a map needs that palette for another character. In a room for three the others are on your map with their tone and clothes colour while both chose the same, and otherwise in the game's own colours. The front picture changes in Emerald only; FireRed and LeafGreen's trainer card keeps the game's. Nothing changes in a game whose characters are not the original ones. |
+| Clothes color | `own_clothes` | As in the game | The game's own, red, blue, green, yellow or purple: only the colored clothes of your character (cap or hat, bag, top), on the map and in battle. What is said of the skin tone above goes for it too: who sees it, a room for three, the games where nothing changes. |
+| Let my partner watch my battles | `own_watchable` | On | Two. |
+
+**Moving around**
+
+| Setting | Key | Default | Values and effect |
+|---|---|---|---|
+| Auto-run | `own_autorun` | Off | |
+| Running and cycling indoors | `own_indoors` | Original | Original, running everywhere, or running and bike everywhere. |
+| Renew Repel from the bag | `own_repel_renew` | Off | Offers another Repel when one wears off. |
+
+**Game speed**
+
+| Setting | Key | Default | Values and effect |
+|---|---|---|---|
+| Game speed (fast-forward) | `extras/fast_forward` | Off | x2, x3, x4 or x8. x8 needs a fast device: one that cannot keep up goes back to x4 by itself. The battles you fight alone run at that speed too. A pair battle runs faster only while your partner fast-forwards too (chosen or held), at the slower of your speeds; it drops to normal speed as soon as one of you stops or the connection stalls. It goes back to normal speed in full-screen menus and shared scenes, and when your partner waits for you; while you can see each other, both play at the same speed. |
+
+**Achievements**
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
@@ -374,16 +420,16 @@ The positions can be top-right corner, top center, center, bottom, or where you 
 | Colors | `overlay/palette` | Game text box | Game text box, Emerald, night, sky, rose or amber. |
 | Size of the text and the buttons | `overlay/size` | Normal | Normal, large or extra large. |
 | Opacity | `overlay/opacity` | 90% | 30 to 100%. |
-| Invitations | `overlay/pos_invite` | Top center | Where invitations sit. |
-| Notices | `overlay/pos_notice` | Top center | Where notices sit. |
-| The partner indicator | `overlay/pos_hint` | Top center | Where the indicator sits. |
+| Place of the invitations | `overlay/pos_invite` | Top center | Where invitations sit. |
+| Place of the notices | `overlay/pos_notice` | Top center | Where notices sit. |
+| Place of the partner indicator | `overlay/pos_hint` | Top center | Where the indicator sits. |
 | An invitation hides after | `overlay/invite_secs` | 0 (stays) | 0 to 60 s; the menu still lists it. |
 | A notice hides after | `overlay/notice_secs` | 6 s | 0 to 30 s. |
 | The partner indicator hides after | `overlay/hint_secs` | 0 (stays) | 0 to 60 s. |
-| The status band | `overlay/show_band` | Off | "Partner: connected" during play; with the menu open it always shows. |
-| The room code in the status band | `overlay/band_room` | Off | |
-| The partner indicator (when the Partner page lets it show) | `overlay/show_hint` | On | |
-| Notices and your partner's load requests in the game's own text box | `overlay/game_box` | Off | |
+| Status band during play | `overlay/show_band` | Off | "Partner: connected" during play; with the menu open it always shows. |
+| Room code in the status band | `overlay/band_room` | Off | |
+| Partner indicator | `overlay/show_hint` | On | When and how it shows is on the Partner page. |
+| Notices in the game's own text box | `overlay/game_box` | Off | Your partner's load requests too, instead of a panel. |
 
 ### Extras
 
@@ -393,8 +439,7 @@ The positions can be top-right corner, top center, center, bottom, or where you 
 | Your partner's party HP | `extras/party_hp` | Off | One small bar per Pokémon. |
 | Pair statistics in the Menu | `extras/stats` | Off | Steps, battles, catches, time, faints. |
 | Quick signals | `extras/signals` | Off | Send them from the Menu and see your partner's. |
-| Alerts when your partner arrives at a story moment or invites you | `extras/alerts` | Off | Sound, vibration (Android) or both; also on disconnects and faints. |
-| Fast-forward for this player only | `extras/fast_forward` | Off | x2, x3, x4 or x8. x8 needs a fast device: one that cannot keep up goes back to x4 by itself. It slows down in shared scenes, pair battles and when your partner waits for you; while you can see each other, both play at the same speed. |
+| Partner alerts | `extras/alerts` | Off | Sound, vibration (Android) or both, when your partner reaches a story moment or invites you, disconnects, reconnects or has a Pokémon faint. |
 
 ## Streaming: OBS view
 
@@ -404,7 +449,7 @@ Computer only. A web page served by the app that you add to OBS. The phone app h
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Show a team panel over the game while you play | `stream/on` | Off | For streaming a phone's screen. Experimental. |
+| Team panel over the game | `stream/on` | Off | For streaming a phone's screen. Experimental. |
 | Whose game | `stream/side` | Both players | Both, only mine or only my partner's. |
 | Panel layout | `stream/form` | Full | Full (names, levels, HP) or compact. |
 | Title | `stream/title` | Empty | For example "Soul Link Nuzlocke". |
@@ -430,6 +475,8 @@ Computer only. A web page served by the app that you add to OBS. The phone app h
 | Pixel look: border color | `obs/pxedge` | Palette's | |
 | Transparent background | `obs/transparent` | On | Off: a solid dark background. |
 | Also let a theme saved as a file on this device read the OBS view | `obs/local_theme` | Off | For a Pokélink theme kept as a file. |
+| Your team | `obs/pl_me` | Our own team | Or a Pokélink theme that stayed readable in our layout. Shown while Pokélink themes and the OBS view are on. |
+| Your partner's team | `obs/pl_partner` | Our own team | The same choice for your partner's slot. |
 
 ### Team
 
@@ -494,7 +541,8 @@ The page also has the **Local game server** field.
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Offer a room code from the clipboard | `ui/clipboard_code` | On | |
+| Play over the internet | `ui/online_rooms` | Off | Experimental. The lobby offers **Create a room**, the room code and **Join**, through the game server of this page. It needs a server: with no address written, the app says so. Not offered inside a game. |
+| Offer a room code from the clipboard | `ui/clipboard_code` | On | **Join with a code** fills in the code or the invitation you copied, when it opens and when you come back to the app. You still press **Join**. |
 | Voice chat | `voice/on` | Off | Talk with your microphone. Experimental: only in a Local game between two devices, never between windows of one computer. |
 | Microphone mode | `voice/mode` | Open microphone | Open microphone, or push to talk (while the V key is held, or between Talk and Stop talking on the room page). |
 | Show who is talking | `voice/show_talking` | On | |

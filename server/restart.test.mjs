@@ -45,13 +45,14 @@ async function setup(t) {
     sock.on('error', () => {});
     const say = (m) => sock.write(`${JSON.stringify(m)}\n`);
     const next = async (type) => {
-      for (let i = 0; i < 300; i++) {
+      const until = Date.now() + 15_000; // a confirmation waits for the disk, and a busy machine takes seconds to sync a file
+      while (Date.now() < until) {
         while (got.length) { const m = got.shift(); if (!type || m.t === type) return m; }
         await wait(10);
       }
       return undefined;
     };
-    return { say, next, ask: (m) => { say(m); return next(); } };
+    return { say, next, end: () => sock.destroy(), ask: (m) => { say(m); return next(); } };
   };
   return { file, start, dial };
 }
@@ -83,10 +84,28 @@ test('a pair keeps playing across a restart, with its secrets and pending delive
   assert.ok(!second.lines.join('').includes(h.room));
 });
 
+test('the secret of somebody who came in later with the code survives a restart, below the first holder\'s', async (t) => {
+  const s = await setup(t);
+  const first = await s.start();
+  const host = s.dial();
+  const h = await host.ask({ t: 'create', v: 4 });
+  const guest = s.dial();
+  const g = await guest.ask({ t: 'join', room: h.room, v: 4 });
+  guest.end();
+  await host.next('peer_left');
+  const x = await s.dial().ask({ t: 'join', room: h.room, v: 4 });
+  await first.stop();
+  await s.start();
+  assert.equal((await s.dial().ask({ t: 'join', room: h.room, seat: 1, v: 4, k: x.vk })).vk, x.vk);
+  assert.equal((await s.dial().ask({ t: 'join', room: h.room, seat: 1, v: 4, k: g.vk })).vk, g.vk);
+  assert.equal((await s.dial().ask({ t: 'join', room: h.room, seat: 1, v: 4, k: x.vk })).code, 'no_such_room');
+});
+
 test('a damaged or a stale file does not stop the relay and brings no room back', async (t) => {
   const s = await setup(t);
   const room = { code: 'ABCD', n: 2, saved: [0, 0], next: [0, 0], q: [[], []], vk: [null, null, null] };
   for (const [text, why] of [['{"v":1,"rooms":[', 'damaged'], ['{"v":1,"rooms":[{"code":5}]}', 'damaged'],
+    [JSON.stringify({ v: 1, at: Date.now(), rooms: [{ ...room, later: [[], [7], []] }] }), 'damaged'],
     [JSON.stringify({ v: 1, at: Date.now() - 25 * 3600_000, rooms: [room] }), 'too old']]) {
     writeFileSync(s.file, text);
     const relay = await s.start();
@@ -206,7 +225,7 @@ test('kill -9 before the ga: sent again, delivered once', async (t) => {
   const first = await s.start();
   const host = s.dial();
   const h = await host.ask({ t: 'create', v: 4 });
-  await wait(STATE_URGENT_MS + 300); // the room itself is on disk
+  for (let i = 0; i < 1500 && !(existsSync(s.file) && readFileSync(s.file, 'utf8').includes(h.room)); i++) await wait(10); // the room itself is on disk
   host.say({ t: 'gf', k: 1, i: 13, n: 1, uid: 'feedfacefeedface' });
   host.say({ t: 'ping' });
   assert.equal((await host.next()).t, 'pong', 'no ga yet');

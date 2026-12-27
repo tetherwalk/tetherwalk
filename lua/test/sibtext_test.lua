@@ -96,6 +96,16 @@ function T.tick_flips_only_while_no_script_runs()
   assert(s:tick({ dex = "\xD6" }, true) == 1 and s:state(1) == "orig" and s:state(2) == "ours", "per beat")
 end
 
+function T.the_league_beats_take_two_more_pages_for_the_hint()
+  local town = require("lib.trade").text("TOWN")
+  local hint = sibtext.league_hint(town)
+  local breaks = select(2, hint:gsub("\251", ""))
+  assert(breaks == 2 and hint:sub(1, 1) == "\251" and hint:find(town, 1, true), "two pages, the town in the second")
+  assert(sibtext.LEAGUE.wallace and sibtext.LEAGUE.hof and not sibtext.LEAGUE.balls)
+  local s = sibtext.new(image(), DATA1)
+  assert(s:fits(1, hint) and not s:fits(1, string.rep("\xD5", 0x200)))
+end
+
 function T.a_page_that_does_not_fit_its_slot_is_refused()
   local env = image()
   local s = sibtext.new(env, DATA1)
@@ -174,10 +184,17 @@ end
 function T.the_siblings_block_does_not_overlap_the_tweaks_backups()
   local d = sibs_of({ id = "bpee" })
   local tweaks = require("lib.tweaks")
-  local top = 0
-  for _, row in ipairs(tweaks.DATA) do top = math.max(top, row[3]) end
-  assert(top <= 0xC800, "a backup above the shops': " .. string.format("0x%X", top))
-  assert(0xC800 + 2 * 233 <= d.block, "the shops' backup ends before the siblings' block")
+  local top, last = 0, nil
+  for _, row in ipairs(tweaks.DATA) do if row[3] > top then top, last = row[3], row end end
+  local len = 2 * 233 -- the shops' (0xC800)
+  if last[1] == "rnd_starter_texts" then
+    assert(0xC800 + len <= top, "the shops' backup ends before the starter texts'")
+    len = #last[5]({})
+    assert(len > 0, "no text bytes")
+  else
+    assert(top <= 0xC800, "a backup above the shops': " .. string.format("0x%X", top))
+  end
+  assert(top + len <= d.block, string.format("the last backup, 0x%X + %d, ends before the siblings' block", top, len))
   local TW = dofile(DATA .. "rr41/tweaks.lua")
   local rr = { TW.items and TW.items.backup, TW.catch and TW.catch.backup }
   for _, v in pairs(TW.rnd and TW.rnd.backup or {}) do rr[#rr + 1] = v end

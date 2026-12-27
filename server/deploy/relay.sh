@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Publish, upgrade and roll back the relay: one command per action, one line of result, non-zero exit on failure.
-#   relay.sh start | upgrade <build|image> | rollback | maintenance on|off | renew | status | backup-state
+#   relay.sh start | upgrade <build|image> | rollback | maintenance on|off | renew | status | backup-state | rooms | close <room code>
 # Settings: relay.env next to this script, or the file named in RELAY_ENV. Build folder: BUILD_DIR (default: the folder above).
 # Images: <RELAY_IMAGE>:current runs, :previous is what `rollback` returns to, :rolledback is what a rollback left.
 set -u
@@ -16,8 +16,8 @@ ok() { echo "OK $action: $*"; exit 0; }
 die() { echo "FAIL $action: $*"; exit 1; }
 
 case $action in
-  start | upgrade | rollback | maintenance | renew | status | backup-state) ;;
-  *) die "use start, upgrade <build|image>, rollback, maintenance on|off, renew, status or backup-state" ;;
+  start | upgrade | rollback | maintenance | renew | status | backup-state | rooms | close) ;;
+  *) die "use start, upgrade <build|image>, rollback, maintenance on|off, renew, status, backup-state, rooms or close <room code>" ;;
 esac
 [ -r "$env_file" ] || die "no settings file at $env_file (copy relay.env.example)"
 # shellcheck disable=SC1090
@@ -199,6 +199,17 @@ case $action in
     line="health $(health), image $(docker inspect -f '{{.Image}}' "$(cid)" | cut -c8-19), $(status_json)"
     [ "$(health)" = healthy ] || die "$line"
     ok "$line"
+    ;;
+  rooms)
+    running || die "the relay is not running"
+    docker exec "$(cid)" node admin.mjs list 2>"$log" || die "could not list the rooms: $(tail -n 1 "$log")"
+    ok "no address, name or content is shown"
+    ;;
+  close)
+    [ -n "${2:-}" ] || die "use close <room code>"
+    running || die "the relay is not running"
+    said=$(docker exec "$(cid)" node admin.mjs close "$2" 2>&1) || die "$said"
+    ok "$said"
     ;;
   backup-state)
     [ -n "${BACKUP_DIR:-}" ] || die "BACKUP_DIR is missing in $env_file"

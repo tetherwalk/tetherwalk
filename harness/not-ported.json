@@ -204,6 +204,7 @@
     "story-end-hall-of-fame": "Emerald-only: Hall of Fame scene EverGrandeCity_HallOfFame_EventScript_EnterHallOfFame and its GameClear callback; FireRed's differs and needs the Champion path"
   },
   "rr41": {
+    "partner-skin-tone": "not applicable on Radical Red: its characters are its own, so the skin tone changes nothing there and the app says so in the setting",
     "safari-zone-pair": "not applicable on Radical Red: its Safari Zone has no Safari mode. The fee is paid and both walk in, but FLAG_SYS_SAFARI_MODE stays unset, START has no RETIRE and a wild battle there is an ordinary one (a pair battle with the partner near, as on any route)",
     "roamer-pair": "not covered: the CFRU engine keeps its roamers in its own storage, which lib/roamer.lua does not touch and the scenario (FireRed's struct) cannot read",
     "frlg-quest-log-recap-join": "not applicable on Radical Red: the hack never records or plays a Quest Log; gQuestLogState (lua/data/rr41/symbols.lua, at FireRed's address) stays 0 over frlg-quest-log-recap-join's whole flow (save, reset, CONTINUE) in both games, where FireRed passes through 1 (recording) and 2/3 (playback); the recap the scenario measures never starts",

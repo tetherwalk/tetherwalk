@@ -5,13 +5,17 @@
 # Created by settings_screen.gd, which keeps the state and delegates here.
 extends RefCounted
 
+const GameLanguageCard := preload("res://settings/settings_game_language.gd")
 const LinkHandler := preload("res://link_handler.gd")
 const CodeCover := preload("res://code_cover.gd")
 var _cover := CodeCover.new() # the server fields
+const ExtrasPrefs := preload("res://extras_prefs.gd")
 const Lang := preload("res://lang.gd")
 const Notices := preload("res://notices.gd")
 const OptionRow := preload("res://option_row.gd")
 const Settings := preload("res://settings.gd")
+const SpeciesPicker := preload("res://species_picker.gd")
+const SkinTones := preload("res://skin_tones.gd")
 const UI := preload("res://ui.gd")
 const UITheme := preload("res://ui_theme.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
@@ -114,7 +118,7 @@ func _fill_network(box: VBoxContainer) -> void:
 		row.add_child(_server_row())
 	row.add_child(_local_server_row())
 	box.add_child(row)
-	scr._controls._pref_rows(box, UiPrefs.rows(["clipboard_code"]), UiPrefs.get_value, UiPrefs.set_value, "ui/", scr.PAGE_NETWORK)
+	scr._controls._pref_rows(box, UiPrefs.rows(["clipboard_code"] if scr.in_game else ["online_rooms", "clipboard_code"]), UiPrefs.get_value, UiPrefs.set_value, "ui/", scr.PAGE_NETWORK)
 	scr._voice._fill_voice(box)
 
 
@@ -143,10 +147,13 @@ func _local_server_row() -> Control:
 	return col.get_parent()
 
 
-# My game: the achievements switch (and, inside a game, the list)
+# My game: what is the player's own whatever the save file (the speed, the catalog's "portal" options, the achievements switch and, inside
+# a game, their list). The same page in the lobby, in a save file's settings and in a game.
 func _fill_mygame(box: VBoxContainer) -> void:
-	box.add_child(_note(Lang.t("Your own game. The text and play rules that belong to a save file are under Rules.")))
-	box.add_child(_badge_line("badge_page", Lang.t("This device")))
+	box.add_child(_note(Lang.t("Yours only, in all your save files. The rules of one save file are under Rules.")))
+	GameLanguageCard.fill(scr, box)
+	scr._controls._pref_rows(box, ExtrasPrefs.on_page(scr.PAGE_MYGAME), scr.extras.value, scr._change_extras, "extras/", scr.PAGE_MYGAME)
+	_fill_catalog(scr.PAGE_MYGAME, box)
 	var on: bool = is_same(scr.cfg.get_value("achievements", "on", true), true)
 	var holder := {}
 	var spec := {"id": "own_achievements", "kind": "bool", "label": Lang.t("Achievements"), "default": true,
@@ -167,6 +174,9 @@ func _fill_mygame(box: VBoxContainer) -> void:
 		var open = UI.button(Lang.t("Open achievements"), func(): scr.achievements_requested.emit())
 		open.name = "open_achievements"
 		box.add_child(open)
+	var reset = scr.pages[scr.PAGE_MYGAME].get("reset")
+	if reset != null and reset.get_parent() == box:
+		box.move_child(reset, -1) # it resets the whole page, so it closes it
 
 
 # Show the other game's settings (the held ones are written to their own section first)
@@ -318,9 +328,10 @@ func _fill_catalog(page: String, box: VBoxContainer) -> void:
 		if scr.secs[k].page == page:
 			scr.secs.erase(k)
 	if _entries(page).is_empty():
-		box.add_child(_note(Lang.t("No options here yet.")))
+		if scr.scope != scr.SCOPE_LOBBY and page != scr.PAGE_MYGAME: # the lobby's line above says where the rules are
+			box.add_child(_note(Lang.t("No options here yet.")))
 		return
-	var sections: Array = scr.settings.sections_of(page, _owner())
+	var sections: Array = scr.settings.sections_of(page, _owner(page))
 	var all: Array = []
 	for sec in sections:
 		all.append_array(sec.entries)
@@ -373,7 +384,7 @@ func _fill_catalog(page: String, box: VBoxContainer) -> void:
 	scr.pages[page].empty = empty
 	var reset = UI.button(Lang.t("Reset this page"), func(): scr._ask_reset_page(page), "danger_ghost") # it asks first, and the dialog has the solid red one
 	reset.name = "reset_page"
-	reset.visible = not scr.read_only
+	reset.visible = not _read_only(page)
 	box.add_child(reset)
 	scr.pages[page].reset = reset
 	scr._apply_filter(page)
@@ -383,9 +394,16 @@ func _fill_catalog(page: String, box: VBoxContainer) -> void:
 	_set_columns.call_deferred(page)
 
 
-# The options this screen lists on a catalog page: the portal's home lists the portal-owned ones, a slot's own page (not in a game) the
-# slot-owned ones, any other screen all of them
-func _owner() -> String:
+# A save file that already holds a game shows its rules without letting them change; the player's own options are not among them
+func _read_only(page: String) -> bool:
+	return scr.read_only and page != scr.PAGE_MYGAME
+
+
+# The options this screen lists on a catalog page: My game always the player's own; on the others the portal's home lists the portal-owned
+# ones, a slot's own page (not in a game) the slot-owned ones, any other screen all of them
+func _owner(page := "") -> String:
+	if page == scr.PAGE_MYGAME:
+		return Settings.OWNER_PORTAL
 	if scr.scope == scr.SCOPE_LOBBY:
 		return Settings.OWNER_PORTAL
 	if scr.scope == scr.SCOPE_SAVE and not scr.in_game:
@@ -394,7 +412,7 @@ func _owner() -> String:
 
 
 func _entries(page: String) -> Array[Dictionary]:
-	return scr.settings.live_entries(page, _owner())
+	return scr.settings.live_entries(page, _owner(page))
 
 
 func _collapsed(page: String, id: String) -> bool:
@@ -436,7 +454,9 @@ func _apply_filter(page: String) -> void:
 		s.body.visible = open and n > 0
 		if s.badge != null:
 			s.badge.visible = open
-		s.header.text = "%s (%d)" % [Lang.t(s.title).substr(3), n] # without the letter of docs/settings.md: a page shows some of them only
+		var named: String = Lang.t(s.title)
+		# without the letter of docs/settings.md, where the title has one: a page shows some of them only
+		s.header.text = "%s (%d)" % [named.substr(3) if str(s.title).substr(1, 2) == ". " else named, n]
 		s.header.icon = UITheme.chevron(open) # a chevron, down when open and right when closed
 		s.header.set_meta("open", open)
 		any = any or n > 0 or doored
@@ -445,7 +465,7 @@ func _apply_filter(page: String) -> void:
 		empty.visible = not any
 	var reset: Button = scr.pages[page].get("reset")
 	if reset != null: # a page that shows no option at this level offers nothing to reset (it sat, large and red, under "No options at this level")
-		reset.visible = any and not scr.read_only
+		reset.visible = any and not _read_only(page)
 
 
 # Where the mod's randomizer can replace the game's own, only one of the two shows: the game's own note (the stand-in row) while
@@ -481,6 +501,10 @@ func _option(page: String, e: Dictionary, badged: bool) -> Control:
 		spec.scope_name = "shared_" + e.id
 	if kind == "choice":
 		spec.values = scr.settings.offered_values(e).map(func(pair): return [pair[0], Lang.t(pair[1])])
+		if e.get("icons", "") == "skin":
+			spec.icon_of = SkinTones.swatch
+		elif e.get("icons", "") == "clothes":
+			spec.icon_of = SkinTones.clothes_swatch
 	elif kind == "number":
 		spec.min = e.min
 		spec.max = e.max
@@ -491,11 +515,14 @@ func _option(page: String, e: Dictionary, badged: bool) -> Control:
 			spec.on_min = e.on_min
 	var holder := {}
 	spec.commit = func(v: Variant): scr._commit(holder.r, v)
+	if e.get("pick", "") == "species":
+		spec.kind = "pick"
+		spec.open = func(): _open_species(holder.r)
 	var r: Dictionary = OptionRow.build(spec)
 	holder.r = r
 	r.page = page
 	r.entry = e
-	r.locked = grey or owned or scr.read_only
+	r.locked = grey or owned or _read_only(page)
 	r.grey = grey or owned
 	var card: VBoxContainer = r.body
 	r.node.set_meta("opt_id", str(e.id))
@@ -559,6 +586,24 @@ func _open_randomizer(page: String, sec: Dictionary) -> void:
 			return
 
 
+# The list of a species row; what another species row already holds is shown with the reason and cannot be taken
+func _open_species(r: Dictionary) -> void:
+	if r.get("locked", false):
+		return
+	var e: Dictionary = r.entry
+	var taken := {}
+	var why := [Lang.t("Already in the first ball"), Lang.t("Already in the second ball"), Lang.t("Already in the third ball")]
+	for i in why.size():
+		var other: Dictionary = scr.settings.entry("starter_%d" % (i + 1))
+		if other.is_empty() or other.id == e.id:
+			continue
+		var nat := int(_shown(other))
+		if nat > 0:
+			taken[nat] = why[i]
+	SpeciesPicker.open(scr, Lang.t(e.label), scr.settings.rom_file, scr.settings.rom_game, int(_shown(e)), taken,
+		func(nat: int): _commit(r, nat))
+
+
 # The badge of a row: whose the option is (spec (c): This device, Only you, Save file, Host decides, Hack decides)
 func _scope_text(e: Dictionary, owned: bool) -> String:
 	if owned:
@@ -616,6 +661,15 @@ func _reset_page(page: String) -> void:
 	for e in _entries(page):
 		if not scr.rows[e.id].get("locked", false) and _differs(e, _shown(e)):
 			scr._commit(scr.rows[e.id], e.default)
+	if page == scr.PAGE_MYGAME: # the cards of the page that are not in the catalog
+		for e in ExtrasPrefs.on_page(page):
+			scr._change_extras(e.id, e.default)
+		for e in UiPrefs.rows(["achievement_toasts"]):
+			UiPrefs.set_value(e.id, e.default)
+		scr.cfg.set_value("achievements", "on", true)
+		preload("res://portal.gd").save_cfg(scr.cfg, scr.config_path)
+		scr.achievements_changed.emit(true)
+		scr._later(scr._refill_page.bind(page))
 
 
 # What a row shows: a guest sees the host's real value of a shared setting, anyone else their own

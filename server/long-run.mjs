@@ -2,10 +2,14 @@
 
 // Hours of play over bad connections: rooms that live long, players reset, half-open or gone for a while and back, a few voice
 // pairs, and one report a minute. The relay runs in its own process on loopback.
-//   node server/long-run.mjs        MINUTES=60  ROOMS=12  VOICE_PAIRS=3  SEED=1  REPORT_S=60
-// Exit: 0 clean; 1 the relay lost, doubled or reordered a delivery it had taken, or a player could not get back; 2 the only losses
-// are deliveries the relay never answered `ga`, although their sender keeps sending them until it does.
+//   node server/long-run.mjs        MINUTES=60  ROOMS=12  VOICE_PAIRS=3  SEED=1  REPORT_S=60  SILENT_S=10
+// Exit: 0 clean; 1 the relay lost, doubled or reordered a delivery it had taken, a player could not get back, or a voice pair was
+// closed or not heard for SILENT_S seconds; 2 the only losses are deliveries the relay never answered `ga`, although their sender
+// keeps sending them until it does. `held up` is the longest time in the minute that the relay's process and this one (the players and
+// their bad lines) did not get to run: a player's failure in a minute where this one was held up for seconds says nothing of the relay.
+// BREAK_VOICE=closed or silent spoils the first voice pair after 2 s, to see that the run ends red.
 import dgram from 'node:dgram';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createBadNetwork, createBadUdp, Player, random, wait } from './bad-network.mjs';
@@ -15,6 +19,12 @@ const ROOMS = Number(process.env.ROOMS ?? 12);
 const VOICE_PAIRS = Number(process.env.VOICE_PAIRS ?? 3);
 const SEED = Number(process.env.SEED ?? 1);
 const REPORT_S = Number(process.env.REPORT_S ?? 60);
+const SILENT_S = Number(process.env.SILENT_S ?? 10);
+const BREAK_VOICE = process.env.BREAK_VOICE ?? '';
+const held = monitorEventLoopDelay({ resolution: 20 });
+held.enable();
+// the longest hold-up of this process since the last call, in ms
+const heldUp = () => { const ms = Math.round(held.max / 1e6); held.reset(); return ms; };
 
 if (process.argv[2] === '--relay') await relayProcess();
 else await main();
@@ -27,9 +37,11 @@ async function relayProcess() {
   const relay = createServer({ voice, statsMs: 0 });
   relay.server.listen(0, '127.0.0.1', () => process.send({ port: relay.server.address().port, voicePort: voice.port }));
   process.on('message', () => {
+    const loop = heldUp(); // before the collections asked for here
     global.gc(); global.gc();
     const m = process.memoryUsage();
-    process.send({ rss: m.rss, heap: m.heapUsed, ...relay.kept() });
+    process.send({ rss: m.rss, heap: m.heapUsed, shed: voice.stats.dropRate, loop, ...relay.kept() });
+    held.reset();
   });
   process.on('disconnect', () => process.exit(0));
 }
@@ -122,10 +134,11 @@ async function main() {
       p.say({ t: 'voice' });
       const { token } = await asked;
       const u = dgram.createSocket('udp4');
-      const e = { u, got: 0, ack: false, packet: (type, seq) => { const b = Buffer.alloc(100); b[0] = 1; b[1] = type; b.write(token, 2, 'hex'); b.writeUInt16BE(seq & 0xffff, 18); return b; } };
-      u.on('message', (b) => { if (b[1] === 0x82) e.ack = true; else e.got++; });
+      const e = { u, got: 0, ack: false, number: Buffer.alloc(0), packet: (type, seq) => { const b = Buffer.alloc(100); b[0] = 1; b[1] = type; b.write(token, 2, 'hex'); b.writeUInt16BE(seq & 0xffff, 18); return b; } };
+      u.on('message', (b) => { if (b[1] !== 0x82) e.got++; else if (b.length > 5) e.number = Buffer.from(b.subarray(5)); else e.ack = true; });
+      const hello = () => Buffer.concat([e.packet(2, 0).subarray(0, 20), e.number]);
       await new Promise((r) => u.bind(0, '127.0.0.1', r));
-      for (let i = 0; !e.ack && i < 20; i++) { u.send(e.packet(2, 0), udp.port, '127.0.0.1'); await wait(300); }
+      for (let i = 0; !e.ack && i < 20; i++) { u.send(hello(), udp.port, '127.0.0.1'); await wait(300); }
       ends.push(e);
     }
     const v = { udp, players, ends, sent: 0, base: { ...udp.stats } };
@@ -135,8 +148,32 @@ async function main() {
       for (; due <= Date.now(); due += 20) ends[0].u.send(ends[0].packet(1, v.sent++), udp.port, '127.0.0.1');
     }, 10);
     voices.push(v);
+    // closed: the relay put the room away, dropped a line or took a seat out of the voice chat. Said once, when it happens
+    const name = `voice pair ${n}`;
+    for (const p of players) {
+      p.waiting.add({ test: (m) => m.t === 'closed' || m.t === 'error' || (m.t === 'voice' && m.off),
+        ok: (m) => { if (!v.over) fail(`${name}: ${p.name} was closed: ${JSON.stringify(m)}`); } });
+    }
+    // not heard: SILENT_S turns of a second in a row in which the talker sent and nothing arrived. Turns, not time: a process that
+    // was held up counts one
+    let last = { sent: v.sent, got: ends[1].got };
+    let silent = 0;
+    v.watch = setInterval(() => {
+      const heard = ends[1].got > last.got;
+      if (heard && silent >= SILENT_S) console.log(`${name} is heard again`);
+      if (heard) silent = 0;
+      else if (v.sent > last.sent && ++silent === SILENT_S) fail(`${name} is not heard: nothing for ${SILENT_S} s, ${last.got} packets before`);
+      last = { sent: v.sent, got: ends[1].got };
+    }, 1000);
+    if (n === 0 && BREAK_VOICE) {
+      setTimeout(() => {
+        if (BREAK_VOICE === 'closed') players[1].say({ t: 'voice', off: true });
+        else ends[0].packet = () => Buffer.from([0]); // sent, and the forwarder drops it
+      }, 2000);
+    }
   }
-  // what left the talker, what the bad path took and added, and what was heard; `gone` is what nothing explains
+  // what left the talker, what the bad path took and added, and what was heard. A talker that stalled (a busy machine) sends what it owes
+  // at once, and the forwarder's rate cap sheds what passes its burst. What is left over is on its way: 50 packets/s a pair, 0.1 to 0.2 s
   const voiceTotals = () => voices.reduce((a, v) => {
     const d = (k) => v.udp.stats[k] - v.base[k];
     a.sent += v.sent;
@@ -182,7 +219,7 @@ async function main() {
     console.log(`${label}  rss ${Math.round(u.rss / 1048576)} MB heap ${(u.heap / 1048576).toFixed(1)} MB  rooms ${u.rooms}  queued ${u.queued}  sockets ${u.sockets}  ` +
       `deliveries sent ${c.sent} received ${c.got}  lost ${c.lost}  overtaken ${c.overtaken}  doubled ${c.doubled}  reordered ${c.reordered}` +
       `${final ? `  cut on the way up ${c.uplink}` : ''}  faults ${total.faults} returns ${total.returns} slowest ${total.slowest} ms  ` +
-      `voice sent ${v.sent} heard ${v.heard} unexplained ${v.expected - v.heard}`);
+      `voice sent ${v.sent} heard ${v.heard} shed by the rate cap ${u.shed} unexplained ${v.expected - v.heard - u.shed}  held up relay ${u.loop} ms players ${heldUp()} ms`);
     return c;
   }
 
@@ -197,7 +234,7 @@ async function main() {
   stop = true;
   clearInterval(timer);
   await Promise.all(playing);
-  for (const v of voices) { clearInterval(v.timer); clearInterval(v.beat); }
+  for (const v of voices) { v.over = true; clearInterval(v.timer); clearInterval(v.beat); clearInterval(v.watch); }
   // the lines are good again from here: every player asks once more for what waits for it, and the queues drain
   for (const room of rooms) {
     for (const seat of room.seats) {
@@ -208,7 +245,7 @@ async function main() {
   const c = await report('[end]', true);
   const lostByRelay = c.lost + c.overtaken + c.doubled + c.reordered;
   const code = lostByRelay || total.failures.length ? 1 : c.uplink ? 2 : 0;
-  console.log(code === 0 ? 'clean' : code === 1 ? `FAILED: ${lostByRelay} deliveries lost, doubled or reordered by the relay, ${total.failures.length} failed returns, ${c.uplink} cut on the way up`
+  console.log(code === 0 ? 'clean' : code === 1 ? `FAILED: ${lostByRelay} deliveries lost, doubled or reordered by the relay, ${total.failures.length} failures of players or voice pairs, ${c.uplink} cut on the way up`
     : `FAILED (protocol, not the relay): ${c.uplink} deliveries cut on the way up never arrived`);
   for (const v of voices) { v.udp.close(); for (const e of v.ends) e.u.close(); for (const p of v.players) p.drop(); }
   for (const r of rooms) for (const s of r.seats) s.player.drop();

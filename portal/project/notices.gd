@@ -22,7 +22,33 @@ const REPLACED := ["D13", "D14", "D15", "D16", "D17", "D54"]
 const REASONS := ["no_activity", "permission", "incompatible", "timeout", "declined", "no_host", "lost", "cancelled", "other"]
 # The dialogs by id, for the checks
 const IDS := ["N1", "N2", "N3", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17", "D18", "D19", "D20",
-	"D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D45", "D46", "D47", "D48", "D49", "D50", "D51", "D52", "D53", "D54", "D55", "D56"]
+	"D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34", "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D45", "D46", "D47", "D48", "D49", "D50", "D51", "D52", "D53", "D54", "D55", "D56", "D57", "D58"]
+
+
+## "Is this <name>?", in the dialog and in the Menu's requests
+static func who_title(who: String, back := false) -> String:
+	if back:
+		return Lang.t("Go back to the older saves with %s?") % who if who != "" else Lang.t("Go back to your older saves together?")
+	return Lang.t("Is this %s?") % who if who != "" else Lang.t("Is this the partner you have saves with?")
+
+
+## back: the question is about going back to the saves of before; risk: this device has the proof of the saves, and the other could not
+## show it (docs/protocol.md "Pair proof", "The way back")
+static func who_body(risk := false, back := false) -> String:
+	var said := back_body() if back else Lang.t("The app could not check who this is. That can happen after an update. If this is the partner you share these saves with, press Yes and you both go on with them. Nothing is saved together until you answer.")
+	if not risk:
+		return said
+	var careful := Lang.t("Careful: the other device could not show the proof of these saves. It may be an old copy of your partner's device, or somebody else. Say yes only after you have checked with your partner by voice or chat.")
+	return careful + "\n\n" + said if back else careful
+
+
+static func back_body() -> String:
+	return Lang.t("If everybody says yes, all games load the newest of those saves. The game you play now is saved first, and you can come back to it.")
+
+
+## Its answers: [yes, no]
+static func who_answers(back := false) -> Array:
+	return [Lang.t("Yes, go back"), Lang.t("No, stay here")] if back else [Lang.t("Yes, it is them"), Lang.t("No, somebody else")]
 
 
 static func _a(key: String, text: String, kind := "", cancel := false) -> Dictionary:
@@ -164,6 +190,8 @@ static func from_event(ev: Dictionary) -> Dictionary:
 			return {"id": "D21", "p": {"mine": int(ev.get("mine", 0)), "theirs": int(ev.get("theirs", 0))}}
 		"load_asked":
 			return {"id": "D22", "p": {"who": str(ev.get("who", "")), "label": str(ev.get("label", ""))}}
+		"who_asked":
+			return {"id": "D57", "p": {"who": str(ev.get("who", "")), "risk": ev.get("risk", false) == true, "back": ev.get("back", false) == true}}
 		"not_possible":
 			return {"note": not_possible(str(ev.get("op", "")), str(ev.get("why", "")))}
 		"achievement": # An unlock (achievements_store.gd), told in the one-line notice that goes with the others
@@ -292,6 +320,9 @@ static func spec(id: String, p := {}) -> Dictionary:
 			elif p.get("online", false): # a server on the internet, not the partner's device
 				t = Lang.t("Could not reach the server")
 				match str(p.get("why", "")):
+					"no_server":
+						t = Lang.t("No game server set")
+						b = Lang.t("Games over the internet meet on a game server. Write its address in Settings > Network, or play a Local game without internet.")
 					"dns":
 						b = Lang.t("The server's name was not found. Check the server address and your internet connection.")
 					"no_answer":
@@ -321,6 +352,8 @@ static func spec(id: String, p := {}) -> Dictionary:
 				t = Lang.t("Lost the connection to your partner")
 				b = Lang.t("A short network cut mends itself. If your partner closed the app, quit to the menu; then you both choose Continue and go back to your last save together.")
 			acts = [_a("wait", Lang.t("Keep trying"), "primary", true), _a("quit", Lang.t("Quit to menu"))]
+			if p.get("report", false): # a game is running: the report holds its picture and these words
+				acts.insert(1, _a("report", Lang.t("Report a problem")))
 		"D18":
 			t = Lang.t("Nothing was saved")
 			b = Lang.t("Your partner's game was busy (a battle or a menu).")
@@ -346,6 +379,15 @@ static func spec(id: String, p := {}) -> Dictionary:
 			t = Lang.t("%s wants to go back to a save") % str(p.get("who", ""))
 			b = Lang.t("If you load %s, both games, yours too, go back to that point. What you did after it is undone.") % str(p.get("label", ""))
 			acts = [_a("load", Lang.t("Load it"), "primary"), _a("cancel", Lang.t("Not now"), "", true)]
+		"D57": # the partner could not show to be the one of these saves (docs/protocol.md "Pair proof"): only the player knows
+			var back: bool = p.get("back", false) == true
+			t = who_title(str(p.get("who", "")), back)
+			b = who_body(p.get("risk", false) == true, back)
+			acts = [_a("yes", who_answers(back)[0], "primary"), _a("no", who_answers(back)[1]), _a("cancel", Lang.t("Not now"), "", true)]
+		"D58":
+			t = Lang.t("Start new saves with this player?")
+			b = Lang.t("You will not go on from your shared saves now. They stay on this device. If this was your partner after all, you can both go back to them later: Menu, Saves.")
+			acts = [_a("no", Lang.t("Start new saves"), "primary"), _a("cancel", Lang.t("Back"), "", true)]
 		"D23":
 			t = Lang.t("This phone could not open its Wi-Fi")
 			b = hotspot_body(str(p.get("code", "other")))
@@ -375,7 +417,8 @@ static func spec(id: String, p := {}) -> Dictionary:
 		"D29":
 			t = Lang.t("The other device did not answer")
 			steps = [Lang.t("Check that the other device still shows the game."), Lang.t("Check that both are on the same Wi-Fi."),
-				Lang.t("Some home routers keep the devices on them apart (often the case on a guest network): then join the host phone's own Wi-Fi by scanning its code.")]
+				Lang.t("Some home routers keep the devices on them apart (often the case on a guest network): then join the host phone's own Wi-Fi by scanning its code."),
+				Portal.firewall_step()]
 			b = "\n".join(PackedStringArray(steps))
 			acts = [_a("retry", Lang.t("Look again"), "primary"), _a("scan", Lang.t("Scan its code again")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D30":
@@ -556,7 +599,7 @@ static func open(id: String, owner: Variant, p := {}, handlers := {}) -> Control
 		opts["details"] = str(p.details)
 	if p.get("interrupts", false) == true: # it comes up in the middle of a game
 		opts["interrupts"] = true
-	if id == "D22": # its main answer undoes what both played since that save
+	if id == "D22" or id == "D57" or id == "D58": # its main answer undoes what both played since that save; or hands the friend's saves to whoever is here
 		opts["start"] = "cancel"
 	var body: String = sp.body
 	if not sp.steps.is_empty():

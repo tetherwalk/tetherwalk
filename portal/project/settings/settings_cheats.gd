@@ -383,7 +383,7 @@ func profile_plan(id: String) -> Dictionary:
 
 
 func _set_preset(id: String) -> void:
-	var want: String = id if Profiles.find(id).get("challenge", false) else ""
+	var want: String = Profiles.preset_of(id)
 	var was = scr.settings.preset
 	if scr.settings.preset != want or scr.settings.profile != id:
 		scr.settings.preset = want
@@ -398,6 +398,9 @@ func _set_preset(id: String) -> void:
 # names the most of them, "Original" last (every other profile also holds most defaults)
 func profile_in_force() -> Dictionary:
 	var list = Profiles.available(_cheats_on(), scr.settings.lacks, _rnd_closed())
+	var last: String = scr.settings.profile
+	if scr.settings.preset != "" and Profiles.preset_of(last) == scr.settings.preset and list.any(func(p): return p.id == last):
+		return {"id": last, "exact": scr.profile_plan(last).changes.is_empty()} # the profile picked, the challenge itself or one that counts as it
 	if scr.settings.preset != "" and list.any(func(p): return p.id == scr.settings.preset):
 		return {"id": scr.settings.preset, "exact": scr.profile_plan(scr.settings.preset).changes.is_empty()}
 	if scr.settings.profile != "" and list.any(func(p): return p.id == scr.settings.profile): # the profile applied last (Recommended, Easy...)
@@ -425,7 +428,7 @@ func profile_now_text() -> String:
 
 # True when the profile's options already hold its values (and the preset it names is already the active one): nothing to apply
 func profile_applied(id: String) -> bool:
-	var want: String = id if Profiles.find(id).get("challenge", false) else ""
+	var want: String = Profiles.preset_of(id)
 	return scr.profile_plan(id).changes.is_empty() and scr.settings.preset == want
 
 

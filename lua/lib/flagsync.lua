@@ -33,7 +33,7 @@ Sync.__index = Sync
 --- Creates a change detector with no snapshot.
 ---@return table
 function M.new()
-  return setmetatable({ fb = nil, vv = nil }, Sync)
+  return setmetatable({ fb = nil, vv = nil, live = {} }, Sync)
 end
 
 --- Compares memory with the last snapshot. Returns (flags, vars): lists of {id, value} / {idx, value}
@@ -101,6 +101,56 @@ function Sync:apply(fch, vch, io)
     end
   end
   return n
+end
+
+-- The join merge weighs the partner's snapshot, and that one may be older than what either player has written since it was made: it
+-- was on its way (a slow connection), or waited here for the end of a battle. Merged as it is, it would give this game back a value the
+-- partner has already replaced with the live write, and both scans would call their own value settled. So from the hello until a
+-- partner's snapshot is merged, the live writes, sent or taken, are noted, and the snapshot is weighed as it would read with them in.
+-- `k`: the partner's seat in a trio, nil in a pair.
+
+--- Starts noting the live writes for k's next snapshot; goes on with what is noted when it already does.
+---@param k integer?
+function Sync:open(k)
+  k = k or "p"
+  self.live[k] = self.live[k] or { f = {}, v = {} }
+end
+
+--- Forgets what was noted for k's next snapshot: that snapshot is of another connection, or of another game than the one noted.
+---@param k integer?
+function Sync:close(k) self.live[k or "p"] = nil end
+
+--- Notes live writes, sent or taken, in their order (the last one of a flag or var stands).
+---@param fch table[]
+---@param vch table[]
+function Sync:note(fch, vch)
+  for _, l in pairs(self.live) do
+    for _, c in ipairs(type(fch) == "table" and fch or {}) do
+      if type(c) == "table" and is_int(c[1]) and (c[2] == 0 or c[2] == 1) and policy.flag(c[1]) ~= 0 then l.f[c[1]] = c[2] end
+    end
+    for _, c in ipairs(type(vch) == "table" and vch or {}) do
+      if type(c) == "table" and is_int(c[1]) and is_int(c[2]) and c[2] >= 0 and c[2] <= 0xFFFF and policy.var(c[1]) then l.v[c[1]] = c[2] end
+    end
+  end
+end
+
+--- k's snapshot with the live writes noted since put in, about to be merged: nothing more is noted for it.
+---@param k integer?
+---@param raw_flags string
+---@param raw_vars string
+---@return string flags
+---@return string vars
+function Sync:settle(k, raw_flags, raw_vars)
+  local l = self.live[k or "p"]
+  self:close(k)
+  if not l or #raw_flags ~= M.FLAG_BYTES or #raw_vars ~= M.VAR_BYTES then return raw_flags, raw_vars end
+  local f, v = { raw_flags:byte(1, -1) }, { raw_vars:byte(1, -1) }
+  for id, x in pairs(l.f) do
+    local b, n = id // 8 + 1, id % 8
+    f[b] = (f[b] & ~(1 << n)) | (x << n)
+  end
+  for i, x in pairs(l.v) do v[i * 2 + 1], v[i * 2 + 2] = x & 0xFF, x >> 8 end
+  return string.char(table.unpack(f)), string.char(table.unpack(v))
 end
 
 --- A partner's write held for this game's copy of a shared scene (lib/coop.lua "flags") goes stale once this game writes the same

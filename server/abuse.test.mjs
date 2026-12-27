@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from './server.mjs';
 import { createTlsListener } from './tls.mjs';
-import { createVoiceForwarder, IN_HEADER, T_AUDIO, T_AUDIO_OUT, T_HELLO, VERSION } from './voice.mjs';
+import { createVoiceForwarder, IN_HEADER, T_AUDIO, T_AUDIO_OUT, T_HELLO, T_HELLO_ACK, VERSION } from './voice.mjs';
 
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 async function until(ok, ms = 3000) { for (const end = Date.now() + ms; Date.now() < end; await wait(10)) if (ok()) return true; return ok(); }
@@ -132,13 +132,24 @@ test('voice: asking for new tokens brings no new burst', async (t) => {
   b.say({ t: 'voice' });
   const first = await b.next('voice');
   const port = v.port ?? first.port;
-  to.send(packet(T_HELLO, first.token), port, '127.0.0.1');
-  await wait(100);
+  // hello, and again with the number the online forwarder asks back (the app's own relay asks for none)
+  const hello = (u, token) => new Promise((ok) => {
+    const on = (m) => {
+      if (m[1] !== T_HELLO_ACK) return;
+      if (m.length > 5) { u.send(Buffer.concat([packet(T_HELLO, token), m.subarray(5)]), port, '127.0.0.1'); return; }
+      u.off('message', on);
+      ok();
+    };
+    u.on('message', on);
+    u.send(packet(T_HELLO, token), port, '127.0.0.1');
+  });
+  await hello(to, first.token);
   const start = Date.now();
   for (let i = 0; i < 20; i++) {
     a.say(i % 2 ? { t: 'voice' } : '{"t":"voice","off":true}\n{"t":"voice"}');
     let m;
     do m = await a.next('voice'); while (!m.token);
+    await Promise.race([hello(from, m.token), wait(100)]); // the cap may shed the hello too
     for (let k = 0; k < 25; k++) from.send(packet(T_AUDIO, m.token), port, '127.0.0.1');
     await wait(10);
   }

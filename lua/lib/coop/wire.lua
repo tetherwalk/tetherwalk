@@ -10,12 +10,13 @@
 --   pb pb_ok pb_no pc    a pair battle request, its answers, and its cancellation
 --   vl ps pm iu lq la cs ct pk    the pair battle's turn traffic (lib/pair.lua); pk is its keepalive
 --   tq ta tn tp tr tc tk tz       trades (lib/trade.lua); sg sr sv sx are the joint save's asks and answers (coop/save.lua)
---   tm ts th ig          the screen sync of a new game's intro (lib/screen.lua), with a `k` on "ta"; tb: a box pressed; te: a shared scene ended
+--   tm ts th ig          the screen sync of a new game's intro (lib/screen.lua), with a `k` on "ta"; tb: a box pressed; te: a shared scene ended; td: what a seat of three back from a cut is told
 --   gf                   a delivery for both players (lib/gifts.lua); rd: the story digest {h, p}; sd: the joint save counter
 --   ru ro rt             the host's shared rules, its own-randomizer mode bits and seed, and its randomizer flags and trainer id
 --   rq ra                a change of a shared setting asked of the host, and its answer
 --   ck                   the partner's checkpoint label, applied once both games hold it
 --   kl kp kq ky kg kn kd kw kz kx ku joint checkpoints (coop/checkpoint.lua)
+--   kv kk                the proof that a partner is the one of a saved pair, and the pair's secret (coop/pairproof.lua)
 --   sc sk                the starter screen's pick and the exclusive-pick claims
 --   zq zr zg zx zn zu zb the story lock-step: shared scene k asked, answered, started, ended, and the rollback
 --   iv iy ix sf sf_no    story invitations and the follow crossings through a story warp (coop/leash.lua)
@@ -44,7 +45,8 @@ local FROM_PEER = { pos = true, flags = true, state = true, pb = true, pb_ok = t
   away = true } -- the reserve's commands (lib/coop_reserve.lua)
 for t in pairs(trade.TYPES) do FROM_PEER[t] = true end
 -- joint checkpoints (Coop:_cp_on_msg)
-local CP_TYPES = { kl = true, kp = true, kq = true, ky = true, kg = true, kn = true, kd = true, kw = true, kz = true, kx = true, ku = true }
+local CP_TYPES = { kl = true, kp = true, kq = true, ky = true, kg = true, kn = true, kd = true, kw = true, kz = true, kx = true, ku = true, kr = true, kv = true,
+  kk = true }
 -- the messages that carry the sender's build and ROM (Coop:_peer_ident). With another ROM nothing else of the partner's
 -- is taken; with another build the pair plays on with checkpoints off.
 local IDENT = { hi = true, kl = true, kp = true, kn = true }
@@ -59,7 +61,7 @@ FROM_PEER.rt, CP_THROUGH.rt = true, true
 -- the sender's fast-forward factor, a setting too: it may arrive before the new game's "hi"
 CP_THROUGH.ff = true
 -- what a duo takes without the partner checks (the scene barrier's presses and ends) but a trio needs the seat of
-local TRIO_SEAT = { tb = true, te = true }
+local TRIO_SEAT = { tb = true, te = true, td = true }
 return {
   FROM_PEER = FROM_PEER,
   CP_TYPES = CP_TYPES,

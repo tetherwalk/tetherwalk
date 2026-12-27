@@ -103,10 +103,10 @@ func one(g: String, sha: String, pid: String) -> void:
 	for c: Dictionary in p.changes:
 		var e: Dictionary = s.entry(c.id)
 		if s.is_shared(c.id) or (e.get("group", "") == "rules" and e.get("live", false)):
-			if not core.lua.has('coop.client:set_rule("%s", %s)' % [c.id, Portal.to_lua(s.level_gets(c.id, c.to))]):
+			if not core.lua.has('coop.client:set_rule("%s", %s)' % [c.id, Portal.to_lua(s.level_gets(c.id, c.to))]): # a limited opponent level goes out as the level the game plays
 				missing.append(c.id)
 	ok("reaches_the_running_game_" + tag, missing.is_empty(), str(missing))
-	ok("preset_" + tag, s.preset == (pid if Profiles.find(pid).get("challenge", false) else ""), s.preset)
+	ok("preset_" + tag, s.preset == Profiles.preset_of(pid), s.preset) # a challenge itself, or the one the profile counts as
 	# (b) close and reopen: the same values, the card names the profile
 	main._close_game_settings()
 	main._open_game_settings()

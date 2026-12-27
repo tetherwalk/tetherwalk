@@ -13,7 +13,8 @@ const turn = () => new Promise((r) => setImmediate(r));
 import { mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from '../../server/server.mjs';
-import { Emu, LUA_MAIN, KEY, SETTLE } from './emu.mjs';
+import { Emu, LUA_MAIN, KEY, SETTLE, TLS_ROOM } from './emu.mjs';
+import { tlsRoom } from './tlsroom.mjs';
 import { pos, holdFrames } from './game.mjs';
 import { sym, K } from './addr.mjs';
 import { NetSim, netConfig } from './netsim.mjs';
@@ -53,6 +54,8 @@ export function savedOnDisk(path) {
 
 let warnedHost = false;
 
+export const BENCH_RELAY = { maxMsgPerSec: 0 };
+
 export class Duo {
   // savA / savB: the .sav each emulator keeps (a game saved on one run and continued on the next; default a blank flash)
   // checkpoints: joint checkpoints on in both (the portal's default; false = off; 'keep' = on, with the files an earlier run left in cp/, as the portal keeps them between sessions)
@@ -64,9 +67,12 @@ export class Duo {
     if (extHost) {
       d.serverHost = extHost; d.serverPort = Number(extPort || 7777);
     } else {
-      d.srv = createServer({ log: (m) => { d.serverLog.push(m); } });
+      // TLS_ROOM: with the relay image's room code and viewer secret, and reached over TLS as an online room is
+      const online = TLS_ROOM ? { codeLength: 6, requireViewKey: true } : {};
+      d.srv = createServer({ log: (m) => { d.serverLog.push(m); }, ...BENCH_RELAY, ...online });
       await new Promise((res) => d.srv.server.listen(0, '127.0.0.1', res));
       d.serverHost = '127.0.0.1'; d.serverPort = d.srv.server.address().port;
+      if (TLS_ROOM) { d.tls = await tlsRoom(d.srv.onConnection); d.serverPort = d.tls.port; }
     }
     [d.A, d.B] = await Promise.all([Emu.start({ name: 'A', scripts, sav: savA }), Emu.start({ name: 'B', scripts, sav: savB })]);
     // each emulator talks to the server through its own network leg (simulated or direct): d.portOf(emu)
@@ -199,6 +205,8 @@ export class Duo {
     if (this.pumper) clearInterval(this.pumper);
     if (this.cfg && !this.quiet) console.log(`  (${this.net.summary()})`);
     this.net.close();
+    if (this.tls && !this.quiet) console.log(`  (${this.tls.summary()})`);
+    this.tls?.close();
     await Promise.allSettled(this.all.map((e) => e.close()));
     this.srv?.server.close();
     this.srv?.server.closeAllConnections?.();

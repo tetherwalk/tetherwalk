@@ -44,6 +44,7 @@ function M.plan(me, remote, obj, viewer, extra, gfx_override)
   end
   if obj.gfx and obj.gfx ~= gfx then return { cmd = CMD.REMOVE, obj = obj.id } end -- another character: again
   if obj.var ~= remote.var then return { cmd = CMD.REMOVE, obj = obj.id } end -- another avatar state (bike, surf, dive): again, with its info
+  if obj.look ~= remote.look then return { cmd = CMD.REMOVE, obj = obj.id } end -- another skin tone (lib/skin.lua): again, with its palette
   if obj.moving then return nil end
   local dx, dy = remote.x - obj.x, remote.y - obj.y
   local dist = math.abs(dx) + math.abs(dy)
@@ -244,7 +245,7 @@ end
 ---@return boolean replaying
 ---@return boolean? reset
 function M.replay(q, obj, me, remote, gq, run_anim, here)
-  if not (obj and remote) or remote.group ~= me.group or remote.map ~= me.map or obj.var ~= remote.var then
+  if not (obj and remote) or remote.group ~= me.group or remote.map ~= me.map or obj.var ~= remote.var or obj.look ~= remote.look then
     return nil, false, true
   end
   if not q then return nil, false end

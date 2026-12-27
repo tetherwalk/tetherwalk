@@ -93,6 +93,7 @@ end
 function Coop:checkpoints(root, opts)
   opts = type(opts) == "table" and opts or {}
   self.cp = checkpoint.open(root, opts.fs, opts.pair)
+  self:_pp_open(opts)
   self:_ob_open(root, self.cp.fs) -- deliveries an earlier run left unanswered
   self.trade:open(root, self.cp.fs) -- and its journal of exchanges
   if self.cp.damaged then
@@ -321,7 +322,9 @@ function Coop:_cp_hello()
   -- a new link with the host: a load asked over the last one may never be answered (its app restarted), so it can be asked again
   if self.cp_mine then self.cp_mine, self.cp_rev = nil, self.cp_rev + 1 end
   self.cp_pre = nil
-  self:send(self:_with_ident({ t = "kl", p = self.cp:announce(), l = self.ingame and self.life or nil, s = self.cp_peer_life,
+  self:_wb_reset()
+  local p, q, v = self:_pp_tell()
+  self:send(self:_with_ident({ t = "kl", p = p, q = q, v = v, l = self.ingame and self.life or nil, s = self.cp_peer_life,
     a = self.cp:alone_since() or nil, w = self.cp_prefer, n = self.ingame and self:_n() or nil }))
   self.cp_prefer = nil -- a choice made before entering is used once
 end
@@ -440,7 +443,8 @@ function Coop:_cp_on_hello(msg)
   if load and load ~= want and not self:_cp_can_load() then
     self.cp_hold, load = { id = load, label = label_of(cp:find(p, load)) }, nil
   end
-  self:send(self:_with_ident({ t = "kp", p = p, ids = ids, load = (load or out) and true or nil }))
+  self:send(self:_with_ident({ t = "kp", p = p, ids = ids, load = (load or out) and true or nil, nw = self.pp_new == p or nil,
+    bf = self:_wb_list() }))
   self.cp_rev = self.cp_rev + 1
   if out then
     self:_cp_send_load(out.id, out.label)
@@ -448,7 +452,7 @@ function Coop:_cp_on_hello(msg)
   elseif load then
     local e, k = cp:find(p, load)
     self.env.log("checkpoint: both games load " .. load)
-    local ok, why = self:_cp_begin_load(load, label_of(e, k), true, load == want)
+    local ok, why = self:_cp_begin_load(load, label_of(e, k), msg.late ~= true, load == want)
     if not ok and why ~= "refused" then self:dbg("load failed: " .. tostring(why)); self:event("load_failed", { why = "failed", id = load }, "note.cp_load_fail") end
   elseif not id and not self.peer_bad then
     self:_cp_due("start")
@@ -456,6 +460,12 @@ function Coop:_cp_on_hello(msg)
   local w = type(msg.w) == "string" and msg.w or nil
   if not load and w and self.cp_both[w] then self:_cp_ask(w) end -- the guest picked a save before entering
 end
+
+--- The label of checkpoint `id` of pair p, for a load that is held.
+---@param p string
+---@param id string
+---@return string
+function Coop:_cp_label(p, id) return label_of(self.cp:find(p, id)) end
 
 --- Host: a guest's request to load `id` waits for this player's answer (the Saves screen).
 ---@param id string
@@ -478,7 +488,8 @@ end
 function Coop:_cp_take(o)
   if self.cp_fresh then -- a NEW GAME's first checkpoint: a pair of its own, the old one's saves stay as they are
     self.cp_fresh, self.cp_pair, self.cp_both, self.cp_peer_seq = nil, random_pair(), {}, 0
-    self:send(self:_with_ident({ t = "kp", p = self.cp_pair, ids = {} }))
+    self:_pp_fresh(self.cp_pair)
+    self:send(self:_with_ident({ t = "kp", p = self.cp_pair, ids = {}, bf = self:_wb_list() }))
   end
   local s = math.random(1, 0x7FFFFFFF)
   local id = self.cp:next_id(self.cp_pair, self.cp_peer_seq)
@@ -531,7 +542,7 @@ end
 --- Guest: asks the host about every state still waiting for its "kg" (a message lost with the link, or this app restarted).
 function Coop:_cp_ask_waiting()
   for _, w in ipairs(self.cp.idx.wait or {}) do
-    if not (self.cp_in and self.cp_in.id == w.id) then self:send({ t = "ku", id = w.id, k = w.slot }) end
+    if not (self.cp_in and self.cp_in.id == w.id) and self:_pp_trusted(checkpoint.pair_of(w.id) or "") then self:send({ t = "ku", id = w.id, k = w.slot }) end
   end
 end
 
@@ -556,7 +567,7 @@ function Coop:_cp_begin_load(id, label, auto, manual)
     self:send({ t = "kg", s = o.s, id = o.id, ok = false })
     if o.slot then self:event("not_possible", { op = "save", why = "busy" }, "note.cp_no_save") end
   end
-  if self.cp_out or self.cp_load_out or self.cp_load_now then return false, "a save or a load is already under way" end
+  if self.cp_out or self.cp_load_out or self.cp_load_now or self.pp.turn then return false, "a save or a load is already under way" end
   if not self.cp:has(id) then return false, "that save is not on this device" end
   if self.peer_bad then return false, "your partner runs another version" end
   local ok, why = self:_cp_can_load()
@@ -638,7 +649,7 @@ end
 --- What a load also leaves behind, beyond _cp_forget (a rollback of one scene keeps these): the picks and waits in
 --- progress, a lost battle's pending go-back, an open starter card.
 function Coop:_cp_forget_load()
-  self.step_peer, self.step_seat, self.step_done, self.step_lost = {}, {}, nil, nil
+  self.step_peer, self.step_seat, self.step_end, self.step_done, self.step_lost = {}, {}, {}, nil, nil
   self.pick, self.ppark = nil, nil
   for _, st in pairs(self.pgs or {}) do st.pick, st.ppark = nil, nil end
   self.extras:forget_orders() -- a heal, repel or item asked for in that game
@@ -666,7 +677,7 @@ function Coop:_cp_forget()
   local sc = self.screen
   self.screen = screen.new(self.env.mem)
   self.screen.peer, self.screen.mode, self.screen.host, self.screen.conflict = sc.peer, sc.mode, sc.host, sc.conflict
-  self.screen.at = sc.at
+  self.screen.at, self.screen.peer_lm = sc.at, sc.peer_lm
   self.screen.saved = sc.saved
   self.ts_sent, self.sync, self.state_due, self.last_sent, self.pending_state = nil, flagsync.new(), true, nil, nil
   self.cp_was_scene = false
@@ -689,9 +700,11 @@ function Coop:_cp_keep(keep, away)
 end
 
 -- Every frame of the pair game: with the partner gone or not here yet, what is played here is what their load replaces, and the
--- game may not be still at that moment. One rolling copy in "before", which replaces only itself.
+-- game may not be still at that moment. One rolling copy in "before", which replaces only itself. The same while a question about the
+-- partner is open: no save of the two is made until it is answered.
 function Coop:_cp_away_tick()
-  if self.partner_present or not (self.cp_pair or self.cp_had) then self.cp_away_at = nil; return end
+  local open = self:_pp_open_question()
+  if self.partner_present and not open or not (self.cp_pair or self.cp_had or open) then self.cp_away_at = nil; return end
   local f = self.frame
   if not self.cp_away_at then self.cp_away_at = f + M.CP_AWAY_FIRST end
   if f < self.cp_away_at then return end
@@ -803,7 +816,8 @@ function Coop:_cp_do_load(id, label, probe, manual, only)
   local p = checkpoint.pair_of(id)
   if p and was > self:_n() then cp:set_back(p, was) end
   if p then -- the state file is still the one its build took: the entry keeps that build's fingerprint
-    cp:add_auto(p, { id = id, t = cp:now(), zone = e and e.zone or "", n = self:_n(), from = label, fp = e and e.fp })
+    -- after every other pair's saves: this is the game the next rejoin goes on with
+    cp:add_auto(p, { id = id, t = cp:after(p), zone = e and e.zone or "", n = self:_n(), from = label, fp = e and e.fp })
   end
   self.cp_last, self.cp_due = self.frame, nil
   self.cp_loaded_at, self.cp_away_at = self.frame, nil
@@ -827,10 +841,16 @@ function Coop:_cp_on_msg(t, msg)
   if not cp then return end
   local id = checkpoint.valid_id(msg.id) and msg.id or nil
   if t == "kl" then
-    if self.is_host then self:_cp_on_hello(msg) end
+    if self.is_host then self:_pp_hello(msg, 1, false, function(m) self:_cp_on_hello(m) end) end
+  elseif t == "kv" or t == "kk" then
+    self:_pp_on_msg(t, msg, self.trio and int(msg.from) or nil)
+  elseif t == "kr" then
+    self:_wb_on_msg(msg, self.trio and int(msg.from) or 1)
   elseif t == "kp" then
     if self.is_host or not checkpoint.valid_pair(msg.p) then return end
-    self.cp_pair, self.cp_both = msg.p, {}
+    if msg.nw == true then self.pp_new = msg.p end
+    self.cp_pair, self.cp_both, self.pp.prev = msg.p, {}, nil
+    self:_wb_told(msg.bf)
     for _, i in ipairs(type(msg.ids) == "table" and msg.ids or {}) do
       if checkpoint.valid_id(i) then self.cp_both[i] = true end
     end
@@ -854,6 +874,7 @@ function Coop:_cp_on_msg(t, msg)
     self.cp_out = nil
     local ok = msg.ok == true and self:_cp_still() and env_save(self, cp:tmp(o.id)) and cp:promote(o.id)
     local filed = ok and self:_cp_commit(o) -- before "kg": the guest files only what this game filed
+    if filed then self:_wb_note(o.id) end
     if msg.ok == true then self:send({ t = "kg", s = o.s, id = o.id, ok = filed and true or false }) end
     if not ok then
       cp.fs.remove(cp:tmp(o.id))
@@ -863,7 +884,8 @@ function Coop:_cp_on_msg(t, msg)
         else self:event("peer_busy", { slot = o.slot }, "note.cp_peer_busy") end
       end
     end
-    if o.load then self:_cp_send_load(o.load.id, o.load.label, o.load.man) end -- the load goes on with or without the save before it
+    if o.load and o.load.back then self:_wb_filed(o, filed)
+    elseif o.load then self:_cp_send_load(o.load.id, o.load.label, o.load.man) end -- the load goes on with or without the save before it
   elseif t == "kg" then -- guest: the host filed it too (or not)
     local i, wid = self.cp_in, nil
     if i and int(msg.s) == i.s then self.cp_in, wid = nil, i.id
@@ -890,14 +912,18 @@ function Coop:_cp_on_msg(t, msg)
       self.cp_load_now, self.cp_mine = { id = id, label = from, ack = true, man = msg.m == true, only = self.trio and int(msg.to) == self.seat }, nil
       self.cp_rev = self.cp_rev + 1
     else
+      if why == "busy" then self:_ff_asked() end
       self:send({ t = "kd", id = msg.id, ok = false, why = why })
     end
   elseif t == "kd" then -- host: the guest loaded it (or could not)
     local lo = self.cp_load_out
     if not lo or msg.id ~= lo.id then return end
     self.cp_load_out = nil
+    if msg.ok ~= true then self:_wb_loaded(msg.why or "the partner's load failed") end
     if msg.ok == true then
       self.cp_load_now = { id = lo.id, label = lo.label, man = lo.man }
+      -- the guest forgot its own load request on "kn": one still on the Saves screen here was asked of the game this load replaces
+      if self.cp_req then self.cp_req, self.cp_rev = nil, self.cp_rev + 1 end
       if self.cp_expect then self.cp_expect.armed = true end
     elseif msg.why == "refused" or msg.why == "broken" then -- of another build there: refused here too, the same notice
       self.cp_expect = nil
@@ -953,6 +979,7 @@ function Coop:_cp_tick()
     end
     if now.only then self.cp_expect = nil end -- the other two loaded it before: no new games of theirs to wait for
     if ok and self.is_host and self.trio then self:_trio_cp_here(now.id) end
+    if self.is_host then self:_wb_loaded(not ok and "the load failed" or nil) end
   end
   if self.trio and not self.cp_load_now then self.cp_load_now = self:_trio_cp_left() end
   local x, f = self.cp_expect, self.frame
@@ -960,7 +987,8 @@ function Coop:_cp_tick()
   if self.cp_out and f > self.cp_out.till then
     local o = self.cp_out
     self.cp_out = nil
-    if o.load then self:_cp_send_load(o.load.id, o.load.label, o.load.man)
+    if o.load and o.load.back then self:_wb_filed(o, false)
+    elseif o.load then self:_cp_send_load(o.load.id, o.load.label, o.load.man)
     elseif o.slot then self:event("peer_busy", { slot = o.slot }, "note.cp_peer_busy") end -- the player's own save: said
   end
   if self.cp_in and f > self.cp_in.till then self.cp_in = nil; self:_cp_ask_waiting() end
@@ -971,11 +999,16 @@ function Coop:_cp_tick()
     if lo.g then self:_trio_cp_unsaid(lo) end
     local lid, label, again, told = lo.id, lo.label, lo.again, lo.told
     self.cp_load_out, self.cp_expect = nil, nil
+    self:_wb_loaded("no answer")
     -- nobody picked it: still owed, asked again (given up, a trade cut between its two saves left one Pokemon in both games)
     if again then self.cp_hold = { id = lid, label = label, at = f + M.CP_BUSY_RETRY, told = true } end
     if not told then self:event("load_failed", { why = "no_answer", id = lid }, "note.cp_no_answer") end
   end
-  if self.is_host and self.cp_pair and self:_partner_ok() then
+  if self.is_host then self:_pp_tick() end
+  self:_pp_asks_tick()
+  self:_wb_tick()
+  if self.pp.turn then self.cp_last = f -- on the way to an older pair (lib/coop/pairback.lua): no autosave, and no other load
+  elseif self.is_host and self.cp_pair and self:_partner_ok() and self:_pp_proved() then
     local h, sc = self.cp_hold, self.screen
     -- a NEW GAME left by a reset for CONTINUE, before it was ever saved: the old game is back, and its pair with it
     if self.cp_fresh and not self.cp_fresh_saved and sc.chose == "continue" and not screen.in_speech(sc.where)
@@ -1085,13 +1118,13 @@ end
 function Coop:cp_save(k)
   k = int(k)
   if not self.cp or not k or k < 1 or k > checkpoint.SLOTS then return false, "no such slot" end
-  if not self:_partner_ok() or not self.cp_pair then return false, "slots save both games: play with your partner" end
+  if not self:_partner_ok() or not self:_pp_proved() then return false, "slots save both games: play with your partner" end
   if self.peer_bad then return false, "your partner runs another version" end
   if not self.is_host then
     self:send({ t = "kw", op = "save", k = k })
     return true
   end
-  if self.cp_out or self.cp_load_out or self.cp_load_now then return false, "a save or a load is already under way" end
+  if self.cp_out or self.cp_load_out or self.cp_load_now or self.pp.turn then return false, "a save or a load is already under way" end
   if not self:_cp_calm() then return false, "both of you must be walking around, with no menu, text or battle" end
   self:_cp_take({ slot = k })
   return true
@@ -1114,7 +1147,7 @@ function Coop:cp_load(id)
     return true
   end
   if self.peer_bad then return false, "your partner runs another version" end
-  if not self.cp_both[id] then return false, "your partner does not have that save" end
+  if not self:_pp_proved() or not self.cp_both[id] then return false, "your partner does not have that save" end
   local e, k = cp:find(self.cp_pair, id)
   if self.is_host then return self:_cp_begin_load(id, label_of(e, k), nil, true) end
   if self.cp_mine then return false, "your last request is still waiting" end
@@ -1149,15 +1182,20 @@ end
 function Coop:saves_view()
   local cp = self.cp
   if not cp then return nil end
-  local together = self:_partner_ok() and self.cp_pair ~= nil
+  local together = self:_partner_ok() and self:_pp_proved()
   local v = cp:view(self.cp_pair or cp:recent(), together and self.cp_both or nil)
   v.host, v.together = self.is_host, together
   v.can_solo = (self.cp_solo and not self.partner_present) or nil -- "Play alone": the Saves screen offers Save now
   v.other = together and self.peer_bad == "build" or nil -- the partner has another version of the app: the list shows, nothing loads or saves
   v.pb = self.peer_bn -- the partner's build number, for the report bundle's partner.build; nil until its hi arrives
   v.req = self.cp_req and { id = self.cp_req.id, label = self.cp_req.label } or nil -- the KEY, as every entry's `from`: the portal says it in its own language
+  local who = self:_pp_who() -- "Is this <name>?" (coop/pairproof.lua): the player answers with coop.cp_who(yes, who.q)
+  v.who = who and { p = who.p, q = who.q, name = who.name, seat = self.trio and who.f or nil, risk = who.risk, back = who.back } or nil
+  self:_wb_view(v, together)
+  v.p = together and self.cp_pair or nil -- before the first save together no id says it
+  v.nw = together and self.pp_new == self.cp_pair or nil -- a pair made because the partner is not the one this game's saves are with
   v.mine = self.cp_mine and self.cp_mine.id or nil
-  v.busy = (self.cp_out or self.cp_load_out or self.cp_load_now or self.cp_solo_want) and true or nil
+  v.busy = (self.cp_out or self.cp_load_out or self.cp_load_now or self.cp_solo_want or self.pp.turn) and true or nil
   v.run = self.x.run -- the badge of the game as it is (lib/runrec.lua): the Saves screen shows it on its run card
   return v
 end

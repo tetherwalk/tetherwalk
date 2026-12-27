@@ -4,9 +4,14 @@
 //   node rehearse.mjs                      every action, with two players kept in a room; prints the table, exit 1 if a row fails
 //   node rehearse.mjs address              which client address the relay sees, bridge network against host network
 //   node rehearse.mjs capacity [rooms ...] load over TLS into the container (1 CPU, 1 GB); SECONDS=60 CLIENTS=6 BREAK=1
+//   node rehearse.mjs load <address:port> <authority.pem> [rooms ...]  the same load on a relay already running on a test server of the home
+//                                          network (its per-address limits at 0, and never the one people use): delays and losses only.
+//                                          LOAD_FROM=address,address... (the relay starts 10 TLS handshakes a second per address) LOAD_NAME=name in the certificate
+//                                          VOICE=<rooms> with one person always talking, over UDP 7777 (two voice seats a room)
 // Needs Docker with Compose, openssl and Node. The certificates are made on the spot in a temporary folder.
 import net from 'node:net';
 import tls from 'node:tls';
+import dgram from 'node:dgram';
 import { execFile, execFileSync, fork } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync, chmodSync, readdirSync } from 'node:fs';
 import { tmpdir, loadavg } from 'node:os';
@@ -80,7 +85,9 @@ async function teardown(d) {
 
 /** One connection that speaks the protocol; `next(type)` waits for the next message of those types. */
 function line(port, ca, onMessage, onClose = () => {}) {
-  const sock = tls.connect({ host: '127.0.0.1', port, ca });
+  const { LOAD_HOST: host = '127.0.0.1', LOAD_NAME: servername, LOAD_FROM } = process.env;
+  const from = LOAD_FROM?.split(',') ?? []; // our addresses, in turn: the relay lets each one start only so many TLS handshakes a second
+  const sock = tls.connect({ host, port, ca, ...(servername && { servername }), ...(from.length && { localAddress: from[Math.floor(Math.random() * from.length)] }) });
   let rest = '';
   sock.setEncoding('utf8');
   sock.on('data', (d) => { const p = (rest + d).split('\n'); rest = p.pop(); for (const l of p) onMessage(JSON.parse(l)); });
@@ -387,13 +394,16 @@ const now = () => Number(process.hrtime.bigint() / 1000n);
 /** A process holding the players of some rooms. */
 function client() {
   const hist = new Uint32Array(100_001); // 0.1 ms bins
-  const count = { sent: 0, got: 0, errors: 0, closed: 0 };
+  const count = { sent: 0, got: 0, errors: 0, closed: 0, said: 0, heard: 0 };
+  const voiceHist = new Uint32Array(100_001);
+  const talkers = [];
   const players = [];
   let running = false;
   let ca;
   const seat = (port, message) => new Promise((ok, no) => {
     const l = line(port, ca, (m) => {
-      if (m.t === 'joined') ok({ ...l, joined: m });
+      if (m.t === 'joined') ok({ ...l, joined: m, hears: (f) => { l.voice = f; } });
+      else if (m.t === 'voice') l.voice?.(m);
       else if (m.t === 'error') { count.errors++; no(new Error(m.code)); } else if (m.at) { count.got++; hist[Math.min(100_000, Math.max(0, Math.round((now() - m.at) / 100)))]++; }
     }, () => { if (running) count.closed++; no(new Error('closed')); });
     l.sock.setNoDelay(true);
@@ -403,11 +413,30 @@ function client() {
     const host = await seat(port, { t: 'create', v: 4 });
     const guest = await seat(port, { t: 'join', room: host.joined.room, v: 4 });
     for (const x of [host, guest]) players.push({ ...x, credit: 0, phase: Math.random() * 60 });
+    return [host, guest];
   };
+  /** A voice seat for a player: asks for its token and binds it to a UDP port of ours. */
+  const mouth = (x) => new Promise((ok, no) => {
+    setTimeout(() => no(new Error('no voice')), 8000);
+    x.hears((m) => {
+      if (!m.token) return;
+      const u = dgram.createSocket('udp4');
+      const token = Buffer.from(m.token, 'hex');
+      const hello = (number) => u.send(Buffer.concat([Buffer.from([1, 2]), token, Buffer.alloc(2), number]), 7777, process.env.LOAD_HOST);
+      u.on('message', (b) => {
+        if (b[1] === 0x82 && b.length > 5) return hello(b.subarray(5)); // the number it asks back
+        if (b[1] === 0x82) ok({ u, token, seq: 0 });
+        if (b[1] === 0x81 && b.length >= 13) { count.heard++; voiceHist[Math.min(100_000, Math.max(0, Math.round((now() - Number(b.readBigUInt64BE(5))) / 100)))]++; }
+      });
+      u.bind(0, x.sock.localAddress, () => hello(Buffer.alloc(0)));
+    });
+    x.say({ t: 'voice' });
+  });
   const start = () => {
     running = true;
     const t0 = now();
     let last = t0;
+    let nextVoice = t0;
     const tick = () => {
       if (!running) return;
       const t = now();
@@ -423,6 +452,19 @@ function client() {
           count.sent++;
         }
       }
+      for (; nextVoice <= t; nextVoice += 20_000) {
+        for (const pair of talkers) {
+          const m = pair[Math.floor(t / 4e6) % 2]; // they take turns of 4 s
+          const b = Buffer.alloc(116); // 80 bytes of sound, the header and the cipher's tag
+          b[0] = 1;
+          b[1] = 1;
+          m.token.copy(b, 2);
+          b.writeUInt16BE(m.seq++ & 0xffff, 18);
+          b.writeBigUInt64BE(BigInt(now()), 20);
+          m.u.send(b, 7777, process.env.LOAD_HOST);
+          count.said++;
+        }
+      }
       setTimeout(tick, 10);
     };
     tick();
@@ -432,13 +474,14 @@ function client() {
       ca = readFileSync(m.ca);
       try {
         for (let i = 0; i < m.fill; i += 20) await Promise.all(Array.from({ length: Math.min(20, m.fill - i) }, () => room(m.port)));
+        for (let i = 0; i < (m.voice ?? 0); i++) talkers.push(await Promise.all([players[2 * i], players[2 * i + 1]].map(mouth)));
         process.send({ filled: true });
       } catch (e) { process.send({ filled: false, why: e.message }); }
     } else if (m === 'start') start();
     else if (m === 'stop') {
       running = false;
       const cpu = process.cpuUsage();
-      setTimeout(() => process.send({ count, cpu, hist: [...hist.entries()].filter(([, n]) => n) }), 3000);
+      setTimeout(() => process.send({ count, cpu, hist: [...hist.entries()].filter(([, n]) => n), voiceHist: [...voiceHist.entries()].filter(([, n]) => n) }), 3000);
     } else if (m === 'end') process.exit(0);
   });
 }
@@ -504,8 +547,52 @@ async function capacity(sizes) {
   }
 }
 
+/** The load of `capacity` on a relay of another machine: what the players notice. Its CPU and memory are read there. */
+async function load(target, authority, sizes) {
+  const SECONDS = Number(process.env.SECONDS ?? 60);
+  const voices = Number(process.env.VOICE ?? 0);
+  const [host, port] = target.split(':');
+  if (!/^(10|127|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host)) throw new Error('only an address of the home network');
+  process.env.LOAD_HOST = host;
+  for (const rooms of sizes) {
+    const n = Math.min(Number(process.env.CLIENTS ?? 6), rooms);
+    const children = Array.from({ length: n }, () => fork(SELF, ['--client']));
+    const all = () => Promise.all(children.map((c) => new Promise((ok) => { c.once('message', ok); })));
+    try {
+      let replies = all();
+      children.forEach((c, k) => c.send({ fill: Math.floor(rooms / n) + (k < rooms % n ? 1 : 0), port: Number(port), ca: authority, voice: Math.floor(voices / n) + (k < voices % n ? 1 : 0) }));
+      const filling = Date.now();
+      const bad = (await replies).find((f) => !f.filled);
+      if (bad) { console.log(`${rooms} rooms: could not fill (${bad.why})`); return; }
+      console.log(`${rooms} rooms open in ${((Date.now() - filling) / 1000).toFixed(1)} s`);
+      children.forEach((c) => c.send('start'));
+      await wait(SECONDS * 1000);
+      replies = all();
+      children.forEach((c) => c.send('stop'));
+      const out = await replies;
+      const sum = (k) => out.reduce((a, o) => a + o.count[k], 0);
+      const h = new Float64Array(100_001);
+      for (const o of out) for (const [k, v] of o.hist) h[k] += v;
+      const q = (part) => { let s = 0; for (let k = 0; k < h.length; k++) if ((s += h[k]) >= sum('got') * part) return k / 10; return NaN; };
+      if (voices) {
+        const v = new Float64Array(100_001);
+        for (const o of out) for (const [k, x] of o.voiceHist) v[k] += x;
+        const vq = (part) => { let s = 0; for (let k = 0; k < v.length; k++) if ((s += v[k]) >= sum('heard') * part) return k / 10; return NaN; };
+        console.log(`  voice in ${voices} rooms: packets sent ${sum('said')} heard ${sum('heard')}  delay ms p50 ${vq(0.5)} p95 ${vq(0.95)} p99 ${vq(0.99)}`);
+      }
+      const busiest = Math.max(...out.map((o) => (o.cpu.user + o.cpu.system) / 1e4 / SECONDS));
+      console.log(`${rooms} rooms: msg/s ${Math.round(sum('sent') / SECONDS)}  delay ms p50 ${q(0.5)} p95 ${q(0.95)} p99 ${q(0.99)}  lost ${sum('sent') - sum('got')}  errors ${sum('errors')}  ` +
+        `closed ${sum('closed')}  busiest load process ${busiest.toFixed(0)} %  load of this machine ${loadavg()[0].toFixed(1)}`);
+    } finally {
+      children.forEach((c) => c.kill());
+    }
+    await wait(5000); // the relay lets go of those players
+  }
+}
+
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === '--client') client();
 else if (mode === 'address') await address();
 else if (mode === 'capacity') await capacity(rest.length ? rest.map(Number) : [500, 1000, 2000]);
+else if (mode === 'load') await load(rest[0], rest[1], rest.slice(2).map(Number));
 else await rehearsal();

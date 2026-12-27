@@ -458,6 +458,33 @@ function M.story_scripts(mem, h, var, flag, max)
   return out
 end
 
+--- Does something of this map start script p: an object, a trigger tile, a sign, or an ON_FRAME entry? A partner's request names the
+--- script this game would run (lib/coop/lockstep.lua): one of the map both stand on, never any address of the ROM.
+---@param mem table memory reader
+---@param h integer? MapHeader address
+---@param p integer script address
+---@return boolean? starts nil when the map cannot be read
+function M.starts_here(mem, h, p)
+  if not h then return nil end
+  local tab = map_script(mem, h, M.ON_FRAME)
+  if tab and rom(tab) then
+    for j = 0, 31 do
+      if u16(mem, tab + j * 8) == 0 then break end
+      if u32(mem, tab + j * 8 + 4) == p then return true end
+    end
+  end
+  local ev = events(mem, h)
+  if not ev then return false end
+  -- struct MapEvents: how many at +0 objects, +2 triggers, +3 signs; their lists at +4, +12, +16
+  for _, k in ipairs({ { 0, 4, 24, 0x10 }, { 2, 12, 16, 12 }, { 3, 16, 12, 8 } }) do
+    local base = u32(mem, ev + k[2])
+    for i = 0, mem.read8(ev + k[1]) - 1 do
+      if u32(mem, base + i * k[3] + k[4]) == p then return true end
+    end
+  end
+  return false
+end
+
 -- ---- the follower's walk ------------------------------------------------------------------
 --- The shortest walk from (x0, y0) to (x1, y1) on the live map grid (gBackupMapLayout: collision bits 10-11 clear), around the
 --- tiles in blocked ("x,y" keys): a list of game dirs, {} when already there, or nil when there is none within max steps.

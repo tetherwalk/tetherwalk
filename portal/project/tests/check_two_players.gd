@@ -78,6 +78,7 @@ func run() -> void:
 	ok("root_scale_is_the_shells", root.content_scale_mode == Window.CONTENT_SCALE_MODE_DISABLED and is_equal_approx(root.content_scale_factor, 1.0))
 	entry()
 	layouts()
+	dividers()
 	one_view()
 	one_pad()
 	await choices()
@@ -433,6 +434,31 @@ func layouts() -> void:
 	shell.show_split("auto", Vector2(1920, 1080))
 	ok("layout_comes_back", shell.views[1].visible and shell.inputs[1].render_target_update_mode == SubViewport.UPDATE_ALWAYS)
 	ok("one_view_is_a_function_of_the_layouts_only", Layouts.one_view(Vector2(1920, 1080), 2, [1]).size() > 0)
+
+
+## The line between two seats: only where their game pictures reach the edge they share (seat_layouts.gd dividers)
+func dividers() -> void:
+	var side := Layouts.split(Vector2(1920, 1080), 2, "side")
+	var full := [Rect2(0, 220, 960, 640), Rect2(960, 220, 960, 640)]
+	var got: Array = Layouts.dividers(side, full, 2.0)
+	ok("line_between_touching_side_by_side", got == [Rect2(959, 0, 2, 1080)], str(got))
+	got = Layouts.dividers(side, [Rect2(240, 380, 480, 320), Rect2(1200, 380, 480, 320)], 2.0)
+	ok("no_line_with_room_between_the_pictures", got.is_empty(), str(got))
+	got = Layouts.dividers(side, [Rect2(0, 220, 960, 640), Rect2()], 2.0)
+	ok("no_line_without_a_picture_on_both", got.is_empty(), str(got))
+	var stacked := Layouts.split(Vector2(1080, 1440), 2, "stacked")
+	got = Layouts.dividers(stacked, [Rect2(0, 0, 1080, 720), Rect2(0, 720, 1080, 720)], 2.0)
+	ok("line_between_touching_stacked", got == [Rect2(0, 719, 1080, 2)], str(got))
+	var three := Layouts.split(Vector2(2880, 960), 3, "columns")
+	got = Layouts.dividers(three, [Rect2(0, 160, 960, 640), Rect2(960, 160, 960, 640), Rect2(1920, 160, 960, 640)], 2.0)
+	ok("two_lines_between_three_columns", got == [Rect2(959, 0, 2, 960), Rect2(1919, 0, 2, 960)], str(got))
+	var grid := Layouts.split(Vector2(1920, 1280), 3, "grid")
+	got = Layouts.dividers(grid, [Rect2(0, 0, 960, 640), Rect2(960, 0, 960, 640), Rect2(480, 640, 960, 640)], 2.0)
+	ok("three_lines_in_the_grid_where_all_touch", got.size() == 3 and got.has(Rect2(959, 0, 2, 640)) and got.has(Rect2(480, 639, 480, 2)) and got.has(Rect2(960, 639, 480, 2)), str(got))
+	got = Layouts.dividers([Rect2(0, 0, 960, 1080), Rect2()], full, 2.0)
+	ok("no_line_beside_a_hidden_seat", got.is_empty(), str(got))
+	shell.show_split("side", Vector2(1920, 1080))
+	ok("no_line_before_a_game_runs", shell.divider_rects().is_empty(), str(shell.divider_rects()))
 
 
 func pads() -> void:

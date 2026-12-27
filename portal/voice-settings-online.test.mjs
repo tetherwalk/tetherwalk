@@ -4,7 +4,7 @@
 // room, voice is off and sends nothing, the host turns it on in its settings (privacy text, permission, the Lua line carries the `voice` message),
 // the guest too, a fake microphone is played into the host's mic bus and the guest hears it, push to talk gates what is sent, the guest's
 // per-player volume reaches the remote bus, turning voice off leaves the chat, a Local game has no voice node. Against the REAL relay WITH its voice
-// forwarder (server/index.mjs, a child process of this test). ONLINE_FAMILIES=bpee,bpre,rr41 picks families; one family at a time under the Godot lock:
+// forwarder (server/index.mjs, a child process of this test). VOICE_SERVER=tls://HOST with VOICE_CA=FILE plays it against a test server of the home network instead; ONLINE_TLS=1 puts the loopback TLS front (loopback-tls.mjs) before the proxy (the voice still goes by UDP to the relay). ONLINE_FAMILIES=bpee,bpre,rr41 picks families; one family at a time under the Godot lock:
 //   ONLINE_FAMILIES=bpee flock -w 3600 ~/.cache/tetherwalk-godot.lock node --test portal/voice-settings-online.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { findGodot, scratchEnv, ownPorts, freePort } from '../harness/lib/platform.mjs';
 import { findRom, readRoms } from '../tools/story-lib.mjs';
 import { hacksDir } from '../tools/report-load.mjs';
+import { startFront } from './loopback-tls.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
@@ -96,6 +97,7 @@ for (const [fam, def] of Object.entries(FAMILIES)) {
       const scratch = scratchEnv('fe6c');
       const relay = await startRelay();
       const proxy = await startProxy(relay.port, prof.lat, prof.jit);
+      const front = process.env.ONLINE_TLS ? await startFront(proxy.port) : null;
       try {
         const env = { ...scratch.env, ...ownPorts(), COOP_PORTAL_LANG: 'en', COOP_PORTAL_ROMS: join(dirname(scratch.env.COOP_PORTAL_CFG), 'roms') };
         delete env.COOP_PORTAL_CFG;
@@ -107,7 +109,7 @@ for (const [fam, def] of Object.entries(FAMILIES)) {
         }
         const extra = patch ? [`--patch=${patch}`, `--id=${def.hack.dir}`] : [];
         const t0 = Date.now();
-        const r = await runGodot([`--rom=${base}`, `--sav=${sav}`, `--server=127.0.0.1:${proxy.port}`, ...extra], env, 1400000);
+        const r = await runGodot([`--rom=${base}`, `--sav=${sav}`, `--server=${process.env.VOICE_SERVER ?? front?.address ?? `127.0.0.1:${proxy.port}`}`, ...(process.env.VOICE_CA || front ? [`--ca=${process.env.VOICE_CA ?? front.ca}`] : []), ...extra], env, 1400000);
         console.log(`VOICE ${fam} ${label}: ${((Date.now() - t0) / 1000).toFixed(0)} s`);
         if (process.env.VOICE_LOG) writeFileSync(process.env.VOICE_LOG, r.text);
         const lines = r.text.split('\n').filter((l) => l.startsWith('VOICE '));
@@ -120,7 +122,7 @@ for (const [fam, def] of Object.entries(FAMILIES)) {
           assert.ok(lines.some((l) => l.startsWith(`VOICE ${row}=ok`)), `${row}: ${r.text.slice(-2500)}`);
         assert.ok(lines.some((l) => l.startsWith('VOICE done failed=0')), r.text.slice(-2500));
         assert.equal(r.status, 0, r.text.slice(-1500));
-      } finally { proxy.close(); relay.child.kill('SIGKILL'); scratch.cleanup(); }
+      } finally { front?.close(); proxy.close(); relay.child.kill('SIGKILL'); scratch.cleanup(); }
     });
   }
 }

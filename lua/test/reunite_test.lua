@@ -24,17 +24,17 @@ function T.individual_turns_story_sync_off()
   policy.individual = true
   local ok, err = pcall(function()
     assert(policy.flag(BADGE1) == 0 and policy.base(BADGE1) == 1)
-    assert(not policy.var(73) and policy.base_var(73))
+    assert(not policy.var(80) and policy.base_var(80))
     local sync, st = flagsync.new(), { f = {}, v = {} }
     sync:scan(raw(st))
-    setflag(st, BADGE1, true); st.v[73] = 4
+    setflag(st, BADGE1, true); st.v[80] = 4
     local fch, vch = sync:scan(raw(st))
     assert(#fch == 0 and #vch == 0, "nothing is sent in individual")
-    assert(sync:apply({ { BADGE1, 1 } }, { { 73, 4 } }, { write_flag = error, write_var = error }) == 0)
+    assert(sync:apply({ { BADGE1, 1 } }, { { 80, 4 } }, { write_flag = error, write_var = error }) == 0)
   end)
   policy.individual = false
   assert(ok, err)
-  assert(policy.flag(BADGE1) == 1 and policy.var(73))
+  assert(policy.flag(BADGE1) == 1 and policy.var(80))
 end
 
 function T.progress_counts_story_scenes()
@@ -57,20 +57,20 @@ function T.digest_ignores_toggles_and_sees_story()
   setflag(b, CUT, true)
   sb = state(b)
   assert(reunite.digest(sa.flags, sa.vars) ~= reunite.digest(sb.flags, sb.vars))
-  b.v[73] = 1; setflag(b, CUT, false); sb = state(b)
+  b.v[80] = 1; setflag(b, CUT, false); sb = state(b)
   assert(reunite.digest(sa.flags, sa.vars) ~= reunite.digest(sb.flags, sb.vars), "shared vars count")
 end
 
 function T.copy_makes_an_exact_story_and_leaves_the_rest()
   local a, b = { f = {}, v = {} }, { f = {}, v = {} }
-  setflag(a, CUT, true); setflag(a, BADGE1, true); a.v[73] = 3
-  setflag(b, 0x500, true); b.v[73] = 7; b.v[0] = 9  -- b's own trainer and story; var 0 is not story
+  setflag(a, CUT, true); setflag(a, BADGE1, true); a.v[80] = 3
+  setflag(b, 0x500, true); b.v[80] = 7; b.v[0] = 9  -- b's own trainer and story; var 0 is not story
   setflag(b, 0x1F4, true)                            -- a ground item: each player's own
   local fch, vch = reunite.copy(state(b), state(a))
   local f = {}
   for _, c in ipairs(fch) do f[c[1]] = c[2] end
   assert(f[CUT] == 1 and f[BADGE1] == 1 and f[0x500] == 0 and f[0x1F4] == nil)
-  assert(#vch == 1 and vch[1][1] == 73 and vch[1][2] == 3)
+  assert(#vch == 1 and vch[1][1] == 80 and vch[1][2] == 3)
 end
 
 function T.the_meteorite_only_until_cozmo_has_it()

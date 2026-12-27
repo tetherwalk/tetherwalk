@@ -61,7 +61,7 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "layout", "kind": "choice", "default": "position", "label": "Button layout",
 		"values": [["position", "Nintendo way: Circle accepts, Cross goes back (by position: the bottom button is B, the one to its right is A)"],
 			["label", "Sony and Xbox way: Cross accepts, Circle goes back (by label: the A button is A, the B button is B)"]]},
-	{"id": "hide_touch", "kind": "bool", "default": true, "label": "Hide the touch keys while a controller is in use (touching the screen shows them again)"},
+	{"id": "hide_touch", "kind": "bool", "default": true, "label": "Hide the touch keys while a controller is in use", "desc": "Touching the screen shows them again."},
 	{"id": "deadzone", "kind": "range", "default": 50, "min": 20, "max": 80, "step": 5, "unit": "%", "label": "Dead zone of the left stick"},
 	{"id": "menu_hold_s", "kind": "range", "default": MENU_HOLD_S, "min": 0.4, "max": 2.0, "step": 0.1, "unit": " s", "label": "Hold Select + Start this long to open the menu"},
 	{"id": "listen_s", "kind": "range", "default": int(LISTEN_S), "min": 4, "max": 15, "step": 1, "unit": " s", "label": "Wait this long for a press when assigning a button"},

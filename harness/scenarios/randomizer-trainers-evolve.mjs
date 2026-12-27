@@ -9,11 +9,12 @@ import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { A, giveOwn, partyMon } from '../lib/game.mjs';
 import { K, PLACE } from '../lib/addr.mjs';
-import { rule, setStarted, snapshot } from './randomizer-scaled-wild.mjs';
+import { rule, setStarted, absentWhy } from './randomizer-scaled-wild.mjs';
 import { waitTurn, strong, pairState, GROWL, TACKLE } from './pair-battle-switches.mjs';
 
 export const title = 'randomizer evolved trainers: the same evolved leader team in both games, and it is the one in the real battle';
 export const unlocked = true;
+export const skip = () => absentWhy(['rnd_evolved']); // rr41: its teams, levels and evolution table are its own (data/<id>/tweaks.lua rnd absent)
 
 const SEED = 123, POKEMON_GET = K.FLAG_SYS_POKEMON_GET ?? 0x860;
 // the mod's reserved end of EWRAM: after the mailbox (FireRed's ends at ..FF08) and before the damage oracle's block (..FFC0)

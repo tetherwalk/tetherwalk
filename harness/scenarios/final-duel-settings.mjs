@@ -10,7 +10,7 @@ import { KEY } from '../lib/emu.mjs';
 import { givePokemon, setFlag, flag, inOverworld } from '../lib/game.mjs';
 import { synced, lua, tap } from './joint-save.mjs';
 import { talk, step, drive, UI } from './pair-trade.mjs';
-import { FLAG_SYS_GAME_CLEAR, BT, STRONG, WEAK } from './final-duel-link-battle.mjs';
+import { FLAG_SYS_GAME_CLEAR, BT, STRONG, WEAK, noHint } from './final-duel-link-battle.mjs';
 import { setRule } from './wild-tables-settings.mjs';
 import { A, REC } from '../lib/addr.mjs';
 
@@ -28,6 +28,7 @@ async function champions(states, rules) {
     await d.walk(d.B, 'RIGHT', 1);
     if ((await d.until(() => synced(d), { max: 600 })) < 0) throw new Error('not synced');
     for (const [k, v] of Object.entries(rules)) await setRule(d.A, k, v);
+    for (const e of [d.A, d.B]) await noHint(e);
     for (const e of [d.A, d.B]) await setFlag(e, FLAG_SYS_GAME_CLEAR);
     await d.until(async () => (await flag(d.B, FLAG_SYS_GAME_CLEAR)) === 1, { max: 600 });
     await d.step(120);
