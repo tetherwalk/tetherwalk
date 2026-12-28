@@ -8,6 +8,7 @@ local M = {}
 
 M.defaults = {
   capture = "free",         -- "free": anyone throws at either of the two wild Pokémon; "one": the 4th-generation rule
+  second_catch = false,     -- true: a wild pair battle ended by a catch leaves the other wild Pokémon, when it still stands, to the other player (1v1)
   seen = "viewer",          -- Pokédex "seen": "viewer" whoever sees it (both in a wild pair battle); "shared": what either sees, both have
   exp = "original",         -- "original": as in Emerald; "half": half for each player, then split among their participants
   pair_flee = "anyone",     -- running from a wild pair battle: "anyone" either player's run (the game's formula) ends it; "both" both must choose Run
@@ -58,6 +59,7 @@ M.defaults = {
   hm_forget = false,        -- HM moves can be forgotten like any other
   hm_bag = false,           -- an HM in the bag works in the field as if a party Pokémon knew it (badges still needed)
   both_bikes = false,       -- a player with one bike gets the other
+  leader_tm_late = false,   -- a Gym Leader's TM also reaches a partner who was not there (away, or joining later)
   trades = "both",          -- what the trade menu offers: "both" Pokémon and items; "items"; "pokemon"; "off"
   held_restore = false,     -- a held item used up in a battle is back on the Pokémon after it
   national_dex = false,     -- the National Pokédex from the start

@@ -274,6 +274,8 @@
 #define ADDR_Task_PokecenterHeal 0x08083BA5u
 #define ADDR_m4aMPlayContinue 0x081DD249u
 #define ADDR_gMPlayInfo_BGM 0x03007300u
+#define ADDR_FieldEffectStart 0x08083419u
+#define ADDR_sSpritePaletteTags 0x03000DE8u
 #define ADDR_FldEff_SurfBlob 0x080DC3A9u
 #define ADDR_gFieldEffectArguments 0x020386E0u
 #define ADDR_DestroySprite 0x08007281u
@@ -289,6 +291,11 @@
 #define ADDR_FreeSpritePaletteByTag 0x08008A31u
 #define ADDR_IndexOfSpritePaletteTag 0x080089E9u
 #define ADDR_AddItemIconObject 0x0809872Du
+#define ADDR_LinkMain2 0x08009AB1u
+#define ADDR_LinkCB_BlockSendBegin 0x0800A319u
+#define ADDR_LinkCB_BlockSend 0x0800A33Du
+#define ADDR_gLinkCallback 0x03003F80u
+#define ADDR_gLinkStatus 0x03003F20u
 #define ADDR_GetBlockReceivedStatus 0x0800A4EDu
 #define ADDR_SendBlock 0x0800A449u
 #define ADDR_BitmaskAllOtherLinkPlayers 0x0800A42Du
@@ -325,8 +332,12 @@
 #define ADDR_GetBattlerPosition 0x080751D9u
 #define ADDR_BattleStringExpandPlaceholders 0x080D783Du
 #define ADDR_sText_TwoLinkTrainersWantToBattle 0x083FD1D3u
-#define ADDR_DrawLinkBattleVsScreenOutcomeText 0x0800F5CDu
-#define ADDR_BattlePutTextOnWindow 0x080D8791u
+#define ADDR_BeginBattleIntro 0x080123C1u
+#define ADDR_BattleIntroGetMonsData 0x08012FADu
+#define ADDR_BattleIntroPrepareBackgroundSlide 0x08013021u
+#define ADDR_BtlController_EmitGetMonData 0x0800DFA5u
+#define ADDR_CB2_InitEndLinkBattle 0x08011A1Du
+#define ADDR_CB2_EndLinkBattle 0x08011B95u
 #define ADDR_GetPartyBoxPaletteFlags 0x0811F91Du
 #define ADDR_PrintNotTheTimeToUseThat 0x080A10E5u
 #define ADDR_IsPlayerPartyAndPokemonStorageFull 0x08040F6Du

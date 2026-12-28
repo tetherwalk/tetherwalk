@@ -106,7 +106,7 @@ function M.new(mem, intro)
     gender_peer = nil, gender_mine = nil, gtask = nil,                           -- a new game's boy/girl choice
     peer_held = false, th_sent = false, holding = false,                         -- text speed: the partner holds A/B; what we sent
     adv = {}, last = nil, base = nil, sub = 0, inj = nil, was_running = false,   -- scenes
-    passed = {}, pp = {}, seat_at = {}, mine = nil, waiting = false, together = false, prev_held = 0,
+    passed = {}, pp = {}, seat_at = {}, told_past = {}, mine = nil, waiting = false, together = false, prev_held = 0,
     again = {},                                                                  -- again[place] = times the wait at that place ended (the key's #n)
     mode = "either", host = false, mixed = false, sib_told = nil,                -- the dialogue mode, the siblings setting (set by the client); the mixed siblings line said
     conflict = "agree", round = {}, shared = false,                              -- answer_conflict; round[key] = mismatches so far; shared = our script is a shared scene
@@ -500,7 +500,7 @@ end
 --- A trio's seat left while another stays: what was its own goes, the other's presses and screen are kept.
 ---@param s integer
 function S:seat_left(s)
-  self.at[s], self.held_by[s], self.seat_at[s] = nil, nil, nil
+  self.at[s], self.held_by[s], self.seat_at[s], self.told_past[s] = nil, nil, nil, nil
   if not next(self.at) then self.peer = nil end
   self.peer_held = next(self.held_by) ~= nil
   if self.seat_end then self.seat_end[s] = nil end
@@ -733,9 +733,33 @@ end
 -- has not passed, with both presses M.PARTED frames old. The games took different branches of the scene (a full bag on one side,
 -- another bag item, a partner on an older version with its own random puzzle), so neither press would ever come. A trio: asked of
 -- each seat whose answer is missing (`t` = that seat's last press, _round); a seat that has pressed nowhere is still reading.
+-- A last press at a wait this game HAS passed proves nothing: a partner who only reads slowly looks the same, and is waited for
+-- however long. If the ways crossed instead, the partner says so ("td", _gone and _tell_passed).
 function S:_parted(w, m, frame, t)
   if not t or t.k == w.key or self.passed[t.k] then return false end
   return frame - (m.since or frame) >= M.PARTED and frame - t.at >= M.PARTED
+end
+
+-- Whether that seat (0 = the partner of a duo) said that its game is past the wait `key` ("td"): no press of its will come here
+function S:_gone(key, seat)
+  local past = self.past and self.past[key]
+  return past ~= nil and past[seat] == true
+end
+
+-- This game waits at a shared wait, and somebody it waits for last pressed at a wait this game is past. Either they are on their
+-- way here (they read slowly) or the ways crossed (a menu both went through in another order, one of them gone for a moment) and
+-- they stand there for a press that will never come. Only their game can tell, so it is told that this one is past that wait: a
+-- slow reader is past it too and nothing changes; in a crossing each frees the other. Returns the message, once per seat and wait.
+function S:_tell_passed(m, frame)
+  if frame - (m.since or frame) < M.PARTED then return nil end
+  local seats, by = self.need or { 0 }, self.need and self.seat_at or { [0] = self.theirs }
+  for _, s in ipairs(seats) do
+    local t = by[s]
+    if t and self.passed[t.k] and self.told_past[s] ~= t.k then
+      self.told_past[s] = t.k
+      return { t = "td", k = { t.k } }
+    end
+  end
 end
 
 -- The own-menu marks of the wait w at script pointer ptr (top = the call stack's top): own = this wait is an own menu (its
@@ -852,19 +876,20 @@ function S:seat_back()
   return { t = "td", k = { table.unpack(self.hist or {}) }, e = over }
 end
 
---- A trio: the waits that seat `from` has passed ("td"). Only a scene that runs here has anything to do with them.
+--- The waits that the partner (a trio: seat `from`) has passed ("td"). Only a scene that runs here has anything to do with them.
 ---@param keys any
 ---@param over any
 ---@param frame integer
 ---@param from integer?
 function S:on_td(keys, over, frame, from)
-  if from == nil or not self.was_running or type(keys) ~= "table" then return end
+  if from == nil and self.need or not self.was_running or type(keys) ~= "table" then return end
   self.past = self.past or {}
   for i = 1, math.min(#keys, HIST) do
     local k = keys[i]
-    if type(k) == "string" and #k < 300 then
-      self.past[k] = self.past[k] or {}
-      self.past[k][from] = true
+    if type(k) == "string" and #k < 300 and not self.passed[k] then
+      room_for(self.past, k)
+      local p = self.past[k] or {}
+      p.at, p[from or 0], self.past[k] = frame, true, p
     end
   end
   if over == true then self:on_te(frame, from) end
@@ -876,8 +901,7 @@ function S:_round(p, m, w, frame)
   local by = { [self.seat] = m.r }
   for _, s in ipairs(self.need) do
     local a = p and p.by and p.by[s]
-    local past = self.past and self.past[m.key]
-    if a then by[s] = a.r elseif not (self.seat_end and self.seat_end[s] or past and past[s] or self:_parted(w, m, frame, self.seat_at[s])) then return nil end
+    if a then by[s] = a.r elseif not (self.seat_end and self.seat_end[s] or self:_gone(m.key, s) or self:_parted(w, m, frame, self.seat_at[s])) then return nil end
   end
   local low, differ = self.seat, false
   for s, r in pairs(by) do
@@ -916,7 +940,7 @@ function S:forget()
   self.held = nil
   if self.mixed then self.base, self.sub, self.auto_key = nil, 0, nil end
   self.adv, self.pp, self.passed, self.inj, self.mine, self.waiting, self.round, self.again = {}, {}, {}, nil, nil, false, {}, {}
-  self.theirs, self.seat_at = nil, {}
+  self.theirs, self.seat_at, self.told_past = nil, {}, {}
   self.peer_held, self.held_by, self.own_until, self.peer_end, self.seat_end, self.past = false, {}, nil, nil, nil, nil
 end
 
@@ -1129,12 +1153,13 @@ function S:_both(w, frame, together, out)
     p = by and { r = tr } or nil
   end
   if not p then
-    if not self.need and not self.pp[w.key] and self:_parted(w, m, frame, self.theirs) then -- each goes on alone from here; the scene's end frees whoever is left waiting ("te")
+    if not self.need and (self:_gone(w.key, 0) or not self.pp[w.key] and self:_parted(w, m, frame, self.theirs)) then -- each goes on alone from here; the scene's end frees whoever is left waiting ("te")
       if self:_can_press(w, frame) then self.mine = nil; self:_answer(w, m.r, frame) end
       return out
     end
     self.waiting = true
     m.since = m.since or frame
+    out = out or self:_tell_passed(m, frame)
     if not m.wtold and (w.join or frame - m.since >= M.HELD) then -- the first one at the join of an own menu's ways hears it at once
       m.wtold = true
       return out, string.format(T("story.wait_partner"), self.who or T("note.your_partner"))

@@ -260,6 +260,99 @@ function T.the_queued_result_does_not_repeat_the_stand_in()
   assert(not a.pb_continue, "the late copy does not continue a script again")
 end
 
+-- The script of the reserve who talked ended with the drop: a Leader's mark written now would close them with no badge. They stay.
+function T.a_leader_won_while_the_one_who_talked_was_away_stays()
+  local w = trio()
+  local a, rival = w.c[1], nil
+  for id, row in pairs(require("data.pairs")) do if row[2] == pair.KIND.RIVAL then rival = id break end end
+  for _, id in ipairs({ K.GYM_LEADER_1, rival }) do
+    a:_bpk_late({ won = true, ta = id, tb = VICTORIA })
+    assert(a.save:flag(K.TRAINER_FLAGS_START + id) == 0, "no mark without what the script gives")
+  end
+  assert(a.save:flag(K.TRAINER_FLAGS_START + VICTORIA) == 1, "any other trainer is beaten")
+end
+
+-- Won: neither the fighter who did not talk nor the reserve battles that trainer again while the one who talked (seat `ch`) still
+-- reads the words after it, and it is that seat's word that counts, not the other's.
+function T.a_trainer_won_waits_for_the_seat_that_talked()
+  local FLAG = K.TRAINER_FLAGS_START + VICTOR
+  for _, ch in ipairs({ 0, 1 }) do
+    local w = open_card(trio(), ch)
+    local other = 1 - ch
+    press(w, ch); press(w, other); press(w, 2); w.frames(30) -- C is the reserve
+    for i = 1, 2 do
+      local c = w.c[i]
+      local o, pump = { id = 1, role = i - 1 == ch and 1 or 0, a = VICTOR, b = VICTORIA, keep_b = true, pick = true }, c.pair.pump
+      c.pair.o, c.pair.pump = o, function() return { outcome = pair.OUTCOME.WON, sent = 0, recv = 0, share = 0 } end
+      c:_pump_pair()
+      c.pair.pump, c.pair.o, c.pair.state = pump, nil, nil
+    end
+    w.frames(5)
+    assert(w.c[ch + 1].won_wait == nil, "who talked waits for nobody")
+    for _, s in ipairs({ other, 2 }) do
+      local c = w.c[s + 1]
+      assert(c.won_wait and c.won_wait.who == ch, "seat " .. s .. " waits for seat " .. ch)
+      c:_heard_bz(ch, { f = true }); c:_heard_bz(ch, {})
+      c:_heard_bz(s == 2 and other or 2, { f = true }) -- the third one is free: that says nothing
+      for _ = 1, 2000 do c.frame = c.frame + 1; for _, p in pairs(c.peers) do p.last = c.frame end; c:_won_tick() end
+      assert(c:_won_word(VICTOR) == "wait", "still reading")
+      c:_partner_game_left(s == 2 and other or 2, nil)
+      assert(c:_won_word(VICTOR) == "wait", "another seat's game was left")
+      c.save:write_flag(FLAG, 1)
+      assert(c:_won_word(VICTOR) == "beaten", "the word came")
+      c.save:write_flag(FLAG, 0)
+      c:_partner_game_left(ch, nil)
+      assert(c:_won_word(VICTOR) == nil, "the game that had to say it was left")
+    end
+  end
+end
+
+-- Seat 0 reads the words after a Leader won with seat 1. What happens to the third seat meanwhile does not let seat 1 battle the
+-- Leader again: a battle seat 1 wins with it, or the connection of seat 0 dropping for a moment.
+local function reading_trio()
+  local w = trio()
+  local c = w.c[2]
+  local function won_with(seat, id)
+    local pump = c.pair.pump
+    c.ally = seat
+    c.pair.o = { id = 1, role = 0, a = id, b = 0, lone = true, keep_b = false }
+    c.pair.pump = function() return { outcome = pair.OUTCOME.WON, sent = 0, recv = 0, share = 0 } end
+    c:_pump_pair()
+    c.pair.pump, c.pair.o, c.pair.state = pump, nil, nil
+  end
+  local function pass(n) for _ = 1, n do c.frame = c.frame + 1; if c.won_wait then c:_won_tick() end end end
+  for _, s in ipairs({ 0, 2 }) do c:_heard_bz(s, { f = true }) end
+  c:_heard_bz(0, {})
+  won_with(0, VICTOR)
+  pass(1000)
+  assert(c:_won_word(VICTOR) == "wait", "seat 0 reads")
+  return c, won_with, pass
+end
+
+function T.a_battle_won_with_the_third_seat_keeps_the_leader_waiting()
+  local c, won_with, pass = reading_trio()
+  won_with(2, VICTORIA)
+  assert(c:_won_word(VICTORIA) == "wait", "the new one waits for its word too")
+  pass(1000)
+  assert(c:_won_word(VICTOR) == "wait", "seat 0 still reads")
+  c.save:write_flag(K.TRAINER_FLAGS_START + VICTORIA, 1)
+  assert(c:_won_word(VICTORIA) == "beaten", "its word came")
+  c:_heard_bz(0, { f = true }); pass(800)
+  assert(c:_won_word(VICTOR) == nil, "and the wait ends with seat 0's words")
+end
+
+function T.the_reader_of_a_trio_may_drop_for_a_moment()
+  local c, _, pass = reading_trio()
+  c.peers[0].present = false
+  pass(100)
+  c.peers[0].present = true
+  pass(1000)
+  assert(c:_won_word(VICTOR) == "wait", "back, and still reading")
+  c.peers[0].present = false
+  pass(601)
+  assert(c:_won_word(VICTOR) == nil, "gone for good: only the limit")
+end
+
 -- ---- the reserve's party ----------------------------------------------------------------------------------------------
 
 -- A 100-byte Pokemon (encrypted as the game keeps it: personality, trainer id, species, experience, level, HP)
@@ -394,6 +487,28 @@ function T.a_fighter_who_was_reset_after_the_other_finished_leaves_no_card()
     other:_bpk_finished({ outcome = pair.OUTCOME.WON })
     assert(not other.bp, "fighter " .. who .. ": and closes with its end")
   end
+end
+
+-- The reserve's evolution still waits when its Pokemon go out to another battle: it is owed, and comes with the next one's end
+function T.the_reserves_evolution_outlives_its_next_lend()
+  local C1b, C1c = mon(21, 9, 252, 900, 11), mon(21, 9, 252, 1500, 12)
+  local function lent_again()
+    local w = lend_trio()
+    local a, c = w.c[1], w.c[3]
+    a.pair.lend_back = { mons = { hex(C1b), hex(C2) }, share = 0, lost = false, ml = 50, won = true }
+    c._free_for_pair = function() return false end
+    w.frames(5)
+    assert(c.lend and c.lend.state == "evolve")
+    c:_lend_out({ q = { 0, 1 } })
+    assert(c.lend.state == "out" and #c.pair.owed == 1, "lent again: the evolution is owed")
+    return c
+  end
+  local c = lent_again()
+  c:_lend_on_rb({ s = c.lend.k, mons = { hex(C1c) }, won = true })
+  assert(c.lend.state == "evolve" and #c.lend.evo == 1 and c.lend.evo[1].id == C1c and not c.pair:owes(), "once, as the last battle left it")
+  c = lent_again()
+  c:_lend_on_rb({ s = c.lend.k, mons = { hex(C1b) }, lost = true })
+  assert(c.lend.state == "white" and c.pair:owes(), "a lost one leaves it owed")
 end
 
 -- The reserve moved its party around while it was waiting to evolve: the evolution goes to the one that levelled up

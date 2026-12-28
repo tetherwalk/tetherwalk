@@ -9,6 +9,7 @@ local peers = require("lib.peers")
 local trade = require("lib.trade")
 local policy = require("lib.flagpolicy")
 local build = require("lib.build")
+local solo = require("lib.solo")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int = C.say, C.M, C.Coop, C.int
@@ -113,14 +114,17 @@ end
 function Coop:_new_life()
   local first = not self.life
   if self.life then self.extras.heal_at = nil end -- the loaded game has not used the heal
-  self.state_due = true -- the story of the game loaded: a partner at its title let go of the one this player told before the reset
+  self.state_due, self.tell_again = true, nil -- the story of the game loaded: a partner at its title let go of the one this player told before the reset
   self.life = string.format("%08x", math.random(0, 0x7FFFFFFF))
   self.ingame, self.life_due = true, nil
   self.cp_from = nil -- the checkpoint this game was loaded from (Coop:_cp_do_load)
   self.clean, self.must_reload, self.fresh_hi, self.hi_key = true, false, true, nil
+  self.rd_sent = nil -- a digest counts for the game it was told from (Coop:_story_said)
   self.gift_q, self.fx_q, self.gift_last, self.native_save, self.sv_held = {}, {}, self:_qin(), nil, nil
+  self.item_got, self.mark_wait, self.story_late = {}, {}, {}
   self:_lost_game(first)
   self.lend, self.lent_out = nil, nil -- a reserve's lend of the previous life (its `rb` comes again if it is after this save)
+  self.pair.owed = {} -- nor the evolutions of its battles
   self:_bpk_loaded() -- the trio's card of who fights: its script is not running in this game
   self.ko, self.ko_since = nil, nil -- a fainted party of the previous life: its money and its heal are not this game's
   self.flags_held = {} -- held during a scene of the previous life (a reset): not this game's
@@ -143,7 +147,7 @@ function Coop:_on_hi(h)
   local l = type(h.l) == "string" and h.l
   if not l then return end
   -- its story still waiting here (this game at the title, or in a battle) was of the game it left: the one it loads tells its own
-  if not self.cp_expect and self:_hi_left(self.peer_hi, h, self.seen) then self.pending_state = nil; self:_partner_game_left() end
+  if not self.cp_expect and self:_hi_left(self.peer_hi, h, self.seen) then self.pending_state = nil; self:_partner_game_left(nil, self.peer_hi) end
   self.cp_peer_life = l
   self.challenge:peer_life(nil, l)
   local x = self.cp_expect -- both games are loading a checkpoint: the partner's new game is not a return to a joint save
@@ -155,7 +159,10 @@ function Coop:_on_hi(h)
     self.trade:lost() -- an exchange under way was with the game that is gone
     self.pending_state = nil -- and so was a story snapshot still waiting (a battle): never applied to the save loaded next
   end
-  if not x and self.seen and self.seen ~= l then self:_drop_held() end
+  if not x and self.seen and self.seen ~= l then
+    self:_drop_held()
+    self:_story_again()
+  end
   if h.x == true then self.pending_state = nil end -- the partner has to load: what waits is of the game it throws away
   self.seen, self.peer_hi = l, h
   self.peer_n = int(h.n) or self.peer_n
@@ -167,6 +174,12 @@ function Coop:_on_hi(h)
     end
     self.gift_q = keep
   end
+end
+
+--- The partner's game was loaded again and this one goes on: what it heard of this story went with the game it left, so it is told
+--- again. A game that has to go back too tells nothing: the one it loads does (Coop:_new_life).
+function Coop:_story_again()
+  if not self.must_reload then self.state_due, self.tell_again = true, nil end
 end
 
 --- Whether the hello h says that the game the hello `was` came from is gone (a reset to the title, another load)
@@ -183,10 +196,12 @@ end
 --- The partner's game (a trio: seat f's) was left while this one goes on: what this one waits for from it, or was about to do
 --- after it, goes. What that player's own client had offered or asked is withdrawn by it (Coop:_lost_game).
 ---@param f integer? the seat in a trio
-function Coop:_partner_game_left(f)
+---@param was table? its hello before this one on the same line. With none it was let in with the game it now tells of, and what is noted
+--- since then (Sync:met) is of that game
+function Coop:_partner_game_left(f, was)
   -- its story still waiting here (this game at the title, or in a battle) was that game's: the one it loads tells its own
   if f then self.peers[f].state = nil else self.pending_state = nil end
-  if self.sync.live[f or "p"] then self.sync:close(f); self.sync:open(f) end -- nor is what was written with that game newer than it
+  if was then self.sync:left(f) end
   local s = self.scene
   if s then -- its copy of the shared scene is gone: no per-player step waits for it, now or later in this scene
     s.gone = s.gone or {}
@@ -203,6 +218,8 @@ function Coop:_partner_game_left(f)
   -- its battle: a reset says no `bz` until a game is loaded, so the bubble and the watch panel would show it meanwhile
   local seat = f or (self.is_host and 1 or peers.HOST_SEAT)
   self:_drop_held(f) -- its story writes still held here
+  if self.won_wait and self.won_wait.who == f then self.won_wait = nil end -- nor the badge of a battle won with it
+  self.npcs:talker_gone(f)
   self:_bz_drop(seat)
   if self.bs_peer then self.bs_peer[seat] = nil end
   if self.watching == seat then self:watch_stop() end
@@ -226,11 +243,20 @@ function Coop:_synced()
   return not (h.s ~= nil and h.s ~= self.life and h.c ~= true and (int(h.n) or 0) > 0)
 end
 
+--- The last hello of the partner (a trio: of seat f); nil for a seat of a room of three this game has left since.
+---@param f integer? the seat in a trio
+---@return table?
+function Coop:_peer_hi_of(f)
+  if not f then return self.peer_hi end
+  local p = self.peers and self.peers[f]
+  return p and p.hi
+end
+
 --- The joint save number in the last hello of the partner (a trio: of seat f), 0 when it has none
 ---@param f integer? the seat in a trio
 ---@return integer
 function Coop:_peer_n_of(f)
-  local h = f and self.peers[f] and self.peers[f].hi or not f and self.peer_hi
+  local h = self:_peer_hi_of(f)
   return h and int(h.n) or 0
 end
 
@@ -248,7 +274,7 @@ end
 ---@param f integer? the seat in a trio
 ---@return boolean
 function Coop:_peer_goes_back(f)
-  local h = f and self.peers[f] and self.peers[f].hi or not f and self.peer_hi
+  local h = self:_peer_hi_of(f)
   if not h then return false end
   if h.x == true then return true end
   local n, s = self:_peer_n_of(f), h.s
@@ -314,17 +340,19 @@ function Coop:_link_frame()
     local nm = self:_my_nm() -- this player's name, once it is chosen: the siblings' pages name the partner
     local top = self:_top_n()
     local x = self.must_reload or self.trio and self:_trio_cp_leaving() or false
+    local sp = solo.mode(self.save) == 2 -- this save last played its own story (lib/coop/own.lua)
     local key = table.concat({ self.life, seen, self:_n(), tostring(self.clean), tostring(self.ingame),
-      tostring(x), dg and dg.value or "-", tostring(dg and dg.late), nm or "-", top or "-" }, " ")
+      tostring(x), dg and dg.value or "-", tostring(dg and dg.late), nm or "-", top or "-", tostring(sp) }, " ")
     if key ~= self.hi_key then
       self.hi_key = key
       self:send(self:_with_ident({ t = "hi", dr = true, l = self.life, s = (not ss) and self.seen or nil, ss = ss, n = self:_n(), c = self.clean,
         g = self.ingame, x = x, f = self.fresh_hi or nil, q = self.gift_last, dg = dg and dg.value or nil,
-        dl = dg and dg.late or nil, nm = nm, m = top, ck = self.trio and self.cp_from or nil }))
+        dl = dg and dg.late or nil, nm = nm, m = top, ck = self.trio and self.cp_from or nil, sp = sp }))
       self.fresh_hi = false
       -- after the "hi" of a return (or of a partner who came back): what still waits for its `ga`, before anything new
       if self.ob.await_hi or self.ob.hold then self:_ob_flush() end
     end
+    self:_story_clear_tick()
   end
   if not self.ingame or not loader.installed(self.env) then return end
   if self.marked ~= self.life then self.marked = self.life; build.mark_save(self.save) end -- the save layout

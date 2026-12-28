@@ -47,6 +47,47 @@ function T.progress_counts_story_scenes()
   assert(reunite.progress(state(st).flags) == 99)
 end
 
+-- A Leader's mark without its badge (a battle cut before the script gave it) would close the Leader in the other game for good
+function T.a_leaders_mark_without_its_badge_is_not_part_of_the_story_copied()
+  local K = require("data.symbols").const
+  local none = state({ f = {}, v = {} })
+  for n = 1, 8 do
+    local mark, badge = K.TRAINER_FLAGS_START + K["GYM_LEADER_" .. n], K.BADGE1_FLAG + n - 1
+    local st = { f = {}, v = {} }
+    setflag(st, mark, true); setflag(st, CUT, true)
+    local loose = state(st)
+    local got = {}
+    local fch = reunite.copy(none, loose)
+    for _, c in ipairs(fch) do got[c[1]] = c[2] end
+    assert(got[mark] == nil and got[CUT] == 1 and #fch == 1, "Leader " .. n .. ": the rest of the story, not the mark")
+    st = { f = {}, v = {} }; setflag(st, CUT, true)
+    local after = state(st)
+    assert(reunite.digest(after.flags, after.vars) == reunite.digest(loose.flags, loose.vars), "the two stories are the same one after it")
+    setflag(st, mark, true); setflag(st, badge, true)
+    got = {}
+    for _, c in ipairs((reunite.copy(none, state(st)))) do got[c[1]] = c[2] end
+    assert(got[mark] == 1 and got[badge] == 1, "Leader " .. n .. ": with the badge both go")
+    got = {}
+    for _, c in ipairs((reunite.copy(loose, none))) do got[c[1]] = c[2] end
+    assert(got[mark] == 0, "a loose mark of the game that adopts is cleared")
+  end
+end
+
+-- With an older version in the room the mark is a flag like any other, in the copy and in the digest, with the last result kept apart
+function T.a_leaders_mark_without_its_badge_goes_with_an_older_version()
+  local K = require("data.symbols").const
+  local mark, st = K.TRAINER_FLAGS_START + K.GYM_LEADER_1, { f = {}, v = {} }
+  local none = state(st)
+  setflag(st, mark, true)
+  local loose = state(st)
+  local fch = reunite.copy(none, loose, true)
+  assert(#fch == 1 and fch[1][1] == mark and fch[1][2] == 1, "the mark is copied")
+  assert(#reunite.copy(none, loose) == 0, "and not between two that know the rule")
+  local new, old = reunite.digest(loose.flags, loose.vars), reunite.digest(loose.flags, loose.vars, true)
+  assert(new ~= old and reunite.digest(loose.flags, loose.vars) == new, "each rule its own digest")
+  assert(reunite.digest(none.flags, none.vars) == new and reunite.digest(none.flags, none.vars, true) == new, "no mark: the same one")
+end
+
 function T.digest_ignores_toggles_and_sees_story()
   local a, b = { f = {}, v = {} }, { f = {}, v = {} }
   local toggle
@@ -118,6 +159,51 @@ function T.firered_gives_every_key_item_the_story_marks_as_given()
       end
     end)
   end
+end
+
+-- Each item goes with the flag that says it was given, so that the two reach a save together
+function T.every_item_comes_with_its_own_flag()
+  for _, g in ipairs(reunite.emerald_items()) do
+    local mine, theirs = { f = {}, v = {} }, { f = {}, v = {} }
+    setflag(theirs, g[2], true)
+    local out, marks = reunite.gifts(state(mine).flags, state(theirs).flags)
+    assert(#out == 1 and out[1] == g[1] and marks[1] == g[2], "item " .. g[1])
+  end
+end
+
+function T.a_leaders_tm_only_with_the_rule_and_only_with_proof()
+  local K = require("data.symbols").const
+  local function gives(list)
+    for _, g in ipairs(list) do
+      local mine, theirs = { f = {}, v = {} }, { f = {}, v = {} }
+      setflag(theirs, g[2], true)
+      reunite.leader_tms = false
+      assert(#reunite.gifts(state(mine).flags, state(theirs).flags) == 0, "off: each player's own")
+      reunite.leader_tms = true
+      local out = reunite.gifts(state(mine).flags, state(theirs).flags)
+      assert(#out == 1 and out[1] == g[1], "the TM of the flag")
+      assert(#reunite.gifts(state(theirs).flags, state(mine).flags) == 0, "whoever has it gets no second one")
+      setflag(mine, g[2], true)
+      assert(#reunite.gifts(state(mine).flags, state(theirs).flags) == 0, "marked in both games: nobody knows who missed it")
+    end
+  end
+  local ok, err = xpcall(function()
+    gives(reunite.LEADER_TMS)
+    for _, id in ipairs(FR_IDS) do
+      if id ~= "rr41" then
+        on_game(id, function() gives(reunite.LEADER_TMS_FRLG) end)
+        local tm = {}
+        for _, i in ipairs(require("data." .. id .. ".symbols").gifts.leader_tm) do tm[i] = true end
+        for _, g in ipairs(reunite.LEADER_TMS_FRLG) do assert(tm[g[1]], id .. ": a Leader's TM") end
+      end
+    end
+    K.CFRU_EXT_FLAGS = true -- a hack with flags of its own: no list
+    local mine, theirs = { f = {}, v = {} }, { f = {}, v = {} }
+    for _, g in ipairs(reunite.LEADER_TMS) do setflag(theirs, g[2], true) end
+    assert(#reunite.gifts(state(mine).flags, state(theirs).flags) == 0)
+  end, debug.traceback)
+  K.CFRU_EXT_FLAGS, reunite.leader_tms = nil, false
+  assert(ok, err)
 end
 
 function T.firered_silph_scope_needs_the_hideout_won()

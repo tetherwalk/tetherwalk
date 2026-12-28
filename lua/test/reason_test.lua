@@ -343,4 +343,66 @@ function T.a_reset_mid_pair_battle_keeps_the_loaded_saves_party()
   assert(not w.b.pair:busy(), "and no battle is left: " .. tostring(w.b.pair.state))
 end
 
+-- A Gym Leader's pair battle is won and the link dies while the two games come back to the world: whoever loses the end of the battle
+-- battles again, and in no order does a game keep the Leader beaten without the badge only the script of the one who talked gives.
+function T.a_leader_battle_cut_at_its_end_costs_nobody_the_badge()
+  local C = require("data.symbols").const
+  local MARK, BADGE = C.TRAINER_FLAGS_START + C.GYM_LEADER_1, C.BADGE1_FLAG
+  local function both(w, what, want)
+    for n, c in ipairs({ w.a, w.b }) do
+      local got = c.save:flag(MARK) .. "/" .. c.save:flag(BADGE)
+      assert(got == want, string.format("%s, Player %d: Leader/badge %s, not %s", what, n, got, want))
+    end
+  end
+  -- ends: whose game is in the world when the link dies. drops: whose connection it is. resets: who goes back to the save meanwhile
+  local function cut(ends, drops, resets)
+    local what = string.format("%s back, %s cut, %s", ends, drops, resets and resets .. " reset" or "no reset")
+    local w = duo()
+    local la, lb = {}, {}
+    local ga, gb = game(w.a, w.envA, la), game(w.b, w.envB, lb)
+    for _, env in ipairs({ w.envA, w.envB }) do
+      for k = 1, 100 do env.mem.write8(A.gPlayerParty + k - 1, BEFORE:byte(k)) end
+      env.mem.write8(A.gPlayerPartyCount, 1)
+    end
+    local function frames(n) for _ = 1, n do w.frames(1); ga(); gb() end end
+    w.a:_pair_begin({ a = C.GYM_LEADER_1, b = 320, keep_b = false, role = 1, sid = 41 }, 2)
+    w.b:_pair_begin({ a = C.GYM_LEADER_1, b = 320, keep_b = false, role = 0, sid = 41 }, 1)
+    frames(10)
+    assert(w.a.pair.state == "battle" and w.b.pair.state == "battle", "the battle is on")
+    local first, env = w[ends], ends == "a" and w.envA or w.envB
+    local send = first.pair.send
+    first.pair.send = function(m) if m.t == "pm" then return true end return send(m) end -- on the wire when the link dies
+    env.mem.write8(A.gBattleOutcome, 1)
+    env.mem.write32(A.gMain + 4, A.CB2_Overworld | 1)
+    if ends == "a" then w.a.save:write_flag(MARK, 1) end -- the game of the one who talked marks the Leader itself
+    frames(1)
+    w[drops]:gate_reconnects(true)
+    w.relay.drop(w[drops].sock); w[drops]:disconnect("cut")
+    frames(700)
+    if resets then w[resets].save:write_flag(MARK, 0); w[resets].save:write_flag(BADGE, 0) end
+    w[drops]:reach(true)
+    for _ = 1, 3000 do if w.a.partner_present and w.b.partner_present then break end frames(1) end
+    assert(w.a.partner_present and w.b.partner_present, "together again")
+    frames(120)
+    return w, frames, what
+  end
+  for _, drops in ipairs({ "a", "b" }) do
+    for _, resets in ipairs({ false, "a", "b" }) do
+      local w, _, what = cut("b", drops, resets)
+      both(w, what, "0/0")
+    end
+    -- the other way round: the one who talked is back first with the Leader marked, and its script has not given the badge yet
+    local w, frames, what = cut("a", drops, "b")
+    assert(w.b.save:flag(MARK) == 0, what .. ": the mark came alone")
+    w.a.save:write_flag(BADGE, 1); frames(60)
+    both(w, what .. ", the script went on", "1/1")
+    w, frames, what = cut("a", drops, "a")
+    both(w, what, "0/0")
+    w.a.save:write_flag(MARK, 1); frames(60)
+    assert(w.b.save:flag(MARK) == 0, what .. ": battled again, not told before the badge")
+    w.a.save:write_flag(BADGE, 1); frames(60)
+    both(w, what .. ", battled again", "1/1")
+  end
+end
+
 return T

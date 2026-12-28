@@ -19,6 +19,7 @@
 --   kv kk                the proof that a partner is the one of a saved pair, and the pair's secret (coop/pairproof.lua)
 --   sc sk                the starter screen's pick and the exclusive-pick claims
 --   zq zr zg zx zn zu zb the story lock-step: shared scene k asked, answered, started, ended, and the rollback
+--   zo                   the sender's copy of shared scene k is over: it will not go back to before it
 --   iv iy ix sf sf_no    story invitations and the follow crossings through a story warp (coop/leash.lua)
 --   lf                   the floor picked in a lift (coop/leash.lua)
 --   nm ns nt ne sy fq tw tx    the NPC sync: states, services, obstacles, trainers and their exclaim (lib/npcs.lua)
@@ -38,7 +39,7 @@ local FROM_PEER = { pos = true, flags = true, state = true, pb = true, pb_ok = t
   pm = true, iu = true, pk = true, pc = true, lq = true, la = true, cs = true, ct = true, gf = true, ru = true, sc = true,
   hi = true, sd = true, ck = true, rq = true, ra = true, tm = true, ta = true, ts = true, th = true, ig = true,
   rd = true, iv = true, ix = true, iy = true, sf = true, sf_no = true, lf = true, zq = true, zr = true, zg = true, zx = true, zn = true,
-  zu = true, sk = true, dx = true, cl = true, xw = true, px = true, qs = true, ac = true,
+  zu = true, zo = true, sk = true, dx = true, cl = true, xw = true, px = true, qs = true, ac = true,
   ff = true,
   nm = true, ns = true, nt = true, ne = true, sy = true, fq = true, bb = true, rm = true,
   rf = true, bc = true, bk = true, bw = true, bi = true, ov = true, bz = true, bs = true,

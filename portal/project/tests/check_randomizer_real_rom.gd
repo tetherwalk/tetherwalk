@@ -189,7 +189,8 @@ func save_is_off(sig: String) -> bool:
 
 # the options of ON, and the texts that name the starters, which follow the starters (no option of their own)
 func chosen(key: String) -> bool:
-	return ON.has(key) or (key == "rnd_starter_texts" and ON.has("rnd_starters"))
+	# a table with no option of its own follows the one that rewrites it: the starters' texts, and a random trainer Pokemon's moves
+	return ON.has(key) or (key == "rnd_starter_texts" and ON.has("rnd_starters")) or (key == "rnd_trainer_moves" and ON.has("rnd_trainers"))
 
 
 # the options turned on keep their table's original, the ones left off (trades, TM moves, statics, shops) write nothing

@@ -273,8 +273,8 @@ function Coop:_view_tick(pos)
   local key = string.format("%s|%s|%s|%s|%s|%s|%s|%s", inv and tostring(inv.out) or "-", inv and tostring(inv.go) or "-",
     inv and inv.zone or "", hint and hint.zone or "-", hint and tostring(hint.dir) or "-", inv and inv.who or who, inv and inv.text or "",
     hk)
-  if key ~= self.view_key then
-    self.view_key = key
+  if key ~= self.view_text then -- not `view_key`: that is the seat's secret
+    self.view_text = key
     self.view = { invite = inv, hint = hint, hints = hints }
     self.view_rev = self.view_rev + 1
   end
@@ -304,8 +304,7 @@ function Coop:set_rule(k, v, consented)
   local fixed = self:_rnd_refuse(k, v)
   if fixed then return false, fixed end
   if k == "free_mode" and v == false and self:_rules().free_mode and self:stories_differ() then
-    self:_refuse({ k = k, v = true, why = strings.get(M.REUNITE_FIRST), code = "reunite_first" })
-    if not self:_portal() then self:notify(say("note.reunite_first")) end -- the portal words it from the status line's refused.code
+    self:_refuse_together()
     return false, strings.get(M.REUNITE_FIRST)
   end
   local forced = rules.forced(self:_rules(), k) -- a key the hack decides changes nothing in force: no consent, no mark

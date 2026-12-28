@@ -13,13 +13,16 @@
 -- Talks (design section 4): the talker's game sends "nt" when a talk to an object starts and "ne" when its script ends. The
 -- partner's game puts its copy on the talker's tile, faces it to the talker's ghost and holds it busy (the stub's busy list:
 -- re-asserted every frame, so a release there cannot free it) until "ne", a map change, the partner leaving, the talker saying
--- it is free for FREE_GRACE frames (`bz` f: its "ne" was lost) or BUSY_TIMEOUT frames. A talk to a busy NPC is refused by the stub (no script) and shown as the `npc.busy` notice. Only the talked NPC
+-- it is free for FREE_GRACE frames (`bz` f: its "ne" was lost) or BUSY_TIMEOUT frames (not while the talker's script goes on after a
+-- pair battle won together). A talk to a busy NPC is refused by the stub (no script) and shown as the `npc.busy` notice. Only the talked NPC
 -- stops; crossed talks both go on.
 --
 -- Field obstacles: a tree cut, a rock smashed or a boulder pushed by this player is seen as the held
 -- movement the game gives the object (the actions of data/npc.lua `actions`); "fq" tells the partner, whose copy gets the same
 -- action through the ring (a cut and a smash end with CMD_REMOVE_OBJ, which also sets the template's flag, so it stays gone when
--- the object leaves the screen and comes back; a push is one slow walk of the boulder).
+-- the object leaves the screen and comes back; a push is one slow walk of the boulder). That removal does nothing, and sets no
+-- flag, for an object this game does not hold (a partner too far from it): the cut or smash is remembered and the removal sent
+-- when the object comes into view, until either player leaves the map (the trees' and rocks' flags are temporary ones).
 --
 -- Everything ROM-specific comes from data: the movement-type classes (data/npc.lua, generated), the FACE_<dir> movement types and
 -- the walk/run actions (data/symbols.lua). The object-event and template offsets are pret's struct layouts, the same in Emerald
@@ -49,6 +52,7 @@ M.SVC_START = 8        -- frames the stub gets to start the effect before a miss
 M.FO_WAIT = 300        -- frames a partner's obstacle waits for a free moment (no script, the object not busy) before it is dropped
 M.FO_ACT = 180         -- frames a replayed cut or smash may take to end before the object is removed anyway
 M.FO_MUTE = 240        -- frames the replayed action of an object is not reported back (the echo)
+M.GONE_AGAIN = 300     -- frames before the removal of a cut or smashed object that is still here is sent again
 M.TW_STABLE = 10       -- frames a trainer's new tile must hold before "tw" tells the partner (the approach is over)
 M.TW_WAIT = 3600       -- frames a partner's trainer tile waits for a free moment (no script, no battle) before it is dropped
 M.SVC_SEE_X, M.SVC_SEE_Y = 7, 4 -- the NPC is on screen within this many tiles of the player
@@ -362,6 +366,7 @@ function M.new()
     ex_in = {}, ex_seen = {}, -- lid -> true while a trainer holds the exclamation action (so one "!" per sighting)
     tw_base = {}, tw_cand = {}, tw = {}, -- lid -> the tile this game knows a trainer stands on / a new tile on trial / the partner's tile to replay
     fo_act = {}, fo_mute = {}, fo = {}, -- lid -> the obstacle action seen last / frame its replay was muted / the partner's obstacle to replay
+    gone = {}, -- lid -> { from, at }: cut or smashed by the partner (seat `from`) on this map; at: when its removal was last sent
     stats = { fo_out = 0, fo_in = 0, fo_run = 0, nm = 0, ns = 0, steps = 0, places = 0, faces = 0, types = 0, cancels = 0, nt = 0, refused = 0, sv_out = 0, sv_in = 0, sv_run = 0, tw_out = 0, tw_in = 0, tw_run = 0, dust = 0, ex_out = 0, ex_in = 0 },
   }, S)
 end
@@ -379,7 +384,7 @@ function S:_reset(g, m)
   self.key, self.g, self.m = g .. ":" .. m, g, m
   self.prev, self.out, self.peer, self.host_set, self.q, self.driven, self.orig, self.given = {}, {}, {}, {}, {}, {}, {}, {}
   self.busy, self.ended, self.want_snap, self.ask, self.snap_at, self.sets = {}, {}, true, true, 0, {}
-  self.fo_act, self.fo_mute, self.fo = {}, {}, {}
+  self.fo_act, self.fo_mute, self.fo, self.gone = {}, {}, {}, {}
   self.tw_base, self.tw_cand, self.tw = {}, {}, {}
 end
 
@@ -417,8 +422,9 @@ function S:tick(ctx)
   if self.heal then self:_heal(ctx, objs) end
   if self.back then self:_came_back(objs) end
   for lid, b in pairs(self.busy) do -- a lost "ne": the talker says it is free, or nothing at all for a minute
+    if ctx.fighting then b.at = ctx.frame end
     local free = not b.own and ctx.free and ctx.free(b.from)
-    if not b.own and (ctx.frame - b.at > M.BUSY_TIMEOUT or free and ctx.frame - math.max(free, b.at) >= M.FREE_GRACE) then
+    if not b.own and (b.gone or ctx.frame - b.at > M.BUSY_TIMEOUT and not (ctx.reading and ctx.reading(b.from)) or free and ctx.frame - math.max(free, b.at) >= M.FREE_GRACE) then
       self:_unbusy(ctx, lid, objs)
     end
   end
@@ -437,6 +443,7 @@ function S:tick(ctx)
   self:_tw_scan(ctx, objs, sends)
   self:_tw_tick(ctx, objs)
   self:_ex_tick(ctx, objs)
+  self:_gone_tick(ctx, objs)
   if not ctx.on then
     self:_release_all(ctx, objs)
     self.prev, self.out, self.host_set, self.q, self.peer, self.want_snap, self.ask = {}, {}, {}, {}, {}, true, true
@@ -634,17 +641,24 @@ function S:_give_back(box, lid)
   return true
 end
 
--- The partner left the map or the room: holds end and every copy gets its own movement back.
+-- The partner left the map or the room: holds end and every copy gets its own movement back. A pair battle is neither: the trainer
+-- the partner talked to stays held, for that talk goes on after it (the speech, the badge) and is not told again.
 function S:_release_all(ctx, objs)
-  if next(self.busy) then self.busy = {} end
+  if next(self.busy) and not ctx.fighting then self.busy = {} end
   self:_write_busy(ctx.box)
   for lid in pairs(self.orig) do
     if not objs[lid] then
       self.orig[lid], self.driven[lid] = nil, nil
-    elseif self:_give_back(ctx.box, lid) then
+    elseif not self.busy[lid] and self:_give_back(ctx.box, lid) then -- (one still held gets it when that ends: the hold would undo it now)
       self.driven[lid] = nil
     end
   end
+end
+
+--- The partner's game (a trio: seat `from`'s) was left: its talks are over, and it may say nothing for long (its title screen).
+---@param from integer?
+function S:talker_gone(from)
+  for _, b in pairs(self.busy) do if not b.own and b.from == from then b.gone = true end end
 end
 
 -- After a load: a copy the save brought back held by one of our FACE types (its template moves by itself) gets its own movement
@@ -846,11 +860,39 @@ function S:on_obstacle(msg, ctx)
   end
   self.stats.fo_in = self.stats.fo_in + 1
   self.fo[lid] = { k = k, d = d, x = x, y = y, at = ctx.frame, stage = 0 }
+  if k ~= 3 then self.gone[lid] = { from = ctx.from } end
+end
+
+--- Where a partner is now (a trio: seat `seat`; nil: the partner), or g nil: gone from the room. What they cut or smashed here is
+--- back in their game once they are on another map, so it is forgotten.
+---@param seat integer|nil
+---@param g integer|nil map group
+---@param m integer|nil map number
+function S:partner_at(seat, g, m)
+  if next(self.gone) == nil or (g == self.g and m == self.m) then return end
+  for lid, r in pairs(self.gone) do
+    if seat == nil or r.from == seat then self.gone[lid] = nil end
+  end
+end
+
+-- What the partner cut or smashed and is standing here (not held when its "fq" came, or spawned anew): removed, never while a
+-- script runs (it may be that script's object).
+function S:_gone_tick(ctx, objs)
+  for lid, r in pairs(self.gone) do
+    if not objs[lid] then
+      r.at = nil
+    elseif ctx.remove and not ctx.script and not ctx.paused and not self.fo[lid] and not self.busy[lid]
+        and (not r.at or ctx.frame - r.at > M.GONE_AGAIN) then
+      r.at = ctx.frame
+      ctx.remove(lid)
+    end
+  end
 end
 
 -- The replay, one object at a time: the ring entry (the cut or smash action, a slow walk, or a placement when the boulder is not where
 -- the push began), then for a cut or smash the removal once the action has run (CMD_REMOVE_OBJ through ctx.remove: it also sets the
--- object's flag). Nothing runs while a script does (the object may be that script's): a request that never gets a free moment is dropped.
+-- object's flag). Nothing runs while a script does (the object may be that script's): a request that never gets a free moment is
+-- dropped (a cut or smash is then only removed, by _gone_tick).
 function S:_fo_tick(ctx, objs)
   local box = ctx.box
   for lid, r in pairs(self.fo) do
@@ -887,6 +929,7 @@ function S:_fo_tick(ctx, objs)
       self.fo[lid] = nil
     elseif o.done or ctx.frame - r.at > M.FO_ACT then
       if ctx.remove then ctx.remove(lid) end
+      if self.gone[lid] then self.gone[lid].at = ctx.frame end
       self.fo[lid] = nil
     end
   end

@@ -42,7 +42,9 @@ static func identify(rom: PackedByteArray, patch: PackedByteArray, known: Array,
 	for h in known:
 		if h.sha1 == sha1:
 			if h.base != base.sha1:
-				return Util.fail("base", Lang.t("%s needs %s.") % [h.name, label_of(h.base, bases)])
+				var wrong_base := Util.fail("base", Lang.t("%s needs %s.") % [h.name, label_of(h.base, bases)])
+				wrong_base["needs"] = label_of(h.base, bases)
+				return wrong_base
 			if not h.get("playable", true) or not BetaScope.hack_offered(h):
 				return Util.fail("not_playable", Lang.t("%s is recognized, but the mod cannot play it yet.") % h.name) # blocked, or not in the public release (beta_scope.gd)
 			return {"record": h, "data": r.data, "sha1": sha1, "base": base.sha1, "format": r.format}
@@ -57,7 +59,8 @@ static func _base_name(sha1: String, bases: Array) -> String:
 
 
 ## Reads the picked patch file, tries it on every original ROM in the library and, when one yields a known and playable hack, keeps the
-## patch and the index entry. Returns {"sha1", "record", "new"} or {"error"}. The ROM files are only read.
+## patch and the index entry. Returns {"sha1", "record", "new"} or {"error", "reason"}; a refusal may add "why" (what is wrong with the
+## file and what to do) or "needs" (the original it was made for), both for the notice. The ROM files are only read.
 func add_patch(lib, patch_path: String) -> Dictionary:
 	var f := FileAccess.open(patch_path, FileAccess.READ)
 	if f == null:
@@ -65,7 +68,8 @@ func add_patch(lib, patch_path: String) -> Dictionary:
 	var patch := f.get_buffer(MAX_PATCH + 1)
 	f.close()
 	if patch.is_empty() or patch.size() > MAX_PATCH:
-		return {"error": Lang.t("That file is not a usable patch."), "reason": "bad_patch"}
+		var unusable := Lang.t("That file is not a usable patch.")
+		return {"error": unusable, "reason": "bad_patch", "why": unusable + " " + _choose_patch_step()}
 	var stored: Array = lib.list()
 	if stored.is_empty():
 		return {"error": Lang.t("Add the original ROM first (Add a ROM...), then add the patch."), "reason": "no_rom"}
@@ -85,7 +89,21 @@ func add_patch(lib, patch_path: String) -> Dictionary:
 	if worst.is_empty(): # every stored ROM failed to open
 		return {"error": Lang.t("Could not read that file."), "reason": "unreadable"}
 	if worst.code in ["source_checksum", "source_size"]:
-		return {"error": Lang.t("This patch was not made for the ROM(s) you added. Use the exact original it asks for."), "reason": "other_rom"}
+		var refused := {"error": Lang.t("This patch was not made for the ROM(s) you added. Use the exact original it asks for."), "reason": "other_rom"}
+		var patch_sha1 := RomLibrary.sha1_of(patch) # a hack's own distributed patch: the original it needs is known
+		# never a game the player already has: adding it again would change nothing
+		for h in hacks:
+			if str(h.get("patch_sha1", "")) == patch_sha1 and not _is_in(stored, h.base):
+				refused["needs"] = label_of(h.base, bases)
+		# a UPS or BPS says which original it was made for: when the app supports it, adding it does help
+		var crc := Apply.source_crc(patch)
+		if not refused.has("needs"):
+			for b in bases:
+				if b.has("crc") and b.crc == crc and not _is_in(stored, b.sha1):
+					refused["needs"] = label_of(b.sha1, bases)
+		if not refused.has("needs") and (crc >= 0 or _every_original_is_in(stored)): # adding a ROM would not help: only another patch can
+			refused["why"] = "%s %s" % [Lang.t("It was not made for any ROM you added."), _choose_patch_step()]
+		return refused
 	# The reason the dialog is chosen by (notices.gd): the patch's own base is the other ROM, a known hack the mod cannot play
 	# yet is its own message, anything else (a damaged or unknown patch file) is "not a usable patch"
 	var reason := "bad_patch"
@@ -93,7 +111,42 @@ func add_patch(lib, patch_path: String) -> Dictionary:
 		reason = "other_rom"
 	elif worst.code in ["not_playable", "unknown_hack"]:
 		reason = "unsupported_hack"
-	return {"error": worst.error, "reason": reason}
+	var out := {"error": worst.error, "reason": reason}
+	if worst.has("needs"):
+		out["needs"] = worst.needs
+	if reason == "other_rom" and _every_original_is_in(stored): # whatever failed, no ROM is left to name or to add
+		out.erase("needs")
+		out["why"] = "%s %s" % [Lang.t("It was not made for any ROM you added."), _choose_patch_step()]
+	if reason == "unsupported_hack":
+		out.error = "%s %s" % [worst.error, Lang.t("The app plays: %s.") % ", ".join(_played_names())]
+	elif reason == "bad_patch":
+		var step := ""
+		if worst.code in ["truncated", "corrupt", "patch_checksum", "target_checksum"]:
+			step = Lang.t("Copy or download the patch again, then choose it.")
+		elif Apply.detect(patch) != "xdelta": # that sentence already says which patch to use
+			step = _choose_patch_step()
+		out["why"] = worst.error if step == "" else "%s %s" % [worst.error, step]
+	return out
+
+
+func _every_original_is_in(stored: Array) -> bool:
+	return hacks.all(func(h): return not (h.get("playable", true) and BetaScope.hack_offered(h)) or _is_in(stored, h.base))
+
+
+static func _is_in(stored: Array, sha1: String) -> bool:
+	return stored.any(func(b): return b.sha1 == sha1)
+
+
+static func _choose_patch_step() -> String:
+	return Lang.t("Choose the hack's own IPS, UPS or BPS patch file.")
+
+
+func _played_names() -> PackedStringArray:
+	var names := PackedStringArray()
+	for h in hacks:
+		if h.get("playable", true) and BetaScope.hack_offered(h):
+			names.append(str(h.name))
+	return names
 
 
 ## Takes a picked file that is already the patched game: the exact image of a known and playable hack, told by its sha1, or a copy of

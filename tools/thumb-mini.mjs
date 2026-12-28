@@ -6,11 +6,13 @@
 // the ALU operations, mov and cmp between registers, pc-relative loads, stores and loads by an immediate offset, branches and bl);
 // anything else throws, so a witness never passes on an instruction it did not understand. Memory: the image for loads in ROM, the
 // stores the function made (returned as stores: { address: { value, bytes } }); a load from anywhere else throws.
+// ram: what the witness puts in RAM for the function to read, one byte per address ({ address: value }).
 // other: the answer to a call the calls map does not name (none by default: such a call throws).
 const ROM = 0x08000000;
 
-export function runThumb(img, fn, { regs = {}, calls = {}, other = null, patch = {}, limit = 2000 } = {}) {
+export function runThumb(img, fn, { regs = {}, calls = {}, other = null, patch = {}, ram = {}, limit = 2000 } = {}) {
   const stores = {};
+  for (const [a, v] of Object.entries(ram)) stores[a] = { value: v & 0xFF, bytes: 1 };
   const r = new Array(16).fill(0);
   for (const [k, v] of Object.entries(regs)) r[+k] = v >>> 0;
   let N = 0, Z = 0, C = 0, V = 0;

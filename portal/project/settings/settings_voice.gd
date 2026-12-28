@@ -44,6 +44,7 @@ func _fill_voice(box: VBoxContainer) -> void:
 	test_row.add_theme_constant_override("separation", 8)
 	scr.voice_bar = ProgressBar.new()
 	scr.voice_bar.name = "VoiceMeterBar"
+	scr.voice_bar.theme_type_variation = "ThinBar"
 	scr.voice_bar.min_value = 0.0
 	scr.voice_bar.max_value = 1.0
 	scr.voice_bar.show_percentage = false

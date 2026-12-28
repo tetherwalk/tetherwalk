@@ -4,7 +4,8 @@
 // Viridian Forest on FireRed / LeafGreen) the guide A's client reads for the portal (coop.extras rg) lists what an independent
 // reader of the ROM in memory (here, in JS) finds there: the item balls (objects whose script is the finditem one) and the hidden
 // items (bg events of BG_EVENT_HIDDEN_ITEM) with their item, quantity and flag, and the wild tables by method (species, levels and
-// each species' share from the engine's slot rates). No spent field while the rule is off; the flags and vars are the same after
+// each species' share from the engine's slot rates; a game with tables by the hour (tweaks.lua wild_more) is read at the game's hour,
+// per method, as it looks them up). No spent field while the rule is off; the flags and vars are the same after
 // the guide read them (it never writes). (2) A picks up the ball: its row flips to collected, the others stay. (3) With Challenge
 // Mode's one encounter per area on, the grass spot (PLACE.grass) is fresh in the guide, and the first wild battle marks it spent.
 // Counts, ids and flags only: never a name copied from a ROM (the guide's names are only checked to be there).
@@ -41,6 +42,9 @@ const METHODS = [['land', 4, 0], ['water', 8, 0], ['rock', 12, 0], ['old', FISH,
 const VARS_BYTES = 0x200; // the vars (pret: 256 of them), from SB1_VARS
 const MOVES = [[GROWL, 40], [TACKLE, 35]];
 
+// Radical Red: two header tables by the hour, asked before gWildMonHeaders; wild_more[2] from hour `from` to `to`, else wild_more[1]
+const WILD_MORE = /wild_more = \{ (0x[0-9A-Fa-f]+), (0x[0-9A-Fa-f]+) \}/.exec(TWEAKS)?.slice(1).map(Number);
+const CLOCK = /wild_clock = \{ at = (0x[0-9A-Fa-f]+), from = (\d+), to = (\d+) \}/.exec(TWEAKS)?.slice(1).map(Number);
 const inRom = (p) => p >= 0x08000000 && p < 0x0A000000;
 // The map's content read from the ROM in memory, in JS: { items: [{ k, item, qty, flag }], wild: [{ m, rate, s: [{ s, lo, hi, p }] }] }
 async function romMap(e, g, mp) {
@@ -71,27 +75,36 @@ async function romMap(e, g, mp) {
     const off = PACKED ? b[10] : b.readUInt16LE(10), qty = PACKED ? b[11] & 0x7F : 1;
     items.push({ k: 2, item: b.readUInt16LE(8), qty, flag: HIDDEN_START + off });
   }
-  const wild = [];
-  for (let i = 0; i < 400; i++) {
-    const h = await e.rr(WILD + i * WILD_BYTES, WILD_BYTES);
-    if (h[0] === 0xFF) break;
-    if (h[0] !== g || h[1] !== mp) continue;
-    for (const [m, at, first] of METHODS) {
-      const info = h.readUInt32LE(at);
-      if (!inRom(info)) continue;
-      const list = await u32(info + 4);
-      if (!inRom(list)) continue;
-      const by = new Map();
-      for (let k = 0; k < SHARES[m].length; k++) {
-        const sl = await e.rr(list + (first + k) * 4, 4), sp = sl.readUInt16LE(2);
-        if (sp < 1 || sp >= NUM_SPECIES || sl[0] < 1 || sl[1] > 100) continue;
-        const r = by.get(sp) ?? { s: sp, lo: 255, hi: 0, p: 0 };
-        r.lo = Math.min(r.lo, sl[0], sl[1]); r.hi = Math.max(r.hi, sl[0], sl[1]); r.p += SHARES[m][k];
-        by.set(sp, r);
-      }
-      if (by.size) wild.push({ m, rate: await u8(info), s: [...by.values()].sort((x, y) => y.p - x.p || x.s - y.s) });
+  // the map's first entry in a header table (the one the game reads), or null
+  const entry = async (head) => {
+    for (let i = 0; i < 400; i++) {
+      const h = await e.rr(head + i * WILD_BYTES, WILD_BYTES);
+      if (h[0] === 0xFF) return null;
+      if (h[0] === g && h[1] === mp) return h;
     }
-    break; // the first entry of the map: the one the game reads
+    return null;
+  };
+  const usual = await entry(WILD);
+  let timed = null;
+  if (WILD_MORE && CLOCK) {
+    const [at, from, to] = CLOCK, hour = await u8(at);
+    timed = await entry(WILD_MORE[hour >= from && hour <= to ? 1 : 0]);
+  }
+  const wild = [];
+  for (const [m, at, first] of METHODS) {
+    const info = timed?.readUInt32LE(at) || usual?.readUInt32LE(at) || 0;
+    if (!inRom(info)) continue;
+    const list = await u32(info + 4);
+    if (!inRom(list)) continue;
+    const by = new Map();
+    for (let k = 0; k < SHARES[m].length; k++) {
+      const sl = await e.rr(list + (first + k) * 4, 4), sp = sl.readUInt16LE(2);
+      if (sp < 1 || sp >= NUM_SPECIES || sl[0] < 1 || sl[1] > 100) continue;
+      const r = by.get(sp) ?? { s: sp, lo: 255, hi: 0, p: 0 };
+      r.lo = Math.min(r.lo, sl[0], sl[1]); r.hi = Math.max(r.hi, sl[0], sl[1]); r.p += SHARES[m][k];
+      by.set(sp, r);
+    }
+    if (by.size) wild.push({ m, rate: await u8(info), s: [...by.values()].sort((x, y) => y.p - x.p || x.s - y.s) });
   }
   return { items, wild };
 }

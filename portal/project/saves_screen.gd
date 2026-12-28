@@ -180,7 +180,19 @@ func _shared_rows(auto: Array, slots: Array, can_load: bool, can_save: bool, wit
 		else:
 			box.add_child(_row(Lang.t("Checkpoint %d · empty") % k, "", {}, false, k if can_save else -1))
 	if not with_partner and not before:
-		box.add_child(UI.label(Lang.t("Checkpoints save both games: play with your partner."), "CaptionLabel"))
+		box.add_child(UI.label(apart_text(str(view.get("apart", ""))), "CaptionLabel"))
+
+
+## Why the two games cannot be saved together now (lua Coop:_cp_apart; "" = no partner in the room)
+static func apart_text(apart: String) -> String:
+	match apart:
+		"silent":
+			return Lang.t("Your partner's game is not answering. Saving together works again when it does.")
+		"other":
+			return Lang.t("Your partner has another version of the app. Saving and loading together works again once both devices are updated. The saves you share are kept.")
+		"unproved":
+			return Lang.t("Saving together waits until the games have confirmed who is playing. If a question about that is open on any device, answer it first.")
+	return Lang.t("Checkpoints save both games: play with your partner.")
 
 
 # This device's own saves as [title with %s for the date, entry]: the "Save now" one, the autosave, the copies from before a load

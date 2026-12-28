@@ -328,7 +328,7 @@ M.DATA = {
   { "shop_price", 100, IT.backup or 0x0300, IT.size or 2, every(A.gItems, COUNT.items or 377, IT.bytes or 44, IT.price or 16),
     function(o, v) return math.min(IT.size == 4 and 0x7FFFFFFF or 0xFFFF, o * v // 100) end },
   -- 3950 and 1825 bytes on Emerald; a game whose tables outgrow those blocks gives other offsets (TWEAKS_*_BACKUP)
-  { "wild_level", 0, K.TWEAKS_WILD_BACKUP or 0x0800, 1, wild_level_addrs, level, scaled("wild_level", "wild_scaled") },
+  { "wild_level", 0, L.wild and L.wild.backup or K.TWEAKS_WILD_BACKUP or 0x0800, 1, wild_level_addrs, level, scaled("wild_level", "wild_scaled") },
   { "trainer_level", 0, K.TWEAKS_TRAINER_BACKUP or 0x2000, 1, trainer_level_addrs, level, scaled("trainer_level", "level_scale") },
   { "trainer_ai", "original", 0x2800, 1, every(M.TRAINERS, M.TRAINER_COUNT, T_BYTES, TR.ai or 28), function(o, v) return AI[v](o) end },
 }
@@ -337,7 +337,7 @@ M.DATA = {
 if TR.bytes == nil or TR.bytes == 40 then
   for i, d in ipairs(M.DATA) do
     if d[1] == "trainer_ai" then
-      M.DATA[i] = { "trainer_ai", "original", 0xB200, 4, every(M.TRAINERS, M.TRAINER_COUNT, T_BYTES, TR.ai or 28), ai_new,
+      M.DATA[i] = { "trainer_ai", "original", L.ai and L.ai.backup or 0xB200, 4, every(M.TRAINERS, M.TRAINER_COUNT, T_BYTES, TR.ai or 28), ai_new,
         function(r) return ai_value(r) end }
     end
   end
@@ -403,6 +403,19 @@ if X and X.refuse then
 end
 local BY_KEY = {}
 for _, d in ipairs(M.DATA) do BY_KEY[d[1]] = d end
+-- The hand-written moves of the trainer Pokémon the randomizer replaced (no setting of its own: it follows rnd_trainers, the
+-- rival's starter and the evolved teams). The last row: it reads the species, levels and level-up lists as the rows above left
+-- them. Its backup: 0xCC00, up to 3488 bytes (Emerald, 436 Pokémon; FireRed 3304); CFRU's data name another offset
+if BY_KEY.rnd_trainers then
+  local row = { "rnd_trainer_moves", false, X and X.rnd and X.rnd.cfru and X.rnd.cfru.trainer_moves_backup or 0xCC00, 2,
+    rnd.trainer_move_addrs, planned, function(r, _, self)
+      if not self:_rnd_plan(r).rnd_trainers then return false end
+      local was, _, species = self:_orig("rnd_trainers")
+      local written, groups, slots = self:_orig("rnd_trainer_moves")
+      return rnd.trainer_moves(self.env.mem, species, was, slots, groups, written)
+    end }
+  M.DATA[#M.DATA + 1], BY_KEY[row[1]] = row, row
+end
 
 -- ---- applying them ---------------------------------------------------------------------------------------------------
 
@@ -492,14 +505,14 @@ function T:_data(d, v)
   end
 end
 
--- The originals of a data entry: its backup once kept, else the ROM as it is (never changed yet); and its groups
+--- The originals of a data entry: its backup once kept, else the ROM as it is (never changed yet); its groups and addresses
 function T:_orig(key)
   local d, m = BY_KEY[key], self.env.mem
   local list, grp = self:_addrs(d)
   local off, size, out = d[3], d[4], {}
   local kept = m.read8(MARK + off // 0x100) == 1
   for i, a in ipairs(list) do out[i] = self:_r(kept and M.BACKUP + off + (i - 1) * size or a, size) end
-  return out, grp
+  return out, grp, list
 end
 
 -- The randomizer's plan for the rules in force, computed once per configuration ({} with every option off)

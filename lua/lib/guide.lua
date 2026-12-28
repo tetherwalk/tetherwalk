@@ -5,7 +5,8 @@
 --   items: the item balls (an object with the item-ball graphics whose script is the finditem one) and the hidden items (bg events
 --          of kind BG_EVENT_HIDDEN_ITEM), each with its flag: set = collected;
 --   wild:  gWildMonHeaders' tables of the map by method (grass, surfing, rock smash, the three rods), per species: levels and the
---          share of the method's encounters;
+--          share of the method's encounters. A game that looks the map up in a table of the hour first (Radical Red) is read the
+--          same way, per method, at the hour the game has now;
 --   spent: Challenge Mode's one encounter per area has used the map's section;
 --   shops: every `pokemart` item list reachable from the map's scripts, with the price from the item table;
 --   gifts: what the scripts of the map's people give (obtain-item standard call, additem, givemon, giveegg), each with its received
@@ -30,6 +31,9 @@ M.MAP_GROUPS = N("gMapGroups")         -- gMapGroups: a pointer per group to its
 M.WILD_HEADERS = N("gWildMonHeaders")  -- gWildMonHeaders: 20 bytes { group, map, pad, land*, water*, rock*, fish* } until group 0xFF
 -- (the data say where a rebuilt game differs: an expansion-based game's entries are 24 bytes, a hidden-Pokémon table at +16 and the rods at +20)
 M.WILD_BYTES, M.WILD_FISH = K.WILD_HEADER_BYTES or 20, K.WILD_FISH_AT or 16
+-- Radical Red (data/rr41/tweaks.lua): two more header tables by the hour, which its lookup asks before gWildMonHeaders. The hour is the
+-- byte that lookup reads (wild_clock.at); wild_more[2] from hour `from` to `to`, wild_more[1] at every other. nil on any other game
+M.WILD_MORE, M.WILD_CLOCK = has_x and X.wild_more or nil, has_x and X.wild_clock or nil
 M.SPECIES_NAMES = N("gSpeciesNames")   -- gSpeciesNames: 11 bytes per species
 -- 1.9.2 has no gSpeciesNames: the name is a field of gSpeciesInfo's row (the data's INFO_NAME_AT, INFO_NAME_LEN)
 -- A rebuilt game: rows of 12 letters and EOS (the data's SPECIES_NAME_BYTES)
@@ -197,29 +201,44 @@ function G:_items(h)
   return out
 end
 
--- The wild tables of the map: { method, rate, slots = { { species, min, max, slot } } } per method present
-function G:_wild(g, mp)
+-- Which of the tables by the hour the game reads now (its index in WILD_MORE); 0 on a game without them
+function G:_hour_table()
+  local c = M.WILD_CLOCK
+  if not (c and M.WILD_MORE) then return 0 end
+  local hour = self.mem.read8(c.at)
+  return (hour >= c.from and hour <= c.to) and 2 or 1
+end
+
+-- The map's entry in the header table at `head`, or nil; the first one (Altering Cave and the Tanoby Ruins have more: the game takes the first)
+function G:_wild_entry(head, g, mp)
+  local m = self.mem
+  for i = 0, M.MAX_HEADERS - 1 do
+    local e = head + i * M.WILD_BYTES
+    local eg = m.read8(e)
+    if eg == 0xFF then return nil end
+    if eg == g and m.read8(e + 1) == mp then return e end
+  end
+end
+
+-- The wild tables of the map at the hour table `period` (0: none): { method, rate, slots = { { species, min, max, slot } } } per
+-- method present. As the game looks them up: the table of the hour, and for a method it has no pointer for, gWildMonHeaders
+function G:_wild(g, mp, period)
   local m, out = self.mem, {}
   if not M.WILD_HEADERS then return out end
-  for i = 0, M.MAX_HEADERS - 1 do
-    local e = M.WILD_HEADERS + i * M.WILD_BYTES
-    local eg = m.read8(e)
-    if eg == 0xFF then break end
-    if eg == g and m.read8(e + 1) == mp then -- the first entry (Altering Cave and the Tanoby Ruins have more: the game takes the first)
-      for _, d in ipairs(M.METHODS) do
-        local info = m.read32(e + d[2])
-        local list = rom(info) and m.read32(info + 4)
-        if list and rom(list) then
-          local slots = {}
-          for s = d[4], d[4] + d[3] - 1 do
-            local a = list + s * 4
-            local sp, lo, hi = m.read16(a + 2), m.read8(a), m.read8(a + 1)
-            if sp >= 1 and sp < M.SPECIES and lo >= 1 and hi <= 100 then slots[#slots + 1] = { sp, math.min(lo, hi), math.max(lo, hi), s - d[4] + 1 } end
-          end
-          if #slots > 0 then out[#out + 1] = { method = d[1], rate = m.read8(info), slots = slots } end
-        end
+  local usual = self:_wild_entry(M.WILD_HEADERS, g, mp)
+  local timed = period ~= 0 and self:_wild_entry(M.WILD_MORE[period], g, mp) or nil
+  for _, d in ipairs(M.METHODS) do
+    local info = timed and m.read32(timed + d[2]) or 0
+    if info == 0 and usual then info = m.read32(usual + d[2]) end
+    local list = rom(info) and m.read32(info + 4)
+    if list and rom(list) then
+      local slots = {}
+      for s = d[4], d[4] + d[3] - 1 do
+        local a = list + s * 4
+        local sp, lo, hi = m.read16(a + 2), m.read8(a), m.read8(a + 1)
+        if sp >= 1 and sp < M.SPECIES and lo >= 1 and hi <= 100 then slots[#slots + 1] = { sp, math.min(lo, hi), math.max(lo, hi), s - d[4] + 1 } end
       end
-      break
+      if #slots > 0 then out[#out + 1] = { method = d[1], rate = m.read8(info), slots = slots } end
     end
   end
   return out
@@ -678,7 +697,7 @@ function G:_map(g, mp)
   if h then
     local sec = self.mem.read8(h + challenge.MAPSEC)
     local sg = self:_shops_gifts(h)
-    c = { sec = sec, name = self:_area_name(sec), items = self:_items(h), wild = self:_wild(g, mp), marts = sg.marts, decos = sg.decos, points = sg.points, gifts = sg.gifts }
+    c = { sec = sec, name = self:_area_name(sec), items = self:_items(h), wild = {}, marts = sg.marts, decos = sg.decos, points = sg.points, gifts = sg.gifts }
   end
   self.maps[key] = c
   return c
@@ -756,7 +775,10 @@ function G:view(g, mp, opts)
     if g.may or (g.hide ~= 0 and self.save:flag(g.hide) == 1) then e.m = 1 end
     v.gf[#v.gf + 1] = e
   end
-  for _, w in ipairs(c.wild) do v.en[#v.en + 1] = { m = w.method, r = w.rate, s = self:_species(w, opts.even) } end
+  -- the hour moves while the map stays: its tables are kept one per table of the hour
+  local period = self:_hour_table()
+  c.wild[period] = c.wild[period] or self:_wild(g, mp, period)
+  for _, w in ipairs(c.wild[period]) do v.en[#v.en + 1] = { m = w.method, r = w.rate, s = self:_species(w, opts.even) } end
   return v
 end
 

@@ -677,7 +677,7 @@ function T.the_stub_refuses_balls_and_a_lost_pair_retries()
   assert(co.wipe_due == nil and env.notices[#env.notices] == require("lib.strings").get("note.cp_lost_nosave"), tostring(env.notices[#env.notices]))
   -- with one: the newest both have is loaded
   local loaded
-  co.cp = { ids = function() return { "a3", "a2" } end, find = function() return { t = 0 }, nil end }
+  co.cp = { newest_of = function(_, _, both) return both.a3 and "a3" or both.a2 and "a2" end, find = function() return { t = 0 }, nil end }
   co.cp_pair, co.cp_both = "p", { a2 = true }
   co._cp_begin_load = function(_, id, _, auto) loaded = { id, auto }; return true end
   co.pair.results[2] = { lost = false }

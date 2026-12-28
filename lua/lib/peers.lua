@@ -48,7 +48,7 @@ M.CLASSES = {
   sv = "barrier", sr = "barrier", sg = "barrier", sx = "barrier", sd = "barrier",
   kl = "barrier", kp = "barrier", kq = "barrier", ky = "barrier", kg = "barrier", kn = "barrier", kd = "barrier", kx = "barrier", ku = "barrier",
   kw = "barrier", kz = "barrier", kv = "barrier", kk = "barrier", kr = "barrier",
-  zq = "barrier", zr = "barrier", zg = "barrier", zx = "barrier", zn = "barrier", zu = "barrier", zb = "barrier", tb = "barrier",
+  zq = "barrier", zr = "barrier", zg = "barrier", zx = "barrier", zn = "barrier", zu = "barrier", zb = "barrier", zo = "barrier", tb = "barrier",
 }
 -- The relay's own messages: never classed (the relay answers them, they never reach a game)
 M.RELAY = { create = true, join = true, leave = true, ping = true, view = true, meet = true, pairkey = true, remove = true }
@@ -88,6 +88,8 @@ function M.peer()
     pc = nil,        -- its clean/assisted bit for the achievements (0/1, nil unknown)
     bb = nil,        -- Its "in a battle" ({ with = the partner seat of its double, or nil }), nil when not in one
     rd = nil,        -- Its story digest ("rd" { h, p }) for Reunite, pair by pair
+    marks = nil,     -- its build says whether its save played its own story ("hi" sp); nil until its first hello
+    clear = nil,     -- the life of its game the host named: its story may be merged here (lib/coop/own.lua, "ru" cl)
     last = 0,        -- the frame of its last message
   }
 end

@@ -411,6 +411,22 @@ function T.a_quit_forgets_the_seat_a_drop_keeps_it()
   assert(not w.a:_synced(), "A waits for B, the one that may come back")
 end
 
+-- A write held from the room of three (a reset, the recap) is applied once the loaded game is in, even if the player is in a room of
+-- two by then: that room keeps no seats, and asking about the writer's stopped the frame.
+function T.a_write_held_from_a_room_of_three_survives_the_move_to_a_room_of_two()
+  local w = trio(2)
+  local V = 0x92
+  F.set_var(w.env[1], V, 5)
+  w.a.ql_held = { { msg = { t = "flags", f = {}, v = { [tostring(0x4000 + V)] = 6 } }, from = 2, n = 2 } }
+  w.a:_trio_joined({ t = "joined", n = 2, room = "OTHER1" })
+  assert(not w.a.trio and w.a.peers == nil, "a room of two")
+  local got
+  w.a._flags_in = function(_, msg) got = msg end
+  w.a:_ql_release()
+  assert(got and got.v and #w.a.ql_held == 0, "the write held before the move is still applied")
+  assert(w.a:_peer_n_of(2) == 0 and not w.a:_peer_goes_back(2), "nothing is known of a seat of the room left")
+end
+
 function T.a_seat_with_another_rom_is_left_out_and_the_two_play_on()
   local w = trio(2, { no_join = true })
   w.cc.rom_crc = "0badc0de" -- C runs another image
@@ -1617,6 +1633,213 @@ function T.a_rejoin_leaves_the_three_games_with_the_same_story()
     w.frames(90)
     local f, x = same(w, "seat " .. writer - 1 .. " wrote")
     assert(f == 0 and x == 4, "seat " .. writer - 1 .. "'s write stands")
+  end
+end
+
+-- What one of the two in the room writes in the moment between the relay letting the third in (or out) and the news of it: the write reaches
+-- the others after that, and the writer has not been told yet. The three end with the same story, and the write made at the return stands.
+function T.a_write_that_crosses_the_news_of_a_seat_is_the_same_in_the_three()
+  local FLAG, OTHER, VAR, OWN = 0x500, 0x501, 0x92, 0x502
+  for back = 1, 3 do
+    for writer = 1, 3 do
+      for _, at in ipairs(writer ~= back and { "return", "drop" } or {}) do
+        local what = string.format("seat %d back, seat %d writes at its %s", back - 1, writer - 1, at)
+        local w = trio()
+        w.frames(30); F.set_flag(w.env[1], FLAG); F.set_var(w.env[1], VAR, 5); w.frames(30)
+        local function write()
+          local c, env = w.c[writer], w.env[writer]
+          F.clear_flag(env, FLAG); F.set_flag(env, OTHER); F.set_var(env, VAR, 4)
+          c:_story_scan(c.save:flags_raw(), c.save:vars_raw())
+        end
+        w.drop(back)
+        if at == "drop" then write() end
+        F.set_flag(w.env[back], OWN) -- the one who is out went further on: its story wins
+        -- the news waits on the writer's line until the one who is back has told its story
+        local handle, pump, met, held = w.relay.handle, w.relay.pump, false, false
+        w.relay.pump = function(s) if not (held and s == w.c[writer].sock) then return pump(s) end end
+        w.relay.handle = function(s, m)
+          handle(s, m)
+          if m.t == "join" then held = at == "return" end
+          if m.t == "state" and s == w.c[back].sock and not met then
+            met, held = true, false
+            if at == "return" then write() end
+          end
+        end
+        w.frames(Coop.RECONNECT_EVERY + 60)
+        assert(met and w.synced(), what .. ": not back")
+        for _, x in ipairs({ { "flag", F.flag, FLAG, 0 }, { "new flag", F.flag, OTHER, 1 }, { "var", F.var, VAR, 4 }, { "own flag", F.flag, OWN, 1 } }) do
+          local v = {}
+          for i = 1, 3 do v[i] = x[2](w.env[i], x[3]) end
+          assert(v[1] == v[2] and v[2] == v[3], what .. ": " .. x[1] .. " " .. table.concat(v, "/"))
+          assert(at == "drop" or v[1] == x[4], what .. ": the write does not stand, " .. x[1] .. " " .. v[1])
+        end
+      end
+    end
+  end
+end
+
+-- A write comes back to its sender in the relay's order: it is on its way no more, and changes nothing there
+function T.a_write_the_relay_passed_on_is_no_longer_on_its_way()
+  local w = trio()
+  F.set_flag(w.env[2], 0x500); w.frames(Coop.SYNC_EVERY)
+  assert(#w.b.sync.out <= 1, "one on its way at most")
+  w.frames(3)
+  assert(F.flag(w.env[1], 0x500) == 1 and #w.b.sync.out == 0, "it came back")
+  assert(F.flag(w.env[2], 0x500) == 1, "and changed nothing here")
+end
+
+-- One of the three runs another version: nobody in the room keeps a shared checkpoint, so nobody trades, the two on one version neither.
+-- It is what the notice says ("trades, gifts and shared saves are off").
+function T.nobody_trades_in_a_room_with_two_versions()
+  local w = trio(0, { no_join = true })
+  w.cc.build_key = "0.0.0.0"
+  assert(w.a:host("127.0.0.1", nil, 3))
+  w.frames(1)
+  w.join(2); w.frames(5)
+  assert(not w.a.trade.peer.other_build() and not w.b.trade.peer.other_build(), "the two on one version alone in it: they trade")
+  w.join(3); w.frames(20)
+  for i = 1, 3 do
+    assert(w.c[i].peer_bad == "build", "player " .. i .. " is told: " .. tostring(w.c[i].peer_bad))
+    for seat = 0, 2 do assert(w.c[i].trade.peer.other_build(seat), "player " .. i .. " refuses seat " .. seat) end
+  end
+end
+
+-- The story each one tells the room is one digest for both others: with a version in it that reads a Leader's mark without its badge as
+-- any other flag, the three do, and go back to the rule of this one when it leaves
+function T.a_room_with_two_versions_compares_the_stories_as_the_older_one()
+  local policy = require("lib.flagpolicy")
+  local w = trio(0, { no_join = true })
+  w.cc.build_key = "0.0.0.0"
+  assert(w.a:host("127.0.0.1", nil, 3))
+  w.frames(1)
+  w.a:set_rule("free_mode", true)
+  w.join(2); w.frames(5)
+  assert(not w.a:_reunite_old() and not w.b:_reunite_old(), "two on one version")
+  w.join(3); w.frames(30)
+  local ok, err = pcall(function()
+    assert(policy.individual, "each its own story")
+    for i = 1, 3 do assert(w.c[i]:_reunite_old(), "player " .. i) end
+    F.set_flag(w.env[1], syms.const.TRAINER_FLAGS_START + syms.const.GYM_LEADER_1)
+    w.frames(30)
+    assert(w.a:stories_differ() and w.b:stories_differ() and w.cc:stories_differ(), "the mark counts for the three")
+    w.cc:disconnect()
+    w.frames(60)
+    assert(not w.a:_reunite_old() and not w.b:_reunite_old(), "the older one is gone")
+    assert(not w.a:stories_differ() and not w.b:stories_differ(), "the mark counts no more")
+  end)
+  policy.individual = false
+  assert(ok, err)
+end
+
+-- The merge of three gives an HM the other two have, once, and its flag goes in with it: a game saved and closed while the HM still
+-- waits for the field to be free says nothing of it
+function T.an_hm_two_of_them_have_arrives_once_with_its_flag()
+  local GOT_CUT, K = 0x89, syms.const
+  local w = trio(0, { no_join = true })
+  for i = 1, 2 do F.set_flag(w.env[i], GOT_CUT) end
+  -- all three are past their starter: seat 2 of a game that is not gets the fourth starter's card first, and the HM after it
+  for i = 1, 3 do F.set_flag(w.env[i], K.FLAG_SYS_POKEMON_GET) end
+  local free, open = w.cc._free_for_pair, true
+  w.cc._free_for_pair = function(s, ...) return not open and free(s, ...) end
+  assert(w.a:host("127.0.0.1", nil, 3))
+  w.frames(1)
+  w.join(2); w.frames(5)
+  w.join(3); w.frames(60)
+  assert(#(w.env[3].gifts or {}) == 0 and #w.cc.gift_q == 1 and F.flag(w.env[3], GOT_CUT) == 0, "neither yet")
+  open = false
+  w.frames(60)
+  assert(F.flag(w.env[3], GOT_CUT) == 1 and #w.cc.gift_q == 0, "both")
+  local n = {}
+  for i = 1, 3 do
+    n[i] = 0
+    for _, g in ipairs(w.env[i].gifts or {}) do
+      assert(g.id == K.ITEM_HM01 and g.unique == 1, "only that HM, and only if it is not in the bag")
+      n[i] = n[i] + 1
+    end
+  end
+  assert(n[1] == 0 and n[2] == 0 and n[3] == 1, n[1] .. " " .. n[2] .. " " .. n[3])
+end
+
+-- The speed asked for comes back within a second of the last one's scene ending, and not before: a seat still in it may go back to
+-- before it and take the others with it (lib/coop/lockstep.lua, "zo").
+local function fast_scene(n)
+  local w = trio(3, { spots = { { 0, 9, 10, 10, 1, 0 }, { 0, 9, 10, 10, 1, 1 }, { 0, 9, 10, 10, 1, 0 } } })
+  for i = 1, 3 do
+    local env, kept = w.env[i], nil
+    env.state_mem_save = function()
+      kept = {}
+      for a, v in pairs(env.mem.bytes) do if a < 0x08000000 then kept[a] = v end end
+      return "s"
+    end
+    env.state_mem_load = function()
+      for a in pairs(env.mem.bytes) do if a < 0x08000000 then env.mem.bytes[a] = nil end end
+      for a, v in pairs(kept) do env.mem.bytes[a] = v end
+      return true
+    end
+    F.set_flag(env, K.FLAG_SYS_POKEMON_GET)
+    F.set_var(env, 0x92, 5)
+    w.c[i]:set_extras({ ff = n })
+  end
+  w.frames(Coop.SYNC_EVERY + 2)
+  F.field_start(w.env[1], 0x081E811F)
+  for _ = 1, 60 do if w.a.scene and w.b.scene and w.cc.scene then break end; w.frames(1) end
+  assert(w.a.scene and w.b.scene and w.cc.scene and w.a.snap and w.b.snap and w.cc.snap, "the scene runs in all three")
+  function w.over(i)
+    w.env[i].mem.write8(A.sGlobalScriptContextStatus, 2)
+    w.env[i].mem.write8(A.sLockFieldControls, 0)
+  end
+  function w.fast(i) local v = w.c[i]:x_view(); return v ~= nil and v.ff == true end
+  return w
+end
+
+function T.the_speed_comes_back_within_a_second_of_a_scene_of_three()
+  for _, n in ipairs({ 1, 4, 8 }) do
+    for last = 1, 3 do
+      local w = fast_scene(n)
+      local say = ("x%d, seat %d ends last"):format(n, last - 1)
+      for i = 1, 3 do if i ~= last then w.over(i) end end
+      w.frames(600)
+      for i = 1, 3 do assert(w.c[i].snap and not w.fast(i), say .. ": kept, at x1, while one is still in its scene: game " .. i) end
+      w.over(last)
+      w.frames(60)
+      for i = 1, 3 do
+        assert(not w.c[i].snap, say .. ": nobody can go back any more: game " .. i)
+        assert(n == 1 or w.fast(i), say .. ": the speed asked for is back: game " .. i)
+      end
+    end
+  end
+end
+
+-- One seat drops right after the other two's scenes ended: it goes back to before it, and they, who did not run faster, follow
+function T.a_seat_that_drops_right_after_a_scene_of_three_still_takes_all_back()
+  local CTX = require("lib.coop.common").CTX
+  for _, n in ipairs({ 1, 4, 8 }) do
+    local w = fast_scene(n)
+    local say = "x" .. n
+    for i = 1, 3 do F.set_var(w.env[i], 0x92, 6) end
+    w.over(1); w.over(2); w.frames(5)
+    w.drop(3)
+    w.cc:gate_reconnects(true)
+    local ran_fast = false
+    local function frames(k)
+      for _ = 1, k do
+        w.frames(1)
+        for i = 1, 3 do
+          if w.c[i].rbf and w.c[i].rbf.loaded then w.env[i].mem.write32(CTX + 8, mailbox.ADDR + mailbox.OFF.FOLLOW + 6) end
+        end
+        if (w.a.snap and w.fast(1)) or (w.b.snap and w.fast(2)) then ran_fast = true end
+      end
+    end
+    frames(Coop.SCENE_GRACE + Coop.ROLLBACK_FADE + 5)
+    assert(F.var(w.env[3], 0x92) == 5 and w.cc.rb_told and w.a.snap and w.b.snap, say .. ": seat 2 went back, the two keep theirs")
+    w.cc:reach(true)
+    for _ = 1, 700 do
+      if not (w.a.snap or w.b.snap) then break end
+      frames(1)
+    end
+    frames(Coop.ROLLBACK_FADE + 5)
+    for i = 1, 3 do assert(F.var(w.env[i], 0x92) == 5, say .. ": game " .. i .. " before the scene: " .. F.var(w.env[i], 0x92)) end
+    assert(not ran_fast, say .. ": never faster while it could still go back")
   end
 end
 

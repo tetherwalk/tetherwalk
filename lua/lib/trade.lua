@@ -37,6 +37,7 @@ local M = {}
 M.REPLY_TIMEOUT = 600    -- frames waiting for a protocol reply (not for a human choice: those cancel with B)
 M.OPEN_TIMEOUT = 600     -- frames waiting for the partner's game to be free to open our script
 M.RECONCILE_EVERY = 300  -- frames between two "tz" for a trade in doubt
+M.BUILD_NOTE_EVERY = 1800 -- frames between two notices that an exchange was refused for the versions
 M.UNDONE_FIRST = 60      -- frames from a game's load to its first question about an exchange the load undid
 M.MADE_KEPT = 16         -- exchanges kept after the save that has them, for a partner whose game lost one
 M.MAIL = mon_lib.LEVEL + 2   -- struct Pokemon.mail (+85, the byte after the level; +61 on a rebuilt game), position in the string: MAIL_NONE = 0xFF
@@ -70,7 +71,7 @@ local CHARS = {} -- ASCII byte -> game byte; ACCENTS: UTF-8 character -> game by
 for i = 0, 9 do CHARS[48 + i] = 0xA1 + i end
 for i = 0, 25 do CHARS[65 + i], CHARS[97 + i] = 0xBB + i, 0xD5 + i end
 for c, v in pairs({ [" "] = 0x00, ["!"] = 0xAB, ["?"] = 0xAC, ["."] = 0xAD, ["-"] = 0xAE, ["'"] = 0xB4, [","] = 0xB8,
-  ["/"] = 0xBA, [":"] = 0xF0, ["%"] = 0x5B, ["\n"] = 0xFE }) do CHARS[c:byte()] = v end
+  ["/"] = 0xBA, [":"] = 0xF0, ["%"] = 0x5B, ["+"] = 0x2E, ["\n"] = 0xFE }) do CHARS[c:byte()] = v end
 local ACCENTS = require("data.charset")
 
 --- "..." is the game's one-character ellipsis; a character the tables do not hold becomes a space
@@ -88,10 +89,21 @@ local BACK = {}
 for c, v in pairs(ACCENTS) do BACK[v] = c end
 BACK[0xB0] = "..."
 for c, v in pairs(CHARS) do if c >= 32 and c < 127 then BACK[v] = string.char(c) end end
+-- "Pokéblock" is one drawing in five pieces, the same bytes for a different word in each language's font (read off the glyphs of
+-- the five Emerald dumps and of the Spanish and Italian FireRed); left out, the case was called " Case". By the game code's fourth letter
+local BLOCK = { E = "POKéBLOCK", S = "POKéCUBO", D = "POKéRIEGEL", F = "POKéBLOC", I = "POKéMELLE" }
+local BLOCK_BYTES, BLOCK_BYTES_IT = "\x55\x56\x57\x58\x59", "\x5E\x5F\x60\x61\x63"
+
 --- Converts a string in the game charset (terminated by 0xFF) to ASCII.
 ---@param s string
+---@param code string? the game code whose font it is read with ("BPES"); the running game's without it
 ---@return string
-function M.untext(s)
+function M.untext(s, code)
+  if s:find(BLOCK_BYTES, 1, true) or s:find(BLOCK_BYTES_IT, 1, true) then
+    code = code or (require("lib.romselect").current or {}).gameCode or ""
+    local word = M.text(BLOCK[code:sub(4, 4)] or BLOCK.E)
+    s = s:gsub(BLOCK_BYTES, word):gsub("%" .. BLOCK_BYTES_IT, word) -- its first byte is "^", an anchor in a pattern
+  end
   local out, i = {}, 1
   while i <= #s do
     local b = s:byte(i)
@@ -177,6 +189,8 @@ function M.new(env, send, peer)
   peer.duel_go = peer.duel_go or function() end
   peer.duel_allow = peer.duel_allow or function() end
   peer.reunite = peer.reunite or function() return nil end
+  peer.other_build = peer.other_build or function() return false end
+  peer.refused_build = peer.refused_build or function() end
   local mem = setmetatable({}, { __index = function(_, k) local f = env.mem[k]; return function(...) return main(f, ...) end end })
   return setmetatable({ env = env, mem = mem, box = mailbox.new(env.mem), send = function(msg) return main(send, msg) end,
     peer = peer, frame = 0, s = nil, committed = {}, doubts = {}, made = {}, undone = {}, want_open = false, scene = nil, last = nil }, Trade)
@@ -243,7 +257,7 @@ end
 
 -- the refusal texts: fail.<why>, or cancelled.<kind> (data/text/en.lua)
 local FAIL = { busy = true, off = true, full = true, doubt = true, noroom = true, duel_busy = true, duel_differ = true,
-  reunite_busy = true, reunite_differ = true, reunite_doubt = true }
+  reunite_busy = true, reunite_differ = true, reunite_doubt = true, version = true }
 local CANCELLED = { duel = true, reunite = true }
 
 function Trade:_fail(why)
@@ -297,6 +311,9 @@ function Trade:_initiator(s)
   if not kind then s.result = "closed"; return ui(TR.END) end
   if kind == "duel" then return self:_duel_initiator(s, dl) end
   if kind == "reunite" then return self:_reunite_initiator(s, rv) end
+  -- two versions of the app keep no checkpoint in common: an app that closes between the two saves of an exchange would leave one
+  -- Pokémon in both games, or in none, with nothing that could take the two back together
+  if main(self.peer.other_build) then return self:_fail("version") end
   local slot, mon, item
   if kind == "item" then
     item = ui(TR.BAG)
@@ -314,6 +331,7 @@ function Trade:_initiator(s)
     self.send({ t = "tn", s = s.sid, why = "invalid" })
     r, why = nil, "invalid"
   end
+  if r and r.t == "ta" and main(self.peer.other_build) then r, why = nil, "version" end -- its version was not known yet when this asked
   if not r or r.t == "tn" then
     -- whatever ended it here (B, a loss only this side noticed), the partner must not stay waiting
     if not r and why ~= "invalid" then self.send({ t = "tn", s = s.sid, why = why }) end
@@ -1423,6 +1441,13 @@ function Trade:_on_request(msg, sid)
   if k == "reunite" then
     if self.s or not self.peer.free() or not self.peer.reunite(true) then return self.send({ t = "tn", s = sid, why = "busy" }) end
     return self:_start("P", sid, Trade._reunite_partner, { c = msg.c })
+  end
+  if self.peer.other_build() then -- an older app does not know the reason and only says that it was cancelled: told here too
+    if self.frame >= (self.build_told or 0) then -- the requests come as fast as the other side likes, the notice does not
+      self.build_told = self.frame + M.BUILD_NOTE_EVERY
+      self.peer.refused_build()
+    end
+    return self.send({ t = "tn", s = sid, why = "version" })
   end
   local doubt = false
   for _, d in pairs(self.doubts) do if d.state ~= "hold" then doubt = true end end

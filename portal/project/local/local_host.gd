@@ -5,6 +5,7 @@
 # plugin signal handlers and delegates here.
 extends RefCounted
 
+const AndroidPlugin := preload("res://android_plugin.gd")
 const CrashLog := preload("res://crash_log.gd")
 const InviteLink := preload("res://invite_link.gd")
 const JoinGame := preload("res://join_game.gd")
@@ -197,7 +198,7 @@ func _on_hotspot_stopped() -> void:
 
 # Android's settings, for the dialogs that send the player there: only where the plugin can open them
 func _can_open_settings() -> bool:
-	return scr.hotspot != null and scr.hotspot.has_method("open_settings")
+	return AndroidPlugin.has(scr.hotspot, "open_settings")
 
 
 func _open_settings(page: String) -> void:
@@ -212,7 +213,7 @@ func _end_hosting() -> void:
 	for c in scr.host_box.get_children():
 		scr.host_box.remove_child(c)
 		c.queue_free()
-	if scr.hotspot and scr.hotspot.has_method("stop"):
+	if AndroidPlugin.has(scr.hotspot, "stop"):
 		scr.hotspot.stop()
 	scr.set_status("")
 	scr._set_primary()

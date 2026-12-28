@@ -30,6 +30,13 @@ local GAME_CLEAR, SPECIALS = N("GameClear"), N("gSpecials")
 -- house door 0x69). An arrow warp fires while standing on it; a door fires when stepping into it.
 M.ARROW = { [0x62] = 4, [0x63] = 3, [0x64] = 2, [0x65] = 1 }
 
+--- Does a tile of metatile behavior `b` take whoever steps on it (or out over it) through its warp event? pret
+--- metatile_behaviors.h, the same ids in both games: doors, ladders, arrow mats, holes, pads and stairs. A warp event on any other
+--- tile is only where another map's warp ends.
+---@param b integer? M.behavior's
+---@return boolean
+function M.warps(b) return b ~= nil and b >= 0x60 and b <= 0x6F end
+
 local function rom(p) return p >= 0x08000000 and p < 0x0A000000 end
 -- one read where the address is aligned (a read is a script call that allocates), byte by byte where it is not
 local function u16(m, a)
@@ -41,7 +48,7 @@ local function u32(m, a)
   return u16(m, a) | (u16(m, a + 2) << 16)
 end
 local function s16(v) return v >= 0x8000 and v - 0x10000 or v end
-M.u16, M.u32 = u16, u32
+M.u16, M.u32, M.rom = u16, u32, rom
 
 -- VarGet: an id under 0x4000 is a literal; a save var is read through var(idx); special vars (0x8000+) are not followed (nil)
 local function var_get(id, var)

@@ -4,8 +4,104 @@ All notable changes to Tetherwalk are listed here, in the style of [Keep a Chang
 The first public repository is published as a single commit, so this file and the [development log](docs/devlog.md) tell the history that
 commit does not carry. The reasoning behind the main technical choices is in [design decisions](docs/design-decisions/README.md).
 
-## [Unreleased]
+## [0.1.0-alpha.5] - 2026-12-28
 
+Corrections to alpha 4, with no new feature. Update both apps. **On Android, download this version from tetherwalk.com and install it over
+the one you have**: earlier versions cannot install an update from inside the app. Your games, saves and settings stay.
+
+### Updating and sharing on Android
+- "Update" inside the app installs the new version. Up to alpha 4 it downloaded it and then said it could not be installed, on every phone
+  and tablet. If your device refuses an install for another reason, the message now offers the download page.
+- The bar that shows the download's progress can be seen on the light theme.
+- Sharing an invitation or a picture of the game opens Android's own share screen, the buttons that open Android's settings are there, and
+  the phone's own Wi-Fi closes when you end a Local game hosted on it.
+
+### Story, scenes and reconnections
+- What you do in the story just as your friend reconnects is no longer undone, with two or three players.
+- After a reconnection, two or three players have the same story, also when one played alone for a while, closed and opened the app, went
+  back to a save or had a slow connection.
+- Talking to a story character across a map border starts the scene for both, instead of "can't go on".
+- A scene no longer waits for ever when two players took different ways through a menu.
+- Starters, fossils and the Dojo's Pokémon asked for by a player who left the game are no longer blocked.
+- A trainer you beat together is beaten for both: they no longer ask your partner for the same battle again.
+- A Gym Leader battle cut right at its end no longer risks leaving the Leader beaten and nobody with the badge.
+- Game speed: after a shared scene, the speed you chose comes back at once, not half a minute later (every player on this version).
+
+### Reuniting and separate stories
+- Each their own story: when one player leaves the room and comes back, the stories are no longer merged just because "Story" says
+  "together". If they differ, the game asks you to meet first (every player on this version).
+- A reunion brings you what the other story was already given, and keeps for you a gift still waiting. Each player keeps their own house in
+  Littleroot. It is offered once you have a Pokémon and the Pokédex. In Radical Red this covers only some of the gifts, not the gift
+  Pokémon, and has not been tried in a real game.
+- A reunion no longer closes a Gym whose badge was never given (both players on this version).
+- Playing "together" again after time apart no longer marks as received a gift you never got, nor offers again one you have.
+
+### Saves
+- A save in a slot counts when it is newer than the last automatic one: joining again, or losing a battle with "retry" on, takes both games
+  back to it.
+- The newest save is found even if the device's clock was changed.
+- HMs and key items your friend gets are no longer lost when you save and close right after joining, or with a menu open.
+- The Saves screen says why a checkpoint cannot be saved while your partner is in the game.
+
+### Battles
+- Pair battles start sooner in FireRed, LeafGreen and Radical Red: 5 to 7 seconds less to the first menu. With a partner on an older version
+  they start as before.
+- Healing: the player who hosts can use a Potion, or any item that restores HP, on their own Pokémon in a pair battle. Before, both games
+  stopped there, in every supported game.
+- The end of a pair battle on a slow connection: the fix of alpha 4 now also covers FireRed and LeafGreen in French, German, Italian and
+  Spanish.
+- A level gained in the first battle of a scene no longer leaves a player standing still when the scene goes on to another battle, as with
+  Team Aqua in Slateport's museum. The scene goes on, and the evolution plays when it ends.
+- A trainer who fights the two of you alone is named once in the line that ends the battle, and in Emerald says their defeat words once.
+- Three players: the picture of the battle shows again on a server that asks each player for their own key.
+
+### Trades, items and other fixes in the game
+- Trades and gifts between two versions of the app are refused with a message, so nothing can be lost or doubled.
+- The nurse's machine: when your partner heals at a Pokémon Center, the balls and the screen on the wall show their colors, not black
+  (Emerald, FireRed and LeafGreen).
+- Randomizer: a random Pokémon of a trainer with fixed moves (gym leaders and the rival among them) knows its own moves for its level, not
+  those of the Pokémon it replaced. A game already started gets this too.
+- Item names in translated games no longer lose letters ("Poción" in Spanish, "Attaque +" in French), and the encounter guide gives the
+  Pokéblock Case its whole name in the five languages.
+- The saves list shows the "Ó" of a name instead of leaving it out.
+- Trees and rocks: a tree cut or a rock smashed by your partner while you were far away on the same map is gone for you too when you get
+  there.
+- FireRed, LeafGreen and Radical Red, Pokémon Mansion: playing together, the statues' switch could not be pressed with your partner on another
+  map, and only once with them beside you, so the Secret Key was out of reach. Now either of you presses it as often as needed, and the
+  walls move for both. They never close on a player who would be shut in.
+- FireRed, LeafGreen and Radical Red: some trainers open the way after their own battle. A battle against two trainers beat them along with
+  the other one, and the way stayed shut: the last door before Blaine in the Cinnabar Gym and the Rockets in the Five Island warehouse. They
+  battle by themselves now. A game that was already stuck there is put right: talk to that trainer again.
+- Story scenes that go on at a second talk: playing together, the second talk was refused with "can't go on right now". In Emerald this
+  stopped Steven at the Mossdeep Space Center, and Mr. Briney's crossing to Dewford and Steven on Route 120 after a first "No". They go on
+  now, and so do several optional ones in Emerald, FireRed, LeafGreen and Radical Red. Both players need this version.
+- Doors: a door your partner opens while you are on the same floor (Silph Co., the Abandoned Ship) opens on your screen too.
+- Rock Smash: after a wild battle that came out of a rock, "Save now" and the saves you make together no longer say you are busy.
+- FireRed and LeafGreen: your partner no longer shows up inside the "Previously on your quest" recap.
+- Moving from a room of three to a room of two while your game is loading no longer stops the mod with an error.
+
+### Radical Red
+- SAVE no longer goes missing from the START menu when you start a game together. A game that lost it gets it back once you are out of the
+  bedroom.
+- An item from your partner, the story or cheat mode no longer overwrites another one when its pocket is full. You are told it does not fit.
+- The route guide lists the wild Pokémon of the game's time of day. On 83 maps it showed Pokémon that never appear.
+
+### Game files, joining and Linux
+- A long link pasted into "Join with a code" is no longer cut short. A link the app cannot open says why, and one that picked up extra text
+  ("?...") in another app still works.
+- A refused file says why: a cut or damaged game file is told apart from a file that is not a game, and a refused patch no longer asks for a
+  game you already added.
+- A changed copy of a game with rewritten texts (a translation made inside the file) is no longer refused: it can be tried in co-op, and the
+  app says it is on trial.
+- Changing only the pictures or sounds of your game no longer leaves you without pair play. A game that hooks its own code into the main
+  functions is marked as on trial instead of complete.
+- Local game on a slow connection: joining and Continue wait for an answer that takes a few seconds.
+- Two players in one window: you can play again after leaving. When both have quit to the menu, "Play together on this PC" is back, and the
+  screen that waits for a code (after "Continue" or "New game") offers "Two players in one window". Before, only joining with a code was left.
+- When the device has no room to save, "Try again" starts the game you had picked, not the one you played last.
+- Linux: the app no longer closes in silence when a system library is missing; it says which one and how to install it.
+
+### Building from source
 - **The portal can be built from source on a Mac**, experimental and with no download: by [emzinnia](https://github.com/emzinnia) and
   [HarrysCTB](https://github.com/HarrysCTB). Nobody here has a Mac, so it is kept with the community's help.
 

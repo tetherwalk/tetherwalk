@@ -652,6 +652,78 @@ function T.a_reconnect_with_both_games_running_loads_nothing()
   assert(F.var(w.envA, VAR) == 5 and not w.a.cp_load_out and not w.b.cp_load_now, "nothing loaded")
 end
 
+-- A save by hand made after the last autosave is the newest one: a rejoin and a lost battle ("retry") go back to it, not past it. Once
+-- an older one is loaded on purpose, that is the game that goes on.
+function T.a_save_by_hand_newer_than_the_last_autosave_is_the_one_gone_back_to()
+  local w = pair(3)
+  first_autosave(w)
+  local cp, p = w.a.cp, w.a.cp_pair
+  local auto = newest(w.a).id
+  assert(w.a:cp_save(1))
+  w.frames(5)
+  local slot = cp.idx.pairs[p].slots["1"].id
+  assert(slot ~= auto and w.a.cp_both[slot], "both have the save by hand")
+  local _, id = cp:common(w.b.cp:announce())
+  assert(id == slot, "a rejoin goes back to " .. tostring(id) .. ", the save by hand is " .. slot)
+  local went
+  w.a._cp_begin_load = function(_, i) went = i; return true end
+  w.a._cp_still = function() return true end
+  w.a.wipe_due = true
+  w.a:_wipe_tick(w.a:_rules())
+  assert(went == slot, "a lost battle goes back to " .. tostring(went))
+  w.a.cp_both[slot] = nil -- the partner does not have it: the autosave both have
+  w.a.wipe_due = true
+  w.a:_wipe_tick(w.a:_rules())
+  assert(went == auto, "only one both have")
+  w.a.cp_both[slot] = true
+  cp:add_auto(p, { id = auto, t = cp:after(p), zone = "", n = 3, from = "auto" }) -- the older one loaded on purpose
+  _, id = cp:common(w.b.cp:announce())
+  assert(id == auto, "the game loaded goes on, not " .. tostring(id))
+end
+
+-- Which of them is the newest never depends on the clock of the device, which can be set back between two of them
+function T.the_newest_save_is_told_without_the_clock()
+  local real, shift = os.time, 0
+  os.time = function(t) return t and real(t) or real() + shift end
+  local ok, err = pcall(function()
+    local function both_go(w, want, what)
+      local _, id = w.a.cp:common(w.b.cp:announce())
+      assert(id == want, what .. ": a rejoin goes to " .. tostring(id) .. ", not " .. want)
+      local went
+      local load, still = w.a._cp_begin_load, w.a._cp_still
+      w.a._cp_begin_load = function(_, i) went = i; return true end
+      w.a._cp_still = function() return true end
+      w.a.wipe_due = true
+      w.a:_wipe_tick(w.a:_rules())
+      w.a._cp_begin_load, w.a._cp_still = load, still
+      assert(went == want, what .. ": a lost battle goes to " .. tostring(went) .. ", not " .. want)
+    end
+    local function slot(w, k) return w.a.cp.idx.pairs[w.a.cp_pair].slots[tostring(k)].id end
+    for _, back in ipairs({ 0, -3600 }) do
+      shift = 0
+      local w = pair(3)
+      local auto = first_autosave(w)
+      assert(w.a:cp_save(1)); w.frames(5)
+      shift = back
+      w.frames(30); assert(w.a:cp_load(auto)); w.frames(40)
+      assert(newest(w.a).id == auto and newest(w.a).from, "the older one is loaded")
+      both_go(w, auto, "an older one loaded on purpose, clock " .. back)
+      w.a.cp:reload(); w.b.cp:reload() -- the app was closed
+      both_go(w, auto, "the same after a restart, clock " .. back)
+      shift = 2 * back
+      assert(w.a:cp_save(2)); w.frames(5)
+      both_go(w, slot(w, 2), "a slot saved after the load, clock " .. back)
+      w.a.cp_both[slot(w, 2)] = nil
+      local theirs = w.b.cp:announce()
+      for i = #theirs[w.a.cp_pair], 1, -1 do if theirs[w.a.cp_pair][i] == slot(w, 2) then table.remove(theirs[w.a.cp_pair], i) end end
+      local _, id = w.a.cp:common(theirs)
+      assert(id == auto, "a slot only this game has does not count")
+    end
+  end)
+  os.time = real
+  assert(ok, err)
+end
+
 -- Manual slots: a save of both, then a load of both after joint save 3, with the game as it was kept in the history
 function T.a_slot_saves_and_loads_both_and_keeps_the_autosave()
   local w = pair(3)
@@ -838,6 +910,54 @@ function T.alone_save_now()
   joint:checkpoints("cp/", { fs = env.fs })
   assert(joint:cp_save_solo() == false, "a joint game has no Save now alone")
   assert(joint:saves_view().can_solo == nil, "and its Saves screen does not offer it")
+end
+
+-- The script a smashed rock leaves behind after its wild battle, and the waits that must still count as a script
+local OP_END, OP_WAITSTATE, OP_RELEASEALL = 0x02, 0x27, 0x6B
+local ROCK_TAIL = 0x08F20000 -- where the fake ROM holds `waitstate; releaseall; end` (and a wait with more script after it)
+
+local function waiting_at(env, at, code)
+  for i, b in ipairs(code) do env.mem.write8(at + i - 1, b) end
+  env.mem.write8(A.sGlobalScriptContext + 1, 1) -- bytecode
+  env.mem.write32(A.sGlobalScriptContext + 8, at + 1) -- past the waitstate
+  env.mem.write8(A.sGlobalScriptContextStatus, 1)
+end
+
+local function alone()
+  local env = F.rom_env()
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  with_states(env, memfs())
+  local c = Coop.new(env)
+  c:checkpoints("cp/", { solo = true, fs = env.fs })
+  c:install()
+  c:on_frame(); F.stub_frame(env)
+  return env, c
+end
+
+function T.save_now_after_a_smashed_rock_whose_script_was_left_waiting()
+  local env, c = alone()
+  waiting_at(env, ROCK_TAIL, { OP_WAITSTATE, OP_RELEASEALL, OP_END })
+  env.mem.write8(A.sLockFieldControls, 0) -- back from the battle: the player walks
+  c:on_frame(); F.stub_frame(env)
+  assert(env.mem.read8(A.sGlobalScriptContextStatus) == 2, "nothing left of it: closed")
+  assert(c:cp_save_solo() == true and c.cp:has("solo-1") and not c.cp_solo_want, "Save now saves on the spot")
+end
+
+function T.a_script_that_really_waits_still_counts_as_a_script()
+  local tail = { OP_WAITSTATE, OP_RELEASEALL, OP_END }
+  for _, case in ipairs({
+    { "controls locked (a box, a movement, the battle about to start)", tail, lock = 1 },
+    { "controls free but more script to come (a braille wait)", { OP_WAITSTATE, 0x21, 0x0D, 0x80 }, lock = 0 },
+    { "not in the overworld (a menu over it)", tail, lock = 0, cb2 = 0x08000001 },
+  }) do
+    local env, c = alone()
+    waiting_at(env, ROCK_TAIL, case[2])
+    env.mem.write8(A.sLockFieldControls, case.lock)
+    if case.cb2 then env.mem.write32(A.gMain + 4, case.cb2) end
+    for _ = 1, 3 do c:on_frame(); F.stub_frame(env) end
+    assert(env.mem.read8(A.sGlobalScriptContextStatus) == 1, case[1] .. ": left alone")
+    assert(c:cp_save_solo() == true and not c.cp:has("solo-1"), case[1] .. ": Save now waits")
+  end
 end
 
 -- follow-up: "Play alone" with a relay that cannot be reached (the portal never calls host()): the stub is installed all the same,
@@ -1770,23 +1890,28 @@ function T.a_loaded_checkpoint_drops_the_partners_held_writes()
     "a write from before the load is not applied: " .. F.var(w.envA, V) .. " " .. F.var(w.envB, V))
 end
 
--- The same after a reset + CONTINUE with a write still held: the loaded save never had it.
+-- The same after a reset + CONTINUE with a write still held: the loaded save never had it. With a joint save the partner has to go back too
+-- and tells nothing. With none yet the partner goes on, and tells its story again: both have it, not one of them for good.
 function T.a_reset_drops_the_partners_held_writes()
-  local w = pair()
-  first_autosave(w)
-  local V = 0x92
-  w.envA.mem.write8(A.sGlobalScriptContextStatus, 0)
-  w.a.scene = { p = 1, sid = 1, state = "shared", role = "lead" }
-  F.set_var(w.envB, V, 6)
-  w.frames(Coop.SYNC_EVERY * 2 + 2)
-  assert(#w.a.flags_held > 0, "A holds B's write while the scene is shared")
-  w.envA.mem.write32(mailbox.ADDR + mailbox.OFF.MAGIC, 0) -- the console's reset button
-  w.frames(2)
-  F.game_boot(w.envA, 0, 9, 10, 10, 1, 0)
-  w.envA.mem.write8(A.sGlobalScriptContextStatus, 2)
-  w.frames(120)
-  assert(F.var(w.envA, V) == 0, "a write held before the reset is not applied: " .. F.var(w.envA, V))
-  assert(#w.a.flags_held == 0)
+  for _, n in ipairs({ 3, 0 }) do
+    local w = pair(n)
+    first_autosave(w)
+    local V = 0x92
+    w.envA.mem.write8(A.sGlobalScriptContextStatus, 0)
+    w.a.scene = { p = 1, sid = 1, state = "shared", role = "lead" }
+    F.set_var(w.envB, V, 6)
+    w.frames(Coop.SYNC_EVERY * 2 + 2)
+    assert(#w.a.flags_held > 0, "A holds B's write while the scene is shared")
+    w.envA.mem.write32(mailbox.ADDR + mailbox.OFF.MAGIC, 0) -- the console's reset button
+    w.frames(2)
+    F.game_boot(w.envA, 0, 9, 10, 10, 1, 0)
+    w.envA.mem.write8(A.sGlobalScriptContextStatus, 2)
+    w.frames(120)
+    assert(#w.a.flags_held == 0)
+    assert(w.b.must_reload == (n > 0), "B goes back only to a joint save")
+    local want = n > 0 and 0 or 6
+    assert(F.var(w.envA, V) == want, "joint save " .. n .. ", A has " .. F.var(w.envA, V))
+  end
 end
 
 -- ---- while the partner is away: one rolling copy in "before", and no copy of a game a load has only just put there -----------------

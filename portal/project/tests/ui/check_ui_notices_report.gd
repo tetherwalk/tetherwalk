@@ -156,6 +156,14 @@ func notices_in_the_app() -> void:
 		ok("patch_problem_%s" % t[0], dlg_named(t[1]) != null, str(open_dialogs().map(func(d): return d.name)))
 		clear_dialogs()
 		await process_frame
+	# what add_patch found out about the file reaches the dialog
+	for t in [["other_rom", "needs", "XYZ Version"], ["other_rom", "why", "Only another patch helps."], ["bad_patch", "why", "That patch did not finish."]]:
+		main._patch_problem({"error": "x", "reason": t[0], t[1]: t[2]}, "user://a.ips")
+		await process_frame
+		var said := dlg_text(dlg_named("D9" if t[0] == "other_rom" else "D7"))
+		ok("patch_problem_says_%s_%s" % [t[0], t[1]], said.contains(t[2]), said)
+		clear_dialogs()
+		await process_frame
 	var core := FakeCore.new()
 	main.core = core
 	main.touch = true

@@ -187,19 +187,21 @@ func _join_code(code: String) -> void:
 
 # ---- an invitation to an online room (invite_link.gd): it fills the join step in, the player presses Join --------------
 
-## A pasted, scanned or received link. False when the online rooms are off (the text is not for this build)
+## A pasted, scanned or received link: the join page or the join step, and for one this app cannot open a dialog that says why.
+## Never silent: an https link has taken the player away from the web page that explains it.
 func open_invite(text: String) -> bool:
 	if not InviteLink.parse_far(text).is_empty():
 		return _open_far(text)
-	if not shell.online_rooms:
-		return false
-	if shell.core != null:
+	if shell.online_rooms and shell.core != null:
 		_refuse_link()
 		return true
 	var inv := InviteLink.parse(text)
-	CrashLog.note("invite", "refused" if inv.has("error") else "opened") # never the code or the server
-	if inv.has("error"):
-		UI.choice(Lang.t("Invitation"), str(inv.error), [{"text": Lang.t("OK"), "cancel": true}], {"name": "InviteRefused", "owner": shell})
+	var why := str(inv.get("error", ""))
+	if why == "" and not shell.online_rooms:
+		why = Lang.t("This invitation is for an online room, and this version of Tetherwalk has none.")
+	CrashLog.note("invite", "opened" if why == "" else "refused") # never the code or the server
+	if why != "":
+		_refuse_link(why)
 		return true
 	NoticeFilter.remember_room(inv.room)
 	shell.link_invite = inv
@@ -221,10 +223,11 @@ func _open_far(text: String) -> bool:
 		shell.games_ctl._join_with_code()
 	return shell.join_screen._take_far_link(text)
 
-# A link that arrives during a game is answered by a dialog: a notice would be under the route guide, the menu or the game's pages.
-# In a running game, presses meant for it do not answer the dialog.
-func _refuse_link() -> void:
-	var said := Lang.t("Leave the game first, then open the invitation again.")
+# A link that is not opened is answered by a dialog: during a game a notice would be under the route guide, the menu or the game's
+# pages. In a running game, presses meant for it do not answer the dialog. `said` "" = it has to wait until the game is left.
+func _refuse_link(said := "") -> void:
+	if said == "":
+		said = Lang.t("Leave the game first, then open the invitation again.")
 	# a second link while the answer is still unread adds nothing
 	if load("res://choice_dialog.gd").pending().any(func(d: Control) -> bool: return d.opts.get("owner") == shell and d.body_text == said):
 		return
@@ -621,6 +624,12 @@ func _open_local(host := false, cont := {}) -> void:
 				shell.relay.release_room(code)
 			if shell.relay == null or not shell.relay.has_room(code): # a room that stays is still found by its pair
 				shell.hosted.erase(code)
+		s.two_here_offered = TwoPlayers.can_start_from(shell)
+		s.two_here.connect(func():
+			s.queue_free() # not closed: the save file stays for the game about to start
+			shell.lobby.show()
+			shell.slot_pick = slot
+			_two_here.call_deferred()) # the window moves this whole screen: not under the button's own press
 	s.saves_dir = shell.library.checkpoints_path(shell.selected_rom, slot) if shell.selected_rom != "" else ""
 	var pair: Variant = shell.cfg.get_value("portal", "local_pair", {})
 	s.cannot_play = _cannot_play
@@ -647,6 +656,13 @@ func _open_local(host := false, cont := {}) -> void:
 			shell.game_hotspot = hotspot))
 	shell.screens.push(s, s.request_back) # one level up inside it first (the saves, the waiting card), and a host is asked before leaving
 	shell.add_child(s)
+
+# The host screen's "Two players in one window": share the window if it is not yet, and play together
+func _two_here() -> void:
+	if TwoPlayers.active == null:
+		shell.open_two_players()
+	if TwoPlayers.active != null:
+		TwoPlayers.active._play_pressed()
 
 # Whether the slot's checkpoint folder already holds a pair (its joint saves)
 func _has_checkpoints(sha1: String, slot: int) -> bool:
@@ -864,10 +880,13 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	if not Portal.can_write(shell.library.saves_dir):
 		CrashLog.note("game", "no room to save")
 		shell.slot_pick = 0
-		_free_unplayed(picked)
 		if local:
 			_release_wifi()
-		Notices.open("D53", shell, {}, {"retry": func(): _play(room, server, local, solo, prefer, after, anyway)})
+		Notices.open("D53", shell, {}, {
+			"retry": func(): # the game that was picked, never the one played last; a new one keeps its place until the notice is answered
+				shell.slot_pick = picked
+				_play(room, server, local, solo, prefer, after, anyway),
+			"cancel": func(): _free_unplayed(picked)})
 		return
 	var slot = shell.slot_pick if shell.slot_pick > 0 else _kind_slot(SlotStore.KIND_ALONE if solo else SlotStore.KIND_TOGETHER) # a slot picked in the list; else the game of this kind played last, else a free place (any place takes either kind)
 	shell.slot_pick = 0

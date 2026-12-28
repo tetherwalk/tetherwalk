@@ -28,6 +28,9 @@
 //  4. A loner with a single Pokémon is paired with another trainer of their same map even if far away: first the nearest
 //     loner (both end up paired); if none is left, the nearest even if already paired (only in this
 //     direction: that one stays with theirs). Bosses, leaders and double battles do not take part.
+//     In rules 3 and 4 the second trainer of a pair is beaten without their own script ever running, so it must not do
+//     anything the first one's does not (a door, a story flag or var, an item): see GIVES below. Two who both end up
+//     paired must therefore change the same things.
 //  5. Those left over battle alone: they send out two Pokémon at once.
 //  6. The rival (TRAINER_MAY_*, TRAINER_BRENDAN_*) is never paired: their party is split in order with the small rival.
 //  Prize of each trainer: the original's (4 × level of the last Pokémon × value of its class; ×2 if its original
@@ -79,12 +82,13 @@ function readPret(pret, P) {
 function readLabels(pret) {
   const labels = new Map();
   const mapOf = new Map();
+  const next = new Map(); // label -> the one written after it in its file
   const read = (file, map) => {
-    let cur = null;
+    let cur = null, before = null;
     for (const raw of readFileSync(file, 'utf8').split('\n')) {
       const line = raw.replace(/@.*$/, '').trim();
       const m = line.match(/^(\w+)::?$/);
-      if (m) { cur = []; labels.set(m[1], cur); if (map) mapOf.set(m[1], map); continue; }
+      if (m) { cur = []; labels.set(m[1], cur); if (map) mapOf.set(m[1], map); if (before) next.set(before, m[1]); before = m[1]; continue; }
       if (cur && line) cur.push(line);
     }
   };
@@ -94,10 +98,48 @@ function readLabels(pret) {
     if (existsSync(f)) read(f, d);
   }
   for (const f of readdirSync(join(pret, 'data', 'scripts')).sort()) if (f.endsWith('.inc')) read(join(pret, 'data', 'scripts', f), null);
-  return { labels, mapOf };
+  return { labels, mapOf, next };
 }
 
 // Battles a script reaches: [{ trainer, double, lose }] (lose: label of the defeat text)
+// GIVES: what the script after a won battle (a continuation script) changes for good. It runs only then: talking to a
+// beaten trainer goes on after the trainerbattle command, so a trainer beaten as somebody's second never runs it. Flags and
+// saved variables (temporary and scratch ones are not kept), objects, other trainers' marks, items and the like. Not a map block
+// (setmetatile): it lasts until the map is loaded again, and what is drawn then is the map's own load script's doing, from a flag, a
+// variable (both counted here) or the trainer's mark, which the second trainer of a pair gets too (Petalburg's gym rooms).
+const KEPT_VAR = /^VAR_(?!TEMP_|0x8|RESULT\b|SPECIAL|OBJ_GFX)/;
+const ONCE_RE = /^(finditem|giveitem\w*|additem|removeitem|givemon|giveegg|givedecoration|adddecoration|addmoney|removemoney|addcoins|removecoins|givecoins|warp\w*)\b/;
+const ENDS_RE = /^(end|return|goto|gotostd|returnram|endram)\b/;
+function continueLabel(line) {
+  const args = line.replace(/^\w+\s+/, '').split(',').map((a) => a.trim());
+  let i = -1;
+  if (/^trainerbattle_single\b/.test(line)) i = 3;
+  else if (/^trainerbattle_double\b/.test(line)) i = 4;
+  else if (/^trainerbattle\s+TRAINER_BATTLE_CONTINUE_SCRIPT_DOUBLE/.test(line)) i = 6;
+  else if (/^trainerbattle\s+TRAINER_BATTLE_CONTINUE_SCRIPT/.test(line)) i = 5;
+  return i >= 0 && args[i] && args[i] !== 'FALSE' ? args[i] : null;
+}
+export function givesOf({ labels, next }, start) {
+  const out = new Set(), seen = new Set(), stack = [start];
+  while (stack.length) {
+    const l = stack.pop();
+    if (seen.has(l) || !labels.has(l)) continue;
+    seen.add(l);
+    const lines = labels.get(l);
+    lines.forEach((line, i) => {
+      const [op, ...rest] = line.split(/[\s,]+/);
+      if (/^(set|clear)flag$/.test(op)) { if (!rest[0].startsWith('FLAG_TEMP_')) out.add(`flag ${rest[0]}`); }
+      else if (/^(setvar|addvar|subvar|copyvar|setorcopyvar)$/.test(op)) { if (KEPT_VAR.test(rest[0])) out.add(`var ${rest[0]}`); }
+      else if (/^(setmaplayoutindex|setworldmapflag|settrainerflag|cleartrainerflag)$/.test(op)) out.add(line.replace(/\s+/g, ' '));
+      else if (/^(add|remove)object(at)?$/.test(op)) out.add(`${op} ${/^VAR_/.test(rest[0]) ? `${l}:${i}` : rest.join(' ')}`);
+      else if (ONCE_RE.test(line)) out.add(`${op} ${l}:${i}`); // each one gives its own: only the same command is the same
+      if (/^(goto|call|case|trainerbattle)/.test(op)) for (const a of rest) if (labels.has(a)) stack.push(a);
+    });
+    if (next.has(l) && !ENDS_RE.test(lines.at(-1) ?? '')) stack.push(next.get(l)); // the script runs on into the next label
+  }
+  return out;
+}
+
 const BATTLE_RE = /^trainerbattle_(single|no_intro|double)\s+(TRAINER_\w+)|^trainerbattle\s+TRAINER_BATTLE_(SINGLE|CONTINUE_SCRIPT|CONTINUE_SCRIPT_NO_MUSIC|SINGLE_NO_INTRO_TEXT|DOUBLE|CONTINUE_SCRIPT_DOUBLE|CONTINUE_SCRIPT_DOUBLE_NO_MUSIC)\s*,\s*(TRAINER_\w+)/;
 // Macro arguments (asm/macros/event.inc): _single/_double trainer, intro, lose; _no_intro trainer, lose;
 // trainerbattle type, trainer, local_id, pointer1 (lose if SINGLE_NO_INTRO_TEXT), pointer2 (lose otherwise).
@@ -130,7 +172,7 @@ function battlesOf(labels, label) {
 // ---------------------------------------------------------------- the rule
 export function build(pret, P = GAMES.bpee.pairs) {
   const { money, moneyDefault, trainers } = readPret(pret, P);
-  const { labels, mapOf } = readLabels(pret);
+  const { labels, mapOf, next } = readLabels(pret);
   const rivalRe = new RegExp(P.rival);
   const rival = (t) => rivalRe.test(t);
   const found = new Map(); // name -> { map, x, y, double }
@@ -161,12 +203,22 @@ export function build(pret, P = GAMES.bpee.pairs) {
     }
   }
 
+  const gives = new Map(); // trainer name -> what any of their continuation scripts changes
+  for (const lines of labels.values()) {
+    for (const line of lines) {
+      const m = line.match(BATTLE_RE), to = m && continueLabel(line);
+      if (!to) continue;
+      const t = m[2] ?? m[4];
+      gives.set(t, new Set([...(gives.get(t) ?? []), ...givesOf({ labels, next }, to)]));
+    }
+  }
+
   const rows = [...found].map(([name, f]) => {
     const t = trainers.get(name);
     const value = money.get(t.cls) ?? moneyDefault;
     const last = t.levels.at(-1) ?? 0;
     const double = f.double || t.double;
-    return { name, id: t.id, tname: t.name, cls: t.cls, ...f, double, n: t.levels.length,
+    return { name, id: t.id, tname: t.name, cls: t.cls, ...f, double, n: t.levels.length, gives: gives.get(name),
       prize: 4 * last * value * (double ? 2 : 1), partner: 0, kind: rival(name) ? KIND.RIVAL : KIND.ALONE };
   }).sort((a, b) => a.id - b.id);
   // every trainer of pret's table, for tools/trainer-cats.mjs
@@ -175,17 +227,26 @@ export function build(pret, P = GAMES.bpee.pairs) {
 }
 
 // Rules 2-4 over the rows of every trainer (shared with other generators): each row { name, id, cls (class
-// name), map (map name), x, y (null: no position), double, n, kind (ALONE or RIVAL), partner 0 }; sets kind, partner, far, oneway
+// name), map (map name), x, y (null: no position), double, n, kind (ALONE or RIVAL), partner 0 }; sets kind, partner, far, oneway.
+// P.leaderIds: gym leaders whose class is not the leaders' (rule 2 takes them too). P.solo: ids that are never paired.
+// A row may carry what its scripts say (a private generator): scripts (the set of those that fight it; two rows that share one
+// are never paired), again (its battle can be offered after its mark: never paired) and gives (what their script changes once
+// beaten: a second trainer gives nothing the first one does not)
 export function pairUp(rows, P) {
   const BOSS = P.boss;
   const byName = new Map(rows.map((r) => [r.name, r]));
   const dist = (a, b) => (a.x === null || b.x === null ? Infinity : Math.abs(a.x - b.x) + Math.abs(a.y - b.y));
   const gymOf = (map) => map.match(/^(\w+?_Gym)/)?.[1] ?? null;
 
+  const listed = new Set(P.leaderIds ?? []), solo = new Set([...listed, ...(P.solo ?? []), ...rows.filter((r) => r.again).map((r) => r.id)]);
+  const oneScript = (a, b) => !!a.scripts && !!b.scripts && [...a.scripts].some((k) => b.scripts.has(k));
+  const isLeader = (r) => r.cls === P.leaderClass || listed.has(r.id);
+  const covers = (a, b) => [...(b.gives ?? [])].every((k) => a.gives?.has(k)); // a's script does all that b's does
+  const alike = (a, b) => covers(a, b) && covers(b, a); // two who are each other's second
   // 2. gyms
-  for (const leader of rows.filter((r) => r.cls === P.leaderClass && gymOf(r.map))) {
+  for (const leader of rows.filter((r) => isLeader(r) && gymOf(r.map))) {
     const gym = gymOf(leader.map);
-    const cands = rows.filter((r) => r !== leader && gymOf(r.map) === gym && r.cls !== P.leaderClass)
+    const cands = rows.filter((r) => r !== leader && gymOf(r.map) === gym && !isLeader(r) && !solo.has(r.id) && !oneScript(r, leader))
       .sort((a, b) => (a.map === leader.map ? 0 : 1) - (b.map === leader.map ? 0 : 1) || dist(a, leader) - dist(b, leader) || a.id - b.id);
     if (leader.n >= LEADER_FULL_TEAM) leader.kind = KIND.LEADER_ALONE;
     else if (cands.length) { leader.partner = cands[0].id; leader.kind = KIND.LEADER; }
@@ -199,16 +260,19 @@ export function pairUp(rows, P) {
     for (const id of [...gym.leaders, ...gym.trainers]) inGym.add(id);
     for (const leader of rows.filter((r) => gym.leaders.includes(r.id))) {
       if (leader.n >= LEADER_FULL_TEAM) leader.kind = KIND.LEADER_ALONE;
-      else if (mates.length) { leader.partner = Math.min(...mates); leader.kind = KIND.LEADER; }
+      else {
+        const free = mates.filter((id) => !solo.has(id) && !oneScript(rows.find((r) => r.id === id), leader));
+        if (free.length) { leader.partner = Math.min(...free); leader.kind = KIND.LEADER; }
+      }
     }
   }
   // 3. routes and other maps
-  const free = rows.filter((r) => !gymOf(r.map) && !inGym.has(r.id) && !r.double && r.x !== null && !BOSS.includes(r.cls));
+  const free = rows.filter((r) => !gymOf(r.map) && !inGym.has(r.id) && !solo.has(r.id) && !r.double && r.x !== null && !BOSS.includes(r.cls));
   const cand = [];
   for (let i = 0; i < free.length; i++) {
     for (let j = i + 1; j < free.length; j++) {
       const a = free[i], b = free[j];
-      if (a.map !== b.map) continue;
+      if (a.map !== b.map || oneScript(a, b) || !alike(a, b)) continue;
       const d = dist(a, b);
       if (d <= DISTANCE_MAX) cand.push([d, Math.min(a.id, b.id), Math.max(a.id, b.id), a, b]);
     }
@@ -219,14 +283,14 @@ export function pairUp(rows, P) {
     a.partner = b.id; b.partner = a.id; a.kind = b.kind = KIND.PAIR;
   }
   // 4. loners with a single Pokémon: with another of the same map, even if far away
-  const pairable = (r) => !r.double && !BOSS.includes(r.cls) && !inGym.has(r.id);
+  const pairable = (r) => !r.double && !BOSS.includes(r.cls) && !inGym.has(r.id) && !solo.has(r.id);
   const near = (a) => (p, q) => dist(p, a) - dist(q, a) || p.id - q.id;
   for (const a of rows.filter((r) => r.kind === KIND.ALONE && r.n === 1 && pairable(r))) {
     if (a.kind !== KIND.ALONE) continue; // already paired by another loner
-    const same = rows.filter((r) => r !== a && r.map === a.map && pairable(r));
-    const freeOne = same.filter((r) => r.kind === KIND.ALONE).sort(near(a))[0];
+    const same = rows.filter((r) => r !== a && r.map === a.map && pairable(r) && !oneScript(a, r));
+    const freeOne = same.filter((r) => r.kind === KIND.ALONE && alike(a, r)).sort(near(a))[0];
     if (freeOne) { a.partner = freeOne.id; freeOne.partner = a.id; a.kind = freeOne.kind = KIND.PAIR; a.far = freeOne.far = true; continue; }
-    const any = same.filter((r) => r.kind === KIND.PAIR).sort(near(a))[0];
+    const any = same.filter((r) => r.kind === KIND.PAIR && covers(a, r)).sort(near(a))[0];
     if (any) { a.partner = any.id; a.kind = KIND.PAIR; a.far = true; a.oneway = true; }
   }
   return { rows, byName };
@@ -298,6 +362,7 @@ function main() {
   md += `3. **Routes and other maps.** Trainers of the same map within ${DISTANCE_MAX} tiles or less (Manhattan) are paired, two by two and by increasing distance (tie: the lower id). `;
   md += `Trainers whose original battle is a double are not paired (they already send out two).\n`;
   md += `4. **Single-Pokémon loners.** They are paired with another trainer on their same map even if far away (official characters, nothing invented): first with the nearest loner, and both end up paired; if no loner is left, with the nearest one even if already paired, only in that direction (that one keeps theirs, and is left defeated on a win). Bosses, leaders and double battles do not take part. It applies on any map, gyms included.\n`;
+  md += `In rules 3 and 4 the second trainer of a pair is beaten without their own after-battle script ever running (talking to them later does not run it), so they are not taken as a second when that script changes something the first one's does not: a door, a story flag or variable, an item. Two who both end up paired change the same things.\n`;
   md += `5. **Loners.** The rest battle alone and send out two Pokémon at once (the format of double rematches). A single-Pokémon loner with nobody else on their map sends out that one: 2 against 1.\n`;
   md += P.doc.rival;
   md += `7. **Prize.** Each trainer's in their original battle: 4 × level of their last Pokémon × value of their class (\`gTrainerMoneyTable\`), ×2 if their original battle is a double. `;

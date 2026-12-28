@@ -1,13 +1,15 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- The Lua of a published version (0.1.0-alpha.1 or 0.1.0-alpha.2), loaded from git at test time into a module space of its own, so that
--- it runs in the same Lua as the current tree (test/oldnew_test.lua). Nothing of it is copied into the repository.
+-- The Lua of a published version (0.1.0-alpha.1, 0.1.0-alpha.2 or 0.1.0-alpha.4), loaded from git at test time into a module space of
+-- its own, so that it runs in the same Lua as the current tree (test/oldnew_test.lua, test/reunite_old_test.lua). Nothing of it is
+-- copied into the repository.
 --
 -- The revisions are tried in order: the commit that version was built from (full history), then the release tag of the public
 -- repository, whose lua/ folder is that commit's export. A shallow clone or a source archive has neither.
 local S = {}
 
-S.REVS = { alpha1 = { "c468cbf0", "v0.1.0-alpha.1" }, alpha2 = { "ddc63c3b", "v0.1.0-alpha.2" } }
+S.REVS = { alpha1 = { "c468cbf0", "v0.1.0-alpha.1" }, alpha2 = { "ddc63c3b", "v0.1.0-alpha.2" },
+  alpha4 = { "c4d132606", "v0.1.0-alpha.4" } }
 
 local here = debug.getinfo(1, "S").source:sub(2):gsub("\\", "/"):match("^(.*)/[^/]*$") or "."
 local repo = here .. "/../.."
@@ -65,7 +67,7 @@ local function space(rev)
   return env.require
 end
 
---- The `require` of a published version ("alpha1", "alpha2"), or nil and why it cannot be had here.
+--- The `require` of a published version ("alpha1", "alpha2", "alpha4"), or nil and why it cannot be had here.
 function S.load(which)
   local revs = S.REVS[which]
   for _, rev in ipairs(revs) do

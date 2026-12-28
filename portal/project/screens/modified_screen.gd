@@ -42,7 +42,7 @@ func take_rom(path: String) -> bool:
 		"":
 			_added(r)
 		"too_large":
-			_problem(Lang.t("That file is too large to be a GBA game."))
+			_problem(Lang.t("That file is too large to be a GBA game.") + " " + Lang.t("Choose the file that holds your game."))
 		"damaged":
 			_problem(Lang.t("That file is damaged or incomplete. Copy it to this device again, then choose it."))
 		"save_failed":

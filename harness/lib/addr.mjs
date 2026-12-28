@@ -289,6 +289,8 @@ const EMERALD_PLACE = {
     // a leader with 4 or more Pokémon who battles alone with his full team (leader-alone-vs-pair): Wattson in the Mauville City gym, A in front of
     // him and B next to A; his trainer id, the prize of the original battle, the line the party is split in (BT_MULTI) and his name
     big: { group: 10, map: 0, a: [5, 3], b: [4, 3], id: 267, prize: 2400, name: 'Wattson', mons: 4 },
+    // pair-battle-elite-again: the first Elite Four member, his mark (the flag his script sets) and the League's scene var (1: already walked in)
+    elite: { group: 16, map: 0, a: [6, 6], b: [5, 6], id: 261, name: 'Sidney', flag: 0x4FB, state: 0x9C },
     // balance-leader-ai: the leaders who battle the pair alone with their full team (pairs.lua kind 4), read off pret's map events (each
     // leader's object, A on the tile below, B beside A): Wattson (big), Flannery (LavaridgeTown_Gym_1F 4:1, at (13,9)) and Juan
     // (SootopolisCity_Gym_1F 15:0, at (8,2)); and the game's own double battle beside them, Tate & Liza (MossdeepCity_Gym 14:0,
@@ -384,6 +386,8 @@ const PLACES = {
     // won the battle on some runs (LeafGreen Spanish at 80/30: lost after 1288 presses, outcome 2, the prize paid out as the loss).
     // Swift never misses, is special and hits both foes
     big: { group: 11, map: 3, a: [7, 14], b: [6, 14], id: 418, prize: 4300, name: 'Koga', mons: 4, moves: [[129, 20]] },
+    // pair-battle-elite-again: as Emerald's, with FLAG_DEFEATED_LORELEI and VAR_MAP_SCENE_POKEMON_LEAGUE
+    elite: { group: 1, map: 75, a: [6, 6], b: [5, 6], id: 410, name: 'Lorelei', flag: 0x4B8, state: 0x68 },
     // balance-leader-ai: Koga is FireRed's lone leader there; FireRed's own double battles are left to the notes (its doubles script is empty)
     aiLeaders: [{ group: 11, map: 3, a: [7, 14], b: [6, 14], id: 418, name: 'Koga' }],
     aiDouble: null,
@@ -478,6 +482,7 @@ PLACES.bpge = PLACES.bpre; // LeafGreen shares FireRed's maps, ids and coordinat
 // Pokémon Radical Red 4.1 (rr41, bench-only unlock): FireRed's maps (the scripted new game ends in
 // the player's house 4:1, the stairs and Pallet Town are FireRed's); the rest of FireRed's places stand until a scenario shows one differs
 PLACES.rr41 = { ...PLACES.bpre,
+  elite: null, // its Elite Four are other trainers, never read for this
   onceGifts: undefined, // its own NPCs, not played
   // CFRU keeps flags 0x900..0x18FF in their own EWRAM array (its GetFlagPointer: byte n>>3 of the array for flag 0x900 + n), not in
   // SaveBlock1: the mode, randomizer and cheat flags live there. cheatFlags: the cheat menu's

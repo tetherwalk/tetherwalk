@@ -41,7 +41,8 @@ local function side(party, opts)
       reunite_state = function() return x.rv.f, x.rv.v end,
       reunite_apply = function(f, v) x.adopted = { f, v }; return true end,
       busy = function() return opts.busy, "Player 2" end,
-      trades = function() return opts.trades or "both" end })
+      trades = function() return opts.trades or "both" end,
+      other_build = function() return opts.other_build end, refused_build = function() x.told = (x.told or 0) + 1 end })
   return x
 end
 
@@ -126,6 +127,26 @@ local function ended(x) return x.steps[#x.steps] and x.steps[#x.steps].ui == TR.
 local SHINY = mon(0x12345678, 0x1234ABCD, 64, 0, 30) -- a Kadabra from someone else, any state: it must arrive byte for byte
 local MINE = mon(0x0BADF00D, 0x00010002, 25, 0, 20)
 local THEIRS2 = mon(0x22222222, 0x00030004, 129, 0, 12)
+
+-- The bytes are those of gItems in the Spanish (item 13) and French (item 75) dumps: both letters were left out of the notice
+function T.untext_keeps_every_letter_of_the_translated_item_names()
+  assert(trade.untext("\xCA\xC9\xBD\xC3\x0E\xC8\xFF") == "POCIÓN")
+  assert(trade.untext("\xBB\xCE\xCE\xBB\xCB\xCF\xBF\x00\x2E\xFF") == "ATTAQUE +")
+  assert(require("lib.invite").title("HIPERPOCIÓN") == "Hiperpoción")
+end
+
+-- gItems[273] of the English, Spanish, German, French and Italian Emerald
+function T.untext_reads_the_word_pokeblock_drawn_in_five_pieces()
+  local title = require("lib.invite").title
+  for code, e in pairs({ BPEE = { "\x55\x56\x57\x58\x59\x00\xBD\xBB\xCD\xBF\xFF\0\0", "Pokéblock Case" },
+    BPES = { "\xCE\xCF\xBC\xC9\x00\x55\x56\x57\x58\x59\xCD\xFF\0", "Tubo Pokécubos" },
+    BPED = { "\x55\x56\x57\x58\x59\xBC\xC9\xD2\xFF", "Pokériegelbox" },
+    BPEF = { "\xBC\xC9\xC3\xCE\xBF\x00\x55\x56\x57\x58\x59\xCD\xFF", "Boite Pokéblocs" },
+    BPEI = { "\xCA\xC9\xCC\xCE\xBB\x5E\x5F\x60\x61\x63\xFF", "Portapokémelle" } }) do
+    local got = title(trade.untext(e[1], code))
+    assert(got == e[2], code .. ": " .. got)
+  end
+end
 
 function T.text_encodes_the_game_charset()
   assert(trade.text("Hi é!\n...") == "\xC2\xDD\x00\x1B\xAB\xFE\xB0")
@@ -279,6 +300,54 @@ function T.trades_rule_filters_the_menu()
   talk(a)
   run(a, b, 60)
   assert(said(a, "That kind of trade is\nturned off.") and party(a)[1] == MINE and party(b)[1] == SHINY and ended(a))
+end
+
+-- Two versions of the app keep no checkpoint in common, so a cut between the two saves could not be undone: no trade and no gift,
+-- whichever of the two starts it and whichever of the two is the newer one, and the reason is said
+function T.no_trade_or_gift_between_two_versions()
+  local why = "Your partner has another\nversion. Update both apps."
+  for m = 0, 2 do -- trade, a Pokémon, an item: the one who asks knows
+    local a = side({ MINE, THEIRS2 }, { other_build = true, answers = { [TR.MENU] = { m }, [TR.PARTY_MENU] = { 0 }, [TR.BAG] = { 13 } } })
+    local b = side({ SHINY, THEIRS2 }, { other_build = true, answers = { [TR.ASK] = { 1 }, [TR.PARTY_MENU] = { 0 } } })
+    talk(a)
+    run(a, b, 90)
+    assert(said(a, why) and ended(a) and #b.steps == 0 and a.t.last.result == "version", "menu row " .. m)
+    assert(#party(a) == 2 and #party(b) == 2 and party(a)[1] == MINE and next(a.bag) == nil)
+  end
+  -- an older app asks and only this one knows the rule
+  local a = side({ MINE, THEIRS2 }, { answers = { [TR.MENU] = { 1 }, [TR.PARTY_MENU] = { 0 } } })
+  local b = side({ SHINY }, { other_build = true })
+  talk(a)
+  run(a, b, 90)
+  assert(ended(a) and #b.steps == 0 and b.told == 1 and #party(a) == 2 and #party(b) == 1, "refused by the one who was asked")
+  -- asked again and again: every request has its answer, and the player reads the reason once in a while
+  local no = 0
+  b.t.send = function(msg) if msg.t == "tn" and msg.why == "version" then no = no + 1 end end
+  local ask = { t = "tq", k = "mon", m = pair.hex(MINE), n = "BB" }
+  for i = 1, 50 do ask.s = 900 + i; b.t:on_msg(ask) end
+  assert(no == 50 and b.told == 1, no .. " answers, " .. b.told .. " notices")
+  b.t.frame = b.t.frame + trade.BUILD_NOTE_EVERY
+  ask.s = 990; b.t:on_msg(ask)
+  assert(b.told == 2, "a later one is told again")
+  -- the version comes to be known while the request is out, and the older app has already said yes
+  a = side({ MINE, THEIRS2 }, { answers = { [TR.MENU] = { 1 }, [TR.PARTY_MENU] = { 0 } } })
+  b = side({ SHINY }, { answers = { [TR.ASK] = { 1 } } })
+  talk(a)
+  run(a, b, 90, function(msg) if msg.t == "ta" then a.t.peer.other_build = function() return true end end end)
+  assert(said(a, why) and ended(a) and ended(b) and #party(a) == 2 and #party(b) == 1 and next(b.t.doubts) == nil)
+end
+
+-- What an exchange made before one of the two updated left open is still finished
+function T.an_open_exchange_is_finished_after_one_updates()
+  local a = side({ MINE, THEIRS2 }, { answers = { [TR.MENU] = { 1 }, [TR.PARTY_MENU] = { 0 } } })
+  local b = side({ SHINY }, { answers = { [TR.ASK] = { 1 } } })
+  talk(a)
+  run(a, b, 3000, function(msg) return msg.t == "tc" end)
+  assert(#party(a) == 1 and #party(b) == 1 and next(b.t.doubts) ~= nil, "given and not received yet")
+  for _, x in ipairs({ a, b }) do x.t.peer.other_build = function() return true end end
+  a.t:hello(); b.t:hello()
+  run(a, b, 900)
+  assert(#party(a) == 1 and #party(b) == 2 and next(b.t.doubts) == nil, "it arrives")
 end
 
 function T.busy_partner_and_crossing_requests()

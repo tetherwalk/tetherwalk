@@ -180,25 +180,28 @@ function T.the_slots_are_the_same_in_every_record_and_inside_the_block()
 end
 
 -- No other user of the top 64 KiB block (lib/tweaks.lua: the backups, MARK at +0x1F00; lib/art.lua stops before the block) reaches the
--- siblings' slots: the highest backup starts at 0xC800 and holds 466 bytes (the shops), the siblings' block starts at 0xE000
+-- siblings' slots: the highest backup starts at 0xCC00 and holds up to 3488 bytes (the trainers' hand-written moves, Emerald's 436
+-- Pokémon), the siblings' block starts at 0xE000
 function T.the_siblings_block_does_not_overlap_the_tweaks_backups()
   local d = sibs_of({ id = "bpee" })
   local tweaks = require("lib.tweaks")
   local top, last = 0, nil
   for _, row in ipairs(tweaks.DATA) do if row[3] > top then top, last = row[3], row end end
-  local len = 2 * 233 -- the shops' (0xC800)
-  if last[1] == "rnd_starter_texts" then
-    assert(0xC800 + len <= top, "the shops' backup ends before the starter texts'")
-    len = #last[5]({})
-    assert(len > 0, "no text bytes")
-  else
-    assert(top <= 0xC800, "a backup above the shops': " .. string.format("0x%X", top))
+  assert(last[1] == "rnd_trainer_moves" and top == 0xCC00, "the last backup: " .. last[1])
+  assert(top + 2 * 4 * 436 <= d.block, "the trainers' moves end before the siblings' block")
+  -- the block under it (the starter texts, or the shops on a game without them) ends before it
+  for _, row in ipairs(tweaks.DATA) do
+    if row[1] == "rnd_shops" then assert(row[3] + 2 * 233 <= 0xCA00, "the shops' backup") end
+    if row[1] == "rnd_starter_texts" then
+      local len = #row[5]({})
+      assert(len > 0 and row[3] + len <= top, "the starter texts' backup")
+    end
   end
-  assert(top + len <= d.block, string.format("the last backup, 0x%X + %d, ends before the siblings' block", top, len))
   local TW = dofile(DATA .. "rr41/tweaks.lua")
   local rr = { TW.items and TW.items.backup, TW.catch and TW.catch.backup }
   for _, v in pairs(TW.rnd and TW.rnd.backup or {}) do rr[#rr + 1] = v end
-  for _, v in ipairs(rr) do assert(v + 0x2000 <= d.block or v <= 0xC800, string.format("rr41 backup 0x%X", v)) end
+  -- 0x2400: more than its largest entry (rnd_wild, 9066 bytes); each one's own size is in randomizer_tables_test
+  for _, v in ipairs(rr) do assert(v + 0x2400 <= d.block, string.format("rr41 backup 0x%X", v)) end
   assert(0x1F00 + 0xFF < d.block, "MARK is below the block")
 end
 

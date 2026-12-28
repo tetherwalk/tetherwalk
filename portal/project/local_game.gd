@@ -18,7 +18,9 @@ extends ScrollContainer
 signal closed
 signal add_rom # The "Add a ROM..." notice button: the lobby goes to its picker
 signal play(server: String, room: String) # room "" creates a room, Portal.ANY_ROOM joins the host's only room
+signal two_here # the partner is on this PC: the window is split and the game starts (two_players.gd)
 
+const AndroidPlugin := preload("res://android_plugin.gd")
 const CodeCover := preload("res://code_cover.gd")
 const Portal := preload("res://portal.gd")
 const QR := preload("res://qr.gd")
@@ -113,6 +115,7 @@ var saves_dir := "" # main.gd's: this ROM's joint checkpoints; set before setup
 var prefer := "" # the checkpoint picked on the Saves screen: the game together starts from it ("" = the newest both have)
 var prefer_label: Label
 var host_only := false # New game's host screen (new_game.gd): only the QR, the room code and the wait; set before setup
+var two_here_offered := false # the host screen offers "Two players in one window"; set before setup
 var host_info := {} # {game, name}: what the join QR says about this game and its host (qr.gd join_text); set before setup
 var reserve_room: Callable # main.gd's: -> String, a room held on this device's relay for the partner ("" = none could be made)
 var release_room: Callable # main.gd's: (code) frees that room again when the host leaves without starting
@@ -308,7 +311,8 @@ func setup(start_relay_fn: Callable, on_local_fn: Callable, last_server: String,
 	row.add_theme_constant_override("separation", 12)
 	room_edit = UI.edit(Lang.t("Room code (optional)"))
 	UI.speak(room_edit, Lang.t("Room code (optional)"))
-	room_edit.max_length = InviteLink.MAX_LEN + 2 # room for a pasted invitation and the slash of /join/; a code is cut to 8
+	# no max_length: it would cut a pasted link short, and a cut address is another address. invite_link.gd refuses one too long whole;
+	# _room_edited cuts a code to 8
 	room_edit.text_changed.connect(func(_t): _room_edited()) # only letters and digits go in (Portal.filter_room): a bad code cannot be sent
 	room_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	room_edit.custom_minimum_size.x = 0.0
@@ -337,6 +341,13 @@ func setup(start_relay_fn: Callable, on_local_fn: Callable, last_server: String,
 		set_status(status.text) # an empty status takes no room above the QR
 		hb.remove_child(status)
 		hb.remove_child(host_box)
+		if two_here_offered: # above the QR: under it a player would have to scroll to find it
+			var here := UI.button(Lang.t("Two players in one window"), func():
+				_free_room() # the room held for a code is not needed
+				two_here.emit())
+			here.name = "lg_two_here"
+			here.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			main_box.add_child(here)
 		main_box.add_child(status)
 		main_box.add_child(host_box)
 		_begin_host.call_deferred()
@@ -513,7 +524,7 @@ static func prefill(links: Variant, gateway: String, last_server: String) -> Str
 
 # The plugin's Wi-Fi networks (LocalHotspot.wifi_links: a JSON array), null when it has no such call or its answer is not one
 static func wifi_links(plugin: Object) -> Variant:
-	if plugin == null or not plugin.has_method("wifi_links"):
+	if not AndroidPlugin.has(plugin, "wifi_links"):
 		return null
 	var j := JSON.new()
 	return j.data if j.parse(str(plugin.wifi_links())) == OK and j.data is Array else null

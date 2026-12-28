@@ -12,19 +12,68 @@ local F = {}
 
 -- ---- memoria ------------------------------------------------------------------------------------------------
 
+-- Every frame of a test reads the object table and other long ranges, and those reads were most of the CPU time of the slow
+-- lists. So a range is read once and kept until a byte of one of its 256-byte pages changes. For that to hold, every write has to
+-- pass through here: write8, or an assignment to `bytes`, which is a view of the store that notes what it is given (tests put a
+-- whole RAM back through it). rawset on `bytes` would slip past: do not use it.
+local PAGE, KEEP_FROM = 8, 32 -- a page is 1 << PAGE bytes; a shorter read than KEEP_FROM is cheaper to do again
+local CHUNK = 512 -- bytes per table.unpack, far under the limit of Lua's stack
+
 function F.mem()
-  local b = {}
-  local m = { bytes = b }
+  local b, version, kept, clock = {}, {}, {}, 0
+  local char, unpack, buf = string.char, table.unpack, {}
+  local function touch(a) clock = clock + 1; version[a >> PAGE] = clock end
+  local view = setmetatable({}, {
+    __index = b,
+    __newindex = function(_, a, v) b[a] = v; touch(a) end,
+    __pairs = function() return next, b, nil end,
+  })
+  local m = { bytes = view }
   local function rd(a) local v = b[a]; if v == nil then return a >= 0x08000000 and 0xFF or 0 end return v end
-  function m.read8(a) return rd(a) end
-  function m.read16(a) return rd(a) | rd(a + 1) << 8 end
-  function m.read32(a) return rd(a) | rd(a + 1) << 8 | rd(a + 2) << 16 | rd(a + 3) << 24 end
-  function m.readRange(a, n)
-    local t = {}
-    for i = 0, n - 1 do t[#t + 1] = string.char(rd(a + i)) end
-    return table.concat(t)
+  -- written out, without a call per byte: reads of one, two and four bytes are the next most of a frame
+  function m.read8(a) return b[a] or (a >= 0x08000000 and 0xFF or 0) end
+  function m.read16(a)
+    if a >= 0x08000000 then return (b[a] or 0xFF) | (b[a + 1] or 0xFF) << 8
+    elseif a < 0x07FFFFFF then return (b[a] or 0) | (b[a + 1] or 0) << 8 end
+    return rd(a) | rd(a + 1) << 8
   end
-  function m.write8(a, v) b[a] = v & 0xFF end
+  function m.read32(a)
+    if a >= 0x08000000 then return (b[a] or 0xFF) | (b[a + 1] or 0xFF) << 8 | (b[a + 2] or 0xFF) << 16 | (b[a + 3] or 0xFF) << 24
+    elseif a < 0x07FFFFFD then return (b[a] or 0) | (b[a + 1] or 0) << 8 | (b[a + 2] or 0) << 16 | (b[a + 3] or 0) << 24 end
+    return rd(a) | rd(a + 1) << 8 | rd(a + 2) << 16 | rd(a + 3) << 24
+  end
+  local function chunk(a, n)
+    if a >= 0x08000000 then for i = 1, n do buf[i] = b[a + i - 1] or 0xFF end
+    elseif a + n <= 0x08000000 then for i = 1, n do buf[i] = b[a + i - 1] or 0 end
+    else for i = 1, n do buf[i] = rd(a + i - 1) end end
+    return char(unpack(buf, 1, n))
+  end
+  local function read(a, n)
+    if n <= 0 then return "" end
+    if n <= CHUNK then return chunk(a, n) end
+    local out = {}
+    for from = 0, n - 1, CHUNK do out[#out + 1] = chunk(a + from, math.min(n - from, CHUNK)) end
+    return table.concat(out)
+  end
+  function m.readRange(a, n)
+    if n < KEEP_FROM then return read(a, n) end
+    local key = a << 24 | n
+    local e = kept[key]
+    if e then
+      local at = e.at
+      for p = a >> PAGE, (a + n - 1) >> PAGE do
+        if (version[p] or 0) > at then e = nil; break end
+      end
+      if e then return e.v end
+    end
+    local v = read(a, n)
+    kept[key] = { v = v, at = clock }
+    return v
+  end
+  function m.write8(a, v)
+    v = v & 0xFF
+    if b[a] ~= v then b[a] = v; touch(a) end
+  end
   -- the GBA bus aligns a halfword / word access down (an unaligned write32 overwrites the bytes before it): so does the fake
   local function w16(a, v) m.write8(a, v); m.write8(a + 1, v >> 8) end
   function m.write16(a, v) w16(a & ~1, v) end
@@ -89,6 +138,12 @@ end
 function F.flag(env, id) return (env.mem.read8(SB1 + 0x1270 + id // 8) >> (id % 8)) & 1 end
 function F.set_flag(env, id) local a = SB1 + 0x1270 + id // 8; env.mem.write8(a, env.mem.read8(a) | (1 << (id % 8))) end
 function F.clear_flag(env, id) local a = SB1 + 0x1270 + id // 8; env.mem.write8(a, env.mem.read8(a) & ~(1 << (id % 8))) end
+-- The player has a Pokémon and the Pokédex: only such a game may take another story (Coop:_story_early)
+function F.started(env)
+  env.mem.write8(A.gPlayerPartyCount, 1)
+  local t = require("lib.coop.continue_marks").of()
+  if t then F.set_flag(env, t.dex) end
+end
 function F.var(env, idx) return env.mem.read16(SB1 + 0x139C + idx * 2) end
 function F.set_var(env, idx, v) env.mem.write16(SB1 + 0x139C + idx * 2, v) end
 
@@ -156,7 +211,7 @@ function F.stub_frame(env)
     env.gifts = env.gifts or {}
     env.gifts[#env.gifts + 1] = { kind = m.read8(B + O.CMD_ARG), id = m.read16(B + O.CMD_X), other = m.read16(B + O.CMD_Y),
       n = m.read8(B + O.CMD_OBJ), unique = m.read8(B + O.CMD_GFX) }
-    res = 0
+    res = env.on_gift and env.on_gift(env.gifts[#env.gifts]) or 0 -- a test with a bag of its own answers CMD_RESULT
   elseif cmd == mailbox.CMD.SCENE then -- shared scenes: started as the field starts a script, and noted like any start
     if m.read8(A.sLockFieldControls) == 0 and m.read8(A.sGlobalScriptContextStatus) ~= 0 then
       env.scenes = (env.scenes or 0) + 1
@@ -189,6 +244,17 @@ function F.stub_frame(env)
         m.write8(B + O.CMD_OBJ, i)
         res = 0
         break
+      end
+    end
+  elseif cmd == mailbox.CMD.REMOVE_OBJ then -- the engine's own removal by local id and map: nothing for an object not loaded
+    res = 0
+    for i = 0, 15 do
+      local a = slot(i)
+      if m.read8(a) & 1 == 1 and m.read8(a + 8) == m.read8(B + O.CMD_OBJ) and m.read8(a + 9) == m.read16(B + O.CMD_X)
+        and m.read8(a + 0x0A) == m.read16(B + O.CMD_Y) then
+        m.write8(a, 0)
+        env.removed_objs = env.removed_objs or {}
+        env.removed_objs[#env.removed_objs + 1] = m.read8(a + 8)
       end
     end
   else
@@ -538,7 +604,7 @@ function F.relay(opts)
     function s:send(line)
       if not self.open then return nil, "closed" end
       sender = self
-      relay.handle(self, json.decode(line:gsub("\n$", "")))
+      for l in line:gmatch("[^\n]+") do relay.handle(self, json.decode(l)) end -- two messages may leave in one write
       sender = nil
       return #line
     end
@@ -547,6 +613,39 @@ function F.relay(opts)
       if #self.inbox > 0 and self.callbacks.received then self.callbacks.received(self) end
     end
     return s
+  end
+
+  -- opts.keep: the deliveries wait for their receiver as the real server's do (server/server.mjs: a queue and its numbers per seat,
+  -- a `hi` asks for them again, one with `f` forgets what its sender gave after that save, a joint save's `sd` ends them)
+  relay.kept = {}
+  local function kept(room)
+    relay.kept[room] = relay.kept[room] or { q = { [0] = {}, {} }, next = { [0] = 0, 0 } }
+    return relay.kept[room]
+  end
+  local function kept_gf(s, msg)
+    local k, to = kept(s.room), 1 - s.seat
+    k.next[to] = k.next[to] + 1
+    msg.id = k.next[to]
+    k.q[to][#k.q[to] + 1] = msg
+    for _, o in ipairs(rooms[s.room]) do if o ~= s and o.greeted then deliver(o, msg) end end
+  end
+  local function kept_told(s, msg)
+    if msg.t ~= "hi" and msg.t ~= "sd" then return end
+    local k, me = kept(s.room), s.seat
+    local function only(seat, stays)
+      local out = {}
+      for _, it in ipairs(k.q[seat]) do if stays(it) then out[#out + 1] = it end end
+      k.q[seat] = out
+    end
+    if msg.t == "sd" then only(me, function(it) return it.id > (msg.q or 0) end); return end
+    if msg.f == true then only(1 - me, function(it) return not (it.b and it.b >= (msg.n or 0)) end) end
+    local from = msg.q or 0
+    if from > k.next[me] then
+      k.next[me] = from
+      for _, it in ipairs(k.q[me]) do k.next[me] = k.next[me] + 1; it.id = k.next[me] end
+    end
+    for _, it in ipairs(k.q[me]) do if it.id > from then deliver(s, it) end end
+    s.greeted = true
   end
 
   function relay.handle(s, msg)
@@ -575,8 +674,11 @@ function F.relay(opts)
       if msg.t == "gf" then -- the server numbers the deliveries for each player
         if not take(relay, deliver, s, msg) then return end
         relay.given[#relay.given + 1] = msg
+        if opts and opts.keep then return kept_gf(s, msg) end
         relay.ids[s.room] = (relay.ids[s.room] or 0) + 1
         msg.id = relay.ids[s.room]
+      elseif opts and opts.keep then
+        kept_told(s, msg)
       end
       for _, o in ipairs(rooms[s.room]) do if o ~= s then deliver(o, msg) end end
     end
@@ -585,7 +687,8 @@ function F.relay(opts)
   function relay.drop(s, quit)
     local r = s.room and rooms[s.room]
     if not r then return end
-    s.room = nil
+    if quit then relay.kept[s.room] = nil end -- the pair is over: what was kept for it goes
+    s.room, s.greeted = nil, nil
     for i, o in ipairs(r) do if o == s then table.remove(r, i); break end end
     for _, o in ipairs(r) do deliver(o, { t = "peer_left", quit = quit or nil }) end
   end
@@ -643,7 +746,7 @@ function F.trio_relay()
     end
     function s:send(line)
       if not self.open then return nil, "closed" end
-      relay.handle(self, json.decode(line:gsub("\n$", "")))
+      for l in line:gmatch("[^\n]+") do relay.handle(self, json.decode(l)) end -- two messages may leave in one write
       return #line
     end
     function s:poll()

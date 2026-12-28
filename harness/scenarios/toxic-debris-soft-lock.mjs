@@ -26,7 +26,7 @@ const SEED = 313, TRAINER = 193, MAX_PARTY = 3, BARE_FRAMES = Number(process.env
 const luaPath = (p) => JSON.stringify(p.replace(/\\/g, '/'));
 
 // a bare Coop (no connection) whose only job is the unstall tick, as extreme-plus-play-path.mjs playLua builds its Extreme+ one
-const fixLua = () => `
+export const fixLua = () => `
 package.path = ${luaPath(join(ROOT, 'lua'))} .. "/?.lua;" .. package.path
 package.loaded["data.symbols"] = dofile(${luaPath(dataFile('symbols.lua'))})
 package.loaded["data.stub"] = dofile(${luaPath(dataFile('stub.lua'))})

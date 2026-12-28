@@ -385,10 +385,16 @@ function Coop:_claims_promoted()
   end
 end
 
---- The partner left the room on purpose: a choice open here is this player's alone.
+--- The partner left the room on purpose: a choice open here is this player's alone, and the host's table holds nothing for the guest
+--- that left. The next one may be a game that never asked for a ball and says nothing about it; the same one back claims again what its
+--- save made (`_claim_restore`, "sc" for the starter).
 function Coop:_claims_quit()
-  self.known = nil
-  for _, st in pairs(self.pgs or {}) do st.known = nil end
+  local function drop(st)
+    st.known = nil
+    if self.is_host then st.claims.g, st.claim_seen = nil, nil end
+  end
+  drop(self) -- group 1
+  for _, st in pairs(self.pgs or {}) do drop(st) end
 end
 
 M.TOOK_TRIES = 20 -- times a ball already given is told to a host whose table lacks it (an older version of the mod never takes it)
@@ -1078,7 +1084,6 @@ function Coop:_flags_in(msg)
     self.flags_held[#self.flags_held + 1] = { msg = msg, mark = flagsync.mark(msg.f, msg.v, self:_io()) }
   else
     self:_story_take(msg.f, msg.v)
-    self:_take_objects(msg.f)
   end
 end
 
@@ -1120,7 +1125,6 @@ function Coop:_scene_watch(pos)
       for _, h in ipairs(held) do
         local f, v = flagsync.fresh(h.msg.f, h.msg.v, h.mark)
         self:_story_take(f, v)
-        self:_take_objects(f)
       end
     end
   end

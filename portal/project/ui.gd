@@ -4,6 +4,7 @@
 ## ui_theme.gd). Kinds of button: "" secondary, "primary" the one main action of a screen, "danger" for deleting.
 extends RefCounted
 
+const AndroidPlugin := preload("res://android_plugin.gd")
 const UITheme := preload("res://ui_theme.gd")
 const SafeFrame := preload("res://safe_frame.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
@@ -127,7 +128,7 @@ static func share_plugin() -> Object:
 	var p := share_stand_in
 	if p == null and Engine.has_singleton("LocalHotspot"):
 		p = Engine.get_singleton("LocalHotspot")
-	return p if p != null and p.has_method("share_text") else null
+	return p if AndroidPlugin.has(p, "share_text") else null
 
 
 ## A Share button: hands what `value` returns to Android's share sheet; where the sheet does not open, copies it as a Copy button does.

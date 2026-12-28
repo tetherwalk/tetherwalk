@@ -489,9 +489,11 @@ test('fake theme: the WebSocket on a headless Godot', { skip: !existsSync(GODOT)
       c.text(HANDSHAKE);
       // the newest Party of a user: the first one after the handshake may still hold the old team
       const team = (user) => (c.binary().findLast((m) => m.type === 'Party' && m.base.username === user)?.msg.party ?? []).filter((p) => p.pokemon).map((p) => p.pokemon);
-      assert.ok(await c.until(() => ['P1', 'P2'].every((u) => team(u).length === 2)));
-      assert.deepEqual(team('P1').map((p) => p.species), [255, 282]); // Torchic, Gardevoir: the themes name their pictures by this
-      assert.deepEqual(team('P2').map((p) => p.species), [258, 292]); // Mudkip (an egg), Shedinja
+      // Torchic, Gardevoir; Mudkip (an egg), Shedinja: the themes name their pictures by these numbers
+      const want = { P1: [255, 282], P2: [258, 292] }, species = () => ({ P1: team('P1').map((p) => p.species), P2: team('P2').map((p) => p.species) });
+      // waited for by number, not by size: the old team of P2 has two as well
+      await c.until(() => JSON.stringify(species()) === JSON.stringify(want));
+      assert.deepEqual(species(), want);
       assert.equal(team('P1')[0].fallbackSprite, '$POKELINK_HOST/icon/280.png'); // our own icons keep the game's number
       const egg = team('P2')[0];
       assert.equal(egg.translations.english.speciesName, 'Egg');

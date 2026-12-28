@@ -35,6 +35,7 @@ until [ "$(A shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; 
   [ "$(date +%s)" -gt "$end" ] && { say "boot timed out"; A emu kill; exit 1; }
   sleep 5
 done
+emu_pin "$SER" || { kill $EPID; exit 2; } # before the first write (android-common.sh: emulators only)
 A root >/dev/null 2>&1; timeout 120 "$ADB_BIN" -s "$SER" wait-for-device
 
 info() { A shell dumpsys package $PKG | tr -d '\r'; }

@@ -1252,6 +1252,162 @@ function T.trio_a_seat_whose_scene_ended_is_not_waited_for()
   assert(g[1]:take_inject() == 1, "seat 1's answer and seat 2's end: it goes on too")
 end
 
+-- A message of game `from` (1-based) reaches game `to`; three = with its seat
+local function hear(s, m, frame, from, three)
+  local seat = three and from - 1 or nil
+  if m.t == "tb" then s:on_tb(m.k, m.r, frame, m.n, seat)
+  elseif m.t == "te" then s:on_te(frame, seat)
+  elseif m.t == "td" then s:on_td(m.k, m.e, frame, seat) end
+end
+
+-- A menu this file does not recognise (no row for its task), so each game takes its own answer and its own way: two or three players
+-- who go through its answers in any order, "Wait for both" on, always reach the end. Boxes that the ways share, crossed visits and a
+-- press given while the partner was away for a moment are all in it.
+local function any_order(N, first, last)
+  local Q, END = 0x08210000, 0x08290000
+  for seed = first, last do
+    local rnd = seed * 7919
+    local function rand(n) rnd = (rnd * 1103515245 + 12345) & 0x7FFFFFFF; return (rnd >> 8) % n end
+    local g, wire = {}, {}
+    for i = 1, N do
+      local m, s = scene(Q)
+      s.mode, s.shared, s.host = "both", true, i == 1
+      if N == 3 then
+        s.seat, s.need = i - 1, {}
+        for j = 0, 2 do if j ~= i - 1 then s.need[#s.need + 1] = j end end
+      end
+      printer(m, 2)
+      g[i] = { m = m, s = s, at = Q, press = 1 + rand(40), visits = 0 }
+    end
+    local function send(i, m, frame)
+      for to = 1, N do if to ~= i then table.insert(wire, 1, { m = m, to = to, from = i, at = frame + 8 }) end end
+    end
+    local away = seed % 2 == 0 and { 100 + rand(200), 300 + rand(300) } or nil -- a door, a battle's end: not together for a moment
+    local frame, left = 0, N
+    while left > 0 do
+      frame = frame + 1
+      assert(frame < 20000, string.format("seed %d: locked at %x, %x and %x", seed, g[1].at, g[2].at, g[3] and g[3].at or 0))
+      for j = #wire, 1, -1 do
+        local w = wire[j]
+        if w.at <= frame then
+          table.remove(wire, j)
+          hear(g[w.to].s, w.m, frame, w.from, N == 3)
+        end
+      end
+      local together = not (away and frame > away[1] and frame < away[2])
+      for i = 1, N do
+        local p = g[i]
+        if not p.over then
+          p.s:filter(0)
+          local taken = 0
+          if frame >= p.press then taken = p.s:filter(1) end
+          local own = frame >= p.press and taken == 0
+          local out = p.s:scene_tick(frame, together)
+          if out then send(i, out, frame) end
+          if p.s:take_inject() ~= 0 or own then
+            p.press = frame + 5 + rand(60)
+            if p.at == Q then -- the unlisted menu, answered at once: an answer's box, or the way out
+              p.visits = p.visits + 1
+              p.at = (p.visits > 4 or rand(4) == 0) and END or Q + 0x100 * (1 + rand(3))
+            elseif p.at == END then p.over, left = true, left - 1
+            else p.at = Q end
+            printer(p.m, 0); p.s:scene_tick(frame, together)
+            p.m.write32(A.ctx + 8, p.at)
+            if p.over then
+              p.m.write8(A.ctx_status, 2); p.s:scene_tick(frame, together)
+              if p.s.ended then send(i, { t = "te" }, frame) end
+            else printer(p.m, 2) end
+          end
+        end
+      end
+    end
+  end
+end
+function T.an_unlisted_menu_with_any_order_of_answers_never_locks_two_players() any_order(2, 2000, 2400) end -- 2164: the ways cross
+function T.an_unlisted_menu_with_any_order_of_answers_never_locks_three_players() any_order(3, 2000, 2400) end
+
+-- A slow reader is waited for however long, also after boxes both have pressed: the last press known of them is then an old one,
+-- and that proves nothing. N games go through the same five boxes and yes/no questions; `press[i][n]` = the frames player i reads at
+-- the wait n; `apart` = { first, last frame } in which game 1 does not count itself together (a door, a battle's end). Nobody
+-- leaves a wait before everybody has pressed there, except game 1 while it is apart.
+local function same_way(name, N, press, apart)
+  local g, wire, pressed = {}, {}, {}
+  local function open(p)
+    local t = A.gTasks + 3 * 0x28
+    p.m.write32(A.ctx + 8, 0x08200000 + 0x100 * p.at)
+    if p.at % 2 == 0 then -- a yes/no
+      p.m.write8(A.ctx_status, 1); task(p.m, 3, A.Task_HandleYesNoInput, { 0, 0, 5 })
+    else
+      p.m.write8(t + 4, 0); p.m.write8(A.ctx_status, 0); printer(p.m, 2)
+    end
+  end
+  for i = 1, N do
+    local m, s = scene(0x08200000)
+    s.mode, s.shared, s.host = "both", true, i == 1
+    if N == 3 then
+      s.seat, s.need = i - 1, {}
+      for j = 0, 2 do if j ~= i - 1 then s.need[#s.need + 1] = j end end
+    end
+    g[i] = { m = m, s = s, at = 1, press = press[i][1] }
+    open(g[i])
+  end
+  for n = 1, 6 do pressed[n] = 0 end
+  local frame = 0
+  while g[1].at < 6 or g[2].at < 6 or N == 3 and g[3].at < 6 do
+    frame = frame + 1
+    assert(frame < 60000, name .. ": locked")
+    for j = #wire, 1, -1 do
+      local w = wire[j]
+      if w.at <= frame then table.remove(wire, j); hear(g[w.to].s, w.m, frame, w.from, N == 3) end
+    end
+    for i = 1, N do
+      local p = g[i]
+      local together = not (i == 1 and apart and frame >= apart[1] and frame <= apart[2])
+      if p.at < 6 then
+        p.s:filter(0)
+        if frame == p.press then
+          pressed[p.at] = pressed[p.at] + 1
+          p.alone = p.s:filter(1) == 0 -- nobody to wait for at this moment: the game takes the press itself
+        end
+        local out = p.s:scene_tick(frame, together)
+        if out then for to = 1, N do if to ~= i then table.insert(wire, 1, { m = out, to = to, from = i, at = frame + 8 }) end end end
+        if p.s:take_inject() ~= 0 or p.alone then
+          assert(pressed[p.at] == N or not together or p.alone,
+            string.format("%s: player %d left wait %d at frame %d with %d of %d presses", name, i, p.at, frame, pressed[p.at], N))
+          p.alone = nil
+          printer(p.m, 0); p.m.write8(A.gTasks + 3 * 0x28 + 4, 0); p.s:scene_tick(frame, together)
+          p.at = p.at + 1
+          p.press = frame + (press[i][p.at] or 1)
+          open(p)
+        end
+      end
+    end
+  end
+end
+function T.a_slow_reader_is_waited_for_after_boxes_both_have_pressed()
+  local quick, slow = { 20, 60, 20, 20, 20 }, { 21, 1500, 5000, 20, 900 }
+  same_way("a pair", 2, { quick, slow })
+  same_way("a pair, game 1 apart as the first box closes", 2, { quick, slow }, { 21, 26 })
+end
+function T.trio_a_slow_reader_is_waited_for_after_boxes_all_have_pressed()
+  local quick, slow = { 20, 60, 20, 20, 20 }, { 21, 1500, 5000, 20, 900 }
+  same_way("two slow", 3, { quick, slow, slow })
+  same_way("one slow", 3, { quick, quick, slow })
+  same_way("game 1 apart as the first box closes", 3, { quick, slow, slow }, { 21, 26 })
+end
+function T.readers_of_any_speed_leave_every_wait_together()
+  local rnd = 7
+  local function rand(n) rnd = (rnd * 1103515245 + 12345) & 0x7FFFFFFF; return (rnd >> 8) % n end
+  for run = 1, 60 do
+    local press = {}
+    for i = 1, 3 do
+      press[i] = {}
+      for n = 1, 5 do press[i][n] = 5 + rand(rand(3) == 0 and 2500 or 80) end
+    end
+    same_way("run " .. run, 2 + run % 2, press)
+  end
+end
+
 -- Three games whose ways part (one bag is full, one app is older): seat 2 waits for all at another box. No press will ever come to
 -- either wait, so each goes on alone, as two players do.
 function T.trio_ways_that_part_do_not_wait_for_ever()

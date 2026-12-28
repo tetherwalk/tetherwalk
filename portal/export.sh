@@ -343,7 +343,9 @@ if [ "${1:-}" = "--linux" ] || [ "${1:-}" = "--linux-arm64" ]; then
   for want in data/stub.lua data/bpes/stub.lua data/bpes/names.lua data/bpre/stub.lua data/bpre/names.lua data/bpge/stub.lua data/bpge/names.lua data/bpre1/stub.lua data/bpre1/names.lua data/bprs/stub.lua data/bprs/names.lua data/bprf/stub.lua data/bprf/names.lua data/bprd/stub.lua data/bprd/names.lua data/bpri/stub.lua data/bpri/names.lua data/bpgi/stub.lua data/bpgi/names.lua data/bpgd/stub.lua data/bpgd/names.lua data/bpgf/stub.lua data/bpgf/names.lua data/bpgs/stub.lua data/bpgs/names.lua data/bpge1/stub.lua data/bpge1/names.lua data/bpef/stub.lua data/bped/stub.lua data/bpei/stub.lua; do [ -f "$OUT/lua/$want" ] || { echo "the export lacks lua/$want" >&2; exit 1; }; done
   licences "$OUT"
   # the player starts it by double-click or from a terminal; this launcher keeps the folder as the working directory
-  printf '#!/bin/sh\ncd "$(dirname "$0")" && exec ./Tetherwalk.%s %s"$@"\n' "$ARCH" "$LAUNCH" >"$OUT/Tetherwalk.sh"
+  LOADER=/lib64/ld-linux-x86-64.so.2
+  [ "$ARCH" != arm64 ] || LOADER=/lib/ld-linux-aarch64.so.1
+  sed -e "s|@ARCH@|$ARCH|g" -e "s|@LOADER@|$LOADER|g" -e "s|@LAUNCH@|$LAUNCH|g" "$P/linux-launcher.sh" >"$OUT/Tetherwalk.sh"
   chmod +x "$OUT/Tetherwalk.sh"
   SMOKE=1
   TAIL=/dist/linux/Tetherwalk/lua/coop_main.lua

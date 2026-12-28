@@ -103,7 +103,9 @@ return function(Coop, D)
     local p = self.peers[s]
     if not self.partner_present then self.story_apart = true end
     p.present, p.last = true, self.frame
-    self.sync:close(s)
+    if p.rd then p.rd.stale = true end -- it may have played on while away
+    p.clear = nil -- and the host has to name it again
+    self.sync:met(s)
     self:_pp_reset(s)
     self:_away_drop(s)
     p.ff = nil -- it tells its own again; an older build never does
@@ -125,7 +127,10 @@ return function(Coop, D)
     local was = p.present
     self:_bpk_left(s) -- a drop cancels the trainer pick
     p.present, p.remote, p.hi, p.state, p.pc, p.old_at = false, nil, nil, nil, nil, nil
+    self.npcs:partner_at(s)
     p.bad, p.bbad, p.dg, p.b, p.bn = nil, nil, nil, nil, nil
+    p.tells, p.clear = nil, nil
+    if quit then p.marks = nil end
     p.bb = nil -- docs/protocol.md: a seat's bb is cleared by its peer_left
     p.ff = nil
     self:_x_seat_reset(s)
@@ -220,8 +225,9 @@ return function(Coop, D)
       local p = self.peers[s]
       p.present, p.remote, p.hi, p.state, p.pc, p.old_at = false, nil, nil, nil, nil, nil
       p.bad, p.bbad, p.dg, p.b, p.bn = nil, nil, nil, nil, nil
-      p.bb, p.rd = nil, nil
+      p.bb, p.rd, p.tells, p.clear = nil, nil, nil, nil
     end
+    self.story_clear = nil
     self.sv_lead, self.ally = nil, nil
     self.bb_key = nil
     -- this game's own connection is gone: a choice asked of it may be settled meanwhile, and that word would not reach it
@@ -448,6 +454,7 @@ return function(Coop, D)
     if t == "pos" then
       local g, m, x, y, d = int(msg.g), int(msg.m), int(msg.x), int(msg.y), int(msg.d)
       if g and m and x and y and d then
+        self.npcs:partner_at(f, g, m)
         local prev = p.remote
         p.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) or 0,
           var = art.variant_of(int(msg.v) or 0), -- bike, surf, dive: see Coop:_trio_looks
@@ -466,8 +473,9 @@ return function(Coop, D)
       if p.hi and p.hi.x == true then return true end -- its game is one it has to throw away (Coop:_trio_on_hi)
       self:_rb_heard(msg, f)
       p.state = msg
+      p.tells = int(msg.r) ~= nil -- its build tells its story again when another's differs
       self.pending_state = msg
-      self.sync:open(f)
+      self.sync:open(f, true)
       self.last_sent = nil
       return true
     elseif t == "hi" then
@@ -475,7 +483,7 @@ return function(Coop, D)
       return true
     elseif t == "rd" then -- That seat's story digest in "individual" (Reunite pair by pair)
       local h, pr = int(msg.h), int(msg.p)
-      if h and pr then p.rd = { h = h, p = pr } end
+      if h and pr then p.rd = { h = h, p = pr, old = msg.o == true } end
       return true
     elseif t == "bb" then -- That seat entered or left a battle (with: the partner seat of its double)
       p.bb = msg.on == true and { with = int(msg.with) } or nil
@@ -573,8 +581,11 @@ return function(Coop, D)
       p.state = nil -- its story snapshot still waiting (a battle) was the lost game's (lib/coop/save.lua)
     end
     if h.x == true then p.state = nil end -- that seat has to load: what waits from it is of the game it throws away
-    if not x and self:_hi_left(p.hi, h, p.seen) then p.state = nil; self:_partner_game_left(f) end
-    if not x and p.seen and p.seen ~= l then self:_drop_held(f) end
+    if not x and self:_hi_left(p.hi, h, p.seen) then p.state = nil; self:_partner_game_left(f, p.hi) end
+    if not x and p.seen and p.seen ~= l then
+      self:_drop_held(f)
+      self:_story_again()
+    end
     p.seen, p.hi, p.n = l, h, n
     if p.old and l ~= p.old then -- it loaded too: what it wrote in the game it left never happened
       p.old, p.old_at, p.state = nil, nil, nil
@@ -679,42 +690,45 @@ return function(Coop, D)
 
   -- ---- the join merge ------------------------------------------------------------------------------------------------------
 
-  local function or_bytes(a, b)
-    return (a:gsub("()(.)", function(i, c) return string.char(c:byte() | b:byte(i)) end))
-  end
-
   --- Every state that came in, weighed in one pass (lib/flagsync.lua reconcile_many): class-1 flags the union, the story furthest on.
   function Coop:_trio_apply_states()
     local f, v = self.save:flags_raw(), self.save:vars_raw()
     if not f or not v then return end
     self.pending_state = nil
-    local theirs, waits = {}, nil
+    local theirs, waits, again = {}, nil, 0
     for s = 0, peers.SEATS - 1 do
       local p = self.peers[s]
-      if s ~= self.seat and p.state and self:_trio_old_story(s) then
+      if s ~= self.seat and p.state and (self:_trio_old_story(s) or self:_story_unnamed(s, p.state)) then
         waits = p.state
       elseif s ~= self.seat and p.state then
         local msg = p.state
         p.state = nil
         local tf, tv = flagsync.unhex(msg.flags), flagsync.unhex(msg.vars)
-        if tf and tv and not self:_peer_goes_back(s) then theirs[#theirs + 1] = { seat = s, flags = tf, vars = tv } end
+        if tf and tv and not self:_peer_goes_back(s) then 
+          theirs[#theirs + 1] = { seat = s, flags = tf, vars = tv }
+          again = math.max(again, int(msg.r) or 0)
+        end
       end
     end
     self.pending_state = waits
     if #theirs == 0 then return end
     if not self.story_apart then self:_story_scan(f, v) end -- as in Coop:_apply_state
-    for _, t in ipairs(theirs) do t.flags, t.vars = self.sync:settle(t.seat, t.flags, t.vars) end
-    local fch, vch = flagsync.reconcile_many({ seat = self.seat, flags = f, vars = v }, theirs)
-    if not fch then self:notify(say("note.state_bad")); return end
-    local n = self.sync:apply(fch, vch, self:_io())
-    self:_take_objects(fch)
+    local as_told = {}
+    for i, t in ipairs(theirs) do
+      as_told[i] = { flags = t.flags, vars = t.vars }
+      t.flags, t.vars = self.sync:settle(t.seat, t.flags, t.vars)
+    end
+    local line = again >= flagsync.AGAIN -- only when every game here weighs that way
+    for _, s in ipairs(self:_trio_present()) do line = line and self.peers[s].tells end
+    local before = self:_with_owed(f) -- (an item still to come is no change of the story: its mark was weighed as set)
+    -- an item is owed once whatever the number of seats that had it
+    local n, wrote = self:_story_join(f, v, theirs, function(mine, l) return flagsync.reconcile_many(mine, l, line) end)
+    if not n then return end
     if n > 0 then
       self:dbg(string.format("story synced with %d seat(s) (%d changes)", #theirs, n))
       self:notify(say("note.story_synced"))
-      local u = theirs[1].flags
-      for i = 2, #theirs do u = or_bytes(u, theirs[i].flags) end
-      self:_story_items(f, u) -- the HMs and key items the union assumes, once whatever the number of seats that had them
     end
+    self:_story_compare(as_told, wrote > 0 or self:_with_owed(self.save:flags_raw() or f) ~= before)
   end
 
   -- ---- the world -----------------------------------------------------------------------------------------------------------
@@ -850,7 +864,7 @@ return function(Coop, D)
     if not policy.individual then return false end
     local f, v = self.save:flags_raw(), self.save:vars_raw()
     if not (f and v) then return false end
-    local mine = reunite.digest(f, v)
+    local mine = reunite.digest(f, v, self:_reunite_old())
     for _, s in ipairs(self:_trio_present()) do
       local rd = self.peers[s].rd
       if rd and rd.h ~= mine then return true end
@@ -868,7 +882,7 @@ return function(Coop, D)
     local rd = s and not peers.refused(self.peers[s]) and self.peers[s].rd
     if not rd then return nil end
     local f, v = self.save:flags_raw(), self.save:vars_raw()
-    if not (f and v) or (not any and reunite.digest(f, v) == rd.h) then return nil end
+    if not (f and v) or (not any and reunite.digest(f, v, self:_reunite_old()) == rd.h) then return nil end
     local me = self.seat < s and 1 or 2
     local n = me == 1 and { self.seat + 1, s + 1 } or { s + 1, self.seat + 1 }
     return { me = me, p = { [me] = reunite.progress(f), [3 - me] = rd.p }, n = n, seat = s }

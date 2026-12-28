@@ -184,6 +184,7 @@ return {
     { "FldEff_PokecenterHeal", 0x080B61B4, "10b5b5f7" },
     { "Task_PokecenterHeal", 0x080B61F8, "00b50006" },
     { "m4aMPlayContinue", 0x082E927C, "00b5fff7" },
+    { "FieldEffectStart", 0x080B5B2C, "30b582b0" },
     { "FldEff_SurfBlob", 0x08155200, "30b5194c" },
     { "DestroySprite", 0x080070E8, "f0b5051c" },
     { "UpdateSurfBlobFieldEffect", 0x08155324, "70b5061c" },

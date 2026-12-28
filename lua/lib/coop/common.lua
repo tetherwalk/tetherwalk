@@ -69,6 +69,7 @@ M.QUIET_SECONDS = 10     -- ...and no answer for 10 s more, in frames and on the
 M.FULL_EVERY = 180       -- "room full" while going in: asked again after 3 s, in frames...
 M.FULL_SECONDS = 3       -- ...and on the clock (fast-forward asks no faster: the relays count wrong codes, 20 a minute)
 M.FULL_TRIES = 5         -- ...this many times, longer than a Local game's relay holds the seat of a game that was closed (10 s)
+M.TELL_AGAIN = 6          -- times a story is told again because a partner's differs, after one told for any other reason (Coop:_story_compare)
 M.RECONNECT_EVERY = 300  -- the connection dropped (not "leave"): back to the same room and seat after 5 s (then slower: Coop:_retry_delay)
 M.HINT_MODES = { invite = true, always = true, never = true } -- when the partner indicator shows (a portal preference)
 local Coop = {}

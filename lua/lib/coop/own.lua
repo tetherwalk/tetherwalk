@@ -10,11 +10,24 @@ local policy = require("lib.flagpolicy")
 local reunite = require("lib.reunite")
 local rnd = require("lib.randomizer")
 local peers = require("lib.peers")
+local build = require("lib.build")
+local solo = require("lib.solo")
+local marks = require("lib.coop.continue_marks")
+local gamerules = require("lib.gamerules")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop = C.say, C.M, C.Coop
 
 -- ---- story mode "individual" and the reunite ---------------------------------------------------
+
+--- Whether the stories are compared and copied as versions up to 0.1.0-alpha.4 do (lib/reunite.lua): somebody the story is shared with
+--- runs another build, which each side reads in the other's "hi" (b), so both decide the same. Asked with the partner away too: the
+--- digest it told is kept over a dropped connection, and so is peer_b.
+---@return boolean
+function Coop:_reunite_old()
+  if self.trio then return self:_other_build() end -- one digest goes to the whole room
+  return self.peer_bbad ~= nil or (self.peer_b ~= nil and self.peer_b ~= (self.build_key or build.key()))
+end
 
 --- The two stories differ (individual mode, the partner's digest known): a reunite is on offer and "together" waits for it
 ---@return boolean
@@ -22,23 +35,34 @@ function Coop:stories_differ()
   if self.trio then return not self:_ql_replaying() and self:_trio_stories_differ() end -- not during the recap
   if not (policy.individual and self.peer_rd) or self:_ql_replaying() then return false end
   local f, v = self.save:flags_raw(), self.save:vars_raw()
-  return f ~= nil and v ~= nil and reunite.digest(f, v) ~= self.peer_rd.h
+  return f ~= nil and v ~= nil and reunite.digest(f, v, self:_reunite_old()) ~= self.peer_rd.h
+end
+
+--- A game with no Pokémon would take "the starter was given" with another story and never get one, and one with no Pokédex the scene that
+--- gives it.
+---@param flags string? this game's raw flags
+---@return boolean
+function Coop:_story_early(flags)
+  local t = marks.of()
+  return self.env.mem.read8(A.gPlayerPartyCount) == 0 or t ~= nil and t.dex ~= nil and flags ~= nil and marks.bit(flags, t.dex) == 0
 end
 
 --- What the reunite menu shows: { me = this player's number (host 1, guest 2), p = { [1], [2] } progress }, or nil when there is
---- nothing to reunite (any: also with equal stories, for the partner's side of a reunite already asked)
+--- nothing to reunite (any: also with equal stories, for the partner's side of a reunite already asked) or this game is too early for it
 ---@param any? boolean also with equal stories
 ---@return table?
 function Coop:_reunite_view(any)
+  if self:_story_early(self.save:flags_raw()) then return nil end
   if self.trio then return not self:_ql_replaying() and self:_trio_reunite_view(any) or nil end -- not during the recap
   if not (policy.individual and self.peer_rd and self:_partner_ok()) or self:_ql_replaying() then return nil end
   local f, v = self.save:flags_raw(), self.save:vars_raw()
-  if not (f and v) or (not any and reunite.digest(f, v) == self.peer_rd.h) then return nil end
+  if not (f and v) or (not any and reunite.digest(f, v, self:_reunite_old()) == self.peer_rd.h) then return nil end
   local me = self.is_host and 1 or 2
   return { me = me, p = { [me] = reunite.progress(f), [3 - me] = self.peer_rd.p } }
 end
 
---- Both chose the partner's story: theirs (hex, as in "state") replaces this game's story, and the items it assumes are given
+--- Both chose the partner's story: theirs (hex, as in "state") replaces this game's story, and the items it assumes are given. What each
+--- player collects for themselves stays as it is here (marks.adopt), and no mark of an item goes in before it.
 ---@param fh string hex of the partner's flags
 ---@param vh string hex of the partner's vars
 function Coop:_reunite_apply(fh, vh)
@@ -48,12 +72,242 @@ function Coop:_reunite_apply(fh, vh)
       and #theirs.vars == flagsync.VAR_BYTES) then
     return false
   end
-  local fch, vch = reunite.copy({ flags = f, vars = v }, theirs)
+  if self:_story_early(f) then return false end
+  self:_story_drop()
+  local mine, older = { flags = f, vars = v }, self:_reunite_old()
+  local story, gives = marks.adopt(mine, theirs, older)
+  local fch, vch = reunite.copy(mine, story, older)
+  local items = self:_story_items(f, theirs.flags, fch) + #gives
+  for _, g in ipairs(gives) do self:_story_gift(g.item, g.mark, g.n) end
   for _, c in ipairs(fch) do self.save:write_flag(c[1], c[2]) end
   for _, c in ipairs(vch) do self.save:write_var(c[1], c[2]) end
-  local items = self:_story_items(f, theirs.flags)
+  local t = marks.of()
+  if t then -- the Pokédex and the National one: their scenes are behind that story and their marks are no story flags
+    if t.dex and marks.bit(theirs.flags, t.dex) == 1 then self.save:write_flag(t.dex, 1) end
+    if t.national ~= false and marks.national(f, theirs.flags, gamerules.FLAG_NATIONAL) then gamerules.national(self.env.mem, self.save, true) end
+  end
   self.env.log(string.format("reunite: this game continues the partner's story (%d flags, %d vars, %d items)", #fch, #vch, items))
   return true
+end
+
+-- ---- a story that went its own way -------------------------------------------------------------
+-- "Together" is never switched on over two stories that came apart, however the partner was away when the switch was made (left,
+-- cut, the app closed): joining must not merge them. Both saves carry the mark of having played apart (lib/solo.lua mode 2; "hi" sp).
+-- The host's is the memory: while it is there and a partner says the same, the rules in force stay "individual" ("ru" hold) until the
+-- host has compared the stories. Its mark goes when "together" takes effect, so nothing said late holds it again, and one player that
+-- goes back to an old save with the mark is asked nothing.
+
+--- What a partner's "hi" says of its save: true, it played its own story; false, it did not (or its build does not say); nil, not known
+--- yet (no hello, or its game is not loaded)
+---@param hi table?
+---@return boolean?
+local function says(hi)
+  if not hi then return nil end
+  if hi.sp == nil then return false end
+  if hi.g ~= true then return nil end
+  return hi.sp == true
+end
+
+-- Three players: only the host weighs the stories, and its word reaches the other guest late (it is in a battle, its line is slower than
+-- the newcomer's, or it is away). So a guest puts no story that played apart together with another on its own word, neither its own nor
+-- another guest's: it waits until the host has named that seat and the life of its game ("ru" cl). A host whose "hi" has no `sp` (an
+-- older build) names nobody, and there the guests merge as they did.
+
+--- The other guest here says its game played its own story, in its "hi" or in the story it just told ("state" sp)
+---@return boolean
+function Coop:_story_beside()
+  for s = 1, peers.SEATS - 1 do
+    local p = s ~= self.seat and self.peers[s]
+    if p and p.present and not peers.refused(p) and (says(p.hi) or p.state and p.state.sp) then return true end
+  end
+  return false
+end
+
+--- Whether "together" is held back here. The host decides; a guest only keeps a story of its own to itself until the host's rules are in
+--- (with three players, until the host has named it; and with no host's rules, also from another guest that played apart).
+---@return boolean
+function Coop:_story_split()
+  if not (self.in_room and self.partner_present) then return false end
+  local mark = solo.mode(self.save) == 2
+  if not self.is_host then
+    if not (self.trio and self.peers) then return mark and self.host_rules == nil end
+    local older = self.peers[peers.HOST_SEAT].marks == false
+    if self.host_rules == nil then return mark or not older and self:_story_beside() end
+    return mark and not older and self.story_clear ~= self.life
+  end
+  if not self.trio then return mark and says(self.peer_hi) ~= false end
+  for s = 0, self.peers and peers.SEATS - 1 or -1 do
+    local p = s ~= self.seat and self.peers[s]
+    if p and p.present and (mark or p.apart) and not peers.refused(p) and says(p.hi) ~= false then return true end
+  end
+  return false
+end
+
+--- "Together" is in the settings and held back (Coop:_rules_now): the host weighs what each partner that played apart has told of its
+--- story in the game and on the line it has now. The same story: "together" takes effect. Another one: the switch is refused as with the
+--- partner in front of it.
+function Coop:_story_held_tick()
+  if not (self.is_host and self.ingame and self:_partner_ok()) or self:_ql_replaying() then return end
+  self:_rules()
+  if not self.story_held then return end
+  local f, v = self.save:flags_raw(), self.save:vars_raw()
+  if not (f and v) then return end
+  local mark, old = solo.mode(self.save) == 2, self:_reunite_old()
+  local h = reunite.digest(f, v, old)
+  local all, differ = true, false
+  local function weigh(hi, rd)
+    local own = says(hi)
+    if own == false then return end
+    -- a digest taken before the partner knew this game's version is in the other form (lib/reunite.lua): it is told again in this one
+    if own == nil or not rd or rd.stale or rd.old ~= old then all = false elseif rd.h ~= h then differ = true end
+  end
+  if self.trio then
+    for _, s in ipairs(self:_trio_present()) do
+      local p = self.peers[s]
+      if mark or p.apart then weigh(p.hi, p.rd) end
+    end
+  else
+    weigh(self.peer_hi, self.peer_rd)
+  end
+  if differ then
+    self.env.log("story: the stories came apart, \"together\" waits for a reunite")
+    self.extras:set_rule("free_mode", true)
+    self:_refuse_together()
+  elseif all then
+    self:_story_one()
+  end
+end
+
+--- What the host of three tells of the seats whose game played its own story: { { seat, life }, ... } of those it is not holding, or nil.
+--- Nobody while its own game is not loaded: whose story it has is not known yet.
+---@return table? list
+---@return string? key the same, to compare
+function Coop:_story_clears()
+  if not (self.trio and self.is_host and self.peers and self.ingame) or self.life_due then return nil end
+  local list, key
+  for s = 1, peers.SEATS - 1 do
+    local p = self.peers[s]
+    if p.present and says(p.hi) and not peers.refused(p) then
+      if self:_rules().free_mode then return nil end
+      list = list or {}
+      list[#list + 1] = { s, p.hi.l }
+      key = (key or "") .. s .. ":" .. tostring(p.hi.l) .. " "
+    end
+  end
+  return list, key
+end
+
+--- Every frame, in a battle or a menu too: the others hear at once of a seat that is cleared, or no longer
+function Coop:_story_clear_tick()
+  if not (self.trio and self.is_host and self.ingame and self.partner_present) or self.life_due then return end
+  local _, key = self:_story_clears()
+  if key ~= self.sent_cl then self:_send_rules() end
+end
+
+--- The seats the host names in its last "ru" (nil: none): this game's own among them
+---@param list any
+function Coop:_story_named(list)
+  if not (self.trio and self.peers) then return end
+  self.story_clear = nil
+  for s = 0, peers.SEATS - 1 do self.peers[s].clear = nil end
+  for _, e in ipairs(type(list) == "table" and list or {}) do
+    if type(e) == "table" and peers.valid_seat(e[1]) and type(e[2]) == "string" then
+      if e[1] == self.seat then self.story_clear = e[2] else self.peers[e[1]].clear = e[2] end
+    end
+  end
+end
+
+--- Whether seat `s`'s story waits here for the host's word (a guest of three): it, or this game, played apart and the host has not named
+--- it. With "each their own story" in force by the host's word, or with no host to wait for, it is taken as then: without its story.
+---@param s integer
+---@param msg table its "state"
+---@return boolean
+function Coop:_story_unnamed(s, msg)
+  if self.is_host then return false end
+  local host = self.peers[peers.HOST_SEAT]
+  if host.marks == false then return false end
+  local own = solo.mode(self.save) == 2 and self.story_clear ~= self.life
+  local its = s ~= peers.HOST_SEAT and msg.sp ~= nil and self.peers[s].clear ~= msg.sp
+  if not (own or its) then return false end
+  if not policy.individual then return true end
+  return not (self.host_rules and self.host_rules.free_mode) and (host.present or host.marks ~= nil)
+end
+
+--- The host's story is one with everybody's here: its mark goes. In a trio, a seat that is away and played apart is still to be weighed
+--- when it comes back (for as long as this room is open here).
+function Coop:_story_one()
+  local mark = solo.mode(self.save) == 2
+  if mark then solo.set_mode(self.save, 0) end
+  for s = 0, self.trio and self.peers and peers.SEATS - 1 or -1 do
+    local p = self.peers[s]
+    p.apart = not p.present and (p.apart or mark and p.sp) or nil
+  end
+end
+
+--- A partner's hello, before it takes the place of the last one: the story it told was of the game it had then, and in a trio what it
+--- says of its save is kept while it is away
+---@param hi table
+---@param f integer? the seat in a trio
+function Coop:_story_said(hi, f)
+  local p = f and self.peers and self.peers[f] or nil
+  local was, rd = self.peer_hi, self.peer_rd
+  if self.trio then
+    if not p then return end
+    was, rd = p.hi, p.rd
+  end
+  if rd and was and was.l ~= hi.l then rd.stale = true end
+  if not p then return end
+  p.marks = hi.sp ~= nil
+  local own = says(hi)
+  if own ~= nil then p.sp = own end
+  if own == false then p.apart = nil end
+end
+
+--- Whether a story waits here whose teller has not said hello yet, with "together" held back
+---@return boolean
+function Coop:_story_unsaid()
+  if not (self.story_held and self.is_host) then return false end
+  if not self.trio then return self.peer_hi == nil end
+  for s = 0, self.peers and peers.SEATS - 1 or -1 do
+    if self.peers[s].state and not self.peers[s].hi then return true end
+  end
+  return false
+end
+
+--- The host's story as it waits to be merged here (a guest's), or nil
+---@return table?
+function Coop:_story_of_host()
+  if self.is_host then return nil end
+  if not self.trio then return self.pending_state end
+  return self.peers and self.peers[peers.HOST_SEAT].state or nil
+end
+
+--- The story mode this save plays in while together. Not while "together" is held back: each save keeps what it says. A guest's own story
+--- is over once the host's was merged into it (Coop:_story_met), not when the rules say so: the host's game may not be loaded yet.
+---@param free boolean "individual" is in force
+function Coop:_story_mark(free)
+  if self:_story_waits() or not (self:_partner_ok() and (self.is_host or self.host_rules)) then return end
+  local has, want = solo.mode(self.save), free and 2 or (self.is_host and 0 or 1)
+  if has == want then return end
+  if has == 2 and self.is_host then return self:_story_one() end
+  if has ~= 2 then solo.set_mode(self.save, want) end
+end
+
+--- The host's story was merged into this game's
+function Coop:_story_met()
+  if not self.is_host and not policy.individual and solo.mode(self.save) == 2 then solo.set_mode(self.save, 1) end
+end
+
+--- "Together" is chosen and held back, here or by the host: nothing is merged, and the story still waits for the partner as it will
+---@return boolean
+function Coop:_story_waits()
+  return self.story_held == true or not self.is_host and self.host_rules ~= nil and self.host_hold == true
+end
+
+--- "Together" refused while the stories differ: the portal puts its switch back, or the game says why
+function Coop:_refuse_together()
+  self:_refuse({ k = "free_mode", v = true, why = strings.get(M.REUNITE_FIRST), code = "reunite_first" })
+  if not self:_portal() then self:notify(say("note.reunite_first")) end -- the portal words it from the status line's refused.code
 end
 
 -- ---- deliveries for both and unique legendaries -----------------------------------
@@ -65,12 +319,12 @@ end
 function Coop:_rules()
   local own, host = rules.view(self.pair.rules), not self.is_host and self.host_rules or nil
   local alone, trio, c = self:_solo_run() and true or false, self.trio and true or false, self.rules_kept
-  local other = self:_other_build()
-  if c and c.own == own and c.alone == alone and c.trio == trio and c.other == other and rules.held(host, c.host) and rules.held(self.rnd_lock, c.lock) then
+  local other, split = self:_other_build(), self:_story_split()
+  if c and c.own == own and c.alone == alone and c.trio == trio and c.other == other and c.split == split and rules.held(host, c.host) and rules.held(self.rnd_lock, c.lock) then
     return c.r
   end
-  local r = self:_rules_now(host)
-  self.rules_kept = { own = own, alone = alone, trio = trio, other = other, host = rules.hold(host), lock = rules.hold(self.rnd_lock), r = r }
+  local r = self:_rules_now(host, split)
+  self.rules_kept = { own = own, alone = alone, trio = trio, other = other, split = split, host = rules.hold(host), lock = rules.hold(self.rnd_lock), r = r }
   return r
 end
 
@@ -85,7 +339,13 @@ function Coop:_other_build()
   return false
 end
 
-function Coop:_rules_now(host)
+--- No trade and no gift in this room (lib/trade.lua refuses them, and says so): somebody in it runs another version of the app. In a
+--- room of three that goes for the two on the same version too: with one of another version nobody in the room keeps a shared
+--- checkpoint, so nothing could take their exchange back together after a cut. It is what the notice says (note.peer_build).
+---@return boolean
+function Coop:_trade_build() return self:_other_build() end
+
+function Coop:_rules_now(host, split)
   local r = rules.over(self.pair.rules, host)
   -- the chosen starters are then in force for nobody until the game starts (a started game's come from its save, below); what
   -- was chosen still goes to the partner (Coop:_send_rules), whose game drops it the same way and says so
@@ -96,6 +356,8 @@ function Coop:_rules_now(host)
   end
   if self.rnd_lock then for k, v in pairs(self.rnd_lock) do r[k] = v end end -- a started game's randomizer (_rnd_tick)
   if self:_solo_run() then r.free_mode = true end
+  self.story_held = split and not r.free_mode -- stories that came apart stay apart (_story_split)
+  if split then r.free_mode = true end
   if self.trio and r.soul_link then -- Soul Link links two players' areas; a trio has three, so it is off in one
     r.soul_link = false
     if not self.soul_told then self.soul_told = true; self.env.log("rules: Soul Link is off in a trio room") end

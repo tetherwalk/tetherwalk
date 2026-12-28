@@ -477,6 +477,37 @@ function T.page_wait()
   assert(tick(0, 1) == 0, "no text being printed")
 end
 
+-- The battle's sending task: the 100 frames it counts before its first block, for the other side of a real cable, end at once where
+-- the cable carries whole blocks; only once the players are in, as without them it would go to a wait for four that never ends
+function T.the_cable_starts_sending_at_once()
+  local m = require("test.fake").mem()
+  local p = pair.new({ mem = m }, function() end, {})
+  local A = require("data.symbols").addr
+  local send, recv = A.gTasks + 2 * 0x28, A.gTasks + 3 * 0x28
+  local COUNT, STATE, PAUSE = send + 8 + 10 * 2, send + 8 + 11 * 2, send + 8 + 13 * 2
+  m.write8(send + 4, 1)
+  m.write8(recv + 4, 1)
+  m.write8(recv + 5, 2)
+  m.write32(recv, A.Task_HandleCopyReceivedLinkBuffersData | 1)
+  local function tick(state, players)
+    m.write16(COUNT, 80); m.write16(STATE, state); m.write16(PAUSE, 4); m.write8(A.gReceivedRemoteLinkPlayers, players)
+    p:_cable_tick()
+    return m.read16(COUNT), m.read16(PAUSE)
+  end
+  assert(tick(1, 1) == 80, "not in a battle: untouched")
+  p.state = "battle"
+  local own = rawget(A, "LinkMain2")
+  rawset(A, "LinkMain2", nil)
+  assert(tick(1, 1) == 80, "a cable of one command a frame: the start takes longer than the count anyway")
+  rawset(A, "LinkMain2", 0x08009AB0)
+  assert(tick(1, 1) == 1, "the next frame is the last of the count")
+  assert(tick(1, 0) == 80, "the players are not in: untouched")
+  assert(tick(0, 1) == 80 and tick(2, 1) == 80 and tick(4, 1) == 80, "no other state")
+  local count, pause = tick(3, 1)
+  assert(count == 80 and pause == 0, "between two blocks: the pause only")
+  rawset(A, "LinkMain2", own)
+end
+
 -- Pair wild battle. No menu (the first 3 standing), the two wild Pokémon and the party sizes into the mailbox, no prize,
 -- the caught one for whoever threw it, and evolution only for our own that levelled up on winning.
 -- The partner may be on a Pokemon Center's ground floor: the game's wireless task there must have ended before the battle starts
@@ -791,6 +822,31 @@ function T.a_partner_lost_after_the_battle_cancels_nothing()
   end
 end
 
+-- The rule "second_catch" (off by default): the other wild Pokemon is left to who did not catch, only while it still stands.
+function T.the_other_wild_pokemon_is_left_to_who_did_not_catch()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local function rest(on, who, hp, outcome)
+    local env = { mem = F.mem(), rom_write8 = function() end, notify = function() end }
+    local p = pair.new(env, function() end, counting_save(1000))
+    p:begin({ id = 0, role = 1, a = 0, b = 0, wild = true, tids = { [0] = 1, [1] = 2 }, sid = 7 })
+    p.state, p.sel, p.partner_sel = "battle", { 1 }, { sel = { 1 }, sp = {} }
+    p.active_rules = require("lib.rules").merge({ second_catch = on })
+    local left = mon(5, 1, 261, 50, hp)
+    left = pair.mon_pack(left, 5, 1, pair.mon_subs(left)) -- with its checksum
+    for k = 1, 100 do env.mem.write8(A.gEnemyParty + 300 + k - 1, left:byte(k)) end
+    env.mem.write8(A.gBattleOutcome, outcome or pair.OUTCOME.CAUGHT)
+    p.box:set_u8("CATCH_WHO", who)
+    p:pump(true, false)
+    return p.r.rest and (p.r.rest == left and "left" or "another")
+  end
+  assert(rest(true, 2, 9) == "left", "the partner caught, the other one stands")
+  assert(rest(nil, 2, 9) == nil, "off by default")
+  assert(rest(true, 1, 9) == nil, "this player caught")
+  assert(rest(true, 2, 0) == nil, "the other one had fainted")
+  assert(rest(true, 0, 9, pair.OUTCOME.WON) == nil, "no catch")
+end
+
 -- The partner's game ended the battle, sent its party and then went, while this one is still on its last texts: the partner keeps
 -- what it won, so this battle ends by itself and counts too. A Pokemon this player caught is in no other game.
 function T.a_partner_who_finished_first_and_left_takes_nothing_back()
@@ -938,6 +994,155 @@ function T.an_evolution_waits_for_its_pokemon_and_not_for_its_slot()
   w.m.write8(w.A.gPlayerAvatar + 2, 0)
   w.p:pump(true, true); w.p:pump(true, true)
   assert(w.p.box:u8("CMD") ~= mailbox.CMD.EVOLVE and w.p.state ~= "evolve", "no evolution of another one")
+end
+
+-- A won battle whose Pokemon levelled up, with the script that started it still running: the state "evolve" waits for its end
+local function levelled(o)
+  o = o or {}
+  local one, two = level(mon(1, 1, 277, 100), 15), level(mon(2, 1, 280, 100), 15)
+  local up = level(mon(1, 1, 277, 900), 16)
+  local w = after_battle(o.id or 1, { 1, 2 }, { one, two })
+  w.one, w.two, w.up = one, two, up
+  local m = w.m
+  m.write8(w.A.sLockFieldControls, 1); m.write8(w.A.sGlobalScriptContextStatus, 1)
+  local EVOLVE = require("lib.mailbox").CMD.EVOLVE
+  function w.pumps(n) -- frames on the map; the stub runs every command but an evolution, which evolution() below answers
+    for _ = 1, n do
+      local r = w.p:pump(true, w.p.box:idle())
+      if r then return r end
+      if w.p.box:u8("CMD") ~= EVOLVE then w.p.box:set_u8("CMD", 0) end
+    end
+  end
+  function w.free() m.write8(w.A.sLockFieldControls, 0); m.write8(w.A.sGlobalScriptContextStatus, 2) end
+  function w.won(before, after, outcome) -- the battle's end, as end_battle leaves it
+    w.p.battle = NONE3 .. after .. two .. string.rep("\0", 100)
+    w.p.backup = before .. two .. string.rep("\0", 400)
+    w.put(1, after)
+    w.p.partner_pm = string.rep("\0", 600)
+    w.p.r = { outcome = outcome or pair.OUTCOME.WON }
+    w.p.state = "merge"
+  end
+  function w.again() -- the next battle of the same script
+    w.p:begin({ id = 1, role = 1, a = 0, b = 0, wild = true, tids = { [0] = 1, [1] = 2 }, sid = 8 })
+    w.p.sel, w.p.partner_sel, w.p.active_rules = { 1, 2 }, { sel = { 1 }, sp = {} }, { money_loss = 50, prize_split = 50 }
+    w.p.locked, w.p.held, w.p.end_frame = false, false, w.p.frame
+  end
+  w.won(one, up)
+  return w
+end
+-- The stub's answer to a command, and the evolution scene it opens (evolves: the species it becomes, none = it cannot evolve)
+local function evolution(w, evolves)
+  local mailbox = require("lib.mailbox")
+  local box, m = w.p.box, w.m
+  assert(box:u8("CMD") == mailbox.CMD.EVOLVE, "the evolution is asked for")
+  local slot = box:u8("CMD_ARG") + 1
+  box:set_u8("CMD", 0); box:set_u8("CMD_RESULT", evolves and 0 or 1)
+  w.p:pump(true, true)
+  if not evolves then return slot end
+  w.p:pump(false, false)
+  w.put(slot, evolves)
+  w.p:pump(true, true)
+  return slot
+end
+
+-- A script that battles two trainers in a row asks for the second while the evolution waits for that script to end: the first
+-- battle closes with its result, and the evolution is owed. Any Pokemon that levelled up waits there, whether it can evolve or not.
+function T.a_scripts_next_battle_goes_before_the_evolution()
+  for _, req in ipairs({ "PB_REQ", "WB_REQ" }) do
+    local w = levelled()
+    assert(w.pumps(200) == nil and w.p.state ~= nil, "nobody asks for a battle: it waits for the script")
+    w.p.box:set_u8(req, 1)
+    local r = w.pumps(5)
+    assert(r and r.outcome == pair.OUTCOME.WON and not w.p:busy(), req .. ": the battle closes with its result")
+    assert(w.p:owes() and w.p.box:u8(req) == 1, req .. ": the evolution is owed, the request is for the client to answer")
+    w.p.box:set_u8(req, 0); w.free()
+    w.p:resume()
+    assert(w.p:busy() and not w.p:owes())
+    w.p:pump(true, true)
+    assert(evolution(w, level(mon(1, 1, 278, 900), 16)) == 1)
+    assert(w.pumps(5) == nil and not w.p:busy() and not w.p:owes(), "over, with no second result")
+    assert(#w.p.results == 1 and r.evolved == 1, "counted in the battle's record")
+  end
+end
+
+-- Pickup and the caught Pokemon to give come before the evolution, and wait for no script
+function T.what_comes_before_the_evolution_does_not_wait_for_the_script()
+  local mailbox = require("lib.mailbox")
+  local w = levelled()
+  w.p.catch = level(mon(9, 9, 283, 100), 7)
+  w.p.box:set_u8("PB_REQ", 1)
+  local seen, r = {}, nil
+  for _ = 1, 40 do
+    r = w.p:pump(true, w.p.box:idle())
+    if r then break end
+    local cmd = w.p.box:u8("CMD")
+    if cmd ~= 0 then seen[#seen + 1] = cmd; w.p.box:set_u8("CMD", 0); w.p.box:set_u8("CMD_RESULT", 0) end
+  end
+  assert(seen[1] == mailbox.CMD.PICKUP and seen[2] == mailbox.CMD.GIVE_MON and #seen == 2, "both ran: " .. table.concat(seen, ","))
+  assert(r and r.given == 0 and w.p:owes(), "then the battle gives way")
+end
+
+-- Several battles in a row: each Pokemon is offered its evolution once, as the last battle left it
+function T.an_evolution_owed_is_offered_once_after_the_last_battle()
+  local last = level(mon(1, 1, 277, 1500), 17)
+  local function second(outcome, after)
+    local w = levelled()
+    w.p.box:set_u8("PB_REQ", 1)
+    assert(w.pumps(5), "the first closes")
+    w.p.box:set_u8("PB_REQ", 0)
+    w.again()
+    assert(#w.p.owed == 1, "the next battle keeps what is owed")
+    w.won(w.up, after or w.up, outcome)
+    return w
+  end
+  local w = second(nil, last) -- levelled up in both
+  w.pumps(3)
+  assert(w.p.state == "evolve" and #w.p.evo == 1 and w.p.evo[1].id == last and #w.p.owed == 0, "once, not twice")
+  w = second() -- the second gave no level
+  w.pumps(3)
+  assert(w.p.state == "evolve" and #w.p.evo == 1, "the one of the first battle, after the second")
+  w = second(pair.OUTCOME.LOST) -- lost: nothing new, but the first one was won
+  for _ = 1, 10 do w.p:pump(true, w.p.box:idle()); w.p.box:set_u8("CMD", 0) end
+  assert(not w.p:busy() and w.p:owes(), "still owed after a lost one")
+  w = second()
+  w.p.state = "ready"
+  assert(w.p:abort("the partner has disconnected"))
+  w.pumps(3)
+  assert(not w.p:busy() and w.p:owes(), "and after a cancelled one")
+  -- evolved meanwhile (a stone, a battle of the game's own): nothing more is asked
+  w.put(1, level(mon(1, 1, 278, 1500), 17)); w.free()
+  w.p:resume()
+  w.p:pump(true, true)
+  assert(w.p.box:u8("CMD") ~= require("lib.mailbox").CMD.EVOLVE, "it had its evolution")
+  assert(w.pumps(5) == nil and not w.p:busy())
+end
+
+-- A level that brings no evolution waits like any other (only the game's own code can tell), and nothing is left behind when it says so
+function T.a_level_without_an_evolution_does_not_hold_the_script_either()
+  local w = levelled()
+  w.p.box:set_u8("PB_REQ", 1)
+  assert(w.pumps(5) and w.p:owes(), "the battle closes and the request can be answered")
+  w.p.box:set_u8("PB_REQ", 0); w.free()
+  w.p:resume(); w.p:pump(true, true)
+  assert(evolution(w, nil) == 1)
+  assert(w.pumps(5) == nil and not w.p:busy() and not w.p:owes(), "no scene, no result told again, nothing owed")
+end
+
+-- The script locks the controls again right after an evolution scene and asks for a battle: that scene is over all the same
+function T.a_battle_asked_right_after_an_evolution_scene_is_not_left_waiting()
+  local w = levelled()
+  w.free()
+  w.pumps(3)
+  w.p.evo[#w.p.evo + 1] = { slot = 2, id = w.two } -- another one still to come
+  local mailbox = require("lib.mailbox")
+  assert(w.p.box:u8("CMD") == mailbox.CMD.EVOLVE)
+  w.p.box:set_u8("CMD", 0); w.p.box:set_u8("CMD_RESULT", 0)
+  w.p:pump(true, true); w.p:pump(false, false)
+  w.m.write8(w.A.sLockFieldControls, 1)
+  assert(w.pumps(20) == nil and w.p.evolving == "back", "locked and nothing asked: it waits")
+  w.p.box:set_u8("PB_REQ", 1)
+  local r = w.pumps(5)
+  assert(r and r.evolved == 1 and #w.p.owed == 1, "the one seen counts, the other is owed")
 end
 
 -- The thrower's battle is cut before its end arrives, while the partner's game, which keeps no caught Pokemon, may have ended: the

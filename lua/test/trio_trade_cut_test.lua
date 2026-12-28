@@ -40,38 +40,8 @@ local function with_states(env, fs)
     if type(snap) ~= "table" then return false end
     for a in pairs(env.mem.bytes) do if a < 0x08000000 then env.mem.bytes[a] = nil end end
     for a, v in pairs(snap) do env.mem.bytes[a] = v end
-    env.forget()
     return true
   end
-end
-
--- The fake memory reads long ranges byte by byte, most of a frame's cost here: a range nobody wrote to since is not read again
-local function fast(env)
-  local m, bytes = env.mem, env.mem.bytes
-  local read, clock, page, kept = m.readRange, 1, {}, {}
-  function m.write8(a, v)
-    v = v & 0xFF
-    if bytes[a] ~= v then
-      bytes[a] = v
-      clock = clock + 1
-      page[a >> 8] = clock
-    end
-  end
-  function m.readRange(a, n)
-    if n < 32 then return read(a, n) end
-    local key = a << 16 | n
-    local e = kept[key]
-    if e then
-      local ok = true
-      for p = a >> 8, (a + n - 1) >> 8 do if (page[p] or 0) > e.at then ok = false break end end
-      if ok then return e.v end
-    end
-    e = { v = read(a, n), at = clock }
-    kept[key] = e
-    return e.v
-  end
-  env.forget = function() kept = {} end -- the bytes were replaced behind its back
-  return env
 end
 
 local function mon(pid, species)
@@ -271,7 +241,7 @@ end
 -- The app opened again: the title, the same room, and CONTINUE after `title` frames unless a checkpoint was loaded meanwhile
 local function open(w, k, title)
   local old = w.env[k]
-  local env = fast(F.rom_env())
+  local env = F.rom_env()
   env.socket, env.tr_auto, env.battery = w.socket, true, old.battery
   with_states(env, old.fs)
   w.env[k], w.c[k], w.dead[k], w.title[k] = env, Coop.new(env), nil, title or 20
@@ -309,7 +279,7 @@ local function world(n)
     return forward(s, msg)
   end
   for _, k in ipairs(KEYS) do
-    local env = fast(F.rom_env())
+    local env = F.rom_env()
     w.env[k] = env
     F.game_boot(env, 0, 9, ({ a = 10, b = 12, c = 14 })[k], 10, 1, k == "b" and 1 or 0)
     env.socket, env.tr_auto = w.socket, true
@@ -847,7 +817,7 @@ local function rooms(act, mid, shut)
     KEYS, w.relay = keys, relay
     for _, x in ipairs(keys) do
       if w.dead[x] then
-        local env = fast(F.rom_env())
+        local env = F.rom_env()
         env.tr_auto, env.battery = true, w.env[x].battery
         with_states(env, w.env[x].fs)
         w.env[x], w.c[x], w.dead[x], w.title[x] = env, Coop.new(env), nil, 20

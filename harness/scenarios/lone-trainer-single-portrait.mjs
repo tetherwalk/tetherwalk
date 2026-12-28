@@ -10,6 +10,9 @@
 // invisible bit, the battler's position. Not pixels: the sprite's own state.
 // (1) each case of PLACE.lonePic (a route trainer, a leader, Steven or the Elite Four, the Champion): one portrait at 176 in both
 // games, the flank one hidden, the battle reaches its first turn in both; the route trainer's battle is also fought to its end
+//     and every battle line that names that trainer (the intro, the send-out, the closing line) names them once, the closing one the
+//     same in both games; after the closing line their defeat speech is said at most once, the same in both games (the prints are read
+//     from the battlers' command buffers every frame, as the same text twice leaves the displayed one unchanged)
 // (2) the route pair (two trainers): two portraits, at 200 and 152, both visible, the battle reaches its first turn
 // COOP_LONE_TRAINER_SINGLE_PORTRAIT_SHOTS=<dir>: a screenshot of each game when the portraits have slid in (the preview; never committed).
 // Invented memory setup (it does not exist in the game): each player's own level 50 Pokémon, the test warps.
@@ -20,11 +23,14 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { A, giveOwn, inOverworld, pos } from '../lib/game.mjs';
-import { sym, PLACE, REC, dataFile } from '../lib/addr.mjs';
+import { sym, K, PLACE, REC, dataFile } from '../lib/addr.mjs';
+import { text, GDISPLAYED_STRING_BATTLE } from './pair-trainer-battle-trigger.mjs';
 import { teleport } from '../lib/story-case.mjs';
 import { look } from '../lib/bot.mjs';
-import { startBattle, waitTurn, fightToEnd, strong, pairState, last, GROWL, TACKLE } from './pair-battle-switches.mjs';
+import { startBattle, waitTurn, turnSelect, fightToEnd, strong, pairState, last, GROWL, TACKLE } from './pair-battle-switches.mjs';
 
+const PRINTSTRING = 16, BATTLEEND = 5; // pret: CONTROLLER_PRINTSTRING and STRINGID_BATTLEEND, the same in both engines
+const SPEECH = /^BPE/.test(REC.gameCode) ? 1 : 0; // the games on FireRed's engine print none after the closing line
 export const title = 'one portrait for a lone trainer at the intro, two for a real pair of trainers';
 // An expansion image runs lone-trainer-single-portrait once its data names the two draw-trainer-pic entries (a game: symbols.lua's
 // pic_draw_opp and pic_draw_link rows, the stub's hooks in patches/games/expansion21.c)
@@ -44,11 +50,17 @@ const LONE_X = 176, LEFT_X = 200, FLANK_X = 152;
 // Every frame from now on: battlers 1 and 3, the frame their trainer sprite is created (x2 at -240: the slide starts off screen)
 // and the frame it has slid in (x2 back at 0). `shot`: a screenshot path taken once both have slid in (or the visible one has).
 const recLua = (shot) => `
-p104 = { seen = {}, full = {}, pre = {}, frame = 0, shot = ${shot ? JSON.stringify(shot) : 'nil'} }
+p104 = { seen = {}, full = {}, pre = {}, prints = {}, printing = {}, frame = 0, shot = ${shot ? JSON.stringify(shot) : 'nil'} }
 if not p104cb then
   p104cb = callbacks:add("frame", function()
     local r = p104
     r.frame = r.frame + 1
+    for b = 0, 3 do -- the string ids this game is told to print, in order
+      local at = ${S('gBattleBufferA')} + 0x200 * b
+      local id = emu:read8(at) == ${PRINTSTRING} and emu:read16(at + 2)
+      if id and id ~= r.printing[b] then r.prints[#r.prints + 1] = id end
+      r.printing[b] = id
+    end
     for _, b in ipairs({ 1, 3 }) do
       local id = emu:read8(${IDS} + b)
       local s = ${SPRITES} + id * ${SPRITE_BYTES}
@@ -154,16 +166,33 @@ export default async function (t, states) {
       }
       const started = await d.until(async () => (await pairState(d.A)) === 'battle' && (await pairState(d.B)) === 'battle', { max: 1200 });
       const opp = await shownTrainer(d.A);
+      // the route trainer's battle: every line each game shows, in order, from its start to its end
+      const route = L.ids[0] === PLACE.lonePic[0].ids[0];
+      const lines = { A: [], B: [] };
+      const watch = async () => { for (const k of ['A', 'B']) { const s = text(await d[k].rr(GDISPLAYED_STRING_BATTLE, 0x12c)); if (s !== lines[k].at(-1)) lines[k].push(s); } };
+      if (route) await d.until(async () => { await watch(); return turnSelect(d); }, { max: 3 * 3600 });
       const turn = await waitTurn(d, { max: 3 * 3600 });
       const rA = judge(await recorded(d.A), true), rB = judge(await recorded(d.B), true);
       t.check(`(1) ${L.what} (${L.name}) alone against the two: one portrait at x ${LONE_X} in both games, the flank one hidden, the battle reaches its first turn`,
         started >= 0 && L.ids.includes(opp) && turn && rA.ok && rB.ok && rA.shown === 1 && rB.shown === 1,
         `A: ${rA.text}; B: ${rB.text}; opponent ${opp}; started ${started}, turn ${turn}, A at ${JSON.stringify(await pos(d.A))}`);
-      if (L.ids[0] === PLACE.lonePic[0].ids[0]) { // the route trainer's battle to its end: the hidden picture changes nothing after
-        const n = await fightToEnd(d);
+      if (route) { // the route trainer's battle to its end: the hidden picture changes nothing after
+        const n = await fightToEnd(d, { each: watch });
         const a = await last(d.A), b = await last(d.B);
         t.check(`(1) ${L.name}: the battle goes on as before and ends won in both games`, a === '1' && b === '1' && (await inOverworld(d.A)) && (await inOverworld(d.B)),
           `results A ${a}, B ${b}; ${n} presses`);
+        const name = text(await d.A.rr(A.gTrainers + (K.TRAINER_SIZE ?? 40) * opp + (K.TRAINER_NAME ?? 4), 12));
+        const named = (k) => lines[k].filter((s) => s.includes(name));
+        const once = (k) => named(k).length >= 2 && named(k).every((s) => s.split(name).length === 2);
+        t.check(`(1) ${L.name}: every line that names the trainer names them once, and the closing one is the same in both games`,
+          name !== '' && once('A') && once('B') && named('A').at(-1) === named('B').at(-1) && !/ sent out /.test(named('A').at(-1)), // the last naming line is the closing one
+          `name ${name}; A ${JSON.stringify(named('A'))}; B ${JSON.stringify(named('B'))}`);
+        const prints = {};
+        for (const k of ['A', 'B']) prints[k] = (await d[k].lua('return table.concat(p104.prints, ",")')).split(',').map(Number);
+        const after = (k) => { const i = prints[k].indexOf(BATTLEEND); return i < 0 ? null : prints[k].slice(i + 1); };
+        t.check(`(1) ${L.name}: after the closing line the defeat speech is said ${SPEECH ? 'once' : 'by neither game'}`,
+          after('A') !== null && after('B') !== null && after('A').length === SPEECH && JSON.stringify(after('A')) === JSON.stringify(after('B')),
+          `string ids printed after it: A ${JSON.stringify(after('A'))}; B ${JSON.stringify(after('B'))}`);
       }
       const shot = (await recorded(d.A)).shotAt;
       if (process.env.COOP_LONE_TRAINER_SINGLE_PORTRAIT_SHOTS) t.note(`(1) ${L.name}: screenshots at frame ${shot} in ${process.env.COOP_LONE_TRAINER_SINGLE_PORTRAIT_SHOTS}`);

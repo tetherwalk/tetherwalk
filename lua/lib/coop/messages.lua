@@ -33,7 +33,7 @@ H.joined = function(self, msg)
   if not self.is_host then self.cp_hold = nil end -- a load held as a host: a guest holds none, and it would never end
   if self.challenge_room ~= msg.room then self.challenge_room = msg.room; self.challenge:forget() end
   self.partner_present = msg.peer == true
-  self.story_apart, self.sync.live = true, {} -- the story written while out of the room (coop.lua, "state")
+  self.story_apart = true; self.sync:forget() -- the story written while out of the room (coop.lua, "state")
   self.x.peer_ff = nil -- as the peer's own hello will tell it again
   self.last_peer = self.frame
   self:_trio_joined(msg) -- a trio room's seat and peers
@@ -78,7 +78,9 @@ H.trio = function(self, msg)
 end
 
 H.pong = function(self, msg)
-  if self.ping_at then self.rtt, self.ping_at = self.frame - self.ping_at, nil end
+  self.pongs = (self.pongs or 0) + 1
+  self.sync:passed(self.pongs) -- what this game wrote before that ping is on its way to the others
+  if self.ping_at and self.pongs >= (self.ping_n or 0) then self.rtt, self.ping_at = self.frame - self.ping_at, nil end
 end
 
 H.promoted = function(self, msg)
@@ -149,6 +151,7 @@ end
 H.pos = function(self, msg)
   local g, m, x, y, d = int(msg.g), int(msg.m), int(msg.x), int(msg.y), int(msg.d)
   if g and m and x and y and d then
+    self.npcs:partner_at(nil, g, m)
     local prev = self.remote
     self.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) or 0,
       var = art.variant_of(int(msg.v) or 0), fol = int(msg.f), tone = int(msg.k),
@@ -197,6 +200,7 @@ H.gf = function(self, msg, from)
     self:_applied({ msg = msg })
     return
   end
+  self:_gift_in(msg)
   local c = gifts.command(msg)
   if c then self.gift_q[#self.gift_q + 1] = { c = c, msg = msg } end
 end
@@ -208,7 +212,7 @@ end
 -- (a trio keeps it per seat: Coop:_trio_handle)
 H.rd = function(self, msg)
   local h, p = int(msg.h), int(msg.p)
-  if h and p then self.peer_rd = { h = h, p = p } end
+  if h and p then self.peer_rd = { h = h, p = p, old = msg.o == true } end
 end
 
 H.sd = function(self, msg)
@@ -254,6 +258,8 @@ end
 function Coop:_heard_bz(seat, msg)
   self.bz_free = self.bz_free or {}
   self.bz_free[seat] = msg.f == true and (self.bz_free[seat] or self.frame) or nil
+  self.bz_says = self.bz_says or {}
+  self.bz_says[seat] = self.bz_says[seat] or msg.f == true -- this client says when it is free
   self.bz_peer = self.bz_peer or {}
   local k = bubble.valid(msg.k)
   self.bz_since = self.bz_since or {}
@@ -273,6 +279,17 @@ end
 function Coop:_free_since(from)
   local seat = from or (self.is_host and 1 or peers.HOST_SEAT)
   return self.bz_free and self.bz_free[seat] or nil
+end
+
+--- A partner in the room is in a battle, a script or a talk, by what its `bz` says (one that never says when it is free: not known, no).
+---@return boolean
+function Coop:_someone_reads()
+  if not self:_partner_ok() then return false end
+  for seat in pairs(self.bz_says or {}) do
+    local here = not self.trio or self.peers ~= nil and self.peers[seat] ~= nil and self.peers[seat].present == true
+    if here and not self:_free_since(seat) then return true end
+  end
+  return false
 end
 
 -- the summary of that seat's solo battle (lib/watch.lua), for the panel of whoever watches it
@@ -322,13 +339,15 @@ H.te = function(self, msg, from)
   self.screen:on_te(self.frame, self.trio and from or nil)
 end
 
--- the partner pressed on a box ("both" dialogue mode)
+-- the waits of a shared scene the partner's game is past: none of them gets a press of theirs
 H.td = function(self, msg, from)
-  if self.trio then self.screen:on_td(msg.k, msg.e, self.frame, from) end
+  self.screen:on_td(msg.k, msg.e, self.frame, self.trio and from or nil)
 end
 
+-- the partner pressed on a box ("both" dialogue mode)
 H.tb = function(self, msg, from)
   self.screen:on_tb(msg.k, int(msg.r), self.frame, int(msg.n), self.trio and from or nil)
+  self:_ls_own_run(from)
 end
 
 H.zq = function(self, msg, from)
@@ -340,8 +359,14 @@ end
 H.zb = function(self, msg)
   if type(msg.k) ~= "string" or #msg.k > 40 then return end
   if self.snap and self.snap.key == msg.k and not self.rbf then self:_rollback("the partner went back") end
-  self.sync.live = {} -- of the story that is undone
+  self.sync:forget() -- of the story that is undone
   self.state_due, self.state_zb = true, msg.k
+end
+
+-- the sender's copy of shared scene k ran to its end with its partners there: it will not go back to before it on its own
+H.zo = function(self, msg, from)
+  local sn = self.snap
+  if sn and sn.key == msg.k then sn.over[from or "p"] = true end
 end
 
 H.iv = function(self, msg, from)
@@ -402,6 +427,8 @@ end
 H.ru = function(self, msg)
   if not self.is_host then
     self.host_rules = rules.merge(msg.r) -- only the shared keys count (rules.over)
+    self.host_hold = msg.hold == true
+    self:_story_named(msg.cl)
     -- the portal writes the agreed values (settings.shared) into this guest's game slot on every one (settings.host_cfg.n)
     self.ru_n = self.ru_n + 1
     self.rules_rev = self.rules_rev + 1
@@ -480,7 +507,7 @@ H.state = function(self, msg, from)
   if self.peer_hi and self.peer_hi.x == true then return end -- the partner has to load: the story of the game it throws away
   self:_rb_heard(msg, from)
   self.pending_state = msg
-  self.sync:open()
+  self.sync:open(nil, true)
   self.last_sent = nil -- their hello: they may have dropped our avatar (a silence only they noticed), our position again
 end
 
@@ -570,8 +597,8 @@ H.sy = function(self, msg)
   self.npcs:on_service(msg, { frame = self.frame })
 end
 
-H.fq = function(self, msg)
-  self.npcs:on_obstacle(msg, { frame = self.frame })
+H.fq = function(self, msg, from)
+  self.npcs:on_obstacle(msg, { frame = self.frame, from = from })
 end
 
 H.tw = function(self, msg)
@@ -599,7 +626,8 @@ H.peer_joined = function(self, msg)
   else
     if not self.partner_present then self.story_apart = true end
     self.partner_present = true
-    self.sync:close()
+    if self.peer_rd then self.peer_rd.stale = true end -- it may have played on while away
+    self.sync:met()
     self:_pp_reset()
     self:_away_drop(0)
     self.x.peer_ff = nil -- it tells its own again; an older build never does
@@ -617,6 +645,7 @@ H.peer_left = function(self, msg)
     if s and self.peers and self.peers[s] and self.peers[s].present then self:_trio_left(s, msg.quit == true) end
   else
     self.partner_present, self.remote, self.peer_sc = false, nil, nil
+    self.npcs:partner_at()
     if msg.quit == true then self.host_rules = nil end -- a host that drops leaves the room's rules in force (a trio: _trio_left)
     self:_pp_reset()
     self:_away_drop(0)
@@ -748,6 +777,7 @@ end
 ---@param msg table the decoded message; `t` is its type
 function Coop:_handle(msg)
   local t, from = msg.t, nil
+  if t == "flags" and self.trio and int(msg.from) == self.seat then return self.sync:back(msg.w) end -- this game's own write, passed on
   if FROM_PEER[t] then
     self.last_peer = self.frame
     -- something from them arrives again: together once more (position and story again). Their going away is not that.
@@ -756,7 +786,7 @@ function Coop:_handle(msg)
       local e = self.aways and self.aways[self.trio and int(msg.from) or 0]
       if not (e and e.said) then self:notify(say("note.partner_back")) end -- else "back at the game" says it
       self.last_sent = nil
-      self:_hello()
+      self:_hello(true)
     end
     if self.trio then -- the same, per seat (lib/coop_trio.lua)
       local drop
@@ -784,6 +814,7 @@ function Coop:_handle(msg)
   if t ~= "away" and (FROM_PEER[t] or TRIO_SEAT[t]) then self:_away_back(from or 0) end
   if self.trio and not self.is_host and peers.OF_HOST[t] and from ~= peers.HOST_SEAT then return end
   if CP_TYPES[t] and self:_pp_refuses(t, msg, from) then return end -- a partner that has not shown to be of the pair
+  if t == "hi" and type(msg.l) == "string" then self:_story_said(msg, from) end
   if from and self:_trio_handle(t, msg, from) then return end
   if CP_TYPES[t] then return self:_cp_on_msg(t, msg) end
   local handler = H[t]

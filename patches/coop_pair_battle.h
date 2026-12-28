@@ -46,10 +46,45 @@ static void copy_cmd(volatile u16 *dst, const volatile u16 *src)
 void pair_abort(void);
 typedef void (*SetCb2Fn)(VoidFn);
 
+#ifdef ADDR_LinkMain2
+/* ---- a block goes whole ----
+ * The engine moves one command of 14 bytes a frame, the pace of a real cable, after three empty frames: the exchange of both parties
+ * and the Pokemon's data at the start took some 5 seconds of nothing else. Both ends of this cable are queues, so in a pair battle a
+ * frame runs several of the engine's own steps (LinkMain2) while a block is on its way, ours or the partner's. Never for any other
+ * command: the call for the players' data and the closing keep the engine's pace. The order of the commands does not change, so the
+ * partner's game may be of a build that takes them one a frame.
+ * CABLE_STEPS bounds the frame's extra work; CABLE_ROOM is what is always left free in the queue Lua empties once a frame. */
+#define LINKCMD_CONT_BLOCK 0x8888
+#define CABLE_STEPS        12
+#define CABLE_ROOM         8
+#define MAIN_HELD_KEYS     0x2C /* struct Main */
+
+static u8 cable_more(u8 me)
+{
+    u32 cb = *(volatile u32 *)ADDR_gLinkCallback & ~1u;
+    u8 tail = MB8(MB_OFF_VL_IN_TAIL);
+    u16 cmd;
+
+    if (!*(volatile u8 *)ADDR_sLinkOpen || !(*(volatile u32 *)ADDR_gLinkStatus & LINK_STAT_CONN_ESTABLISHED)
+        || (u8)(MB8(MB_OFF_VL_OUT_HEAD) - MB8(MB_OFF_VL_OUT_TAIL)) > VL_RING - CABLE_ROOM)
+        return 0;
+    if (cb == (ADDR_LinkCB_BlockSendBegin & ~1u) || cb == (ADDR_LinkCB_BlockSend & ~1u))
+        return !((volatile u8 *)ADDR_gBlockReceivedStatus)[me]; /* our last block is still to be picked up here */
+    if (cb != 0 || tail == MB8(MB_OFF_VL_IN_HEAD))
+        return 0;
+    cmd = *(volatile u16 *)(MB_ADDR + MB_OFF_VL_IN + (tail & (VL_RING - 1)) * VL_CMD_BYTES);
+    return cmd == LINKCMD_CONT_BLOCK
+        || (cmd == LINKCMD_INIT_BLOCK && !((volatile u8 *)ADDR_gBlockReceivedStatus)[me ^ 1] && !link_ring_full());
+}
+#endif
+
 u32 vlink_main1(u8 *shouldAdvance, u16 *sendCmd, u16 *recvCmds)
 {
     u8 me, i, head, tail;
     volatile u16 *in;
+#ifdef ADDR_LinkMain2
+    u8 steps = 1;
+#endif
     u32 cb2 = *(volatile u32 *)(ADDR_gMain + 4);
 
     /* Lua cancels the battle (the partner left): as soon as the battle has really started (CB2_InitBattle has already
@@ -64,6 +99,9 @@ u32 vlink_main1(u8 *shouldAdvance, u16 *sendCmd, u16 *recvCmds)
 
     me = MB8(MB_OFF_VL_ID) & 1;
     *shouldAdvance = 0;
+#ifdef ADDR_LinkMain2
+step:
+#endif
     for (i = 0; i < RECV_ROWS * CMD_WORDS; i++)
         recvCmds[i] = 0;
     /* With the link closed LinkMain2 does not run: gSendCmd keeps the last command and the
@@ -95,6 +133,12 @@ u32 vlink_main1(u8 *shouldAdvance, u16 *sendCmd, u16 *recvCmds)
             MB32(MB_OFF_VL_RECV) = MB32(MB_OFF_VL_RECV) + 1;
         }
     }
+#ifdef ADDR_LinkMain2
+    if (PAIR_ON && steps++ < CABLE_STEPS && cable_more(me)) {
+        ((u16 (*)(u32))ADDR_LinkMain2)(ADDR_gMain + MAIN_HELD_KEYS); /* what HandleLinkConnection does after each call to this */
+        goto step;
+    }
+#endif
     /* LinkCB_ReadyCloseLink only announces that it is closing when nothing is left to receive */
     *(volatile u8 *)ADDR_gLastRecvQueueCount = (u8)(MB8(MB_OFF_VL_IN_HEAD) - MB8(MB_OFF_VL_IN_TAIL));
     battle_frame(me);

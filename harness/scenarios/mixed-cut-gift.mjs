@@ -9,7 +9,7 @@ import { KEY } from '../lib/emu.mjs';
 import { PLACE } from '../lib/addr.mjs';
 import { bothAt, SENT_GIFT, giftSetup } from './shared-hm-tm-key-items.mjs';
 import { synced, lua, tap } from './joint-save.mjs';
-import { ITEM, SHINY, ZIG, FILLER, PARTY_COUNT, readMon, talk, drive, last, settled, setPocket, tradeDuo } from './pair-trade.mjs';
+import { ITEM, SHINY, ZIG, FILLER, PARTY_COUNT, readMon, talk, drive, last, settled, setPocket, tradeDuo, refusesTrades } from './pair-trade.mjs';
 
 export const title = 'the guest sends and a connection drops: a gift and a delivery arrive once or not at all';
 export const unlocked = true;
@@ -26,7 +26,9 @@ export default async function (t, states) {
     await d.until(() => synced(d), { max: 600 });
     await d.step(300);
     const zig = await readMon(d.B, 1);
-    for (const c of [{ what: 'the Pokemon, B cut as it commits', menu: { menu: 1, party: [1] }, who: 'B', dir: 'up' },
+    const refused = await refusesTrades(d);
+    if (refused) t.note('two versions of the app: the two menu gifts are refused (trade-other-build), so there is nothing to cut');
+    for (const c of refused ? [] : [{ what: 'the Pokemon, B cut as it commits', menu: { menu: 1, party: [1] }, who: 'B', dir: 'up' },
       { what: 'the item, A cut with the commit on its way', menu: { menu: 2 }, who: 'A', dir: 'down' }]) {
       const ready = await together(d);
       const trap = d.net.trap(d[c.who], c.dir, /"t":"tc"/);

@@ -540,6 +540,42 @@ function T.a_lost_ne_ends_when_the_talker_is_known_free()
   assert(not g.s.busy[7] and #busy_lids(g) == 0, "released")
 end
 
+-- The trainer the partner talked to is still held after the pair battle that talk began, for as long as the words after it are read
+function T.a_talk_goes_on_through_a_pair_battle_and_its_words()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  talk(h, 7)
+  run(h, g, 4)
+  assert(g.s.busy[7])
+  for _ = 1, npcs.BUSY_TIMEOUT + 10 do g.tick({ on = false, here = true, fighting = true }) end -- the battle: told once, never again
+  assert(g.s.busy[7], "held through the battle")
+  local read = true
+  for _ = 1, npcs.BUSY_TIMEOUT * 3 do g.tick({ reading = function() return read end }) end
+  assert(g.s.busy[7] and #busy_lids(g) == 1, "and while the words are read")
+  read = false
+  g.tick({ reading = function() return read end })
+  assert(not g.s.busy[7] and #busy_lids(g) == 0, "nobody known to read: released")
+end
+
+-- That hold leaves the person as they were: whoever turns or paces on their own does it again once the talk is over, in the game that
+-- drives the objects and in the other one
+function T.a_person_held_through_a_pair_battle_moves_again_after_it()
+  for _, talker_hosts in ipairs({ true, false }) do
+    local a, b = game(talker_hosts), game(not talker_hosts)
+    run(a, b, 20)
+    talk(a, 7)
+    run(a, b, 6)
+    assert(b.s.busy[7] and is_face(F.npc_obj(b.env, 7).type), "held")
+    for _ = 1, 40 do b.tick({ on = false, here = true, fighting = true }) end
+    talk_end(a)
+    run(a, b, 200)
+    assert(not b.s.busy[7], "the talk is over")
+    b.on = false -- alone again: nobody drives the copy
+    run(a, b, 30)
+    assert(F.npc_obj(b.env, 7).type == LOOK, "its own movement is back: " .. F.npc_obj(b.env, 7).type)
+  end
+end
+
 -- a free state heard just before the "nt" (it travelled first) holds for the grace too, and a trio asks the talker's own seat
 function T.a_stale_free_and_another_seats_free_release_nothing()
   local h, g = game(true), game(false)

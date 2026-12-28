@@ -5,7 +5,8 @@
 // game runs the extra ones its own status line allows (x.ff, held down by x.fm), so the two games really live at different speeds.
 // (1) a trade between the players, A at x4 and B at x2: side by side both walk at x2, neither runs a sped-up frame while a trade
 //     is under way, both Pokémon arrive byte for byte, and both speeds come back afterwards;
-// (2) a pair battle, both at x4: both at x4 before it, never faster than x1 inside it, won by both, x4 again after it.
+// (2) a pair battle, both at x4: both asked, so it may run at x4 and no faster (one alone asking: pair-battle-fast-forward), it is
+//     won by both, and both are at x4 again after it.
 // Invented memory setup: the parties of the pair trade and of the pair battle.
 // Single cases: COOP_SPEED=1,2
 import { Duo } from '../lib/duo.mjs';
@@ -15,7 +16,7 @@ import { drive, talk, tradeDuo, readMon, openMon, sameMon, diffMon, SHINY, ZIG, 
 import { SPECIES } from '../lib/addr.mjs';
 
 export const unlocked = true;
-export const title = 'fast-forward in a trade and in a pair battle: never faster than x1 there, and the trade stays exact';
+export const title = 'fast-forward in a trade and in a pair battle: a trade never faster than x1 and exact, a battle no faster than both asked';
 
 const CHUNK = 6;
 const STATE = `local v = coop.client:x_view()
@@ -89,8 +90,8 @@ async function pairBattle(t, states) {
     const rounds = await fightToEnd(fast);
     const over = (await pairState(d.A)) === 'nil' && (await pairState(d.B)) === 'nil' && (await inOverworld(d.A)) && (await inOverworld(d.B));
     t.check('both choose x4 and the pair battle is fought to its end', started && over, `menu ${started}, ${rounds} rounds, over ${over}; ${said(seen)}`);
-    t.check('neither game ran a sped-up frame inside the pair battle',
-      [seen.A, seen.B].every((s) => s.inside.length > 20 && s.inside.every((f) => f === 1)), said(seen));
+    t.check('inside the pair battle both games ran at the x4 both asked for, and no faster',
+      [seen.A, seen.B].every((s) => s.inside.length > 20 && s.inside.includes(4) && s.inside.every((f) => f <= 4)), said(seen));
     const after = { A: fresh(), B: fresh() };
     await portal(d, after).step(240);
     t.check('after the pair battle both are sped up again', after.A.field.at(-1) > 1 && after.B.field.at(-1) > 1, said(after));

@@ -33,6 +33,7 @@ const UI := preload("res://ui.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const PhoneControl := preload("res://phone_control.gd")
 const BetaScope := preload("res://beta_scope.gd")
+const SlotStore := preload("res://slot_store.gd")
 
 const MAX_SEATS := 3 # The third seat is one more entry in `mains` (Seats.MAX is 3), added at start or later (add_third_seat)
 const BattleLink := preload("res://battle_link.gd")
@@ -67,6 +68,8 @@ var orient := "auto" # auto | side | stacked
 var audio := "both" # p1 | p2 | both
 var stage := "" # Play together: "" | "hosting" | "joining" | "together" | "failed"
 var routed := 0 # events pushed into a seat (the checks)
+var _was_playing := false # a seat had a game in the last frame
+var _new_game := false # Play together started a game of player 1 that had none yet
 var view_override := Vector2.ZERO # the checks lay the seats out for a window size a headless run cannot have
 
 var _lines: Control # the lines between pictures that touch (divider_rects), drawn over the seats
@@ -167,6 +170,13 @@ func add_hosted_seat(n: int) -> Node:
 	add_seat(m)
 	Seats.current = 0
 	return m
+
+
+## Whether the host screen of `m` can offer "Two players in one window": no window is shared yet, or it is, `m` is player 1 and nobody plays
+static func can_start_from(m: Node) -> bool:
+	if active == null:
+		return offered()
+	return is_instance_valid(active) and active.mains[0] == m and active.mains.all(func(x: Node) -> bool: return x.core == null)
 
 
 ## True once Play together made the room: its size (two or three) is fixed from then on.
@@ -753,6 +763,8 @@ func play_together() -> String:
 		b._as_seat()
 		b.selected_rom = a.selected_rom # the ROM library is shared; each seat has its own saves
 	a._as_seat()
+	var slot: int = a.slot_pick if a.slot_pick > 0 else a.play_ctl._kind_slot(SlotStore.KIND_TOGETHER) # the one _play takes
+	_new_game = not a.library.slot_has_game(a.selected_rom, slot)
 	a.room_seats = mains.size() # the relay fixes a room's size when it is created: a trio room when three seats play
 	a._play("", "127.0.0.1:%d" % Portal.own_port, true, false)
 	Seats.current = 0
@@ -870,6 +882,7 @@ func _process(_delta: float) -> void:
 		for i in range(1, mains.size()):
 			var b: Node = mains[i]
 			b._as_seat()
+			b.slot_pick = _partner_slot(b, mains[0])
 			b._play(Portal.ANY_ROOM, "127.0.0.1:%d" % Portal.own_port, true, false)
 			Seats.current = 0
 			if b.core == null:
@@ -878,12 +891,35 @@ func _process(_delta: float) -> void:
 	elif stage == "joining" and all_in_room():
 		stage = "together"
 		_panel.visible = false
+	var playing := mains.any(func(m: Node) -> bool: return m.core != null)
+	if _was_playing and not playing: # everybody is back in their lobby: the panel returns with Play together
+		stage = ""
+		_stage_note = ""
+		_fill_panel()
+		_panel.reset_size()
+		_fit_panel()
+		_panel.visible = true
+	_was_playing = playing
 	if _panel.visible:
 		if _panel_lang != Lang.code: # chosen in a seat's Settings
 			_fill_panel()
 			_panel.reset_size() # a longer language left it wider
 		_sync_choices()
 	_refresh_status()
+
+
+## The save file another seat joins with: the one of player 1's game (by its pair id); for a new game of player 1 a new one, never the game
+## that seat played last. 0 = the usual one.
+func _partner_slot(m: Node, host: Node) -> int:
+	var store: SlotStore = m.roms_ctl._slot_store()
+	var pair := str(host.roms_ctl._slot_store().get_slot(host.selected_rom, host.playing_slot, host.cfg).get("pair", ""))
+	if pair != "":
+		for r in store.list(m.selected_rom, m.cfg):
+			if str(r.pair) == pair and str(r.kind) == SlotStore.KIND_TOGETHER:
+				return r.slot
+	if _new_game and m.library.slot_has_game(m.selected_rom, m.play_ctl._kind_slot(SlotStore.KIND_TOGETHER)):
+		return store.free_slot(m.selected_rom, SlotStore.KIND_TOGETHER, m.cfg)
+	return 0
 
 
 func all_in_room() -> bool:

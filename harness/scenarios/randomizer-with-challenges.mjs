@@ -3,7 +3,7 @@
 // randomizer-with-challenges: the randomizer and the challenge rules together in a pair (random wild Pokémon + permadeath,
 // first encounter, dupes clause and Soul Link). (1) both games hold the same randomized wild tables, and not the game's own;
 // (2) a pair wild battle shows both players the same two Pokémon, none of them one of the route's own; (3) B catches: B holds
-// that randomized species, met on the route, nobody is buried and the area is spent for both; (4) A's Pokémon from that route
+// that randomized species, met on the route, nobody is buried and the area is spent for B only (the thrower; soul-link-pair-catch); (4) A's Pokémon from that route
 // faints: it is buried, and so is the partner's linked one (Soul Link works on a randomized catch).
 // Invented memory setup: FLAG_SYS_POKEMON_GET cleared while the settings are chosen; then as soul-link-pair-catch (1 Master Ball each, wild HP 1 and 999, Pokémon met on the route), A with a
 // second Pokémon from elsewhere so its party is never empty; the faint is HP 0 written into the party.
@@ -97,9 +97,9 @@ export default async function (t, states) {
     const sb = await state(d.B), sa = await state(d.A);
     const caught = sb[1];
     const at = [await areas(d.A, sec), await areas(d.B, sec)];
-    t.check('(3) B holds the caught random Pokémon, met on the route; nobody is buried; the area is spent for both, failed for neither',
+    t.check('(3) B holds the caught random Pokémon, met on the route; nobody is buried; the area is spent for B only, A\'s encounter is still to come; failed for neither',
       sb.length === 2 && seen[0].includes(caught.sp) && caught.met === sec && [...sa, ...sb].every((m) => !m.marked && m.hp > 0)
-      && at[0] === 'true false' && at[1] === 'true false', `caught ${caught?.sp} of ${seen[0]}; A ${fmt(sa)}; B ${fmt(sb)}; areas ${at}`);
+      && at[0] === 'false false' && at[1] === 'true false', `caught ${caught?.sp} of ${seen[0]}; A ${fmt(sa)}; B ${fmt(sb)}; areas ${at}`);
 
     await hurt(d.A, 0);
     const gone = await d.until(async () => (await state(d.B)).some((m) => m.marked || m.hp === 0) || (await state(d.B)).length < 2,

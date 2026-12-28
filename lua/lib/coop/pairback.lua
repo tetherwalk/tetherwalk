@@ -126,7 +126,8 @@ function Coop:cp_back(p)
   if not (self.cp and pp and checkpoint.valid_pair(p)) then return false, "no such saves" end
   for _, o in ipairs(pp.backs or {}) do offered = offered or o == p end
   if not offered then return false, "no such saves" end
-  if not self:_partner_ok() or not self:_pp_proved() then return false, "play with your partner" end
+  local apart = self:_cp_apart_why()
+  if apart then return false, apart end
   if self:_wb_bad() then return false, "your partner runs another version" end
   if not self:_wb_free() then return false, "a save or a load is already under way" end
   self:_wb_unrefuse(p) -- what this player said before no longer stands

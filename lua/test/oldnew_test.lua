@@ -247,24 +247,32 @@ local function no_worse(r, base, who)
   assert(base[1].number ~= base[2].number or r[1].number == r[2].number, at .. "\n  the joint save numbers differ")
 end
 
-local function good_trade(saved)
+local function trade_or_refusal(saved)
   local most = saved == 0 and 2 or 1 -- since 0.1.0-alpha.2 two who never saved together may do it before the trade as well
   for _, from in ipairs({ "a", "b" }) do
     for _, p in ipairs(PAIRINGS) do
       local r = trade(p[1], p[2], from, saved)
       local who = label(p[1], p[2]) .. ", asked by " .. (from == "a" and "the host" or "the guest")
-      assert(r[1].party == "21,12,13" and r[2].party == "11,22,23", who .. ": " .. show(r))
-      for i = 1, 2 do
-        assert(r[i].result == "done" and not r[i].busy and r[i].lock == 0, who .. ": " .. show(r))
-        assert(r[i].saves >= 1 and r[i].saves <= most and r[i].saves == r[1].saves, who .. ": wrong joint saves: " .. show(r))
-        assert(r[i].number == r[1].number and r[i].number > saved, who .. ": no joint save: " .. show(r))
+      if p[1] ~= p[2] then -- two versions do not trade (Coop:_trade_build): nothing moves, nothing is saved, both are free
+        assert(r[1].party == "11,12,13" and r[2].party == "21,22,23", who .. ": " .. show(r))
+        for i = 1, 2 do
+          assert(r[i].result ~= "done" and not r[i].busy and r[i].lock == 0, who .. ": " .. show(r))
+          assert(r[i].saves == 0 and r[i].number == saved and not r[i].reload, who .. ": " .. show(r))
+        end
+      else
+        assert(r[1].party == "21,12,13" and r[2].party == "11,22,23", who .. ": " .. show(r))
+        for i = 1, 2 do
+          assert(r[i].result == "done" and not r[i].busy and r[i].lock == 0, who .. ": " .. show(r))
+          assert(r[i].saves >= 1 and r[i].saves <= most and r[i].saves == r[1].saves, who .. ": wrong joint saves: " .. show(r))
+          assert(r[i].number == r[1].number and r[i].number > saved, who .. ": no joint save: " .. show(r))
+        end
       end
     end
   end
 end
 
-function T.first_trade_without_a_joint_save() good_trade(0) end
-function T.trade_after_a_joint_save() good_trade(3) end
+function T.first_trade_without_a_joint_save() trade_or_refusal(0) end
+function T.trade_after_a_joint_save() trade_or_refusal(3) end
 
 -- Only the host asks, which still covers both versions since each pairing swaps them. Every trade here has a joint save: the
 -- same matrix on the first trade behaved the same and cost as much again.

@@ -6,7 +6,6 @@ extends RefCounted
 
 const CrashLog := preload("res://crash_log.gd")
 const FailSteps := preload("res://fail_steps.gd")
-const InviteLink := preload("res://invite_link.gd")
 const JoinGame := preload("res://join_game.gd")
 const Lang := preload("res://lang.gd")
 const Portal := preload("res://portal.gd")
@@ -123,7 +122,7 @@ func _build_join_only() -> void:
 	row.add_theme_constant_override("separation", 12)
 	scr.room_edit = UI.edit(Lang.t("Code"))
 	UI.speak(scr.room_edit, Lang.t("The game's code"))
-	scr.room_edit.max_length = InviteLink.MAX_LEN + 2 # room for a pasted link; a code is cut to 8
+	# no max_length: it would cut a pasted link short, maybe into another valid address; invite_link.gd refuses one too long whole
 	scr.room_edit.text_changed.connect(func(_t): scr._room_edited())
 	scr.room_edit.text_submitted.connect(func(_t): scr._join_typed())
 	scr.room_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL

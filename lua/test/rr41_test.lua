@@ -100,4 +100,41 @@ function T.rr41_revival_blessing_script_is_repaired_at_install()
   assert(#full == #base + 1 and full[#full].addr == 0x09006004 and full[#full].orig == p.orig, "one more write, last in the plan")
 end
 
+-- The bedroom's questions hide SAVE and the step on its stairs shows it again: both each player's own. Shared, the partner's step was
+-- this player's too, theirs never ran and the START menu had no SAVE for the whole game
+function T.rr41_the_start_menus_save_is_each_players_own()
+  local k, f = load("symbols").const, load("flags")
+  local STEP = 0x511B -- the var of the trigger tile on the bedroom stairs
+  assert(k.RR_FLAG_NO_SAVE == 0x91D and k.RR_NO_SAVE_GROUP == 4 and k.RR_NO_SAVE_MAP == 1, "the flag and the bedroom")
+  local bits = type(f.flags) == "table" and table.concat(f.flags) or f.flags
+  assert(bits:sub(k.RR_FLAG_NO_SAVE + 1, k.RR_FLAG_NO_SAVE + 1) == "0", "the flag that hides SAVE never travels")
+  local vars = type(f.vars) == "table" and table.concat(f.vars) or f.vars
+  assert(vars:sub(STEP - 0x4000 + 1, STEP - 0x4000 + 1) == "0", "nor does the step's var")
+  local own = false
+  for _, id in ipairs(f.own_vars) do own = own or id == STEP end
+  assert(own, "the step is a scene of each player's own")
+end
+
+-- Up to 0.1.0-alpha.4 that step was shared story: with one of those versions in the room the fingerprint and the copy still hold it,
+-- or two equal stories would be told apart for ever (lib/reunite.lua). The number is what that version gives an empty story
+function T.rr41_an_older_version_still_finds_two_equal_stories_equal()
+  local names = { "data.flags", "data.symbols", "data.onetime", "lib.flagpolicy", "lib.reunite" }
+  local kept = {}
+  for _, n in ipairs(names) do kept[n] = package.loaded[n]; package.loaded[n] = nil end
+  for _, n in ipairs({ "flags", "symbols", "onetime" }) do package.loaded["data." .. n] = load(n) end
+  local ok, err = pcall(function()
+    local R, P = require("lib.reunite"), require("lib.flagpolicy")
+    local flags, vars = ("\0"):rep((P.FLAGS_COUNT + 7) // 8), ("\0"):rep(P.VARS_COUNT * 2)
+    assert(R.digest(flags, vars, true) == 1080403045, "an empty story reads " .. R.digest(flags, vars, true) .. " for the older version")
+    local at = 0x511B - P.VARS_START
+    local stepped = vars:sub(1, at * 2) .. "\1\0" .. vars:sub(at * 2 + 3)
+    assert(R.digest(flags, stepped, true) ~= 1080403045, "the older version sees the step")
+    assert(R.digest(flags, stepped) == R.digest(flags, vars), "between two on this version it is no part of the story")
+    local function count(old) local _, v = R.copy({ flags = flags, vars = vars }, { flags = flags, vars = stepped }, old); return #v end
+    assert(count(true) == 1 and count(false) == 0, "it is copied only where it is compared")
+  end)
+  for _, n in ipairs(names) do package.loaded[n] = kept[n] end
+  assert(ok, err)
+end
+
 return T

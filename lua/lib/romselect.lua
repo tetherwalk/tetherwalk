@@ -23,7 +23,7 @@ function M.find(env, list)
   end
   -- A modified copy of a supported game: the app compared the image with that game (portal/project/mod_check.gd) and, only when
   -- everything co-op touches is untouched, names the record in the global COOP_ROM_BASE before the entry point loads. The game code
-  -- and the revision still have to match, and the loader still checks every patched site and that its free space is free.
+  -- and the revision still have to match, and the loader still checks every patched site (a text rewritten in place aside) and that its free space is free.
   local base = rawget(_G, "COOP_ROM_BASE")
   if type(base) ~= "string" then return nil end
   for _, r in ipairs(list) do

@@ -5,7 +5,13 @@
 // Cases: COOP_GYMS=all or a list of leader names (default: the first two); COOP_CASE=walks|drops (default both).
 // COOP_CASE=fullA|fullB|alone|missed (first leader only): a TM pocket with no free slot on the talker's or the partner's side
 // (only forged memory gets there: the pocket has more slots than the game has TMs and HMs), a partner who beat the leader alone
-// before joining, and one who beat them alone but never got the TM.
+// before joining, and one who beat them alone but never got the TM. COOP_CASE=late: as alone, with the rule leader_tm_late on
+// (not in Radical Red, whose leaders set other flags). Two more, as drops with that rule on, where the partner's client starts anew while
+// the line is down (the bag and the flags stay, the client's memory does not):
+// COOP_CASE=restarts: the partner saved alone before closing. That save counts as the player's own choice of game, so the rejoin loads
+// no joint save: each has the TM once with no second talk.
+// COOP_CASE=returns: closed with nothing saved. The rejoin takes both back to the autosave made before the talk (no TM, the badge
+// there); spoken to again, the leader gives it to each once.
 // "Walks out": the partner starts next to the leader and walks off towards the way out until the game no longer counts the two
 // as together (more than six tiles, or another map). Only a partner together with us as the leader began to talk is owed the TM.
 // Emerald's leaders hand the TM over before their speech, so there the partner has it before they can get away (and some rooms,
@@ -114,7 +120,7 @@ async function walkOff(d, to, apart) {
 }
 
 async function one(t, states, name, g, at, how) {
-  const i = LEADERS.indexOf(name);
+  const i = LEADERS.indexOf(name), again = how === 'restarts' || how === 'returns';
   const before = async (x) => {
     for (const e of [x.A, x.B]) {
       await beatAll(e);
@@ -122,26 +128,39 @@ async function one(t, states, name, g, at, how) {
       for (const id of at.open) await setFlag(e, id);
       if (GYM_STATE[name]) await setVar(e, ...GYM_STATE[name]);
     }
+    if (again) await x.A.lua('return tostring((coop.client:set_rule("leader_tm_late", true)))');
   };
+  const cut = how !== 'walks';
   // A stands below the leader; B right behind A
   const d = await bothAt(states, g.group, g.map, [at.leader.x, at.leader.y + 1], [at.leader.x, at.leader.y + 2], before);
   try {
     const start = [await tms(d.A), await tms(d.B)], b0 = [await badges(d.A), await badges(d.B)];
+    if (how === 'returns') { // the autosave of every few minutes, now
+      await d.A.lua('coop.client:_cp_due("time"); return "ok"');
+      const filed = /checkpoint \S+ \(autosave\)/, from = [d.A.logs.length, d.B.logs.length];
+      if ((await d.until(async () => d.A.hasLog(filed, from[0]) && d.B.hasLog(filed, from[1]), { max: 1800 })) < 0) throw new Error('no autosave before the talk');
+      await d.step(60);
+    }
     const apart = async () => (await d.A.lua('return tostring(coop.client.real_gate)')) === '1';
     await tap(d, d.A, KEY.UP, 16);
     await tap(d, d.A, KEY.A, 40);
     const talking = (await d.A.r8(A.sGlobalScriptContextStatus)) !== 2, early = (await tms(d.A)).join() !== start[0].join();
     if (how === 'walks') await walkOff(d, at.exit, apart);
     else { d.net.down(d.B); await d.step(400); }
-    const gone = how === 'drops' || await apart();
+    if (how === 'restarts') await d.B.lua('coop.client.cp:mark_alone(); return "ok"'); // what the game's own save does while apart
+    if (again) await d.B.lua('coop.client:_new_life(); return "ok"');
+    const gone = cut || await apart();
     await runScript(d, d.A);
-    if (how === 'drops') { d.net.up(d.B); await d.step(900); }
+    if (cut) { d.net.up(d.B); await d.step(900); }
     for (let k = 0; k < 12; k++) await tap(d, d.B, KEY.A);
     const gained = async (e, was) => (await tms(e)).map((n, k) => n - was[k]);
     await d.until(async () => (await gained(d.B, start[1])).some((n) => n > 0), { max: 1500 });
     await d.step(120);
     // a leader whose words are a shared scene (Norman): the drop takes both games back to before it, the TM included
-    const undone = d.A.logs.some((l) => /back to before/.test(l));
+    // a partner that closed without saving: both games are back at the autosave from before the talk
+    const loaded = [d.A, d.B].some((e) => e.hasLog(/checkpoint: both games load/));
+    const undone = loaded || d.A.logs.some((l) => /back to before/.test(l));
+    const back = loaded ? `${await gained(d.A, start[0])} / ${await gained(d.B, start[1])}` : '';
     if (undone) {
       await tap(d, d.A, KEY.UP, 16);
       await tap(d, d.A, KEY.A, 40);
@@ -151,8 +170,8 @@ async function one(t, states, name, g, at, how) {
     }
     const got = [await gained(d.A, start[0]), await gained(d.B, start[1])], b1 = [await badges(d.A), await badges(d.B)];
     const one1 = got[0].reduce((s, n) => s + n, 0) === 1 && got[0].join() === got[1].join() && got[0][i] === 1;
-    t.check(`(${how}) ${name}: the TM once in each bag, the badge not doubled`, talking && (gone || early) && one1 && b1.join(';') === b0.join(';') && b1[0] === `${i + 1}` && b1[1] === b1[0],
-      `TM ${TMS[i]}; A +${got[0].join('')} B +${got[1].join('')}; badges A ${b1[0]} B ${b1[1]}; B gone ${gone} (${posStr(await pos(d.B))})${early ? '; given before the speech' : ''}${undone ? '; the scene was undone by the drop, given on speaking again' : ''}`);
+    t.check(`(${how}) ${name}: the TM once in each bag, the badge not doubled`, talking && (gone || early) && one1 && loaded === (how === 'returns') && b1.join(';') === b0.join(';') && b1[0] === `${i + 1}` && b1[1] === b1[0],
+      `TM ${TMS[i]}; A +${got[0].join('')} B +${got[1].join('')}; badges A ${b1[0]} B ${b1[1]}; B gone ${gone} (${posStr(await pos(d.B))})${early ? '; given before the speech' : ''}${loaded ? `; both went back to the joint save (TMs there ${back}), given on speaking again` : undone ? '; the scene was undone by the drop, given on speaking again' : ''}`);
   } finally { await d.close(); }
 }
 
@@ -163,10 +182,11 @@ const has = async (e) => bagCount(e, TMS[0]);
 
 async function edge(t, states, name, g, at, how) {
   const before = async (x) => {
-    for (const e of how === 'alone' || how === 'missed' ? [x.B] : [x.A, x.B]) await beatAll(e);
+    for (const e of how === 'alone' || how === 'late' || how === 'missed' ? [x.B] : [x.A, x.B]) await beatAll(e);
     await setFlag(x.B, BADGE1);
-    if (how !== 'alone' && how !== 'missed') await setFlag(x.A, BADGE1);
-    if (how === 'alone') { await giveItem(x.B, TMS[0], 1); await setFlag(x.B, GOT_TM1); }
+    if (how !== 'alone' && how !== 'late' && how !== 'missed') await setFlag(x.A, BADGE1);
+    if (how === 'late') await x.A.lua('return tostring((coop.client:set_rule("leader_tm_late", true)))');
+    if (how === 'alone' || how === 'late') { await giveItem(x.B, TMS[0], 1); await setFlag(x.B, GOT_TM1); }
     if (how === 'fullA') await full(x.A);
     if (how === 'fullB') await full(x.B);
   };
@@ -185,7 +205,9 @@ async function edge(t, states, name, g, at, how) {
     await talk();
     const first = await count();
     const lines = () => d.A.logs.slice(from).concat(d.B.logs).filter((l) => /deliver/.test(l)).slice(-2).join(' / ') || 'no delivery line';
-    if (how === 'fullA') {
+    if (how === 'late') {
+      t.check('(late) the partner took the TM before joining: the join hands one over, and the talk doubles nothing', first === 'A 1 B 1', `before the talk ${start}; after ${first}; ${await flags()}; ${lines()}`);
+    } else if (how === 'fullA') {
       t.check('(fullA) no free slot where the talker is: nothing is given to either, and the offer stays', first === 'A 0 B 0', `${first}; ${await flags()}; ${lines()}`);
       await freeSlot(d.A);
       await talk();
@@ -206,7 +228,7 @@ async function edge(t, states, name, g, at, how) {
 }
 
 export default async function (t, states) {
-  const edges = ['fullA', 'fullB', 'alone', 'missed'].filter((c) => (process.env.COOP_CASE ?? '').split(',').includes(c));
+  const edges = ['fullA', 'fullB', 'alone', 'late', 'missed'].filter((c) => (process.env.COOP_CASE ?? '').split(',').includes(c));
   if (edges.length) {
     const name = LEADERS[0], g = gymOf(name), at = await survey(states, g);
     for (const how of edges) { try { await edge(t, states, name, g, at, how); } catch (x) { t.check(`(${how}) ${name}`, false, x.message); } }
@@ -218,8 +240,8 @@ export default async function (t, states) {
   for (const name of names) {
     try {
       const g = gymOf(name), at = await survey(states, g);
-      for (const how of ['walks', 'drops']) {
-        if (process.env.COOP_CASE && process.env.COOP_CASE !== how) continue;
+      for (const how of ['walks', 'drops', 'restarts', 'returns']) {
+        if (process.env.COOP_CASE ? !process.env.COOP_CASE.split(',').includes(how) : how === 'restarts' || how === 'returns') continue;
         try { await one(t, states, name, g, at, how); } catch (x) { t.check(`(${how}) ${name}`, false, x.message); }
       }
     } catch (x) { t.check(`${name}: survey`, false, x.message); }

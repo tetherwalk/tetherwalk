@@ -12,6 +12,7 @@ func _initialize() -> void:
 		return
 	await process_frame
 	kinds()
+	other_shapes()
 	names()
 	await notice()
 	finish_run()
@@ -44,8 +45,55 @@ func kinds() -> void:
 	ok("cut_short", Guess.kind(cartridge("BPEE").slice(0, 0xB4)) == "")
 	ok("nothing_known", Guess.kind("hello there".to_ascii_buffer()) == "" and Guess.kind(PackedByteArray()) == "")
 	ok("no_file", Guess.of_file("user://not_here.gba") == "")
-	for k in ["archive", "patch", "save", "japanese", "revision", "changed", "language", "other_game"]:
+	for k in ["archive", "patch", "save", "japanese", "revision", "changed", "language", "other_game", "not_game"]:
 		ok("sentence_%s" % k, Guess.sentence(k) != "")
+	# every refusal ends with what to do next
+	for t in [["japanese", "It needs an English"], ["revision", "See the supported dumps"], ["changed", "Dump your cartridge again"],
+			["language", "It needs an English"], ["other_game", "Choose the file"], ["not_game", "Choose the .gba file"]]:
+		ok("next_step_%s" % t[0], Guess.sentence(t[0]).contains(t[1]), Guess.sentence(t[0]))
+	for t in [["empty", "rom", "holds your game"], ["empty", "patch", "holds your patch"], ["too_large", "rom", "holds your game"],
+			["other", "rom", "holds your game"], ["other", "patch", "holds your patch"]]:
+		ok("zip_next_step_%s_%s" % [t[0], t[1]], Guess.zip_sentence(t[0], t[1]).contains(t[2]), Guess.zip_sentence(t[0], t[1]))
+	# the notices that have no sentence from the file
+	const Notices := preload("res://notices.gd")
+	ok("notice_unreadable_says_what_to_do", str(Notices.spec("D5").body).contains("choose it again"), str(Notices.spec("D5").body))
+	ok("notice_bad_patch_says_what_to_do", str(Notices.spec("D7").body).contains("did not finish"), str(Notices.spec("D7").body))
+	var other := str(Notices.spec("D9").body)
+	ok("notice_other_rom_names_the_original", other.contains("Radical Red") and other.contains("Pokémon FireRed (English, USA, rev 0)"), other)
+	ok("notice_other_rom_keeps_a_given_name", str(Notices.spec("D9", {"needs": "XYZ"}).body).contains("It needs XYZ"))
+	var said := Notices.spec("D9", {"why": "Only another patch helps."})
+	ok("notice_other_rom_with_nothing_to_add_offers_no_add", str(said.body) == "Only another patch helps."
+		and said.actions.map(func(a): return a.key) == ["other", "cancel"], str(said))
+
+
+# An xdelta patch and a dump with a copier's 512-byte header are not "not a GBA game"
+func other_shapes() -> void:
+	var xdelta := PackedByteArray([0xD6, 0xC3, 0xC4, 0, 0])
+	ok("xdelta", Guess.kind(xdelta) == "xdelta" and Guess.sentence("xdelta").contains("xdelta"), Guess.kind(xdelta))
+	var headed := PackedByteArray()
+	headed.resize(512)
+	var game := cartridge("BPGJ")
+	game.resize(0x100000)
+	headed.append_array(game)
+	var f := FileAccess.open("user://headed.gba", FileAccess.WRITE)
+	f.store_buffer(headed)
+	f.close()
+	var why := Guess.why("user://headed.gba")
+	ok("copier_header_says_the_real_reason", why == Guess.sentence("japanese", Guess.game_name("BPGJ")), why)
+	DirAccess.remove_absolute("user://headed.gba")
+	# cut short or damaged inside its header: its name or what is left of the header says it was a GBA dump
+	var cut := cartridge("BPEE").slice(0, 0xB4)
+	var logo_only := PackedByteArray([0, 0, 0, 0, 0x24, 0xFF, 0xAE, 0x51, 1, 2])
+	var broken := cartridge("BPRE")
+	broken[0xB2] = 0
+	for t in [["name", "user://cut.gba", "hello there".to_ascii_buffer(), "damaged"], ["cut", "user://cut2.GBA", cut, "damaged"],
+			["logo", "user://cut.bin", logo_only, "damaged"], ["code", "user://cut2.bin", broken, "damaged"],
+			["nothing", "user://cut3.bin", "hello there".to_ascii_buffer(), "not_game"]]:
+		var cf := FileAccess.open(t[1], FileAccess.WRITE)
+		cf.store_buffer(t[2])
+		cf.close()
+		ok("gba_signs_%s" % t[0], Guess.why(t[1]) == Guess.sentence(t[3]) and Guess.sentence(t[3]) != "", Guess.why(t[1]))
+		DirAccess.remove_absolute(t[1])
 
 
 # A game is named as it was sold in the player's language, never in English inside a sentence of another one
@@ -78,7 +126,8 @@ func notice() -> void:
 	await process_frame
 	clear_dialogs()
 	for t in [["user://guess.gba", PackedByteArray([0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]), Guess.sentence("archive")],
-			["user://guess2.gba", "hello there".to_ascii_buffer(), "It needs Pokémon Emerald, FireRed or LeafGreen, from your own cartridge."]]:
+			["user://guess2.txt", "hello there".to_ascii_buffer(), Guess.sentence("not_game")],
+			["user://guess3.gba", cartridge("BPEE").slice(0, 0xB4), Guess.sentence("damaged")]]:
 		var f := FileAccess.open(t[0], FileAccess.WRITE)
 		f.store_buffer(t[1])
 		f.close()

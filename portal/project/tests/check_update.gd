@@ -2,6 +2,7 @@
 
 extends SceneTree
 
+const AndroidPlugin := preload("res://android_plugin.gd")
 const UC := preload("res://update_check.gd")
 const UpdateFlow := preload("res://update_flow.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
@@ -26,6 +27,13 @@ class FakePlugin:
 	func install_apk(path: String) -> String:
 		calls.append(path)
 		return says
+
+
+## A plugin as the engine hands it over on a phone (JNISingleton): has_method() knows none of its Java methods, has_java_method() does
+class JavaPlugin:
+	extends RefCounted
+	func has_java_method(name: StringName) -> bool:
+		return name == &"install_apk"
 
 
 func ok(name: String, cond: bool, detail := "") -> void:
@@ -356,8 +364,24 @@ func _run() -> void:
 	ok("download_not_twice", d.ok and d.path == kept, str(d))
 	d = await UC.download(self, {"url": closed + "/none.apk", "sha256": "e".repeat(64), "size": 28}, kept.get_file())
 	ok("download_other_file_is_not_taken", not d.ok and d.path == "", str(d))
+	# an install the phone refuses says so and offers the download page
+	plugin.says = "other|no uri"
+	var pages: Array = []
+	flow.set("shell_open", func(u: String) -> int:
+		pages.append(u)
+		return OK)
+	flow._hand_off(kept)
+	ok("flow_install_refused_offers_the_page", button("update_page") != null and button("update_ok") != null, str(ChoiceDialog.current()))
+	press("update_page")
+	await process_frame
+	ok("flow_install_refused_opens_the_page", pages == [UpdateFlow.DOWNLOAD_PAGE] and dialogs() == 0, "%s dialogs=%d" % [pages, dialogs()])
+	plugin.says = ""
 	DirAccess.remove_absolute(kept)
 	ChoiceDialog.reset()
+
+	var java := JavaPlugin.new()
+	ok("java_method_is_found", AndroidPlugin.has(java, "install_apk") and not AndroidPlugin.has(java, "share_file") and not java.has_method("install_apk"))
+	ok("stand_in_and_no_plugin", AndroidPlugin.has(plugin, "install_apk") and not AndroidPlugin.has(null, "install_apk"))
 
 	# ---- a slow line finishes, a stalled one gives up, and the dialog shows how far it is (the limit is on silence, not on length)
 	UC.stall_s = 1.0

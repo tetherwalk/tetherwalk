@@ -228,6 +228,9 @@ __attribute__((naked)) static void orig_force_switch(void)
                  "ldr r3, =%c0\n\tbx r3\n\t.ltorg" : : "i"((ADDR_Cmd_forcerandomswitch + 8) | 1));
 }
 #elif COOP_PART == COOP_PART_INTRO
+#define EM_STRINGID_BATTLEEND               5 /* pret include/constants/battle_string_ids.h */
+#define EM_STRINGID_PLAYERDEFEATEDTRAINER1  321
+
 void show_intro_text(u16 id)
 {
     volatile u32 *flags = (volatile u32 *)ADDR_gBattleTypeFlags;
@@ -239,6 +242,8 @@ void show_intro_text(u16 id)
     u8 empty = 0;
     u16 kept = 0;
 
+    if (PAIR_ON && MB8(MB_OFF_PB_LONE) && id == EM_STRINGID_BATTLEEND)
+        id = EM_STRINGID_PLAYERDEFEATEDTRAINER1;
     if (PAIR_ON && MB8(MB_OFF_PB_LONE)
         && (id == GAME_STRINGID_INTROMSG || (id == GAME_STRINGID_INTROSENDOUT && (*(volatile u8 *)ADDR_gActiveBattler & 1)))) {
         *flags = saved & ~(GAME_BT_LINK | GAME_BT_MULTI | GAME_BT_TOWER_LINK_MULTI);
@@ -403,6 +408,9 @@ void wild_finish(void)
 
     if (PAIR_ON)
         *(volatile u8 *)ADDR_gLeveledUpInBattle = 0;
+    if (PAIR_ON && MB8(MB_OFF_PB_LONE) == 1 && ip == ADDR_BattleScript_LinkBattleWonOrLost + 54 /* trainerslideout */
+        && !*(volatile u8 *)(ADDR_gTrainers + *(volatile u16 *)(MB_ADDR + MB_OFF_PB_SHOW_A) * TRAINER_SIZE + 0x18 /* doubleBattle */))
+        SCRIPT_IP = (const u8 *)(ip + 9); /* jumpifbattletype RECORDED, endlinkbattle */
     if (wild_on() && is_master()) {
         if (ip == ADDR_BattleScript_LinkBattleWonOrLost)
             SCRIPT_IP = (const u8 *)(ADDR_BattleScript_PayDayMoneyAndPickUpItems + 2); /* without givepaydaymoney or pickup: Lua */
@@ -565,14 +573,18 @@ static void starter_refuse(void)
     }
 }
 #elif COOP_PART == COOP_PART_SERVICES
-/* on Emerald (patches/games/frlg.c has the same block and the design). The effect is FldEff_PokecenterHeal in
- * pret src/field_effect.c: no argument, it makes Task_PokecenterHeal (priority 0xFF) with data[1] = the party size and data[2..5]
- * = the first ball's and the monitor's screen spots, exactly the slots FireRed's uses, and the task ends itself
- * (FieldEffectActiveListRemove + DestroyTask), so no script has to re-enable anything. Cosmetic: no party, money, flag or script
- * is touched. The heal jingle belongs to the script (playfanfare), which this game does not run; SVC_ABORT only lets the music
+/* on Emerald (patches/games/frlg.c has the same block and the design). The effect is FLDEFF_POKECENTER_HEAL (pret
+ * src/field_effect.c, FldEff_PokecenterHeal): no argument, it makes Task_PokecenterHeal (priority 0xFF) with data[1] = the party
+ * size and data[2..5] = the first ball's and the monitor's screen spots, exactly the slots FireRed's uses, and the task ends
+ * itself (FieldEffectActiveListRemove + DestroyTask), so no script has to re-enable anything. Cosmetic: no party, money, flag or
+ * script is touched. The heal jingle belongs to the script (playfanfare), which this game does not run; SVC_ABORT only lets the music
  * go on (m4aMPlayContinue is a no-op on a track that is playing). */
 #define SVC_TASK_FUNC  (ADDR_Task_PokecenterHeal) /* the thumb address, bit 0 set: what struct Task.func holds */
 #define SVC_DATA(t, i) (*(volatile s16 *)((t) + 8 + (i) * 2))
+#define SVC_FLDEFF_HEAL 25     /* FLDEFF_POKECENTER_HEAL */
+#define SVC_PAL_BALLS   0x1007 /* the two palettes its field effect script loads: the balls' glow ... */
+#define SVC_PAL_GENERAL 0x1004 /* ... and the general field effect one */
+#define SVC_PAL_SLOT(tag) ((u32)((u8 (*)(u16))ADDR_IndexOfSpritePaletteTag)(tag))
 
 static u32 svc_task(void)
 {
@@ -587,6 +599,20 @@ static u32 svc_task(void)
     return 0;
 }
 
+/* The effect starts through its field effect script (FieldEffectStart), as the nurse's does: the script loads the sprite palettes,
+ * weathered as the map is, and only then calls FldEff_PokecenterHeal (called directly, the sprites have no palette of their own
+ * and draw black). The script does not check for room: with too few free slots its loads write outside the palette buffers, so the
+ * replay is skipped then. */
+static int svc_palettes_fit(void)
+{
+    const volatile u16 *tags = (const volatile u16 *)ADDR_sSpritePaletteTags;
+    u32 i, need = (SVC_PAL_SLOT(SVC_PAL_BALLS) == 0xFF) + (SVC_PAL_SLOT(SVC_PAL_GENERAL) == 0xFF), room = 0;
+
+    for (i = SVC_PAL_SLOT(0xFFFF); i < 16; i++) /* from the first free slot past the reserved ones; none: 0xFF */
+        room += tags[i] == 0xFFFF;
+    return room >= need;
+}
+
 static void svc_tick(void)
 {
     u8 req = MB8(MB_OFF_SVC_REQ), hold = MB8(MB_OFF_SVC_HOLD);
@@ -594,8 +620,8 @@ static void svc_tick(void)
 
     if (req) {
         MB8(MB_OFF_SVC_REQ) = 0;
-        if ((req & 3) == SVC_HEAL && !svc_task()) {
-            ((VoidFn)ADDR_FldEff_PokecenterHeal)();
+        if ((req & 3) == SVC_HEAL && !svc_task() && svc_palettes_fit()) {
+            ((u32 (*)(u8))ADDR_FieldEffectStart)(SVC_FLDEFF_HEAL);
             t = svc_task();
             if (t) {
                 if ((req >> 2) != 0)

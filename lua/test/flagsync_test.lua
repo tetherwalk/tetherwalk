@@ -177,6 +177,34 @@ function T.a_held_write_never_reads_outside_the_flags_and_vars()
 end
 
 -- The partner's snapshot is weighed with the live writes that are newer than it, and only with those noted for its sender
+-- A flag that is each player's own but was shared by earlier versions (Radical Red's, lib/flagsync.lua TELL_CLEAR): its clear is told,
+-- so a partner on one of those is not left with it; its set never is, and this version takes neither
+function T.the_clear_of_a_flag_earlier_versions_shared_is_told()
+  local OWN, was, flag = 0x2F, flagsync.TELL_CLEAR, policy.flag
+  local ok, err = pcall(function()
+    assert(policy.flag(OWN) == 0)
+    local st, sync = blank(), flagsync.new()
+    flagsync.TELL_CLEAR = OWN
+    sync:scan(raw(st))
+    setflag(st, OWN, true)
+    assert(#sync:scan(raw(st)) == 0, "the set is this player's own")
+    setflag(st, OWN, false)
+    local f, v = sync:scan(raw(st))
+    assert(#f == 1 and f[1][1] == OWN and f[1][2] == 0 and #v == 0, "the clear is told")
+    local wrote = {}
+    local io = { write_flag = function(id, x) wrote[#wrote + 1] = { id, x } end, write_var = function() end }
+    assert(flagsync.new():apply(f, v, io) == 0 and #wrote == 0, "this version keeps its own")
+    policy.flag = function(id) return id == OWN and 2 or flag(id) end -- a partner on an earlier version: shared
+    assert(flagsync.new():apply(f, v, io) == 1 and wrote[1][1] == OWN and wrote[1][2] == 0, "that one takes it")
+    policy.flag = flag
+    setflag(st, OWN, true); sync:scan(raw(st)); setflag(st, OWN, false)
+    policy.individual = true
+    assert(#sync:scan(raw(st)) == 0, "each their own story: nothing is told")
+  end)
+  flagsync.TELL_CLEAR, policy.flag, policy.individual = was, flag, false
+  assert(ok, err)
+end
+
 function T.a_snapshot_is_settled_with_the_live_writes_noted_for_it()
   local sync, st = flagsync.new(), blank()
   setflag(st, BADGE1, true); st.v[80] = 5
@@ -200,6 +228,81 @@ function T.a_snapshot_is_settled_with_the_live_writes_noted_for_it()
   sync:open()
   sync:note({ { BADGE1, 0 } }, {})
   assert(sync:settle(nil, "short", v) == "short", "a snapshot that is not valid is left for the merge to refuse")
+end
+
+-- A Leader's mark and the badge are written one after the other by the same script. Alone (a game reset or cut in between) the mark would
+-- close the Leader for good with no badge: it is not told, not sent in a snapshot and not taken from one.
+function T.a_leaders_mark_never_travels_without_its_badge()
+  local K = require("data.symbols").const
+  for n = 1, 8 do
+    local mark, badge = K.TRAINER_FLAGS_START + K["GYM_LEADER_" .. n], K.BADGE1_FLAG + n - 1
+    local none, loose, both = blank(), blank(), blank()
+    setflag(loose, mark, true); setflag(both, mark, true); setflag(both, badge, true)
+    local nf, nv = raw(none)
+    local lf, bf = raw(loose), raw(both)
+    local s = flagsync.new()
+    s:scan(nf, nv)
+    assert(#s:scan(lf, nv) == 0, "told alone")
+    local got = {}
+    for _, c in ipairs(s:scan(bf, nv)) do got[c[1]] = c[2] end
+    assert(got[mark] == 1 and got[badge] == 1, "both at once")
+    s = flagsync.new()
+    s:scan(nf, nv); s:scan(lf, nv)
+    assert(#s:scan(nf, nv) == 0, "the game went back before the badge: nothing to undo")
+    s = flagsync.new()
+    s:scan(lf, nv)
+    assert(#s:scan(bf, nv) == 2, "a first look with the mark alone")
+    assert(#flagsync.reconcile({ flags = nf, vars = nv }, { flags = lf, vars = nv }, true) == 0, "taken alone at the join")
+    assert(#flagsync.reconcile({ flags = nf, vars = nv }, { flags = bf, vars = nv }, true) == 2)
+    assert(#flagsync.reconcile_many({ seat = 0, flags = nf, vars = nv }, { { seat = 1, flags = lf, vars = nv } }) == 0, "taken alone in a trio")
+    assert(#flagsync.reconcile_many({ seat = 0, flags = nf, vars = nv }, { { seat = 1, flags = bf, vars = nv } }) == 2)
+    assert(flagsync.unhex(flagsync.snapshot_message(lf, nv).flags) == nf, "sent alone: an older partner would take it")
+    assert(flagsync.unhex(flagsync.snapshot_message(bf, nv).flags) == bf)
+  end
+  local other = blank()
+  setflag(other, K.TRAINER_FLAGS_START + 318, true)
+  local f, v = raw(other)
+  assert(flagsync.unhex(flagsync.snapshot_message(f, v).flags) == f, "any other trainer goes as ever")
+end
+
+-- An older partner sends such a mark and counts it. This game's own never goes out, so nobody else can count it. Both games have to weigh
+-- the same two stories, or each keeps (or takes) the other's vars.
+function T.a_leaders_mark_alone_weighs_as_the_partner_weighs_it()
+  local K = require("data.symbols").const
+  local MARK, V = K.TRAINER_FLAGS_START + K.GYM_LEADER_1, 80
+  local function game(vv, ...)
+    local st = blank()
+    st.v[V] = vv
+    for _, id in ipairs({ ... }) do setflag(st, id, true) end
+    local f, v = raw(st)
+    return { flags = f, vars = v }
+  end
+  local function takes(mine, theirs, host)
+    local _, vch = flagsync.reconcile(mine, theirs, host)
+    mine.seat, theirs.seat = host and 0 or 1, host and 1 or 0
+    local _, vmany = flagsync.reconcile_many(mine, { theirs })
+    assert(#vch == #vmany, "two players and three weigh alike")
+    return #vch == 1
+  end
+  for _, host in ipairs({ true, false }) do
+    assert(takes(game(5), game(2, MARK), host), "theirs is one flag ahead, as its own game counts it")
+    assert(not takes(game(5, K.TRAINER_FLAGS_START + 318), game(2, MARK), host), "level: the vars say")
+    assert(takes(game(2, MARK), game(5), host), "this game's own mark was not told: level, the vars say")
+  end
+end
+
+-- Alone the mark is not told; the first look may be of a story played alone, where no flag is shared.
+function T.a_leaders_mark_seen_while_playing_alone_is_told_with_its_badge()
+  local K = require("data.symbols").const
+  local st, s = blank(), flagsync.new()
+  policy.individual = true
+  setflag(st, K.TRAINER_FLAGS_START + K.GYM_LEADER_1, true)
+  local ok, err = pcall(s.scan, s, raw(st))
+  policy.individual = false
+  assert(ok, err)
+  assert(#s:scan(raw(st)) == 0, "told alone")
+  setflag(st, K.BADGE1_FLAG, true)
+  assert(#s:scan(raw(st)) == 2, "the badge and the mark")
 end
 
 return T

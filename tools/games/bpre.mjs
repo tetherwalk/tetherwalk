@@ -166,6 +166,8 @@ const frSyms = {
   AddItemIconObject: true, // FireRed's name for Emerald's AddItemIconSprite (the Final Duel's crown)
   RunTasks: true, AnimateSprites: true, BuildOamBuffer: true, IsLinkTaskFinished: true, CB2_InitBattleInternal: true,
   SetCloseLinkCallback: true, SetLinkBattleEndCallbacks: true, // patches/coop_battle_sync.h close_again
+  // a block of the cable goes whole (patches/coop_pair_battle.h cable_more): the engine's own step and what says a block is on its way
+  LinkMain2: true, LinkCB_BlockSendBegin: true, LinkCB_BlockSend: true, gLinkCallback: false, gLinkStatus: false,
   GetBlockReceivedStatus: true, SendBlock: true, BitmaskAllOtherLinkPlayers: true,
   GetMultiplayerId: true, gBlockRecvBuffer: false, gReceivedRemoteLinkPlayers: false,
   IsDma3ManagerBusyWithBgCopy: true, ShowBg: true, BattleInterfaceSetWindowPals: true, BufferPartyVsScreenHealth_AtStart: true,
@@ -183,7 +185,8 @@ const frSyms = {
   BattleAI_SetupAIData: true, gBattleResources: false, AI_TrySwitchOrUseItem: true, OpponentHandleChoosePokemon: true,
   GetBattlerPosition: true,
   BattleStringExpandPlaceholders: true, gDisplayedStringBattle: false, sText_TwoLinkTrainersWantToBattle: false,
-  DrawLinkBattleVsScreenOutcomeText: true, BattlePutTextOnWindow: true,
+  BeginBattleIntro: true, BattleIntroGetMonsData: true, BattleIntroPrepareBackgroundSlide: true, BtlController_EmitGetMonData: true, // intro_mons
+  CB2_InitEndLinkBattle: true, CB2_EndLinkBattle: true, // the VS screen a link battle ends on (end_link)
   GetPartyBoxPaletteFlags: true, TryGenerateWildMon: true, HandleEndTurn_FinishBattle: true, gCurrentActionFuncId: false,
   Cmd_displaydexinfo: true, Cmd_givecaughtmon: true, Cmd_forcerandomswitch: true,
   PrintNotTheTimeToUseThat: true, IsPlayerPartyAndPokemonStorageFull: true, IsPokemonStorageFull: true,
@@ -209,6 +212,7 @@ const frSyms = {
   CB2_HofIdle: true, // the Hall of Fame screen's idle callback (hall_of_fame.c; Emerald's is CB2_HallOfFame): the bench's long scene
   // the Pokemon Center nurse's heal effect (field_effect.c), replayed on the partner's screen (patches/games/frlg.c svc_tick)
   FldEff_PokecenterHeal: true, Task_PokecenterHeal: true,
+  FieldEffectStart: true, sSpritePaletteTags: false,
   sMapNames: false, // the route guide's area names (GetMapName reads sMapNames[mapsec - KANTO_MAPSEC_START]); Emerald's are gRegionMapEntries
 };
 const syms = { ...Object.fromEntries(Object.entries(bpee.syms).filter(([k]) => !pendingKeys.has(k))), ...frSyms,
@@ -234,7 +238,7 @@ const hooks = [
   { name: 'wild_gen_land', kind: 'entry', fn: 'TryGenerateWildMon' },
   { name: 'wild_gen_fish', kind: 'entry', fn: 'GenerateFishingWildMon' },
   { name: 'wild_finish', kind: 'entry', fn: 'HandleEndTurn_FinishBattle' },
-  { name: 'wild_end_text', kind: 'entry', fn: 'DrawLinkBattleVsScreenOutcomeText' },
+  { name: 'end_link', kind: 'word', caller: 'SetLinkBattleEndCallbacks', callee: 'CB2_InitEndLinkBattle' },
   { name: 'wild_ball_use', kind: 'entry', fn: 'ItemUseInBattle_PokeBall' },
   { name: 'catch_dexinfo', kind: 'entry', fn: 'Cmd_displaydexinfo' },
   { name: 'catch_give', kind: 'entry', fn: 'Cmd_givecaughtmon' },
@@ -242,6 +246,7 @@ const hooks = [
   // design A. 'word': the one literal-pool word in `caller` holding `callee`|1 points at the stub (pass-through outside a pair battle)
   { name: 'pre_init', kind: 'word', caller: 'CB2_InitBattle', callee: 'CB2_PreInitMultiBattle' },
   { name: 'start_multi', kind: 'word', caller: 'CB2_InitBattleInternal', callee: 'CB2_HandleStartMultiBattle' },
+  { name: 'intro_mons', kind: 'word', caller: 'BeginBattleIntro', callee: 'BattleIntroGetMonsData' },
   { name: 'ctrl_link_opp', kind: 'word', caller: 'InitLinkBtlControllers', callee: 'SetControllerToLinkOpponent' },
   { name: 'opp_exec_completed', kind: 'entry', fn: 'OpponentBufferExecCompleted' },
   { name: 'opp_intro_wait', kind: 'entry', fn: 'OppIntro_WaitForShinyAnimAndHealthbox' },

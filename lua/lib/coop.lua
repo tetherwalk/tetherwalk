@@ -61,7 +61,7 @@ function M.new(env)
     last_gate = nil, blocked_seen = 0, last_notice = -1000, pending_state = nil,
     last_hb = nil, last_hb_frame = 0, hb_still = 0, hb_warned = false, want_stub = false, install_err = nil,
     spawn_failures = 0, pb_request = nil, pb_retry_at = nil, ask_held = false, pb_fallback = false, pb_release = false, pb_continue = false, flags_held = {}, ql_held = {}, last_peer = 0,
-    gift_q = {}, fx_q = {}, host_rules = nil, sent_ru = nil, outq = "",
+    gift_q = {}, item_got = {}, mark_wait = {}, story_late = {}, fx_q = {}, host_rules = nil, sent_ru = nil, outq = "",
     ob = { items = {}, count = 0, on = false }, -- deliveries not yet answered `ga` (coop/outbox.lua)
     peer_sc = nil, sent_sc = nil,
     -- the exclusive pick (story.claim): the host's claim table ({ h, g }; the guest's copy of it), this game's pick screen
@@ -101,7 +101,7 @@ function M.new(env)
     -- the story invitation: the one this player sent ({ s, p, at }), the partner's ({ s, go }), our
     -- counter; the partner indicator's mode (set by the portal), the map geometry read from the ROM, and the view the portal draws
     -- (invite and hint) with a counter the status line follows
-    invite_out = nil, invite_in = nil, invite_next = nil, invite_n = 0, hint_mode = "invite", view = {}, view_key = nil, view_rev = 0,
+    invite_out = nil, invite_in = nil, invite_next = nil, invite_n = 0, hint_mode = "invite", view = {}, view_text = nil, view_key = nil, view_rev = 0,
     -- story follow: this game's crossing through a story warp ({ g, m } it leads to, as follow and
     -- as lead), the partner's crossing waiting to be followed here, the wait on the far side for the partner ({ g, m, locked }),
     -- the keys taken off the game's read at a held story warp (and whether the player pressed them), where the controls were
@@ -178,6 +178,8 @@ function M.new(env)
     watch = function() return self:_watch_offer() end, -- their solo battle may be watched: "yes", "no" (they refuse) or nil
     watch_open = function() self:_watch_open() end,
     trades = function() return self:_rules().trades end,
+    other_build = function() return self:_trade_build() end,
+    refused_build = function() self:notify(say("note.peer_build")) end,
     duel_go = function(f, c) duel.set_crown(self.save, c); self.duel_go = { f = f, till = self.frame + M.DUEL_GO_TIMEOUT } end,
     duel_allow = function(f, c) duel.set_crown(self.save, c); self:duel_allow(f) end,
     reunite = function(any) return self:_reunite_view(any) end,
@@ -185,7 +187,7 @@ function M.new(env)
       if self:_ql_replaying() then return end -- the recap's replayed values are not this story
       self:_once_unhide()
       local f, v = self.save:flags_raw(), self.save:vars_raw()
-      if f and v then return flagsync.hex(f), flagsync.hex(v) end
+      if f and v then return flagsync.hex(self:_with_owed(f, true)), flagsync.hex(v) end -- what this game still waits for is its story too
     end,
     reunite_apply = function(f, v) return self:_reunite_apply(f, v) end,
   })
@@ -335,6 +337,7 @@ end
 
 function Coop:_frame()
   self.frame = self.frame + 1
+  self.sync.now = self.frame
   self.keys_off, self.leash_off = 0, 0 -- worked out again below, in the overworld
   if self.keys_added ~= 0 and self.env.keys then
     self.env.keys.clear(self.keys_added)
@@ -342,6 +345,7 @@ function Coop:_frame()
   end
   local test = self.test
   if test and test.failed then return end -- a modified game that failed the self-test: it plays alone, untouched
+  self:_leftover_script_tick() -- before anything below asks whether a script runs
   local l = self.link or self.joining
   if not self.sock and l and self.reconnect_at and self.frame >= self.reconnect_at and self:_may_reconnect() then
     self.retries = self.retries + 1
@@ -468,16 +472,25 @@ function Coop:_frame()
   self:_view_tick(pos)
   local ql = self:_ql_replaying() -- no story state leaves this game during the Quest Log recap
   local undoing = self.rbf and not self.rbf.loaded -- going back to before a shared scene: the story told is the one after it
-  if self.state_due and self.in_room and self.partner_present and not ql and not undoing then
+  -- restarted: the game this client was in is gone (a reset) until the patch is in again, and the save loaded meanwhile
+  -- is not a write to send; its story is told once it is taken in (Coop:_new_life)
+  local restarted = self.life and not self.ingame
+  if self.state_due and self.in_room and self.partner_present and not ql and not undoing and not restarted then
     local f, v = self.save:flags_raw(), self.save:vars_raw()
     if f and v then
       -- What was written with no partner in the room (a dropped connection) is told by the snapshot alone, and weighed there with
       -- the partner's own. What was written with one goes first as the live write it is: a snapshot cannot tell of a cleared flag.
       if self.story_apart then self.sync:scan(f, v); self.story_apart = nil else self:_story_scan(f, v) end
-      local msg = flagsync.snapshot_message(f, v)
+      local msg = flagsync.snapshot_message(self:_with_owed(f), v)
       msg.zb, self.state_zb = self.state_zb, nil -- the answer to the partner's "zb"
+      self.told_again = self.tell_again and self.told_again + 1 or 0
+      msg.r = self.told_again
+      -- three players: a guest's own story, with the life it is of. It can arrive before the hello that says so (lib/coop/own.lua)
+      msg.sp = self.trio and not self.is_host and solo.mode(self.save) == 2 and self.life or nil
+      -- the story mode in force goes before the story it says how to merge (a host that just loaded its game may hold it apart)
+      if self.is_host and not (self.sent_ru and self:_rules().free_mode == self.sent_ru.free_mode) then self:_send_rules() end
       self:send(msg)
-      self.state_due = false
+      self.state_due, self.tell_again = false, nil
     end
   end
 
@@ -488,22 +501,26 @@ function Coop:_frame()
 
   self:_rules_tick() -- before merging state: "ru" arrives before "state" and decides whether legendaries are merged
   -- not before a loaded game is taken in, nor while the partner may be going back to before a shared scene as this game did
-  if not self:_rb_waits() and self.pending_state and not ql and self.ingame then self:_apply_state() end
+  -- nor, while "together" is held back, before the hello that says whose story it is (it follows within a frame)
+  if not self:_rb_waits() and self.pending_state and not ql and self.ingame and not self:_story_unsaid() then
+    local hosts = self:_story_of_host()
+    self:_apply_state()
+    if hosts and self:_story_of_host() ~= hosts then self:_story_met() end
+  end
   self.extras:tick()
   self:_options_tick()
 
   if self.in_room and self.frame % M.SYNC_EVERY == 0 then
     local f, v = self.save:flags_raw(), self.save:vars_raw()
-    -- restarted: the game this client was in is gone (a reset) until the patch is in again, and the save loaded meanwhile
-    -- is not a write to send
-    local restarted = self.life and not self.ingame
     if f and v and not ql and not restarted then -- the baseline of the scan stays the saved values the recap restores
       self:_story_scan(f, v)
       if policy.individual and self.partner_present then -- "individual": the partner learns whether the stories differ
-        local h = reunite.digest(f, v)
-        if h ~= self.rd_sent then
-          self.rd_sent = h
-          self:send({ t = "rd", h = h, p = reunite.progress(f) })
+        -- (told again when the partner's version is known: each side only compares the form both use)
+        local older = self:_reunite_old()
+        local h = reunite.digest(f, v, older)
+        if h ~= self.rd_sent or older ~= self.rd_old then
+          self.rd_sent, self.rd_old = h, older
+          self:send({ t = "rd", h = h, p = reunite.progress(f), o = older or nil })
         end
       end
     end
@@ -515,6 +532,7 @@ function Coop:_frame()
   end
 
   if loader.installed(self.env) then
+    if self.frame % 60 == 0 and not self.cp_expect and (not self.seen or self.synced) and self:_free_for_pair() then self:_givers_gone() end
     self:_gifts_out()
     self:_run_stub(pos)
     self:_npc_tick(pos)
@@ -528,7 +546,11 @@ function Coop:_frame()
     if p and not p.extra and (p.cmd == mailbox.CMD.GIFT or p.cmd == mailbox.CMD.REMOVE_OBJ) then
       local g = table.remove(self.gift_q, 1)
       self:_applied(g)
-      if g and g.msg and self.box:idle() then self:_once_got(g.msg, self.box:u8("CMD_RESULT")) end
+      if g and g.msg then
+        local res = self.box:idle() and self.box:u8("CMD_RESULT") or nil
+        self:_item_in(g.msg, res or 0) -- it ran: a mark with no item is made up for, an item with no mark is given twice
+        if res then self:_once_got(g.msg, res) end
+      end
     end
     if p and p.cmd == mailbox.CMD.TRADE_OPEN then self.trade:opened(self.box:u8("TR_ACTIVE") == 1) end
     if p and p.extra then
@@ -558,6 +580,7 @@ require("lib.coop.pairproof")
 require("lib.coop.pairback")
 require("lib.coop.extras")
 require("lib.coop.frame")
+require("lib.coop.doors")
 require("lib.coop.ghost")
 require("lib.coop.lockstep")
 require("lib.coop.pick")

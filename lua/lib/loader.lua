@@ -57,15 +57,23 @@ function M.is_own(p) return own[p] == true end
 
 --- A per-player service (kind 0 of the one-time table, written by tools/gen-tables.mjs for a script whose only shared writes are
 --- flavour flags and that heals or sells: the nurses, a shop): each player has their own, so it is never held (the gate), never
---- in lock-step and never a shared scene. The stub's table does not carry it, and the runtime list leaves it out.
+--- in lock-step and never a shared scene. The stub's table does not carry it, and the runtime list leaves it out. A switch that is
+--- pressed as often as one likes (Pokemon Mansion's statues) is kind 0 too: whoever stands there presses it, alone; its flag is
+--- one for both games (lib/flagsync.lua).
 ---@param e table
 ---@return boolean
 function M.is_service_entry(e) return e[3] == 0 end
 local service = {}
-for _, e in ipairs(onetime) do if M.is_service_entry(e) then service[e[1]] = true end end
+local service_flag = {}
+for _, e in ipairs(onetime) do if M.is_service_entry(e) then service[e[1]], service_flag[e[2]] = true, true end end
 ---@param p integer script address
 ---@return boolean
 function M.is_service(p) return service[p] == true end
+
+--- True when flag `id` is one a kind 0 script writes: of a map's walls, only a switch's has any to do with them (lib/coop/doors.lua).
+---@param id integer
+---@return boolean
+function M.is_switch_flag(id) return service_flag[id] == true end
 
 -- A one-time gift Pokemon or egg is each player's own (syms.gift_once, its done flag): its script is never a shared scene, so the
 -- stub gets it as kind 3 (held by the gate, not by the story lock-step), or the one who joins later would wait for the partner.
@@ -110,12 +118,26 @@ M.back_image()
 -- scripts, which the one-time table never reaches (prepare). Not the stub region's top: a stub that grows reaches it.
 M.WALK_SLOT = M.BACK_BASE - 16
 
+-- A few sites are texts, listed only to know they are still there (the stub shows them). A translation made in place rewrites
+-- them and is otherwise the same game, so on a modified copy the app accepted such a site may differ while a string still starts
+-- there. A text on an odd address is listed one byte early, on the terminator before it. Code sites never pass this way.
+-- portal/project/mod_check.gd applies the same rule.
+local TEXT_MAX = 256
+function M.text_in_place(env, name, addr)
+  if not name:find("^[gs]Text_") then return false end
+  local s = env.mem.readRange(addr - 1, TEXT_MAX + 2)
+  local first = s:byte(2) == 0xFF and 3 or 2
+  if s:byte(first - 1) ~= 0xFF then return false end
+  local stop = s:find("\xFF", first, true)
+  return stop ~= nil and stop > first and stop - first < TEXT_MAX
+end
+
 --- Checks that the loaded ROM is a supported one.
 ---@param env table environment: { mem = memory accessors, ... }
 ---@return boolean ok
 ---@return table|string rec the ROM record, or the reason it is refused
 function M.verify_rom(env)
-  local rec = romselect.find(env)
+  local rec, modified = romselect.find(env)
   if not rec then
     return false, "the ROM is not a supported one (the CRC32, game code or revision do not match). Supported: " .. romselect.supported()
   end
@@ -126,7 +148,7 @@ function M.verify_rom(env)
   if expected.crc32 ~= rec.crc32 then return false, "the loaded data is for another ROM than " .. rec.title end
   for _, s in ipairs(expected.sites) do
     local name, addr, want = s[1], s[2], s[3]
-    if hex(env.mem.readRange(addr, 4)) ~= want then
+    if hex(env.mem.readRange(addr, 4)) ~= want and not (modified and M.text_in_place(env, name, addr)) then
       return false, string.format("original bytes differ at %s (0x%08X): not patching", name, addr)
     end
   end

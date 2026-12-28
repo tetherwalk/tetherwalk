@@ -302,6 +302,8 @@
 #define ADDR_Task_PokecenterHeal 0x080B6201u
 #define ADDR_m4aMPlayContinue 0x082F5FE9u
 #define ADDR_gMPlayInfo_BGM 0x03007420u
+#define ADDR_FieldEffectStart 0x080B5B35u
+#define ADDR_sSpritePaletteTags 0x03000CF0u
 #define ADDR_FldEff_SurfBlob 0x081550D9u
 #define ADDR_gFieldEffectArguments 0x02038C08u
 #define ADDR_DestroySprite 0x080070E9u

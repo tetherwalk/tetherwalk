@@ -352,6 +352,86 @@ function M.trainer_addrs(mem)
   return out, grp
 end
 
+-- Hand-written moves. A party with the custom-moves flag (bit 0) holds four move ids a Pokémon, which the engine writes over the
+-- ones the species is born with: a replaced species would fight with the original's. Those slots follow the species (below)
+
+--- The move slots (four u16 each, in a row) of every trainer Pokémon with hand-written moves; group: its place in trainer_addrs'
+--- list. None on a layout with no party flags (PK), nor on CFRU's tables without its level-up lists (CF.learnsets).
+---@param mem table memory reader: { read8, read16, read32 } over absolute addresses
+---@return integer[] addrs
+---@return integer[] groups
+function M.trainer_move_addrs(mem)
+  local out, grp = {}, {}
+  if PK or (CF and not CF.learnsets) then return out, grp end
+  local species, owner = M.trainer_addrs(mem)
+  for i, a in ipairs(species) do
+    local flags = mem.read8(TRAINERS + owner[i] * T_BYTES)
+    if flags & 1 == 1 then
+      local at = a + (flags & 2 ~= 0 and 4 or 2) -- after the species, and the held item where the party has one
+      for j = 0, 3 do out[#out + 1] = at + 2 * j; grp[#grp + 1] = i end
+    end
+  end
+  return out, grp
+end
+
+--- The moves a new Pokémon of this species and level is born with, from the level-up lists as the ROM holds them now: the
+--- engine's own rule (in order up to the level, a known move skipped, the oldest dropped past four). pret's lists are u16
+--- { level << 9 | move } until 0xFFFF; CFRU's are { u16 move, u8 level } until level 0xFF, its level 0 entries (learnt on
+--- evolving) not being given to a new Pokémon.
+---@param mem table memory reader
+---@param species integer
+---@param level integer
+---@return integer[] moves up to four
+function M.default_moves(mem, species, level)
+  local out, known = {}, {}
+  local list = mem.read32((CF and CF.learnsets or M.LEARNSETS) + 4 * species)
+  if not in_rom(list) then return out end
+  for j = 0, 127 do
+    local move, at
+    if CF then
+      local e = list + 3 * j
+      move, at = mem.read8(e) | mem.read8(e + 1) << 8, mem.read8(e + 2)
+      if at == 0xFF then break end
+    else
+      local e = mem.read16(list + 2 * j)
+      if e == 0xFFFF then break end
+      move, at = e & 0x1FF, e >> 9
+    end
+    if at > level then break end
+    if at > 0 and not known[move] then
+      known[move] = true
+      out[#out + 1] = move
+      if #out > 4 then known[table.remove(out, 1)] = nil end
+    end
+  end
+  return out
+end
+
+--- What the slots of trainer_move_addrs hold now that the trainers' species and levels are written: a replaced Pokémon takes
+--- the moves it would be born with, one whose species is the original keeps the hand-written ones.
+---@param mem table memory reader
+---@param species integer[] trainer_addrs' list
+---@param was integer[] its original species, in the same order
+---@param slots integer[] trainer_move_addrs' list
+---@param groups integer[] its groups
+---@param written integer[] the hand-written moves, in the slots' order
+---@return integer[]|false moves false: no species with hand-written moves was replaced
+function M.trainer_moves(mem, species, was, slots, groups, written)
+  local out, born, replaced = {}, {}, false
+  for i = 1, #slots do
+    local n = groups[i]
+    local a = species[n]
+    local s = mem.read8(a) | mem.read8(a + 1) << 8
+    if s == was[n] then out[i] = written[i]
+    else
+      replaced = true
+      born[n] = born[n] or M.default_moves(mem, s, mem.read8(a - 2)) -- (the level: two bytes before the species)
+      out[i] = born[n][(i - 1) % 4 + 1] or 0
+    end
+  end
+  return replaced and out
+end
+
 -- every level-up entry, each list once; group: the first species with that list.
 -- 1.9.2 (PK.info.learnset): each species' own list through gSpeciesInfo, { u16 move, u16 level } until move 0xFFFF; the address
 -- is the move's and the level goes to M.LEARN_LEVEL (by entry, for the plan: the u16 written is the move alone)
@@ -1870,7 +1950,7 @@ M.OWN = nil
 M.EFFECTS = not (KC.MON_PACKED or KC.MON_FLAT) or PK ~= nil
 if not M.EFFECTS then
   for _, name in ipairs({ "types_addrs", "abilities_addrs", "stats_addrs", "starter_addrs", "wild_addrs", "trainer_addrs",
-                          "learnset_addrs", "tm_addrs", "evo_addrs", "item_addrs" }) do
+                          "trainer_move_addrs", "learnset_addrs", "tm_addrs", "evo_addrs", "item_addrs" }) do
     M[name] = function() return {}, {} end
   end
 end

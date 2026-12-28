@@ -30,6 +30,19 @@ local OWN_ITEM = set(syms.gifts.own_items or {})
 local ONCE = syms.gift_once or {}
 local function int(v, lo, hi) return math.type(v) == "integer" and v >= lo and v <= hi and v or nil end
 
+--- Whether a delivery (`gf`) is the TM of a Gym Leader.
+---@param msg table
+---@return boolean
+function M.leader_tm(msg) return msg.k == G.ADD and LEADER_TM[msg.i] == true end
+
+--- The other item of a choice between two (Emerald's bikes: the giver's flag says "one of them"), or nil.
+---@param id integer?
+---@return integer?
+function M.other_choice(id)
+  if not IS_BIKE[id] then return nil end
+  return id == BIKES[1] and BIKES[2] or BIKES[1]
+end
+
 --- The index of the one-time gift given on this map, or nil.
 ---@param group integer
 ---@param num integer
@@ -134,7 +147,7 @@ function M.command(msg)
   local c = { cmd = mailbox.CMD.GIFT, arg = k, x = i, y = 0, obj = n, gfx = 0 }
   if k == G.ADD and msg.u == true then
     c.gfx = 1
-    if is_bike(i) then c.y = i == BIKES[1] and BIKES[2] or BIKES[1] end -- with one bike they no longer get the other
+    c.y = M.other_choice(i) or 0 -- with one bike they no longer get the other
   elseif k == G.MON then
     c.y = int(msg.h, 0, 0x7FFF) or 0
     if msg.c ~= nil then

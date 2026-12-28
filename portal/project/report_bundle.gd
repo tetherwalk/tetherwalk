@@ -12,6 +12,7 @@
 ## share (the plugin's share_file, else a save dialog).
 extends RefCounted
 
+const AndroidPlugin := preload("res://android_plugin.gd")
 const Lang := preload("res://lang.gd")
 const CpIndex := preload("res://cp_index.gd")
 const BuildInfo := preload("res://build_info.gd")
@@ -334,7 +335,7 @@ static func share(path: String, plugin: Object = null) -> String:
 	var p: Object = plugin
 	if p == null and Engine.has_singleton("LocalHotspot"):
 		p = Engine.get_singleton("LocalHotspot")
-	if p == null or not p.has_method("share_file"):
+	if not AndroidPlugin.has(p, "share_file"):
 		return "no_plugin"
 	return str(p.call("share_file", ProjectSettings.globalize_path(path), MIME))
 

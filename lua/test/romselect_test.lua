@@ -86,6 +86,33 @@ function T.a_modified_copy_the_app_accepted_runs_as_its_base()
   end)
 end
 
+-- a translation made in place rewrites texts the loader compares: the app's accepted copy runs; code and moved texts do not
+function T.a_modified_copy_may_rewrite_a_compared_text_but_never_code()
+  local expected = require("data.expected")
+  local site
+  for _, s in ipairs(expected.sites) do if s[1] == "gText_BoxFull" then site = s end end
+  local function check(crc, bytes)
+    local env = F.rom_env({ crc = crc })
+    for i = -1, 6 do env.mem.write8(site[2] + i, bytes[i + 2]) end
+    local old = rawget(_G, "COOP_ROM_BASE")
+    rawset(_G, "COOP_ROM_BASE", "bpee")
+    local ok, err = loader.verify_rom(env)
+    rawset(_G, "COOP_ROM_BASE", old)
+    return ok, err
+  end
+  local E = 0xFF
+  --              -1    0     1     2     3     4     5     6
+  local early = { 0x10, E,    0xBB, 0xBC, 0xBD, 0xBE, 0xBF, E } -- listed on the terminator before it
+  local here  = { E,    0xBB, 0xBC, 0xBD, 0xBE, 0xBF, E,    0 } -- listed on its own first letter
+  assert(check(0x12345678, early), "a rewritten text on an odd address")
+  assert(check(0x12345678, here), "a rewritten text on an even address")
+  assert(not check(expected.crc32, early), "the dump's own checksum gets no leniency")
+  assert(not check(0x12345678, { 0x10, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, E, 0 }), "the address is inside another string")
+  assert(not check(0x12345678, { 0x10, E, E, 0xBC, 0xBD, 0xBE, 0xBF, E }), "no text there")
+  local env = F.rom_env({ crc = 0x12345678 })
+  assert(not loader.text_in_place(env, expected.sites[1][1], expected.sites[1][2]), "a code site is never a text")
+end
+
 -- the bench-only unlock: a playable = false record is playable only while the global names exactly its id
 function T.bench_unlock_opens_only_the_named_record()
   local locked = { id = "zzzz", playable = false }

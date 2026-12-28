@@ -69,25 +69,9 @@ local function states(env, fs)
   end
 end
 
--- fake.lua's readRange builds one string per byte, and every frame reads the story flags: most of this file's CPU time
-local function quick(mem)
-  local b, char, unpack = mem.bytes, string.char, table.unpack
-  mem.readRange = function(a, n)
-    local out = {}
-    local rom = a >= 0x08000000 and 0xFF or 0
-    for from = 0, n - 1, 512 do
-      local t = {}
-      for i = from, math.min(from + 512, n) - 1 do t[i - from + 1] = b[a + i] or rom end
-      out[#out + 1] = char(unpack(t))
-    end
-    return table.concat(out)
-  end
-end
-
 -- A started app: `c` keeps what survives it (the battery and the checkpoint files)
 local function start(w, c)
   local env = F.rom_env()
-  quick(env.mem)
   F.game_boot(env, 0, 9, 9 + c.seat, 10, 1, c.seat - 1)
   env.mem.write8(A.sGlobalScriptContextStatus, 2)
   env.socket, env.tr_auto = w.relay.socket, false

@@ -16,6 +16,7 @@ const UC := preload("res://update_check.gd")
 const UI := preload("res://ui.gd")
 const Lang := preload("res://lang.gd")
 const BuildInfo := preload("res://build_info.gd")
+const CrashLog := preload("res://crash_log.gd")
 const InviteLink := preload("res://invite_link.gd")
 
 const MB := 1048576.0
@@ -140,6 +141,7 @@ func _download() -> void:
 	var progress := VBoxContainer.new()
 	var bar := ProgressBar.new()
 	bar.name = "update_bar"
+	bar.theme_type_variation = "ThinBar" # the engine's own fill is white: nothing to see on the light theme
 	bar.max_value = 1.0
 	bar.show_percentage = false
 	bar.custom_minimum_size.y = 12
@@ -199,7 +201,11 @@ func _hand_off(path: String) -> void:
 				{"text": Lang.t("Later"), "cancel": true, "name": "update_again_later"},
 			], {"name": "update_permission_dialog"})
 		else:
-			_notice(Lang.t("The update could not be installed. Your saved games are not affected. Try again from Settings, then About, then Check for updates."))
+			CrashLog.note("update", "install: " + code) # the reason is in the report the player can send
+			UI.choice(Lang.t("Updates"), Lang.t("The update could not be installed. Your saved games are not affected. Try again from Settings, then About, then Check for updates."), [
+				{"text": Lang.t("Open the download page"), "kind": "primary", "name": "update_page", "on": _open_page.bind(str(pending.get("version", "")))},
+				{"text": Lang.t("OK"), "cancel": true, "name": "update_ok"},
+			], {"name": "update_notice_dialog"})
 		return
 	var st := UC.stage_windows(path)
 	if not st.ok:

@@ -225,7 +225,7 @@ func _lobby_screen() -> Control:
 	join.add_theme_constant_override("separation", 8)
 	shell.room_edit = UI.edit(Lang.t("Room code"))
 	UI.speak(shell.room_edit, Lang.t("Room code"))
-	shell.room_edit.max_length = InviteLink.MAX_LEN + 1 # room for a pasted invitation (one too long is refused, not cut); a code is cut to 8 by _room_edited
+	# no max_length: it would cut a pasted link short (invite_link.gd refuses one too long whole); a code is cut to 8 by _room_edited
 	shell.room_edit.custom_minimum_size.x = 0.0
 	shell.room_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	shell.room_edit.text_changed.connect(func(_t): _room_edited())

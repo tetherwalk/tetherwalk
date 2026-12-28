@@ -4,6 +4,7 @@
 # report or a save from a file, and importing a .sav into a slot. Created by settings_screen.gd, which keeps the state and delegates here.
 extends RefCounted
 
+const AndroidPlugin := preload("res://android_plugin.gd")
 const BetaNotice := preload("res://beta_notice.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const BuildInfo := preload("res://build_info.gd")
@@ -227,7 +228,7 @@ func _do_send_report() -> void:
 	CrashLog.note("settings", "send report")
 	var b: ReportBundle = scr._bundle()
 	var plugin := _plugin()
-	b.exits = str(plugin.call("exit_reasons")) if plugin != null and plugin.has_method("exit_reasons") else ""
+	b.exits = str(plugin.call("exit_reasons")) if AndroidPlugin.has(plugin, "exit_reasons") else ""
 	var web_url: String = preload("res://report_web.gd").url(scr.cfg) # empty (the default) keeps everything below as it was
 	if web_url != "":
 		_post_report_web(web_url, b)

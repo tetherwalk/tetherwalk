@@ -275,6 +275,12 @@ export async function settled(d, frames = 900) {
   return n;
 }
 
+// The two games run two versions of the app and one of them knows that such a pair does not trade
+export const refusesTrades = async (d) => {
+  for (const e of [d.A, d.B]) if ((await e.lua('local c = coop.client; return tostring(c._trade_build ~= nil and c:_trade_build())')) === 'true') return true;
+  return false;
+};
+
 // Both next to each other indoors (PLACE.trade: Emerald's Cutter's house in Rustboro City, A at (4,6), B at (5,6)), each with their party
 export async function tradeDuo(states, partyA, partyB, before) {
   const T = PLACE.trade;

@@ -56,6 +56,14 @@ function M.met(K, mem, block, natdex, species)
   return ((seen | owned) >> (n & 7)) & 1 == 1
 end
 
+--- True when this save has caught (or was given) the species; false when it cannot be told.
+---@return boolean
+function M.owned(K, mem, block, natdex, species)
+  if not (block and natdex and K.SB2_DEX_OWNED) then return false end
+  local n = mem.read16(natdex + (species - 1) * 2) - 1
+  return n >= 0 and mem.read8(block + K.SB2_DEX_OWNED + (n >> 3)) >> (n & 7) & 1 == 1
+end
+
 --- The next roamer the story released that this game never had, when a record is free. CFRU rows only (g.releases).
 ---@param g table data.roamers
 ---@param read16 fun(a:integer):integer

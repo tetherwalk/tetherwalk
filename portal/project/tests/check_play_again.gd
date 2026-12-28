@@ -10,6 +10,7 @@
 #   version    the other device has an older app: said
 #   other game the device there hosts another game, or asks for the word this one was not given: never entered
 #   partners   each partner keeps a row and a game of their own
+#   no room    the disk is full: Try again starts the save file that was picked, not the one played last
 #   left open  a question about a partner is still up when a game starts by itself (a second seat joining): it goes with the lobby
 extends "res://tests/ui/ui_base.gd"
 
@@ -65,7 +66,8 @@ func _run() -> void:
 	await version()
 	await other_game()
 	await partners()
-	await left_open() # last: it starts a game
+	await left_open() # the last two start a game
+	await no_room()
 	main.queue_free()
 	await process_frame
 
@@ -362,3 +364,48 @@ func left_open() -> void:
 		for i in 5:
 			await process_frame
 		check("back_in_the_lobby", main.core == null and is_instance_valid(main.lobby))
+
+
+# Continue on Ana's card with the disk full; Luis's game was played later. After left_open, whose ROM the core can start.
+func no_room() -> void:
+	clean()
+	joined(1, "Ana", PAIR, "127.0.0.1:1")
+	joined(2, "Luis", PAIR_B, "127.0.0.1:2")
+	var addr := "127.0.0.1:%d" % deaf_port()
+	block_saves(true)
+	main.slot_pick = 1
+	main._play("", addr, true)
+	await process_frame
+	check("no_room_is_said", ChoiceDialog.current(main) != null and main.core == null)
+	block_saves(false)
+	button(ChoiceDialog.current(main), "Try again").pressed.emit()
+	for i in 5:
+		await process_frame
+	check("try_again_starts_the_picked_game", main.core != null and main.playing_slot == 1, "slot %d" % main.playing_slot)
+	clear_dialogs()
+	main.flow_ctl._quit_to_lobby()
+	for i in 5:
+		await process_frame
+	# a game a wizard has just made: its place stays while the notice is up, and is free again if the player gives up
+	clean()
+	main._slot_store().create(SHA, SlotStore.KIND_TOGETHER, 3, {}, {}, main.cfg)
+	main._slot_store().update(SHA, 3, {"provisional": true}, main.cfg)
+	block_saves(true)
+	main.slot_pick = 3
+	main._play("", addr, true)
+	await process_frame
+	check("no_room_keeps_the_new_game", not main._slot_store().get_slot(SHA, 3, main.cfg).is_empty())
+	button(ChoiceDialog.current(main), "Cancel").pressed.emit()
+	await process_frame
+	check("giving_up_frees_the_new_game", main._slot_store().get_slot(SHA, 3, main.cfg).is_empty() and main.slot_pick == 0)
+	block_saves(false)
+
+
+# A folder where can_write (portal.gd) puts its probe: nothing can be written
+func block_saves(on: bool) -> void:
+	var probe: String = ProjectSettings.globalize_path(main.library.saves_dir).path_join(".room.tmp")
+	if on:
+		DirAccess.make_dir_recursive_absolute(probe.path_join("x"))
+	else:
+		DirAccess.remove_absolute(probe.path_join("x"))
+		DirAccess.remove_absolute(probe)

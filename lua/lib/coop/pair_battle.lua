@@ -4,6 +4,7 @@
 -- pump, loss of the partner), the busy checks, and the one-view and bubble ticks that depend on them.
 local syms = require("data.symbols")
 local flagsync = require("lib.flagsync")
+local policy = require("lib.flagpolicy")
 local together = require("lib.together")
 local mailbox = require("lib.mailbox")
 local save = require("lib.save")
@@ -14,6 +15,7 @@ local story = require("lib.story")
 local duel = require("lib.duel")
 local duelshow = require("lib.duelshow")
 local reunite = require("lib.reunite")
+local marks = require("lib.coop.continue_marks")
 local peers = require("lib.peers")
 local own_view = require("lib.own_view")
 local bubble = require("lib.bubble")
@@ -21,8 +23,12 @@ local tune = require("lib.tune")
 local trade = require("lib.trade")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
+local FREE_GRACE = require("lib.npcs").FREE_GRACE
 local say, M, Coop, int = C.say, C.M, C.Coop, C.int
 local SCRIPT_NONE = 2 -- sGlobalScriptContextStatus with no script running (CONTEXT_SHUTDOWN)
+-- A trainer the partner's pair battle beat is not battled again before the partner's story write says it is beaten (Coop:_won_hold)
+local WON_WAIT = 600 -- frames without that write, from the battle's end or from the last word that the partner's script still runs
+local WON_ASK = 180  -- frames a script that asks for that battle waits for the write; then it ends, and the player can walk away
 local INTR_CHECK = 0x1C -- gMain.intrCheck: bit 0 is clear only while the game waits for the next frame with its work done
 
 -- ---- pair battle -----------------------------------------------------------------------------------
@@ -394,16 +400,103 @@ function Coop:_on_wild_battle()
   end
 end
 
+--- The rule "second_catch": the partner caught one of two wild Pokemon and the other was still standing. This player meets it alone, in
+--- the game's own 1v1 with the HP and status it was left with, as soon as this game is free and the player stands still (as
+--- Pair:_pump_evolve): a menu or a script only delays it, however long. It is over when this player leaves the map, or has nothing that can fight.
+function Coop:_second_wild()
+  local s, pos = self.second, self.save:position() -- nil in a menu
+  if pos and not s.map then s.group, s.map = pos.group, pos.map end
+  if self.frame < s.from then return end
+  if pos and (pos.group ~= s.group or pos.map ~= s.map) or self:_none_to_pair() then self.second = nil return end
+  local m = self.env.mem
+  if not self:_free_for_pair() or m.read8(A.gPlayerAvatar + 2) ~= 0 or m.read8(A.gPlayerAvatar + 3) ~= 0 then return end
+  self.second = nil
+  for i = 0, 6 * pair.MON_BYTES - 4, 4 do m.write32(A.gEnemyParty + i, 0) end -- the pair battle's: a wild battle has one
+  self.pair:_write_mon("WILD_A", s.mon)
+  self.env.log("wild encounter: the one the partner left, alone")
+  self.pb_fallback = "wild"
+end
+
+--- A pair battle seat `who` began (nil: a pair's partner) was won: until its game says that these trainers are beaten they are not
+--- battled again here. A Leader's mark comes with the badge (lib/flagsync.lua), as late as that player reads the speech before it.
+---@param list integer[] trainer ids; 0 = none
+---@param who integer?
+function Coop:_won_hold(list, who)
+  local ids = {}
+  for _, id in ipairs(list) do -- with a story for each player no word comes
+    if id ~= 0 and policy.flag(K.TRAINER_FLAGS_START + id) ~= 0 then ids[id] = true end
+  end
+  local old = self.won_wait
+  if old and old.who ~= who and self:_won_read() then -- a trio: a battle with one while the other still reads (the wait stays the first one's)
+    for id in pairs(ids) do old.ids[id] = true end
+    return
+  end
+  if next(ids) then self.won_wait = { at = self.frame, till = self.frame + WON_WAIT, ids = ids, who = who } end
+end
+
+--- The player whose words are waited for is in the room (a trio's other partner does not count).
+---@return boolean
+function Coop:_won_here()
+  local s = self.trio and self.won_wait.who
+  return self:_partner_ok() and (not s or self.peers ~= nil and self.peers[s] ~= nil and self.peers[s].present == true)
+end
+
+--- The script that began the won battle still runs in the game of that player, as far as this one knows: its `bz` has not said "free"
+--- since. A client that never says it (an older one) counts as gone on.
+---@param who? integer the seat asked about (a trio); any when nil
+---@return boolean
+function Coop:_won_read(who)
+  local w = self.won_wait
+  if not w or w.over or not self:_won_here() or who ~= nil and who ~= w.who then return false end
+  local seat = w.who or (self.is_host and 1 or peers.HOST_SEAT)
+  if not (self.bz_says and self.bz_says[seat]) then return false end
+  local free = self:_free_since(seat)
+  return not (free and self.frame - math.max(free, w.at) >= FREE_GRACE)
+end
+
+--- Every frame: the wait goes on for as long as the partner's script does. After it (or with the partner gone) WON_WAIT is the limit,
+--- and once the mark is here with no script running the trainer is an ordinary one again (the Elite Four are battled anew after a
+--- loss): a script that begins from then on sees the mark by itself.
+function Coop:_won_tick()
+  local w = self.won_wait
+  if self.box:u8("PB_REQ") ~= 1 then w.asked = nil end
+  if self:_won_read() then w.till = math.max(w.till, self.frame + WON_WAIT)
+  elseif self:_won_here() then w.over = true end -- a script it starts later is another one
+  if self.frame < w.till or self.env.mem.read8(A.sGlobalScriptContextStatus) ~= SCRIPT_NONE then return end
+  for id in pairs(w.ids) do if self.save:flag(K.TRAINER_FLAGS_START + id) == 1 then w.ids[id] = nil end end
+  if not next(w.ids) then self.won_wait = nil end
+end
+
+--- A trainer asks for a battle: is it one of those the partner's pair battle just beat? "wait" while the partner's word is on its way,
+--- "beaten" once it came, nil for any other (or when it does not come: a battle fought twice is better than one lost). A partner whose
+--- connection drops is waited for too, up to the limit.
+---@param id integer
+---@return string?
+function Coop:_won_word(id)
+  local w = self.won_wait
+  if not w or not w.ids[id] then return nil end
+  if self.save:flag(K.TRAINER_FLAGS_START + id) == 1 then return "beaten" end
+  return self.frame < w.till and "wait" or nil
+end
+
 --- A script asked for a trainer battle with a partner in the room (the pair_trainer_battle hook set PB_REQ): pair battle or the
 --- original? Decided with the pairings table (lua/data/pairs.lua).
 function Coop:_on_trainer_battle()
   local m, box = self.env.mem, self.box
-  box:set_u8("PB_REQ", 0)
   -- FireRed has no second opponent (symbols.lua lists gTrainerBattleOpponent_B as absent): b = 0, a single trainer
   local opp_b = A.gTrainerBattleOpponent_B
   local req = { a = m.read16(A.gTrainerBattleOpponent_A), b = opp_b and m.read16(opp_b) or 0,
     flags = m.read32(A.gBattleTypeFlags), mode = m.read16(A.sTrainerBattleMode) }
   local d, why, release = pair.decide(req, function(id) return self.save:flag(K.TRAINER_FLAGS_START + id) == 1 end)
+  local word = d and self:_won_word(req.a) -- only where a pair battle would follow: a script that goes on, or a rematch, does
+  if word == "wait" then
+    local w = self.won_wait
+    w.asked = w.asked or self.frame
+    if self.frame - w.asked < WON_ASK then return end -- PB_REQ stays: asked again on the next frame
+    self:_npc_refused(self.trio and w.who or nil) -- the partner is still with this trainer
+  end
+  box:set_u8("PB_REQ", 0)
+  if word then why, release = word == "wait" and "the partner is still with them" or "just beaten together", true end
   if release == "continue" then
     self.env.log(string.format("trainer battle %d: none, the script goes on (%s)", req.a, why))
     self.pb_continue = true
@@ -500,11 +593,18 @@ function Coop:_pump_pair()
   end
   -- what waited to be written into the game that is gone is dropped too, also with no battle and no request under way
   if self.box:u32("MAGIC") ~= mailbox.MAGIC then
-    self.pb_fallback, self.pb_release, self.pb_continue, self.duel_go = false, false, false, nil
+    self.pb_fallback, self.pb_release, self.pb_continue, self.duel_go, self.second = false, false, false, nil, nil
     self.snap, self.rbf = nil, nil -- the state kept for a shared scene is the lost game's: loading it would undo the reset
     self.rb_msg = nil -- and so is the message of a going back, still to be shown
+    self.pair.owed = {}
   end
+  if self.won_wait then self:_won_tick() end
   local free = loader.installed(self.env) and self.box:idle() and not self.pending
+  -- an evolution a script's next battle went before: played once the player is free, not before a game a lost battle is about to load
+  if self.pair:owes() and not (self.bp or self.bp_mine or self.lend or self.pb_continue or self.pb_release or self.wipe_due)
+    and self:_free_for_pair() then
+    self.pair:resume()
+  end
   local r = self.pair:pump(self.save:overworld(), free)
   self:_duel_hint()
   if self.duel_shown and not (self.pair:busy() and self.pair.o.duel) then self:_duel_unshow() end
@@ -528,13 +628,23 @@ function Coop:_pump_pair()
     self.env.log("pair battle cancelled (" .. tostring(r.at) .. "): " .. tostring(r.aborted))
   elseif r then
     self.last_pair = r
+    local who -- a trio: whose script began it
+    if self.trio then who = self.bp and self.bp.began and self.bp.ch or self.ally end
+    -- of the battle before this one; a trio: not while the seat that began it still reads (this one was with the other)
+    if not self.trio or who == (self.won_wait or {}).who or not self:_won_read() then self.won_wait = nil end
     if self.trio then self:_bpk_finished(r) end
     if r.wild and r.outcome == pair.OUTCOME.CAUGHT then
       self.challenge:caught(not (self.pair.o and r.catch_who and r.catch_who ~= 0 and r.catch_who ~= self.pair.o.id + 1))
+      if r.rest then self.second = { mon = r.rest, from = self.frame + 30 } end -- 30: the challenge rules see the world first
     end
     if r.outcome == pair.OUTCOME.WON then
       self:_x_won()
       local po = self.pair.o
+      -- Only the game of the player who talked knows that its trainers are beaten: its own battle may still be cut, and its script gives
+      -- the badge. This game marks nothing; until that word comes the same trainers are not battled again.
+      if po and po.role == 0 and not r.wild then
+        self:_won_hold({ po.a or 0, po.keep_b and not po.lone and po.b or 0 }, who)
+      end
       local foe = (not r.wild and po and po.a) or nil
       self:_run_leader(foe)
       self:_x_note("pair_win", { opponent = foe })
@@ -550,8 +660,14 @@ end
 ---@return table
 function Coop:_io()
   return {
-    write_flag = function(id, v) self.save:write_flag(id, v) end,
-    write_var = function(idx, v) self.save:write_var(idx, v) end,
+    write_flag = function(id, v)
+      if self.save:flag(id) ~= v then self:_door_note(id) end
+      self.save:write_flag(id, v)
+    end,
+    write_var = function(idx, v)
+      if self.save:var(idx) ~= v then self:_door_note() end
+      self.save:write_var(idx, v)
+    end,
     read_flag = function(id) return self.save:flag(id) end,
     read_var = function(idx) return self.save:var(idx) end,
   }
@@ -563,8 +679,12 @@ end
 function Coop:_story_scan(f, v)
   local fch, vch = self.sync:scan(f, v)
   if self.partner_present and (#fch > 0 or #vch > 0) then
-    self:send({ t = "flags", f = fch, v = vch })
+    if self.trio then self.flags_n = (self.flags_n or 0) + 1 end -- it comes back too: Sync:sent
+    local n = self.trio and self.flags_n or nil
+    self.sync:sent(n, (self.pings or 0) + 1, fch, vch)
     self.sync:note(fch, vch)
+    self:send({ t = "flags", f = fch, v = vch, w = n, echo = n and true }, true)
+    self:send({ t = "ping" }) -- in the same packet: its answer says that the relay passed the write on
   end
 end
 
@@ -572,8 +692,8 @@ end
 ---@param fch table[]
 ---@param vch table[]
 function Coop:_story_take(fch, vch)
-  self.sync:apply(fch, vch, self:_io())
-  self.sync:note(fch, vch)
+  self:_story_write(fch, vch)
+  self.sync:note(fch, vch) -- as the partner wrote it: an owed mark too
 end
 
 --- Applies the partner's pending story state ("state") to this game once a game is loaded, and delivers the HMs and key items
@@ -586,28 +706,77 @@ function Coop:_apply_state()
   self.pending_state = nil
   if self:_peer_goes_back() then return end -- the story of a game it throws away; it sends the loaded one's when it is back
   local theirs = { flags = flagsync.unhex(msg.flags), vars = flagsync.unhex(msg.vars) }
+  local as_told = { flags = theirs.flags, vars = theirs.vars }
   if not theirs.flags or not theirs.vars then return end
   if not self.story_apart then self:_story_scan(f, v) end -- written since the last scan: newer than what is merged here
   theirs.flags, theirs.vars = self.sync:settle(nil, theirs.flags, theirs.vars)
-  local fch, vch = flagsync.reconcile({ flags = f, vars = v }, theirs, self.is_host)
-  if not fch then self:notify(say("note.state_bad")); return end
-  local n = self.sync:apply(fch, vch, self:_io())
-  self:_take_objects(fch) -- a gift ball or a "thrower" legendary the partner took while apart, still on this map
+  local n = self:_story_join(f, v, { theirs }, function(mine, l) return flagsync.reconcile(mine, l[1], self.is_host) end)
+  if not n then return end
   if n > 0 then self:dbg(string.format("story synced (%d changes)", n)); self:notify(say("note.story_synced")) end
-  -- the union gave this game "received" flags of HMs and key items it never got (the partner got them while apart, as in a
-  -- reunite): the items too, or the story would be stuck (default)
-  if n > 0 then self:_story_items(f, theirs.flags) end
+  self:_story_compare({ as_told })
 end
 
---- The HMs and key items a story this game now continues assumes and it lacks (lib/reunite.lua), through the delivery queue.
+--- The join merge of a pair and of a trio: the stories are weighed without what each player collects for themselves, and no mark of an item
+--- goes in before the item (lib/coop/continue_marks.lua, "The join merge").
+---@param f string this game's raw flags
+---@param v string and its raw vars
+---@param theirs table[] { seat?, flags, vars } raw blocks of each partner
+---@param merge fun(mine: table, theirs: table[]): table[]?, table[]? lib/flagsync.lua's
+---@return integer? n how many things changed; nil when a story could not be read
+---@return integer? wrote how many of them are writes of the story
+function Coop:_story_join(f, v, theirs, merge)
+  local mine, old = { seat = self.seat, flags = f, vars = v, weighs = self:_with_owed(f) }, self:_reunite_old()
+  local fch, vch = merge(marks.apart(mine, theirs, old))
+  if not fch then self:notify(say("note.state_bad")); return nil end
+  local u = theirs[1].flags
+  for i = 2, #theirs do
+    local o = theirs[i].flags
+    u = u:gsub("()(.)", function(j, c) return string.char(c:byte() | o:byte(j)) end)
+  end
+  local gives = marks.met(mine, u, fch, vch, old, theirs)
+  self.sync:merged(fch, vch)
+  for _, g in ipairs(gives) do self:_story_owes(g) end
+  -- the union would give this game "received" flags of HMs and key items it never got (the partner got them while apart, as in a
+  -- reunite): the items too, or the story would be stuck (default)
+  local items = #fch + #vch > 0 and self:_story_items(f, u, fch) or 0
+  local wrote = self:_story_write(fch, vch)
+  self:_givers_gone()
+  return #gives + items + wrote, wrote
+end
+
+--- After a merge: a partner whose story, as it told it, is not the one this game ended with may not know this one: a merge is not told
+--- live, the story it was told may be older than this game's merge with a third player's, and a write may have gone by on the way. So
+--- this game tells its own. Two games that agree stay silent. With two players one answer is enough; with three, flagsync.AGAIN sees
+--- to it that they come to agree. An older build may never: the count, TELL_AGAIN times after a story told for a reason of its own
+--- (coop.lua, "state"), ends it whatever the others do.
+---@param told table[] { flags, vars } raw strings, as they came
+---@param changed boolean? three players: the merge changed this game, and what it told before is no longer its story
+function Coop:_story_compare(told, changed)
+  if self.must_reload or self.state_due or (self.told_again or M.TELL_AGAIN) >= M.TELL_AGAIN then return end
+  local f, v = self.save:flags_raw(), self.save:vars_raw()
+  if not f or not v then return end
+  local mine = { flags = self:_with_owed(f), vars = v }
+  for _, t in ipairs(told) do
+    local m, l = marks.apart(mine, { t }, self:_reunite_old()) -- what each player collects for themselves is no difference
+    if changed or flagsync.differ(m, l[1]) then self.state_due, self.tell_again = true, true; return end
+  end
+end
+
+--- The items a story this game now continues assumes and it lacks (lib/reunite.lua), through the delivery queue. Their marks are taken
+--- out of `fch` and go in with them (lib/coop/starters.lua, "What the story owes").
 ---@param mine_flags any this game's raw flags
 ---@param theirs_flags any the partner's raw flags
----@return integer n how many gifts were queued
-function Coop:_story_items(mine_flags, theirs_flags)
-  local list = reunite.gifts(mine_flags, theirs_flags)
-  for _, i in ipairs(list) do
-    local msg = { t = "gf", k = mailbox.GIFT.ADD, i = i, n = 1, u = true, story = true }
-    self.gift_q[#self.gift_q + 1] = { c = gifts.command(msg), msg = msg }
+---@param fch table[] the merge's flag changes, not applied yet
+---@return integer n how many items it lacks
+function Coop:_story_items(mine_flags, theirs_flags, fch)
+  local list, marks = reunite.gifts(mine_flags, theirs_flags)
+  local at, set, out = {}, {}, {}
+  for j, c in ipairs(fch) do if c[2] == 1 then at[c[1]], set[c[1]] = j, true end end
+  for j, i in ipairs(list) do
+    local mark = marks[j]
+    if not (mark and at[mark]) then self:_story_gift(i) -- a flag that says more than "received" goes in by itself
+    elseif self:_owed(mark, set, true) then out[at[mark]] = true end
   end
+  for j = #fch, 1, -1 do if out[j] then table.remove(fch, j) end end
   return #list
 end

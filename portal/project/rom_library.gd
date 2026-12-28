@@ -14,27 +14,28 @@ const RomHacks := preload("res://rom_hacks.gd")
 
 const SIZE := 16777216 # 16 MiB, the Emerald cartridge
 # The supported dumps (mirrors lua/data/roms.lua; check.sh does not compare them, so change both together).
+# "crc": the dump's CRC-32, what a UPS or BPS patch names its original by (hack_library.gd).
 const SUPPORTED := [
-	{"code": "BPEE", "revision": 0, "sha1": "f3ae088181bf583e55daf962a92bb46f4f1d07b7", "name": "Pokémon Emerald (USA, Europe) rev 0"},
-	{"code": "BPES", "revision": 0, "sha1": "fe1558a3dcb0360ab558969e09b690888b846dd9", "name": "Pokémon Emerald (Spanish) rev 0"},
+	{"code": "BPEE", "revision": 0, "sha1": "f3ae088181bf583e55daf962a92bb46f4f1d07b7", "name": "Pokémon Emerald (USA, Europe) rev 0", "crc": 0x1F1C08FB},
+	{"code": "BPES", "revision": 0, "sha1": "fe1558a3dcb0360ab558969e09b690888b846dd9", "name": "Pokémon Emerald (Spanish) rev 0", "crc": 0x8C4D3108},
 	#  French, German and Italian Emerald (same hashes as and lua/data/roms.lua)
-	{"code": "BPEF", "revision": 0, "sha1": "ca666651374d89ca439007bed54d839eb7bd14d0", "name": "Pokémon Emerald (French) rev 0"},
-	{"code": "BPED", "revision": 0, "sha1": "61c2eb2b380b1a75f0c94b767a2d4c26cd7ce4e3", "name": "Pokémon Emerald (German) rev 0"},
-	{"code": "BPEI", "revision": 0, "sha1": "1692db322400c3141c5de2db38469913ceb1f4d4", "name": "Pokémon Emerald (Italian) rev 0"},
+	{"code": "BPEF", "revision": 0, "sha1": "ca666651374d89ca439007bed54d839eb7bd14d0", "name": "Pokémon Emerald (French) rev 0", "crc": 0xA3FDCCB1},
+	{"code": "BPED", "revision": 0, "sha1": "61c2eb2b380b1a75f0c94b767a2d4c26cd7ce4e3", "name": "Pokémon Emerald (German) rev 0", "crc": 0x34C9DF89},
+	{"code": "BPEI", "revision": 0, "sha1": "1692db322400c3141c5de2db38469913ceb1f4d4", "name": "Pokémon Emerald (Italian) rev 0", "crc": 0xA0AEC80A},
 	#  FireRed (English) rev 0, the same hash as and lua/data/roms.lua. LeafGreen (BPGE) rev 0 follows.
-	{"code": "BPRE", "revision": 0, "sha1": "41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc", "name": "Pokémon FireRed (USA, Europe) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPGE", "revision": 0, "sha1": "574fa542ffebb14be69902d1d36f1ec0a4afd71e", "name": "Pokémon LeafGreen (USA, Europe) rev 0", "lacks": ["both_bikes"]},
+	{"code": "BPRE", "revision": 0, "sha1": "41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc", "name": "Pokémon FireRed (USA, Europe) rev 0", "crc": 0xDD88761C, "lacks": ["both_bikes"]},
+	{"code": "BPGE", "revision": 0, "sha1": "574fa542ffebb14be69902d1d36f1ec0a4afd71e", "name": "Pokémon LeafGreen (USA, Europe) rev 0", "crc": 0xD69C96CC, "lacks": ["both_bikes"]},
 	#  FireRed (English) rev 1 and the language ports
-	{"code": "BPRE", "revision": 1, "sha1": "dd5945db9b930750cb39d00c84da8571feebf417", "name": "Pokémon FireRed (USA, Europe) rev 1", "lacks": ["both_bikes"]},
-	{"code": "BPRI", "revision": 0, "sha1": "66a9d415205321376b4318534c0dce5f69d28362", "name": "Pokémon FireRed (Italian) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPRD", "revision": 0, "sha1": "18a3758ceeef2c77b315144be2c3910d6f1f69fe", "name": "Pokémon FireRed (German) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPRF", "revision": 0, "sha1": "fc663907256f06a3a09e2d6b967bc9af4919f111", "name": "Pokémon FireRed (French) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPRS", "revision": 0, "sha1": "ab8f6bfe0ccdaf41188cd015c8c74c314d02296a", "name": "Pokémon FireRed (Spanish) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPGE", "revision": 1, "sha1": "7862c67bdecbe21d1d69ce082ce34327e1c6ed5e", "name": "Pokémon LeafGreen (USA, Europe) rev 1", "lacks": ["both_bikes"]},
-	{"code": "BPGS", "revision": 0, "sha1": "f9ebee5d228cb695f18ef2ced41630a09fa9eb05", "name": "Pokémon LeafGreen (Spanish) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPGF", "revision": 0, "sha1": "4b5758c14d0a07b70ef3ef0bd7fa5e7ce6978672", "name": "Pokémon LeafGreen (French) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPGD", "revision": 0, "sha1": "0802d1fb185ee3ed48d9a22afb25e66424076dac", "name": "Pokémon LeafGreen (German) rev 0", "lacks": ["both_bikes"]},
-	{"code": "BPGI", "revision": 0, "sha1": "a1dfea1493d26d1f024be8ba1de3d193fcfc651e", "name": "Pokémon LeafGreen (Italian) rev 0", "lacks": ["both_bikes"]},
+	{"code": "BPRE", "revision": 1, "sha1": "dd5945db9b930750cb39d00c84da8571feebf417", "name": "Pokémon FireRed (USA, Europe) rev 1", "crc": 0x84EE4776, "lacks": ["both_bikes"]},
+	{"code": "BPRI", "revision": 0, "sha1": "66a9d415205321376b4318534c0dce5f69d28362", "name": "Pokémon FireRed (Italian) rev 0", "crc": 0x73A72167, "lacks": ["both_bikes"]},
+	{"code": "BPRD", "revision": 0, "sha1": "18a3758ceeef2c77b315144be2c3910d6f1f69fe", "name": "Pokémon FireRed (German) rev 0", "crc": 0x1A81EEDF, "lacks": ["both_bikes"]},
+	{"code": "BPRF", "revision": 0, "sha1": "fc663907256f06a3a09e2d6b967bc9af4919f111", "name": "Pokémon FireRed (French) rev 0", "crc": 0x5DC668F6, "lacks": ["both_bikes"]},
+	{"code": "BPRS", "revision": 0, "sha1": "ab8f6bfe0ccdaf41188cd015c8c74c314d02296a", "name": "Pokémon FireRed (Spanish) rev 0", "crc": 0x9F08064E, "lacks": ["both_bikes"]},
+	{"code": "BPGE", "revision": 1, "sha1": "7862c67bdecbe21d1d69ce082ce34327e1c6ed5e", "name": "Pokémon LeafGreen (USA, Europe) rev 1", "crc": 0xDAFFECEC, "lacks": ["both_bikes"]},
+	{"code": "BPGS", "revision": 0, "sha1": "f9ebee5d228cb695f18ef2ced41630a09fa9eb05", "name": "Pokémon LeafGreen (Spanish) rev 0", "crc": 0x2CA11D59, "lacks": ["both_bikes"]},
+	{"code": "BPGF", "revision": 0, "sha1": "4b5758c14d0a07b70ef3ef0bd7fa5e7ce6978672", "name": "Pokémon LeafGreen (French) rev 0", "crc": 0xBA3285E3, "lacks": ["both_bikes"]},
+	{"code": "BPGD", "revision": 0, "sha1": "0802d1fb185ee3ed48d9a22afb25e66424076dac", "name": "Pokémon LeafGreen (German) rev 0", "crc": 0xD12F1FDD, "lacks": ["both_bikes"]},
+	{"code": "BPGI", "revision": 0, "sha1": "a1dfea1493d26d1f024be8ba1de3d193fcfc651e", "name": "Pokémon LeafGreen (Italian) rev 0", "crc": 0x16974506, "lacks": ["both_bikes"]},
 ]
 # "lacks": option ids (settings.gd) that ROM has no mechanic for; the settings screen leaves them out. Mirrors roms.lua `lacks`.
 const SECTION := "portal"

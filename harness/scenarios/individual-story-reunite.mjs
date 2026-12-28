@@ -3,12 +3,12 @@
 // individual-story-reunite: story mode "individual" keeps two stories, and the Reunite makes them one again. Both in the Cutter's house in Rustboro City, side by side: A gets HM01 from the Cutter alone (no shared
 // scene, nothing delivered) and B does not; the flags stay apart while together; the host's switch back to "together" is refused
 // while the stories differ; a Reunite where they pick different stories changes nothing; both pick A's story: B gets A's flags and
-// vars plus HM01 (the story assumes it), nobody moves, and "together" is accepted after it.
-// Invented memory setup (it does not exist in the game): both appear in the Cutter's house with the test notice from Littleroot
+// vars plus HM01 (the story assumes it), nobody moves, and "together" is accepted after it, with no mark of a gift gone in without the gift.
+// Invented memory setup (it does not exist in the game): both have a Pokémon and the Pokédex, and appear in the Cutter's house with the test notice from Littleroot
 // Town.
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
-import { pos, posStr, warpVia, bagCount, runScript, flag, setFlag } from '../lib/game.mjs';
+import { pos, posStr, warpVia, bagCount, runScript, flag, setFlag, givePokemon } from '../lib/game.mjs';
 import { talk, drive, last, step, UI } from './pair-trade.mjs';
 import { lua, tap } from './joint-save.mjs';
 import { SCENE_GIFT } from './shared-hm-tm-key-items.mjs';
@@ -38,6 +38,16 @@ export default async function (t, states) {
   try {
     await d.connect();
     await d.step(60);
+    // a Reunite is only for a game under way (lua/lib/coop/own.lua, _story_early): the test state is from before the first Pokémon
+    const offered = async (e) => (await lua(e, 'coop.client:_story_early(coop.client.save:flags_raw())')) !== 'true';
+    const early = [await offered(d.A), await offered(d.B)];
+    const dex = Number(await lua(d.A, '(require("lib.coop.continue_marks").of() or {}).dex or -1'));
+    for (const e of [d.A, d.B]) {
+      await givePokemon(e);
+      if (dex >= 0) await setFlag(e, dex);
+    }
+    t.check('a game with no Pokémon is too early for a Reunite; with one, and the Pokédex, it is not',
+      early.every((x) => !x) && (await offered(d.A)) && (await offered(d.B)), `before ${early}, then ${await offered(d.A)}, ${await offered(d.B)}`);
     await d.A.lua('coop.client:set_rule("free_mode", true)');
     const on = await d.until(() => both(d, individual), { max: 300 });
     t.check('the host plays "individual": both games stop syncing the story', on >= 0, `${on} frames`);
@@ -89,6 +99,19 @@ export default async function (t, states) {
       for (const id of ids) await setFlag(d.A, id);
       keyItems.push(item);
     }
+    // What a Reunite does with the marks of gifts (lua/lib/coop/continue_marks.lua, M.adopt), one of each kind from the game's own table and set by
+    // hand like the above: a gift whose giver is gone, one whose giver is still there, a scene's gift with no mark, and a house switch
+    const marks = JSON.parse(await d.A.lua(`local M = require("lib.coop.continue_marks"); local t = M.of(); if not (t and t.fossils[1]) then return "null" end -- a closed build's table (Radical Red) has none of these shapes: not played here
+      local g, s = t.give[1], t.scenes[1]
+      return string.format('{"hide":[%s],"fossil":%d,"revived":%d,"mark":%d,"item":%d,"left":%d,"own":%d,"idx":%d,"value":%d,"scene":%d,"houses":[%s]}', table.concat(g.hide, ","), t.fossils[1][2], t.fossils[1][3], g[1], g[2], t.left[1], t.left[2], s[1], s[2], s[3], t == M.EMERALD and "735,736,758,759,761,762,784,785,817,818" or "")`));
+    let before;
+    const houses = async (e) => (await Promise.all(marks.houses.map((id) => flag(e, id)))).join('');
+    if (marks) {
+      for (const id of [marks.mark, marks.left, ...marks.houses]) await setFlag(d.A, id); // all ten: some of them B's game does not have
+      await setFlag(d.B, marks.own); // and one that B got from a giver who is still there
+      await d.A.lua(`coop.client.save:write_var(${marks.idx}, ${marks.value})`);
+      before = { item: await bagCount(d.B, marks.item), scene: await bagCount(d.B, marks.scene), houses: await houses(d.B) };
+    }
     r = await reunite(d, new Map([[d.A, { menu: [REUNITE, 0] }], [d.B, { menu: [0] }]]));
     // G.plain: the story assumes no ordinary item, so the reunite gives the flags only (lua/lib/reunite.lua gifts: key items and HMs)
     const got = G.plain ? 0 : await d.until(async () => (await bagCount(d.B, HM01)) === 1, { max: 600 });
@@ -104,6 +127,14 @@ export default async function (t, states) {
       t.check('(4) B also gets the Poke Flute, the Bicycle and the Silph Scope that story says were given, one of each', had >= 0,
         `items ${keyItems.join(', ')}: ${(await counts()).join(', ')} after ${had} frames`);
     }
+    if (marks) {
+      const gained = async () => [(await bagCount(d.B, marks.item)) - before.item, (await bagCount(d.B, marks.scene)) - before.scene];
+      const had = await d.until(async () => (await gained()).every((n) => n === 1), { max: 1800 });
+      const [mark, left, house] = [await flag(d.B, marks.mark), await flag(d.B, marks.left), await houses(d.B)];
+      t.check('(4) the gift of a giver who is gone and the scene\'s come to B, one of each; the giver who is still there keeps B\'s, and B\'s house stays B\'s',
+        had >= 0 && mark === 1 && left === 0 && house === before.houses && (!house || house.includes('0')),
+        `items ${marks.item}, ${marks.scene}: +${(await gained()).join(', +')} after ${had} frames; marks ${mark}, ${left}; houses A ${await houses(d.A)}, B ${before.houses} then ${house}`);
+    }
     const settled = await d.until(async () => !(await differ(d.A)) && !(await differ(d.B)), { max: 300 });
     const qa = await pos(d.A), qb = await pos(d.B);
     t.check('(4) one story again, and both stay where they were', settled >= 0 && (await bagCount(d.A, HM01)) === 1 &&
@@ -113,5 +144,30 @@ export default async function (t, states) {
     const on2 = await d.A.lua('return tostring((coop.client:set_rule("free_mode", false)))');
     const back = await d.until(async () => !(await individual(d.A)) && !(await individual(d.B)), { max: 300 });
     t.check('(5) after the reunite the host\'s switch to "together" is accepted in both games', on2 === 'true' && back >= 0, `${on2}, ${back} frames`);
+    if (marks) { // the merge of the two whole stories that comes with it (lua/lib/coop/continue_marks.lua, M.apart and M.met)
+      await d.step(600);
+      const story = (e) => lua(e, 'require("lib.reunite").digest(coop.client.save:flags_raw(), coop.client.save:vars_raw())');
+      const own = async (e) => `${await flag(e, marks.left)}${await flag(e, marks.own)}`;
+      const gained = [(await bagCount(d.B, marks.item)) - before.item, (await bagCount(d.B, marks.scene)) - before.scene];
+      t.check('(5) and the merge that comes with it brings no mark without its item: what each got from a giver who is still there stays theirs, nothing comes twice',
+        (await own(d.A)) === '10' && (await own(d.B)) === '01' && (await houses(d.B)) === before.houses && gained.every((n) => n === 1) &&
+        (await story(d.A)) === (await story(d.B)),
+        `own marks A ${await own(d.A)}, B ${await own(d.B)}; houses B ${await houses(d.B)}; items +${gained.join(', +')}; stories ${await story(d.A)}, ${await story(d.B)}`);
+      // That giver does not read the mark: only a switch hides them, and the mark was set here by hand without it (M.gone)
+      const hidden = async (e) => (await Promise.all(marks.hide.map((id) => flag(e, id)))).join('');
+      const gone = await d.until(async () => !((await hidden(d.A)) + (await hidden(d.B))).includes('0'), { max: 180 });
+      t.check('(5) and the giver who is gone stands there in neither game', gone >= 0, `switches ${marks.hide.join(', ')}: A ${await hidden(d.A)}, B ${await hidden(d.B)}`);
+      // A partner's fossil Pokemon: refused only once this player revived theirs, told by the mark and the game's own Pokedex (M.had)
+      const had = (e) => lua(e, `tostring(coop.client:_gift_had({ k = require("lib.mailbox").GIFT.MON, i = ${marks.fossil} }))`);
+      const seen = [await had(d.A)];
+      await setFlag(d.A, marks.revived);
+      seen.push(await had(d.A));
+      const n = (marks.fossil === 388 ? 345 : 138) - 1; // national numbers of Lileep and Omanyte
+      await d.A.lua(`local c, K = coop.client, require("data.symbols").const; local a = c.save:dex_block() + K.SB2_DEX_OWNED + ${n >> 3}
+        c.env.mem.write8(a, c.env.mem.read8(a) | ${1 << (n & 7)})`);
+      seen.push(await had(d.A), await had(d.B));
+      t.check('(5) a second fossil Pokémon is refused by who revived theirs, not by who has only the mark', seen.join() === 'false,false,true,false',
+        `A ${seen.slice(0, 3).join(', ')}; B ${seen[3]}`);
+    }
   } finally { await d.close(); }
 }

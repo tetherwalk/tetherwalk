@@ -3,7 +3,8 @@
 -- Settings: the rules Lua keeps with plain writes into this game's own save and
 -- party, from Coop:_tune with the rules in force: the National Pokédex, the Set battle style, the second bike,
 -- held items back after a battle, and the party levels the scaled levels follow (lib/tweaks.lua). Every write is
--- in the overworld, outside a pair battle. With every rule at its default nothing is written.
+-- in the overworld, outside a pair battle. With every rule at its default nothing is written, but for one repair of Radical Red's
+-- START menu (_save_entry).
 local mailbox = require("lib.mailbox")
 local pair = require("lib.pair")
 local mon_lib = require("lib.mon")
@@ -25,9 +26,30 @@ M.SB2_OPTIONS = 0x15                        -- the high byte of the options half
 M.SB2_TEXT = 0x14                           -- the low byte: bits 0-2 optionsTextSpeed (0 slow, 1 mid, 2 fast)
 M.TEXT_SPEED = { slow = 0, mid = 1, fast = 2 }
 M.BIKE_EVERY = 60                           -- frames between two looks at the bikes
+-- Radical Red hides SAVE in the START menu with a flag, from its new-game questions to the step on the bedroom stairs, which clears it
+-- (data: tools/games/rr41.mjs; group and map: the bedroom). Another game names none of them
+M.NO_SAVE = K.RR_FLAG_NO_SAVE and { flag = K.RR_FLAG_NO_SAVE, group = K.RR_NO_SAVE_GROUP, map = K.RR_NO_SAVE_MAP }
+-- Kanto trainers whose own "defeated" script writes the story and whom an earlier version of the pair tables beat along with
+-- their partner, so it never ran: room 5 of the Cinnabar gym (its script opens the fifth door) and the second admin of the Five
+-- Island warehouse (his script sends the Rockets away). pret's trainer and flag ids, the same in FireRed, LeafGreen and Radical
+-- Red; no unmodded game has one of these beaten and his flag unset. unless: a flag after which nothing is shut any more.
+M.LEFT_OUT = { { trainer = 179, flag = 0x269, unless = 0x826 }, { trainer = 544, flag = 0x2D5 } }
+M.LEFT_OUT_WAIT = 120 -- frames with no script anywhere before a mark with no flag is one of those: the flag may still be on its way
 local MON = pair.MON_BYTES
 
 local function ewram(p) return p >= 0x02000000 and p < 0x02040000 end
+
+--- Gives or takes the National Pokédex: the four places the game's own EnableNationalPokedex writes.
+---@param m table memory
+---@param s table save
+---@param on boolean
+function M.national(m, s, on)
+  local sb2 = m.read32(A.gSaveBlock2Ptr)
+  m.write8(sb2 + M.SB2_DEX_MAGIC, on and M.NATIONAL_MAGIC or 0)
+  s:write_var(M.VAR_NATIONAL, on and M.NATIONAL_VAR or 0)
+  s:write_flag(M.FLAG_NATIONAL, on and 1 or 0)
+  m.write8(sb2 + M.SB2_DEX_MODE, on and 1 or 0)
+end
 
 local G = {}
 G.__index = G
@@ -38,7 +60,7 @@ G.__index = G
 ---@param extras table
 ---@return table
 function M.new(mem, save, extras)
-  return setmetatable({ mem = mem, save = save, extras = extras, ref = nil, held = nil, battled = false }, G)
+  return setmetatable({ mem = mem, save = save, extras = extras, ref = nil, held = nil, battled = false, unbeaten = {} }, G)
 end
 
 --- The levels of this game's party (eggs left out): { average, highest }, or nil with no Pokémon
@@ -67,16 +89,37 @@ function G:_national(on)
   if not M.SB2_DEX_MAGIC or not ewram(sb2) or not s:sb1() then return end -- a game whose dex arrays are not placed (Radical Red until its dex arrays are placed): nothing to switch
   local enabled = m.read8(sb2 + M.SB2_DEX_MAGIC) == M.NATIONAL_MAGIC and s:var(M.VAR_NATIONAL) == M.NATIONAL_VAR
     and s:flag(M.FLAG_NATIONAL) == 1
-  if on and not enabled then
-    m.write8(sb2 + M.SB2_DEX_MAGIC, M.NATIONAL_MAGIC)
-    s:write_var(M.VAR_NATIONAL, M.NATIONAL_VAR)
-    s:write_flag(M.FLAG_NATIONAL, 1)
-    m.write8(sb2 + M.SB2_DEX_MODE, 1)
-  elseif not on and enabled and s:flag(GAME_CLEAR) ~= 1 then
-    m.write8(sb2 + M.SB2_DEX_MAGIC, 0)
-    s:write_var(M.VAR_NATIONAL, 0)
-    s:write_flag(M.FLAG_NATIONAL, 0)
-    m.write8(sb2 + M.SB2_DEX_MODE, 0)
+  if on and not enabled then M.national(m, s, true)
+  elseif not on and enabled and s:flag(GAME_CLEAR) ~= 1 then M.national(m, s, false) end
+end
+
+local function left_out_game()
+  local cur = require("lib.romselect").current
+  if not cur then return false end
+  if cur.id == "rr41" then return true end
+  local code = (cur.gameCode or ""):sub(1, 3)
+  return not cur.hack and (code == "BPR" or code == "BPG")
+end
+
+-- A save of such a version: the trainer counts as not beaten again, so talking to him battles and his own script runs. Where the
+-- flag arrives after all (the partner's game was still in that script), he counts as beaten again. Never while a script runs, here
+-- or in a partner's game (self.reading, set by Coop:_tune): his mark is shared as the battle ends and his flag only when that player has
+-- read to the end, so between the two every game looks shut in, and a mark cleared here is cleared in the winner's game too.
+function G:_left_out(frame)
+  local s = self.save
+  if not left_out_game() or not s:sb1() then return end
+  if self.reading or self.mem.read8(A.sGlobalScriptContextStatus) ~= 2 then self.quiet = nil return end
+  self.quiet = self.quiet or frame
+  if frame - self.quiet < M.LEFT_OUT_WAIT then return end
+  for _, t in ipairs(M.LEFT_OUT) do
+    local beaten = K.TRAINER_FLAGS_START + t.trainer
+    if s:flag(t.flag) == 1 then
+      if self.unbeaten[t.trainer] then s:write_flag(beaten, 1) end
+      self.unbeaten[t.trainer] = nil
+    elseif s:flag(beaten) == 1 and not (t.unless and s:flag(t.unless) == 1) then
+      s:write_flag(beaten, 0)
+      self.unbeaten[t.trainer] = true
+    end
   end
 end
 
@@ -109,6 +152,17 @@ function G:_bikes(on, frame)
     y = 0, obj = 1, gfx = 1, what = "bike" })
 end
 
+-- The step is on the only way out of the bedroom, so in the game itself the flag is never set anywhere else. In a room it can be: the
+-- partner's story crossing, the leash or "Go to my partner" takes this player down by script, past the step; and a room of an earlier
+-- version counted the partner's step as this player's. Without this the game could never be saved from its menu. The place decides,
+-- not the step's var: that one says nothing of a player who never stepped there. In the bedroom nothing is written, whatever the var
+function G:_save_entry()
+  local h = M.NO_SAVE
+  if not h or self.save:flag(h.flag) ~= 1 then return end
+  local pos = self.save:position()
+  if pos and not (pos.group == h.group and pos.map == h.map) then self.save:write_flag(h.flag, 0) end
+end
+
 -- the held items as they were before the last battle come back on the Pokémon (by mon.ident) that ended it with none.
 -- Only a battle counts: an item taken in the party menu stays taken.
 local held_of = mon_lib.item
@@ -138,7 +192,7 @@ end
 --- A game was loaded (or started): what was seen of the party belongs to the game before it (an item given back now could be
 --- one the loaded save has in the bag)
 function G:reset()
-  self.held, self.battled, self.ref = nil, false, nil
+  self.held, self.battled, self.ref, self.unbeaten, self.quiet = nil, false, nil, {}, nil
 end
 
 --- A battle is seen from outside _tune too: the stub's hook is not in gMain during one, so tick (inside _tune) never runs then.
@@ -152,12 +206,14 @@ end
 ---@param frame integer
 function G:tick(r, free, frame)
   self:_held(r.held_restore, free)
-  if not free then return end
+  if not free then self.quiet = nil return end -- a battle: whoever won it reads next
   if r.level_scale ~= "off" or r.wild_scaled ~= "off" then self.ref = M.party_ref(self.mem) end
   self:_national(r.national_dex)
+  self:_left_out(frame)
   self:_style(r.battle_style == "set")
   self:_options(r)
   self:_bikes(r.both_bikes, frame)
+  self:_save_entry()
 end
 
 return M

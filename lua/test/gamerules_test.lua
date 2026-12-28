@@ -8,10 +8,14 @@ local pair = require("lib.pair")
 local rules = require("lib.rules")
 local save = require("lib.save")
 local mailbox = require("lib.mailbox")
+local policy = require("lib.flagpolicy")
+local flagsync = require("lib.flagsync")
+local Coop = require("lib.coop")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
 local GAME_CLEAR = require("data.flags").named.FLAG_SYS_GAME_CLEAR
 local T = {}
+local NONE = { poll = function() end }
 
 local SB1, SB2 = 0x02025000, 0x02024000 -- test/fake.lua's save blocks
 
@@ -36,6 +40,147 @@ local function world(list)
 end
 
 local function held(env, i) return string.unpack("<I2", pair.mon_subs(env.mem.readRange(A.gPlayerParty + i * 100, 100)).G, 3) end
+
+-- Radical Red's START menu has no SAVE while a flag is set, from the new-game questions until the step on the bedroom stairs. A player
+-- taken downstairs by the partner's crossing never steps on it (tools/games/rr41.mjs RR_FLAG_NO_SAVE), so the place decides, not the
+-- step: past the bedroom SAVE is there. Here the bedroom is 0:9 and the ground floor 1:0.
+local HIDE, STEP = 0x2F, 0x1B
+local function no_save(fn)
+  assert(policy.base(HIDE) == 0 and not policy.base_var(STEP), "each player's own, as in Radical Red's table")
+  local was, tell = gamerules.NO_SAVE, flagsync.TELL_CLEAR
+  gamerules.NO_SAVE = { flag = HIDE, group = 0, map = 9 }
+  flagsync.TELL_CLEAR = HIDE
+  local ok, err = pcall(fn)
+  gamerules.NO_SAVE, flagsync.TELL_CLEAR = was, tell
+  assert(ok, err)
+end
+
+-- 2 or 3 games in a room, all in the bedroom with the questions answered: SAVE hidden, the step not taken
+local function bedroom(n)
+  local w = { env = {}, c = {}, sent = {} }
+  local relay = n == 3 and F.trio_relay() or F.relay()
+  for i = 1, n do
+    local env = F.rom_env()
+    F.game_boot(env, 0, 9, 8 + 2 * i, 10, 1, 0)
+    env.socket, env.tr_auto = relay.socket, true
+    env.mem.write8(A.sGlobalScriptContextStatus, 2)
+    w.env[i], w.c[i] = env, Coop.new(env)
+  end
+  function w.frames(k)
+    for _ = 1, k do
+      if n == 3 then for i = 1, 3 do relay.pump(w.c[i].sock or NONE) end
+      else relay.pump(w.c[1].sock or NONE, w.c[2].sock or NONE) end
+      for i = 1, n do w.c[i]:on_frame(); F.stub_frame(w.env[i]) end
+    end
+  end
+  assert(w.c[1]:host("127.0.0.1", nil, n == 3 and 3 or nil))
+  w.frames(1)
+  for i = 2, n do
+    if n == 3 then
+      local c = w.c[i]
+      assert(c:connect("127.0.0.1"))
+      c.joining = { addr = "127.0.0.1", room = w.c[1].room }
+      c:install()
+      c:send({ t = "join", room = w.c[1].room, seat = i - 1 })
+    else assert(w.c[2]:join(w.c[1].room, "127.0.0.1")) end
+    w.frames(3)
+  end
+  w.frames(60)
+  for i = 1, n do
+    assert(w.c[i].partner_present, "player " .. i .. " is in the room")
+    w.c[i].save:write_flag(HIDE, 1); w.c[i].save:write_var(STEP, 0)
+  end
+  w.frames(60)
+  for i = 1, n do assert(w.c[i].save:flag(HIDE) == 1, "in the bedroom the game hides SAVE on purpose: player " .. i) end
+  -- the game's own warp of player i: its script is over and it stands on the ground floor
+  function w.arrive(i)
+    F.place_player(w.env[i], 1, 0, 3 + i, 4, 1)
+    w.env[i].mem.write8(A.sGlobalScriptContextStatus, 2)
+    w.env[i].mem.write8(A.sLockFieldControls, 0)
+  end
+  return w
+end
+
+-- The first player steps on the stairs' tile and goes down; the others are taken after them by the script of lib/coop/leash.lua
+local function taken_down(n, how)
+  local w = bedroom(n)
+  local a = w.c[1]
+  a.save:write_flag(HIDE, 0); a.save:write_var(STEP, 1) -- the tile's script, in the first player's own game
+  local eight = { 0, 0, 0, 0, 0, 0, 0, 0 }
+  local d = { g0 = 0, m0 = 9, g = 1, m = 0, w = 2, x = 4, y = 4, dw = eight, ew = eight }
+  if how == "go" then -- "Go to my partner": this player's own order
+    for i = 2, n do
+      local o = { go = true, over = true, from = n == 3 and 0 or nil }
+      for k, v in pairs(d) do o[k] = v end
+      w.c[i].follow_in = o
+    end
+  else
+    d.t, d.lh, d.ls = "sf", how == "leash" or nil, how == "leash" and n == 3 and { 0, 1, 2 } or nil
+    a:send(d)
+  end
+  w.arrive(1)
+  w.frames(20)
+  for i = 2, n do
+    assert(w.env[i].scenes == 1, how .. ": player " .. i .. " was taken by script, " .. tostring(w.env[i].scenes))
+    w.arrive(i)
+  end
+  w.frames(60)
+  for i = 1, n do
+    assert(w.c[i].save:flag(HIDE) == 0, string.format("%s, %d players: player %d is downstairs with no SAVE", how, n, i))
+  end
+end
+function T.two_players_the_one_taken_downstairs_by_a_story_crossing_has_save() no_save(function() taken_down(2, "story") end) end
+function T.three_players_the_two_taken_downstairs_by_a_story_crossing_have_save() no_save(function() taken_down(3, "story") end) end
+function T.the_ones_the_leash_takes_downstairs_have_save() no_save(function() taken_down(2, "leash"); taken_down(3, "leash") end) end
+function T.going_to_the_partner_out_of_the_bedroom_has_save() no_save(function() taken_down(2, "go"); taken_down(3, "go") end) end
+
+-- The first step is not the others': what one player's tile did never shows SAVE to who is still in the bedroom
+function T.the_partners_step_shows_no_save_in_the_bedroom()
+  no_save(function()
+    local w = bedroom(2)
+    w.c[1].save:write_flag(HIDE, 0); w.c[1].save:write_var(STEP, 1)
+    w.arrive(1); w.frames(60)
+    assert(w.c[2].save:flag(HIDE) == 1, "the second player is still in the bedroom")
+  end)
+end
+
+function T.the_start_menu_repair_is_by_place()
+  no_save(function()
+    local env, g, s = world()
+    local r = rules.merge({})
+    for _, step in ipairs({ 0, 1 }) do -- 1: a save whose step an earlier version counted, or the questions asked again
+      F.place_player(env, 0, 9, 5, 5, 1)
+      s:write_flag(HIDE, 1); s:write_var(STEP, step)
+      g:tick(r, true, 0)
+      assert(s:flag(HIDE) == 1, "in the bedroom the game hides SAVE on purpose, step " .. step)
+      F.place_player(env, 1, 0, 5, 5, 1)
+      g:tick(r, false, 0)
+      assert(s:flag(HIDE) == 1, "nothing is written outside the free overworld")
+      g:tick(r, true, 0)
+      assert(s:flag(HIDE) == 0 and s:var(STEP) == step, "downstairs SAVE is back, and the tile stays as the game left it")
+    end
+  end)
+end
+
+-- Alone: the tile clears the flag before the stairs, so the repair never has anything to write
+function T.a_healthy_start_is_never_written()
+  no_save(function()
+    local env, g, s = world()
+    local function same(what)
+      local before = {}
+      for a, v in pairs(env.mem.bytes) do before[a] = v end
+      for f = 0, 240, 8 do g:tick(rules.merge({}), true, f) end
+      for a, v in pairs(env.mem.bytes) do assert(before[a] == v, string.format("%s: 0x%08X written", what, a)) end
+    end
+    same("before the questions")
+    s:write_flag(HIDE, 1)
+    same("the questions answered")
+    s:write_flag(HIDE, 0); s:write_var(STEP, 1)
+    same("on the stairs")
+    F.place_player(env, 1, 0, 5, 5, 1)
+    same("downstairs")
+  end)
+end
 
 function T.defaults_write_nothing()
   local env, g, _, x = world({ mon(1, 10, 13) })
@@ -174,6 +319,46 @@ function T.the_rules_in_force_are_kept_until_something_changes()
   assert(c:_rules().soul_link == true)
   c.host_rules.free_mode, c.cp_solo = false, true
   assert(c:_rules().free_mode == true, "alone in an alone slot")
+end
+
+-- A save in which an earlier version beat a trainer along with his partner, so his own script never ran (lib/gamerules.lua
+-- _left_out): he counts as not beaten again, and as beaten once his flag is there
+function T.a_trainer_beaten_along_fights_again()
+  local env, g, s = world()
+  local rs = require("lib.romselect")
+  local was, f = rs.current, 0
+  local beaten = K.TRAINER_FLAGS_START + 179
+  local function tick() for _ = 1, 17 do f = f + 8; g:tick(rules.merge({}), true, f) end return s:flag(beaten) end
+  local ok, err = pcall(function()
+    env.mem.write8(A.sGlobalScriptContextStatus, 2)
+    s:write_flag(beaten, 1)
+    rs.current = { id = "bpee", gameCode = "BPEE" }
+    assert(tick() == 1, "another game: its flags are not these")
+    rs.current = { id = "other", gameCode = "BPRE", hack = true }
+    assert(tick() == 1, "a hack built on FireRed: left alone")
+    rs.current = { id = "bpre", gameCode = "BPRE" }
+    env.mem.write8(A.sGlobalScriptContextStatus, 0)
+    assert(tick() == 1, "while a script runs, his may be the one")
+    env.mem.write8(A.sGlobalScriptContextStatus, 2)
+    s:write_flag(0x826, 1)
+    assert(tick() == 1, "the gym's badge: nothing is shut")
+    s:write_flag(0x826, 0)
+    g.reading = true
+    assert(tick() == 1, "the partner's script still runs: his flag may be on its way")
+    g.reading = false; f = f + 8; g:tick(rules.merge({}), true, f)
+    assert(s:flag(beaten) == 1, "just over: not yet")
+    assert(tick() == 0, "beaten and the door's flag unset: he fights again")
+    s:write_flag(0x269, 1)
+    assert(tick() == 1, "the flag arrived after all: beaten again")
+    s:write_flag(beaten, 0)
+    assert(tick() == 0, "and nothing more is written over him")
+    rs.current = { id = "rr41", gameCode = "BPRE", hack = true }
+    s:write_flag(K.TRAINER_FLAGS_START + 544, 1)
+    tick()
+    assert(s:flag(K.TRAINER_FLAGS_START + 544) == 0, "Radical Red, the warehouse")
+  end)
+  rs.current = was
+  assert(ok, err)
 end
 
 return T

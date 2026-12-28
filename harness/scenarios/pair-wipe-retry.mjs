@@ -44,6 +44,12 @@ async function start(states, checkpoints) {
   return d;
 }
 
+const BY_HAND = 4002; // the money at the save by hand (3001 at the pair's own)
+// no automatic save due or under way, and both games have the pair's own
+const CP_IDLE = `local c = coop.client; return tostring(not (c.cp_due or c.cp_out or c.cp_load_out or c.cp_load_now) and next(c.cp_both or {}) ~= nil)`;
+const CP_STATE = `local c, n = coop.client, 0; for _ in pairs(c.cp_both or {}) do n = n + 1 end return ("due=%s under way=%s joint=%d"):format(tostring(c.cp_due), tostring(c.cp_out ~= nil), n)`;
+const CP_SLOT1 = `local c = coop.client; local p = c.cp and c.cp_pair and c.cp.idx.pairs[c.cp_pair]; local e = p and p.slots["1"]; return tostring(e ~= nil and c.cp_both[e.id] == true)`;
+
 // one pair battle lost by both, then A presses A on the whiteout's texts until `done`
 async function lose(d, done) {
   await startBattle(d);
@@ -72,19 +78,26 @@ async function walks(d, e) {
 async function withCheckpoint(t, states) {
   const d = await start(states, true);
   try {
-    const saved = await lua(d.A, '(coop.client:cp_save(1))');
-    const joint = `local c = coop.client; for _, i in ipairs(c.cp and c.cp_pair and c.cp:ids(c.cp_pair) or {}) do if c.cp_both[i] then return "yes" end end return "no"`;
-    const cp = await d.until(async () => (await d.A.lua(joint)) === 'yes', { max: 900 });
-    t.check('(1) a joint checkpoint both have', saved === 'true' && cp >= 0, `${saved}, ${cp}`);
+    // The pair takes a "start" save by itself at its first calm moment, and a save asked while one is under way is refused ("a
+    // save or a load is already under way"). The save by hand waits for it, and is the one then looked for in both games.
+    const before = await d.A.lua(CP_STATE);
+    const ready = await d.until(async () => (await d.A.lua(CP_IDLE)) === 'true' && (await free(d.A)) && (await free(d.B)), { max: 900 });
+    // more money than at the pair's own save: what a loss gives back tells which of the two was loaded, and it must be the newer one
+    for (const e of d.all) await e.lua(`coop.client.save:set_money(${BY_HAND}); return "ok"`);
+    await d.step(2);
+    const saved = await d.A.lua('local ok, why = coop.client:cp_save(1); return tostring(ok) .. (why and (": " .. why) or "")');
+    const cp = await d.until(async () => (await d.A.lua(CP_SLOT1)) === 'true', { max: 900 });
+    t.check('(1) a joint checkpoint both have: the pair\'s own, then one saved by hand', ready >= 0 && saved === 'true' && cp >= 0,
+      `${saved}, ${cp}; idle after ${ready}; at the first calm moment ${before}`);
     await d.step(120);
     const at0 = posStr(await pos(d.A)), at0b = posStr(await pos(d.B));
     for (const n of [1, 2]) {
       for (const e of d.all) await e.lua('coop.client.save:set_money(7777); return "ok"');
       const from = d.A.logs.length;
-      const r = await lose(d, async () => (await money(d.A)) === 3001 && (await money(d.B)) === 3001);
+      const r = await lose(d, async () => (await money(d.A)) === BY_HAND && (await money(d.B)) === BY_HAND);
       await d.until(async () => (await free(d.A)) && (await free(d.B)), { max: 900 });
       const [a, b] = [posStr(await pos(d.A)), posStr(await pos(d.B))];
-      t.check(`(1) loss ${n}: both games load the joint checkpoint, both free where it was taken`,
+      t.check(`(1) loss ${n}: both games load the save by hand, newer than the pair's own, both free where it was taken`,
         r.outcome !== '1' && r.at >= 0 && d.A.hasLog(/the pair lost, both games load/, from) && a === at0 && b === at0b && (await free(d.A)) && (await free(d.B)),
         `outcome ${r.outcome}, loaded after ${r.at}; A ${a} (was ${at0}), B ${b} (was ${at0b}); money ${await money(d.A)}, ${await money(d.B)}`);
       t.check(`(1) loss ${n}: both can walk after it`, (await walks(d, d.A)) && (await walks(d, d.B)), `A ${posStr(await pos(d.A))}, B ${posStr(await pos(d.B))}`);

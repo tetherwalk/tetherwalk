@@ -365,4 +365,89 @@ function T.a_decoration_shop_lists_decorations_with_their_own_name_and_price()
   assert(row and #row == 2 and row[1].i == 5 and row[1].p == 350 and row[1].n == "Red Chair", "the decoration shop")
 end
 
+-- ---- Radical Red: a map is looked up in a table of the hour before gWildMonHeaders, per map and per kind of encounter
+local here = arg and arg[0] and arg[0]:gsub("\\", "/"):match("^(.*)/[^/]*$") or "lua/test"
+local RR_DIR = here .. "/../data/rr41/"
+
+-- runs fn(guide, rnd, data) with lib.* built from rr41's data, then puts the loaded game back
+local function with_rr(fn)
+  local keep = {}
+  for k, v in pairs(package.loaded) do if k:find("^lib%.") or k:find("^data%.") then keep[k] = v end end
+  for k in pairs(keep) do package.loaded[k] = nil end
+  local data = dofile(RR_DIR .. "tweaks.lua")
+  package.loaded["data.symbols"] = dofile(RR_DIR .. "symbols.lua")
+  package.loaded["data.names"] = dofile(RR_DIR .. "names.lua")
+  package.loaded["data.tweaks"] = data
+  local ok, err = pcall(function() return fn(require("lib.guide"), require("lib.randomizer"), data) end)
+  for k in pairs(package.loaded) do if k:find("^lib%.") or k:find("^data%.") then package.loaded[k] = nil end end
+  for k, v in pairs(keep) do package.loaded[k] = v end
+  if not ok then error(err, 0) end
+end
+
+-- Route 1 (3.19) has a row in gWildMonHeaders and in both tables of the hour; in the tables of the hour it has grass (species 101 at
+-- night, 102 by day) but no rod, so its rod is the usual table's (100). Map 3.20 has a row in gWildMonHeaders only (103).
+local function hour_world(guide, data)
+  local m = F.mem()
+  local list = 0x08800000
+  m.write32(guide.MAP_GROUPS + 3 * 4, list)
+  for _, mp in ipairs({ 19, 20 }) do m.write32(list + mp * 4, 0x08800400 + mp * 0x40) end
+  local n = 0
+  local function info(sp, count)
+    n = n + 1
+    local at = 0x08810000 + n * 0x100
+    m.write8(at, 10 + n); m.write32(at + 4, at + 0x10)
+    for s = 0, count - 1 do m.write8(at + 0x10 + s * 4, 3); m.write8(at + 0x11 + s * 4, 4); m.write16(at + 0x12 + s * 4, sp) end
+    return at
+  end
+  local function row(head, i, mp, land, fish)
+    local e = head + i * 20
+    m.write8(e, 3); m.write8(e + 1, mp)
+    m.write32(e + 4, land); m.write32(e + 8, 0); m.write32(e + 12, 0); m.write32(e + 16, fish)
+    m.write8(e + 20, 0xFF)
+  end
+  row(guide.WILD_HEADERS, 0, 19, info(100, 12), info(100, 10))
+  row(guide.WILD_HEADERS, 1, 20, info(103, 12), 0)
+  row(data.wild_more[1], 0, 19, info(101, 12), 0)
+  row(data.wild_more[2], 0, 19, info(102, 12), 0)
+  return m
+end
+
+-- { "land:101", "old:100", ... } of the map's wild tables as the guide lists them
+local function met(g, mp)
+  local out = {}
+  for _, w in ipairs(g:view(3, mp).en) do
+    assert(#w.s == 1, "one species per table")
+    out[#out + 1] = w.m .. ":" .. w.s[1].s
+  end
+  return table.concat(out, " ")
+end
+
+function T.rr41_the_wild_tables_are_the_ones_of_the_games_hour()
+  with_rr(function(guide, _, data)
+    local c = data.wild_clock
+    assert(c and c.from == 4 and c.to == 16, "the clock's address and hours are in the data")
+    local m = hour_world(guide, data)
+    local g = guide.new(m, {}) -- one reader all day: the hour moves under it
+    local night, day = "land:101 old:100 good:100 super:100", "land:102 old:100 good:100 super:100"
+    for _, h in ipairs({ { 0, night }, { 3, night }, { 4, day }, { 12, day }, { 16, day }, { 17, night }, { 23, night }, { 12, day } }) do
+      m.write8(c.at, h[1])
+      assert(met(g, 19) == h[2], ("%02d h: %s"):format(h[1], met(g, 19)))
+      assert(met(g, 20) == "land:103", ("%02d h, a map without a table of the hour: %s"):format(h[1], met(g, 20)))
+    end
+  end)
+end
+
+-- the randomizer rewrites the slots `wild_addrs` names: the guide's tables of the hour are among them
+function T.rr41_the_randomized_tables_of_the_hour_are_shown()
+  with_rr(function(guide, rnd, data)
+    local m = hour_world(guide, data)
+    for _, a in ipairs((rnd.wild_addrs(m))) do m.write16(a, m.read16(a) + 200) end
+    for _, h in ipairs({ { 2, "land:301 old:300 good:300 super:300" }, { 12, "land:302 old:300 good:300 super:300" } }) do
+      m.write8(data.wild_clock.at, h[1])
+      local g = guide.new(m, {})
+      assert(met(g, 19) == h[2] and met(g, 20) == "land:303", ("%02d h: %s / %s"):format(h[1], met(g, 19), met(g, 20)))
+    end
+  end)
+end
+
 return T

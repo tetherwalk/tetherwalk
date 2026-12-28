@@ -1,6 +1,6 @@
 # The portal's GDExtension: libmgba (static, with Lua scripting) + libopus (static, the voice chat's codec) + WebRTC's AEC3 and NS (static, its echo canceller and noise suppressor) + Monocypher (the voice chat's encryption) + godot-cpp -> portal/project/bin/.
 # Configured by portal/build.sh, which passes the paths of the fetched sources and of the libraries it built.
-cmake_minimum_required(VERSION 3.17)
+cmake_minimum_required(VERSION 3.16)
 project(mgba_godot LANGUAGES C CXX)
 
 set(GODOTCPP_DIR "" CACHE PATH "godot-cpp source")

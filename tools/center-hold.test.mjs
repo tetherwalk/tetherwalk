@@ -14,7 +14,8 @@ const FR = { flags: [0x070], vars: [0x407C] };
 const EXPECTED = {
   '': { flags: [0x2BE, 0x3E1, 0x8B4], vars: [0x4086, 0x4099, 0x40A7, 0x40A5, 0x40CD] },
   ...Object.fromEntries(['bpre', 'bpre1', 'bprd', 'bprf', 'bpri', 'bprs', 'bpge', 'bpge1', 'bpgd', 'bpgf', 'bpgi', 'bpgs'].map((id) => [id, FR])),
-  rr41: { flags: [0x070, 0x1043], vars: [0x407C, 0x513B, 0x5128, 0x5149, 0x513D] },
+  // 0x511B is no center's: the bedroom stairs' own step, which gives the START menu its SAVE back
+  rr41: { flags: [0x070, 0x1043], vars: [0x407C, 0x511B, 0x513B, 0x5128, 0x5149, 0x513D] },
 };
 
 for (const [id, want] of Object.entries(EXPECTED)) {

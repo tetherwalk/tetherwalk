@@ -3,30 +3,31 @@
 Tetherwalk is an unofficial co-op mod for Game Boy Advance Pokémon games: two players, two games, one story. This is an **alpha** release:
 it is playable and under active development, and it has the known issues listed below.
 
-This release is version `v0.1.0-alpha.4`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
+This release is version `v0.1.0-alpha.5`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
 **Settings > About** shows the build number, the one in the download file names. That number, not the tag, tells which of two builds is newer: it only grows.
 
-## What is new since 0.1.0-alpha.3
+## What is new since 0.1.0-alpha.4
 
-- Pair battles are much quicker, and fast-forward speeds them up when everyone playing does it.
-- The app recognises your partner: another device using the same name cannot open or replace the saves you share.
-- Final Duel, skin tone and clothes color, choosing the three starters, "Play again" and a "Soul Link, random encounters" profile.
-- Fixes for playing together, among them Lt. Surge's gym, Radical Red locking when the two starter regions differ, "Reusable TMs" in FireRed and LeafGreen,
-  and Nuzlocke catches in pair battles.
+Corrections only, with no new feature. Among them:
+
+- Android: "Update" inside the app installs the new version. Up to alpha 4 it downloaded it and then failed, on every phone and tablet.
+- After a lost connection or time apart, both games end up with the same story, and HMs and key items your partner gets are no longer lost.
+- The player who hosts can use a Potion, or any item that restores HP, in a pair battle. Before, both games stopped there.
+- Pair battles start sooner in FireRed, LeafGreen and Radical Red.
+- Radical Red: SAVE no longer goes missing from the START menu, and a full bag no longer overwrites an item.
+- Invitation links are no longer cut short, and a refused game or patch file says why.
 
 The [changelog](CHANGELOG.md) has the full list.
 
-**Both players update to this version.** The quicker pair battles, Lt. Surge's gym and Radical Red's starter regions need it on both,
-and so does going back from "each their own story" to playing it together in Emerald. A game left on 0.1.0-alpha.3 can also still end up
-with different story progress after a lost connection.
+**Both players should update before going on.** Your saves stay, and the new version installs over the one you have: on Android, install it
+over the old one; on Windows and Linux, unpack the new one and open it.
 
-**Do not trade or give Pokémon until both have updated.** While the two versions differ the games keep no shared checkpoint: if an app
-closes in the middle of a trade's save, one Pokémon can end up in both games and the other in none, and updating later does not bring it back.
+**On Android, download this version from tetherwalk.com** or from this page: earlier versions cannot install it from inside the app.
 
-**The app asks "Is this <name>?" once** for each partner you already have saves with. Answer yes if it is them. A "No" by mistake loses
-nothing: **Saves > Older saves** takes you both back when you both say yes.
+**Trades and gifts between 0.1.0-alpha.4 and 0.1.0-alpha.5 are refused with a message until both players update.**
 
-**If you run your own game server** for "Play over the internet" (experimental, off by default), update the server and every app together.
+Coming from 0.1.0-alpha.3 or earlier, the app also asks "Is this <name>?" once for each partner you already have saves with. Answer yes if it
+is them. A "No" by mistake loses nothing: **Saves > Older saves** takes you both back when you both say yes.
 
 ## What this alpha contains
 
@@ -79,7 +80,7 @@ experimental (see [Playing from two different homes](docs/guide.md#playing-from-
 - Your own ROM dump of a supported game (see "Bring your own ROM").
 - Both devices on the same Wi-Fi, one on the other's hotspot, or both on the same virtual network (experimental).
 
-This version, 0.1.0-alpha.4, was tested on Linux desktops. Its Android app was tested in an emulator, not yet on a phone, and its Windows package has only been started on Linux with Wine. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
+This version, 0.1.0-alpha.5, was tested on Linux desktops. It has not been tried on a real phone or a real Windows PC. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
 
 ## Install
 

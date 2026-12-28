@@ -615,10 +615,7 @@ function Coop:_wipe_tick(r)
   end
   if not self.wipe_due or not self:_cp_still() then return end
   self.wipe_due = nil
-  local id = nil
-  for _, i in ipairs(self.cp and self.cp_pair and self.cp:ids(self.cp_pair) or {}) do
-    if self.cp_both[i] then id = i; break end
-  end
+  local id = self.cp and self.cp_pair and self.cp:newest_of(self.cp_pair, self.cp_both) or nil
   if not id then return self:event("lost_no_save", { fail = false }, "note.cp_lost_nosave") end
   local e, k = self.cp:find(self.cp_pair, id)
   self.env.log("challenge: the pair lost, both games load " .. id)
@@ -667,6 +664,8 @@ function Coop:_cp_forget()
   self.pb_request, self.pb_retry_at, self.pb_fallback, self.pb_release, self.duel_go = nil, nil, false, false, nil
   self.pb_continue, self.ask_held = false, false
   self.bp, self.bp_mine = nil, nil
+  self.second, self.won_wait = nil, nil -- a wild Pokemon and trainers of the game left behind
+  self.pair.owed = {} -- and evolutions of levels undone: sent now, one would share the mailbox with the go-back's message
   self.scene, self.ls_out, self.ls_in, self.ls_again, self.cancel_ls, self.holding = nil, nil, nil, nil, false, false
   self.follow, self.lead, self.wait, self.follow_in, self.back, self.cont = nil, nil, nil, nil, nil, nil
   self.sb_gave = nil
@@ -1109,6 +1108,23 @@ function Coop:_cp_solo_want_tick()
   self:cp_refused("save", why)
 end
 
+-- Why the two games cannot save or load together now, nil when they can: "alone" (no partner in the room), "silent" (its game
+-- stopped answering), "other" (another version of the app) or "unproved" (not yet shown to be the players of these saves)
+function Coop:_cp_apart()
+  if not (self.in_room and self.partner_present) then return "alone" end
+  if self.peer_silent then return "silent" end
+  if not self:_pp_proved() then return self.peer_bad and "other" or "unproved" end
+end
+
+local APART = { alone = "play with your partner", silent = "your partner's game is not answering",
+  other = "your partner runs another version", unproved = "your partner is not confirmed yet" }
+
+--- The words of _cp_apart for the refusals.
+function Coop:_cp_apart_why()
+  local apart = self:_cp_apart()
+  return apart and APART[apart]
+end
+
 -- ---- what the portal calls -----------------------------------------------------------------------------------------------
 
 --- Save both games in slot `k` (the host does it; a guest's goes to the host).
@@ -1118,7 +1134,8 @@ end
 function Coop:cp_save(k)
   k = int(k)
   if not self.cp or not k or k < 1 or k > checkpoint.SLOTS then return false, "no such slot" end
-  if not self:_partner_ok() or not self:_pp_proved() then return false, "slots save both games: play with your partner" end
+  local apart = self:_cp_apart_why()
+  if apart then return false, "slots save both games: " .. apart end
   if self.peer_bad then return false, "your partner runs another version" end
   if not self.is_host then
     self:send({ t = "kw", op = "save", k = k })
@@ -1138,7 +1155,7 @@ function Coop:cp_load(id)
   local cp = self.cp
   if not cp or not checkpoint.valid_id(id) or not cp:has(id) then return false, "that save is not on this device" end
   if not self:_partner_ok() then
-    if not id:match("^solo%-") then return false, "your saves together load with your partner in the game" end
+    if not id:match("^solo%-") then return false, "your saves together: " .. self:_cp_apart_why() end
     local ok, why = self:_cp_can_load()
     if not ok then return false, why end
     -- in a game together, a copy or a hand save picked alone is the game the player chose (_cp_tick marks it)
@@ -1147,7 +1164,8 @@ function Coop:cp_load(id)
     return true
   end
   if self.peer_bad then return false, "your partner runs another version" end
-  if not self:_pp_proved() or not self.cp_both[id] then return false, "your partner does not have that save" end
+  if not self:_pp_proved() then return false, self:_cp_apart_why() end
+  if not self.cp_both[id] then return false, "your partner does not have that save" end
   local e, k = cp:find(self.cp_pair, id)
   if self.is_host then return self:_cp_begin_load(id, label_of(e, k), nil, true) end
   if self.cp_mine then return false, "your last request is still waiting" end
@@ -1185,6 +1203,8 @@ function Coop:saves_view()
   local together = self:_partner_ok() and self:_pp_proved()
   local v = cp:view(self.cp_pair or cp:recent(), together and self.cp_both or nil)
   v.host, v.together = self.is_host, together
+  local apart = self:_cp_apart()
+  v.apart = apart ~= "alone" and apart or nil -- a partner is in the room and nothing can be saved: the Saves screen says why
   v.can_solo = (self.cp_solo and not self.partner_present) or nil -- "Play alone": the Saves screen offers Save now
   v.other = together and self.peer_bad == "build" or nil -- the partner has another version of the app: the list shows, nothing loads or saves
   v.pb = self.peer_bn -- the partner's build number, for the report bundle's partner.build; nil until its hi arrives

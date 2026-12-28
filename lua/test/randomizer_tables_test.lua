@@ -100,13 +100,17 @@ function T.rr41_backup_blocks_do_not_overlap()
   with_rr(function(_, tweaks)
     local R = TW.rnd
     local n = { rnd_starters = #R.starters, rnd_evos = 592, rnd_types = R.species * 2, rnd_abilities = R.species * 2,
-      rnd_stats = R.species * 6, rnd_wild = 2338, rnd_trainers = 2042, rnd_items = 894, money_mult = 56, shop_price = 750,
-      trainer_level = 2042, catch_mult = R.species, trainer_ai = 743 }
-    local blocks = { { "MARK", 0x1F00, 0x2000 } }
+      rnd_stats = R.species * 6, rnd_wild = 4533, rnd_trainers = 2042, rnd_items = 894, money_mult = 56, shop_price = 750,
+      trainer_level = 2042, catch_mult = R.species, trainer_ai = 743, wild_level = 4533 * 2 }
+    -- the siblings' pages live in the same 64 KiB (lib/sibtext.lua): a page written there over kept originals comes back as wild Pokemon
+    local S = dofile(dir .. "sibs.lua")
+    local blocks = { { "MARK", 0x1F00, 0x2000 }, { "the siblings' pages", S.block, S.block + #S.beats * S.slot } }
     local marks = {}
     for _, d in ipairs(tweaks.DATA) do
-      assert(n[d[1]], d[1] .. ": a row this test does not size")
-      blocks[#blocks + 1] = { d[1], d[3], d[3] + n[d[1]] * d[4] }
+      -- (the image's trainer Pokémon with hand-written moves: 767, four moves each)
+      local count = n[d[1]] or d[1] == "rnd_trainer_moves" and 767 * 4
+      assert(count, d[1] .. ": a row this test does not size")
+      blocks[#blocks + 1] = { d[1], d[3], d[3] + count * d[4] }
       local mk = d[3] // 0x100
       assert(not marks[mk], d[1] .. " shares its MARK byte with " .. tostring(marks[mk]))
       marks[mk] = d[1]
@@ -116,6 +120,68 @@ function T.rr41_backup_blocks_do_not_overlap()
       assert(blocks[i - 1][3] <= blocks[i][2], ("%s (..0x%04X) over %s (0x%04X)"):format(blocks[i - 1][1], blocks[i - 1][3], blocks[i][1], blocks[i][2]))
     end
     assert(blocks[#blocks][3] <= 0x10000)
+  end)
+end
+
+-- Radical Red looks a map's wild Pokemon up in a table by the hour before FireRed's (gWildMonHeaders): the walk has to give the
+-- slots of all three, or the routes in those tables (83 of them, Route 1 included) keep the hack's own wild Pokemon.
+function T.rr41_wild_walk_reads_the_tables_by_the_hour()
+  with_rr(function(rnd)
+    assert(TW.wild_more and #TW.wild_more == 2, "the two tables by the hour are in the data")
+    local m = F.mem()
+    local function head(at, info, list)
+      m.write8(at, 3); m.write8(at + 1, 19)
+      m.write32(info, 21); m.write32(info + 4, list)
+      m.write32(at + rnd.WILD_AT[1], info)
+      for k = 2, 4 do m.write32(at + rnd.WILD_AT[k], 0) end
+      m.write8(at + rnd.WILD_BYTES, 0xFF)
+    end
+    head(rnd.WILD_HEADERS, 0x08A00000, 0x08B00000)
+    head(TW.wild_more[1], 0x08A00040, 0x08B01000)
+    head(TW.wild_more[2], 0x08A00080, 0x08B02000)
+    local out = rnd.wild_addrs(m)
+    assert(#out == 36, "three tables of 12 slots: " .. #out)
+    assert(out[1] == 0x08B00002 and out[13] == 0x08B01002 and out[25] == 0x08B02002)
+    local zone = rnd.wild_zone(m)
+    assert(zone[0x08B00000] and zone[0x08B01000] and zone[0x08B02000], "each one belongs to a zone")
+  end)
+end
+
+-- wild_level and wild_scaled write the level bytes of the same three tables, a list two of them share only once, and put every byte back.
+-- The app does not offer them on Radical Red yet (data/roms.lua lacks them): no check in the game has proven them there.
+function T.rr41_wild_levels_reach_the_tables_by_the_hour_and_are_put_back()
+  with_rr(function(_, tweaks, save)
+    assert(not (TW.off.wild_level or TW.off.wild_scaled), "the data no longer refuse the two rules")
+    local env = F.rom_env()
+    local m = env.mem
+    local function head(at, info, list, lo, hi)
+      m.write8(at, 3); m.write8(at + 1, 19)
+      m.write32(info, 21); m.write32(info + 4, list)
+      m.write32(at + 4, info)
+      for k = 2, 4 do m.write32(at + 4 * k, 0) end
+      m.write8(at + 20, 0xFF)
+      for i = 0, 11 do
+        env.rom_write8(list - 0x08000000 + i * 4, lo); env.rom_write8(list - 0x08000000 + i * 4 + 1, hi)
+      end
+    end
+    head(tweaks.WILD_HEADERS, 0x08A00000, 0x08B00000, 2, 4)
+    head(TW.wild_more[1], 0x08A00040, 0x08B01000, 10, 12)
+    head(TW.wild_more[2], 0x08A00080, 0x08B02000, 20, 22)
+    local function levels()
+      local out = {}
+      for _, list in ipairs({ 0x08B00000, 0x08B01000, 0x08B02000 }) do
+        out[#out + 1] = m.read8(list) .. "-" .. m.read8(list + 1) .. "/" .. m.read8(list + 44) .. "-" .. m.read8(list + 45)
+      end
+      return table.concat(out, " ")
+    end
+    local rules = require("lib.rules")
+    local t = tweaks.new(env)
+    assert(t:apply(rules.merge({ wild_level = 10 })))
+    assert(levels() == "12-14/12-14 20-22/20-22 30-32/30-32", levels())
+    t:apply(rules.merge({ wild_scaled = "highest" }), { average = 30, highest = 50 })
+    assert(levels() == "48-50/48-50 48-50/48-50 48-50/48-50", "each table's strongest reaches the party's: " .. levels())
+    t:apply(rules.merge({}))
+    assert(levels() == "2-4/2-4 10-12/10-12 20-22/20-22", "the originals back: " .. levels())
   end)
 end
 

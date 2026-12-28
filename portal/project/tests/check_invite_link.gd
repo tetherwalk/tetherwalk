@@ -48,6 +48,17 @@ func _initialize() -> void:
 		and InviteLink.parse_far(InviteLink.APP_PREFIX.replace("join#", "join/#") + far.get_slice("#", 1)) == far_got, far)
 	ok("far_near_misses_refused", InviteLink.parse_far(far.replace("/join#", "/join//#")).is_empty() and InviteLink.parse_far(far.replace("/join#", "/joinx#")).is_empty())
 
+	# an app that passes a link on may add a query before "#" ("?fbclid=..."): the same link, and no longer for it
+	var query := "?fbclid=" + "a".repeat(200)
+	for form: String in [link.replace("/join#", "/join" + query + "#"), link.replace("/join#", "/join/" + query + "#"), app.replace("join#", "join" + query + "#")]:
+		ok("query_before_the_fragment_is_ignored", InviteLink.parse(form) == got, form)
+	ok("far_query_before_the_fragment", InviteLink.parse_far(far.replace("/join#", "/join?fbclid=abc#")) == far_got
+		and InviteLink.parse_far("Join me: %s." % far.replace("/join#", "/join/?x=1&y=2#")) == far_got)
+	for stranger: String in ["https://tetherwalk.com.evil.tld/join#", "https://tetherwalk.com.evil.tld/join?x=1#", "https://evil.tld/?x=tetherwalk.com/join#",
+			"https://tetherwalk.com/joinx#", "https://tetherwalk.com/joinx?y=1#", "https://tetherwalk.com/join//?y=1#"]:
+		ok("strangers_refused", InviteLink.parse(stranger + link.get_slice("#", 1)).has("error") and InviteLink.parse_far(stranger + far.get_slice("#", 1)).is_empty(), stranger)
+	ok("broken_link_says_to_ask_again", str(InviteLink.parse("https://tetherwalk.com/join").get("error", "")).contains("send the link again"))
+
 	for relay: String in ["tls://relay.example.org", "tls://relay.example.org:8443"]:
 		var own := InviteLink.make(info.merged({"relay": relay, "players": 3}, true))
 		var back := InviteLink.parse(own)

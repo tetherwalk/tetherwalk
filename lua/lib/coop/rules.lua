@@ -15,6 +15,7 @@ local json = require("lib.json")
 local tune = require("lib.tune")
 local mon = require("lib.mon")
 local peers = require("lib.peers")
+local reunite = require("lib.reunite")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int, q_items, q_has = C.say, C.M, C.Coop, C.int, C.q_items, C.q_has
@@ -53,6 +54,7 @@ end
 function Coop:_tune()
   local r, p, box = self:_rules(), self.pair, self.box
   local free = self.save:overworld() and not p:busy()
+  self.gamerules.reading = self:_someone_reads()
   self.gamerules:tick(r, free, self.frame) -- settings (lib/gamerules.lua)
   self:_wipe_tick(r)
   self.screen.auto = r.own_text_auto > 0 and r.own_text_auto * 60 or nil -- (lib/screen.lua)
@@ -147,11 +149,14 @@ end
 
 function Coop:_send_rules()
   local r = self:_rules() -- with a started game's randomizer
-  self.sent_ru = r
-  local shared = rules.pick_shared(r)
-  self.sent_picks = self.picks_off or {}
-  for k, v in pairs(self.sent_picks) do shared[k] = v end
-  self:send({ t = "ru", r = shared })
+  local shared, picks, hold = rules.pick_shared(r), self.picks_off or {}, self.story_held or nil
+  -- told to a newcomer alone (a trio), the others still have the last one: _rules_tick compares with that
+  if not self.hello_to then self.sent_ru, self.sent_picks, self.sent_hold = r, picks, hold end
+  local clears, key = self:_story_clears()
+  if not self.hello_to then self.sent_cl = key elseif key ~= self.sent_cl then self.sent_cl = false end -- false: everybody is told again
+  for k, v in pairs(picks) do shared[k] = v end
+  -- hold: "individual" only until the stories are compared; cl: three players, whose story is no longer held (lib/coop/own.lua)
+  self:send({ t = "ru", r = shared, hold = hold, cl = clears })
 end
 
 -- The cheat flag goes to the partner with the life of this game: if this game goes back to a joint save from before the cheat
@@ -166,6 +171,7 @@ end
 -- host chose to wait for.
 function Coop:_free_effective()
   local free = self:_rules().free_mode
+  if free and self:_story_waits() then return false end
   if free and not self:_partner_ok() and not self.host_rules and not self.cp_solo and solo.mode(self.save) == 1 then
     if not self.mode_noted then
       self.mode_noted = true
@@ -186,17 +192,16 @@ local function differs(a, b)
 end
 
 function Coop:_rules_tick()
+  self:_story_held_tick()
   local r = self:_rules()
-  if self:_partner_ok() and (self.is_host or self.host_rules) then -- the story mode this save plays in while together
-    local want = self.is_host and 0 or (r.free_mode and 2 or 1)
-    if solo.mode(self.save) ~= want then solo.set_mode(self.save, want) end
-  end
+  self:_story_mark(r.free_mode)
   policy.legend_shared = r.legendaries == "thrower"
+  reunite.leader_tms = r.leader_tm_late == true
   local ind = r.free_mode == true
   if ind ~= policy.individual then
     policy.individual = ind
     self.rd_sent = nil
-    self.sync.live = {} -- each story goes its own way from here, or is weighed anew
+    self.sync:forget() -- each story goes its own way from here, or is weighed anew
     -- back to "together": the join merge again (only allowed with equal stories, so it settles the map toggles)
     if not ind and self:_partner_ok() then self.state_due = true end
   end
@@ -212,7 +217,7 @@ function Coop:_rules_tick()
   end
   if self:_partner_ok() then
     -- a chosen starter dropped for a partner on another version reads the same in `r`: what was chosen is compared too
-    if differs(r, self.sent_ru) or differs(self.picks_off or {}, self.sent_picks or {}) then self:_send_rules() else self.sent_ru = r end
+    if differs(r, self.sent_ru) or differs(self.picks_off or {}, self.sent_picks or {}) or (self.story_held or nil) ~= self.sent_hold then self:_send_rules() else self.sent_ru = r end
   end
 end
 
@@ -377,6 +382,9 @@ function Coop:settings_view()
   local r, shared = self:_rules(), {}
   for _, k in ipairs(rules.SHARED) do shared[k] = r[k] end
   local guest = not self.is_host and self.host_rules ~= nil
+  -- the portal writes these into the guest's game slot: "individual" while "together" is held back is no choice of anybody's, and a cut
+  -- there would leave the slot on it. The next "ru" brings what was decided
+  if guest and self.host_hold then shared.free_mode = nil elseif guest and self.story_held then shared.free_mode = self.host_rules.free_mode end
   local dg = self.my_dg
   return { guest = guest, shared = shared, reqs = self.reqs, mine = self.mine, answer = self.answer,
     refused = self.refused, rnd_fixed = self.rnd_lock ~= nil or nil, modified = challenge.modified(self.save), -- rnd_fixed: the randomizer's keys are closed (the game started)

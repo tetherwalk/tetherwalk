@@ -15,7 +15,7 @@ const Portal := preload("res://portal.gd")
 
 const EVERY_MS := 1000 # between two asks
 const TCP_AFTER_MS := 3000 # UDP alone for this long, then TCP too
-const TCP_WAIT_MS := 3000 # one TCP ask
+const TCP_WAIT_MS := 3000 # each half of one TCP ask: opening the line, then the answer
 const TCP_REFUSED_MS := 2800 # an error sooner than this is the device saying no; a later one is nobody there
 const BACK_AFTER_MS := 3500 # a beacon quiet for longer than this was away (more than three asks unanswered)
 
@@ -144,6 +144,7 @@ func _poll_tcp(now: int) -> void:
 	if st == StreamPeerTCP.STATUS_CONNECTED:
 		if not _tcp_sent:
 			_tcp_sent = true
+			_tcp_since = now # the answer has its own time: opening a long line can take most of the first
 			_tcp.put_data((_ask() + "\n").to_utf8_buffer())
 		var n := _tcp.get_available_bytes()
 		if n > 0:
@@ -169,6 +170,11 @@ func _end_tcp(now: int, state: String) -> void:
 	_tcp_next = now + (5000 if state == "denied" else 2000)
 	if state != "":
 		tcp_state = state
+
+
+## A direct ask whose question is out on an open line: its answer may still come (TCP_WAIT_MS from the question at most)
+func answer_pending() -> bool:
+	return _tcp != null and _tcp_sent
 
 
 # The port asked for, or one a host's relay may have taken instead (portal.gd LOCAL_PORTS_MORE). Another app's or check's relay does not

@@ -1371,4 +1371,27 @@ function T.evolved_reads_the_level_in_the_party()
   assert(p[1] == 1 and p[2] == 2, table.concat(p, ","))
 end
 
+-- A trainer's hand-written moves: a replaced Pokémon is born with its new species' own (the engine's rule over the ROM's list), an
+-- unchanged one keeps what was written
+function T.trainer_moves_follow_the_species()
+  local m, LIST = F.mem(), 0x08700000
+  m.write32(rnd.LEARNSETS + 4 * 5, LIST)
+  -- level 4 teaches a move already known; past four the oldest goes
+  for i, e in ipairs({ { 1, 33 }, { 1, 45 }, { 4, 33 }, { 7, 73 }, { 10, 22 }, { 15, 79 }, { 20, 230 } }) do
+    m.write16(LIST + 2 * (i - 1), e[1] << 9 | e[2])
+  end
+  m.write16(LIST + 14, 0xFFFF)
+  assert(table.concat(rnd.default_moves(m, 5, 15), ",") == "45,73,22,79")
+  assert(table.concat(rnd.default_moves(m, 5, 1), ",") == "33,45")
+  local a, b = 0x08701004, 0x08701014 -- two species, their level two bytes before
+  m.write8(a - 2, 15); m.write8(b - 2, 15); m.write16(a, 5); m.write16(b, 9)
+  local slots, groups, written = {}, {}, {}
+  for n = 1, 2 do
+    for j = 0, 3 do slots[#slots + 1] = 0; groups[#groups + 1] = n; written[#written + 1] = 100 * n + j end
+  end
+  local v = rnd.trainer_moves(m, { a, b }, { 4, 9 }, slots, groups, written)
+  assert(v and table.concat(v, ",") == "45,73,22,79,200,201,202,203", "the first was replaced, the second was not")
+  assert(rnd.trainer_moves(m, { a, b }, { 5, 9 }, slots, groups, written) == false, "nothing replaced: the originals stay")
+end
+
 return T

@@ -196,7 +196,7 @@ Offered on Emerald, FireRed and LeafGreen. Not on Radical Red, which has its own
 | First starter | `starter_1` | Game's own (0) | The Pokémon in the first ball from the left, by National Dex number (0-386). A filled ball wins over Random starters; an empty one is drawn at random with it on. Fixed once the game has started. |
 | Second starter | `starter_2` | Game's own (0) | The second ball from the left. |
 | Third starter | `starter_3` | Game's own (0) | The third ball from the left. |
-| Random trainer Pokémon | `rnd_trainers` | Off | Total or similar strength. |
+| Random trainer Pokémon | `rnd_trainers` | Off | Total or similar strength. A replaced Pokémon knows its new species' moves by level. |
 | Gym Leaders keep a type | `rnd_leaders` | Off | One type each. |
 | Random trainer held items | `rnd_held` | Off | |
 | Trainers' Pokémon evolve | `rnd_evolved` | Off | With their level: each trainer Pokémon is evolved as far as its level allows. From level 30, 40 or 50: at that level it is also fully evolved. See below. |

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
 -- Two coop clients of the mod for lua/test/gf_bridge.test.mjs: their sockets are this process's stdin and stdout, so that Node can
--- join them to the real relay. One JSON line in per tick ({ events, host, join, give }), one JSON line out.
+-- join them to the real relay. One JSON line in per tick ({ events, host, join, give, story, lost }), one JSON line out.
 local root = arg[0]:match("^(.*)/[^/]*$") .. "/.."
 package.path = root .. "/?.lua;" .. package.path
 local F = require("test.fake")
@@ -44,6 +44,8 @@ c[2]._handle = function(self, msg)
   return handle(self, msg)
 end
 
+local function read(i, ids) return F.flag(env[i], ids[1]) .. " " .. F.var(env[i], ids[2]) end
+
 for line in io.lines() do
   local m = json.decode(line)
   for _, e in ipairs(m.events or {}) do
@@ -56,8 +58,14 @@ for line in io.lines() do
   if m.host then c[1]:host("127.0.0.1", m.host) end
   if m.join then c[2]:join(m.join.room, "127.0.0.1", m.join.port) end
   if m.give then c[1]:send({ t = "gf", k = 1, i = m.give, n = 1, b = c[1]:_n() }) end
+  if m.story then -- { client, flag, value, var, value }: this player's game writes
+    local e = env[m.story[1]]
+    if m.story[3] == 1 then F.set_flag(e, m.story[2]) else F.clear_flag(e, m.story[2]) end
+    F.set_var(e, m.story[4], m.story[5])
+  end
+  if m.lost then c[m.lost]:disconnect("lost") end
   for i = 1, 2 do c[i]:on_frame(); F.stub_frame(env[i]) end
-  io.write(json.encode({ ops = ops, got = got, room = c[1].room or "", waiting = #c[1].ob.items,
+  io.write(json.encode({ ops = ops, got = got, room = c[1].room or "", waiting = #c[1].ob.items, stories = m.read and { read(1, m.read), read(2, m.read) } or nil,
     together = c[1].in_room and c[1].partner_present and c[2].in_room }), "\n")
   io.flush()
   ops = {}

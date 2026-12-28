@@ -14,6 +14,9 @@ const Lang := preload("res://lang.gd")
 const Portal := preload("res://portal.gd")
 const Catalog := preload("res://achievements_catalog.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
+const RomHacks := preload("res://rom_hacks.gd")
+const HackLibrary := preload("res://hack_library.gd")
+const BetaScope := preload("res://beta_scope.gd")
 
 # News of the connection: a second one of the same kind takes the place of the first
 const REPLACED := ["D13", "D14", "D15", "D16", "D17", "D54"]
@@ -279,7 +282,7 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("list", Lang.t("See the supported dumps")), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D5":
 			t = Lang.t("That file could not be read")
-			b = Lang.t("It may still be downloading, or be on a card that was removed.")
+			b = Lang.t("It may still be downloading, or be on a card that was removed.") + " " + Lang.t("Copy it to this device, then choose it again.")
 			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D6":
 			t = Lang.t("There is no room to keep it")
@@ -287,7 +290,7 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("retry", Lang.t("Try again"), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D7":
 			t = Lang.t("That file is not a ROM hack patch")
-			b = Lang.t("The app takes IPS, UPS and BPS patches.")
+			b = Lang.t("The app takes IPS, UPS and BPS patches.") + " " + Lang.t("Choose the hack's own patch file; one that did not finish downloading is refused too.")
 			if str(p.get("why", "")) != "": # a zip without one (file_guess.gd)
 				b = str(p.why)
 			acts = [_a("other", Lang.t("Choose another file..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
@@ -297,8 +300,18 @@ static func spec(id: String, p := {}) -> Dictionary:
 			acts = [_a("add", Lang.t("Add a ROM..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D9":
 			t = Lang.t("This patch is for another ROM")
-			b = Lang.t("It needs %s, which is not in the app.") % str(p.get("needs", Lang.t("the exact original ROM this patch was made for")))
+			if p.has("needs"):
+				b = Lang.t("It needs %s, which is not in the app.") % str(p.needs)
+			else: # the patch does not say which one: name the original of every hack the app plays
+				var lines := PackedStringArray([Lang.t("It was not made for any ROM you added.")])
+				for h in RomHacks.HACKS:
+					if h.get("playable", true) and BetaScope.hack_offered(h):
+						lines.append(Lang.t("%s needs %s.") % [h.name, HackLibrary.label_of(h.base)])
+				b = " ".join(lines)
 			acts = [_a("add", Lang.t("Add that ROM..."), "primary"), _a("other", Lang.t("Choose another patch...")), _a("cancel", Lang.t("Cancel"), "", true)]
+			if str(p.get("why", "")) != "": # every original is in the app already (hack_library.gd)
+				b = str(p.why)
+				acts = [_a("other", Lang.t("Choose another patch..."), "primary"), _a("cancel", Lang.t("Cancel"), "", true)]
 		"D10":
 			t = Lang.t("This hack's original ROM is gone")
 			b = Lang.t("Add %s again to play it.") % str(p.get("base", Lang.t("the original ROM")))

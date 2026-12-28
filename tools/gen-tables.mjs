@@ -233,15 +233,16 @@ for (const n of varNames) {
 const mapsDir = join(pretMaster, 'data', 'maps');
 const labelBody = new Map(); // label -> lines
 const labelFile = new Map(); // label -> its scripts file
+const labelNext = new Map(); // label -> the label below it in its file (a script without an `end` runs on into it)
 const equs = new Map(); // file -> Map(.equ name -> value): a map's own names for its temp vars (FireRed's Oak's lab)
-const readScripts = (file) => {
-  let cur = null;
+const readScripts = (file, bodies = labelBody) => {
+  let cur = null, last = null;
   for (const raw of readFileSync(file, 'utf8').split('\n')) {
     const line = raw.replace(/@.*$/, '').trim();
     const e = line.match(/^\.equ\s+(\w+)\s*,\s*(\w+)/);
     if (e) { if (!equs.has(file)) equs.set(file, new Map()); equs.get(file).set(e[1], e[2]); continue; }
     const m = line.match(/^(\w+)::?$/);
-    if (m) { cur = []; labelBody.set(m[1], cur); labelFile.set(m[1], file); continue; }
+    if (m) { if (last) labelNext.set(last, m[1]); last = m[1]; cur = []; bodies.set(m[1], cur); labelFile.set(m[1], file); continue; }
     if (cur && line) cur.push(line);
   }
 };
@@ -252,6 +253,9 @@ for (const d of readdirSync(mapsDir)) {
 for (const f of readdirSync(join(pretMaster, 'data', 'scripts'))) {
   if (f.endsWith('.inc')) readScripts(join(pretMaster, 'data', 'scripts', f));
 }
+// The scripts every map calls ("the bag is full", an empty return): read only to follow a scene to its end (`runs`)
+const commonBody = new Map();
+readScripts(join(pretMaster, 'data', 'event_scripts.s'), commonBody);
 
 // Flags a new game already sets (G.flags.preset: the reset script's setflag lines): never a "done" mark, or the scene would read as
 // done from the start (FireRed's FLAG_HIDE_OAK_IN_PALLET_TOWN, set by EventScript_ResetAllMapFlags, is the last flag Oak's
@@ -353,12 +357,15 @@ function analyse(label, ext = false) {
   return found;
 }
 
-// Can a per-player act (heal, items, money, a shop) be reached from `root` when flag `f` is set (assume = true) or clear (false)?
+const isAct = (line) => PER_PLAYER_ACT.test(line.match(/^(\w+)/)?.[1] || '') || PER_PLAYER_SPECIAL.test(line);
+
+// Can a line that `hit` accepts (a per-player act by default: heal, items, money, a shop) be reached from `root` when flag `f` is
+// set (assume = true) or clear (false)?
 // A path-sensitive walk of the script text: goto / call with their returns, `goto_if_set` / `call_if_set` and their unset forms
 // decided by the assumption for `f` and forked for any other flag, every other condition forked, each `case` of a `switch`
 // forked with the fall-through kept. The difference between a service and a once-only gift: the nurse heals whether or not she
 // already mentioned the Gold Card, a gift giver only gives while its "received" flag is clear.
-function actReachable(root, f, assume) {
+function actReachable(root, f, assume, hit = isAct) {
   const seen = new Set();
   const work = [{ l: root, i: 0, st: [] }];
   for (let steps = 0; work.length && steps < 20000; steps++) {
@@ -370,7 +377,7 @@ function actReachable(root, f, assume) {
     seen.add(key);
     const line = body[w.i];
     const cmd = line.match(/^(\w+)/)?.[1] || '';
-    if (PER_PLAYER_ACT.test(cmd) || PER_PLAYER_SPECIAL.test(line)) return true;
+    if (hit(line)) return true;
     const next = { l: w.l, i: w.i + 1, st: w.st };
     if (cmd === 'end' || cmd === 'endscript' || cmd === 'gotostd') continue;
     if (cmd === 'return') { if (w.st.length) { const r = w.st[w.st.length - 1]; work.push({ l: r.l, i: r.i, st: w.st.slice(0, -1) }); } continue; }
@@ -406,10 +413,147 @@ function isService(label, a) {
   });
 }
 
-// kind 0 = a per-player service, 1 = trainer, 2 = shared story scene, 3 = a unique legendary's encounter (each player's own battle)
+// A switch (Pokemon Mansion's statues): a script whose whole effect on the story is one shared flag that it sets while clear and
+// clears while set. Nothing in it happens once, so it is no scene to run together: the flag is no "done" mark (a second press would
+// be "already done"), and whoever stands there presses it alone; the flag sync carries the switch to the partner. It keeps kind 0,
+// like a service. Not a switch: one that also writes a shared var or another shared flag, warps, battles or gives something (Mauville
+// Gym's floor switches write a var too).
+const GIVES = /^(?:give\w+|additem|addmoney|addcoins|addpc\w*|finditem|removeitem|takeitem|trade\w*)\b/;
+function isSwitch(label, a) {
+  const flags = [...new Set(a.flags)], f = flags[0];
+  if (flags.length !== 1 || a.trainer || a.vars || a.varWrite || a.warp || a.battle || a.acts || a.give) return false;
+  for (const l of a.reach) for (const line of labelBody.get(l)) {
+    const c = line.match(/^clearflag\s+(FLAG_\w+)/);
+    if (GIVES.test(line) || (c && c[1] !== f && isSharedFlag(c[1]))) return false;
+  }
+  const writes = (cmd) => (line) => line.match(/^(\w+)\s+(FLAG_\w+)/)?.[1] === cmd && line.match(/^\w+\s+(FLAG_\w+)/)[1] === f;
+  return actReachable(label, f, false, writes('setflag')) && !actReachable(label, f, true, writes('setflag'))
+    && actReachable(label, f, true, writes('clearflag')) && !actReachable(label, f, false, writes('clearflag'));
+}
+
+// ---- the mark that ends a scene ------------------------------------------------------------------------------------------
+// A scene's "done" flag must say that nothing shared is left to do in its script: the partner's game refuses a scene that is done.
+// A script may mark itself on its first talk and go on from its second one (Steven in Mossdeep's Space Center), so the flag it sets
+// first is not always the one that ends it. `runs` follows the script text from `start` (what is known of flags and vars when it
+// starts; the rest forks both ways) as the reader of lib/follow.lua does with the bytecode. It returns the states it can end in, and
+// whether some way writes a shared flag or var to a value it is not known to have.
+const NOT_KEPT = /^!|^VAR_(RESULT|FACING|LAST_TALKED|0x8|TEMP_|ITEM_ID)|^FLAG_(TEMP|DAILY)_/; // a daily flag is clear again tomorrow
+const num = (x) => (/^(0x[0-9A-Fa-f]+|\d+)$/.test(x) ? Number(x) : vals.get(x));
+const RUN_STEPS = 60000;
+function runs(root, start, objFlag) {
+  const ends = new Map(), seen = new Set(), work = [{ l: root, i: 0, st: [], k: start }];
+  let writes = null, steps = 0;
+  const keep = (k) => Object.fromEntries(Object.entries(k).filter(([n]) => !NOT_KEPT.test(n)).sort(([x], [y]) => (x < y ? -1 : 1)));
+  while (work.length) {
+    if (++steps > RUN_STEPS) return { ends: [...ends.values()], writes: writes ?? 'too long to read', cut: true };
+    const w = work.pop();
+    const body = labelBody.get(w.l) ?? commonBody.get(w.l);
+    const over = () => { const e = keep(w.k); ends.set(JSON.stringify(e), e); };
+    if (!body) { over(); continue; }
+    if (w.i >= body.length) { const n = labelNext.get(w.l); if (n) work.push({ ...w, l: n, i: 0 }); else over(); continue; }
+    const key = `${w.l}:${w.i}:${w.st.map((r) => `${r.l}:${r.i}`).join('>')}:${JSON.stringify(w.k)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const line = body[w.i], cmd = line.match(/^(\w+)/)?.[1] || '';
+    const args = line.slice(cmd.length).split(',').map((x) => x.trim()).filter(Boolean);
+    const next = { ...w, i: w.i + 1 };
+    const know = (n, v) => ({ ...next, k: { ...w.k, [n]: v } });
+    const forget = (n) => { const k = { ...w.k }; delete k[n]; return { ...next, k }; };
+    const to = (l, call, k = w.k) => ({ l, i: 0, st: call ? [...w.st, { l: w.l, i: w.i + 1 }] : w.st, k });
+    if (cmd === 'end' || cmd === 'endscript' || cmd === 'gotostd') { over(); continue; }
+    if (cmd === 'return') { if (w.st.length) { const r = w.st[w.st.length - 1]; work.push({ l: r.l, i: r.i, st: w.st.slice(0, -1), k: w.k }); } else over(); continue; }
+    if ((cmd === 'goto' || cmd === 'call') && args.length === 1) { work.push(to(args[0], cmd === 'call')); continue; }
+    let m = cmd.match(/^(goto|call)_if_(\w+)$/);
+    if (m) {
+      const l = args[args.length - 1], call = m[1] === 'call', c = m[2], n = args[0];
+      if ((c === 'set' || c === 'unset') && args.length === 2) {
+        const on = c === 'set' ? 1 : 0;
+        if (w.k[n] !== 1 - on) work.push(to(l, call, { ...w.k, [n]: on }));
+        if (w.k[n] !== on) work.push(know(n, 1 - on));
+        continue;
+      }
+      const v = w.k[n], x = num(args[1]);
+      if (args.length === 3 && x !== undefined && v !== undefined) {
+        const yes = { eq: v === x, ne: v !== x, lt: v < x, le: v <= x, gt: v > x, ge: v >= x }[c];
+        if (yes !== false) work.push(to(l, call));
+        if (yes !== true) work.push(next);
+        continue;
+      }
+      const eq = args.length === 3 && x !== undefined ? { ...w.k, [n]: x } : w.k;
+      work.push(to(l, call, c === 'eq' ? eq : w.k));
+      if (c === 'eq' && n === 'VAR_FACING' && x !== undefined) { // one `goto_if_eq` for each of the four sides leaves no way past them
+        const not = (w.k['!FACING'] ?? 0) | (1 << x);
+        if (not !== 0b11110) work.push({ ...next, k: { ...w.k, '!FACING': not } });
+        continue;
+      }
+      work.push(c === 'ne' ? { ...next, k: eq } : next);
+      continue;
+    }
+    if (cmd === 'switch') { work.push({ ...next, sw: args[0] }); continue; }
+    if (cmd === 'case') {
+      const v = w.k[w.sw], x = num(args[0]);
+      if (v === undefined || x === undefined || v === x) work.push(to(args[1], false, x !== undefined && w.sw ? { ...w.k, [w.sw]: x } : w.k));
+      if (v === undefined || v !== x) work.push(next);
+      continue;
+    }
+    if (cmd === 'setflag' || cmd === 'clearflag') {
+      const v = cmd === 'setflag' ? 1 : 0;
+      if (isSharedFlag(args[0]) && w.k[args[0]] !== v) writes ??= line;
+      work.push(know(args[0], v));
+      continue;
+    }
+    if (/^(setvar|addvar|subvar|copyvar|setorcopyvar|specialvar)$/.test(cmd)) {
+      const old = w.k[args[0]], x = num(args[1]);
+      const v = cmd === 'setvar' ? x : old === undefined || x === undefined ? undefined : cmd === 'addvar' ? old + x : cmd === 'subvar' ? old - x : undefined;
+      if (isSharedVar(args[0]) && (v === undefined || v !== old)) writes ??= line;
+      work.push(v === undefined ? forget(args[0]) : know(args[0], v));
+      continue;
+    }
+    if (cmd === 'removeobject') { const f = objFlag(args[0]); work.push(f ? know(f, 1) : next); continue; } // the game sets the object's own flag
+    for (const x of args) if (/^trainerbattle/.test(cmd) && /_EventScript_/.test(x) && labelBody.has(x)) work.push(to(x, false));
+    work.push(next);
+  }
+  return { ends: [...ends.values()], writes };
+}
+// The ways into a script on its map: a person (there while the flag that hides them is clear), a trigger tile (while its var has its
+// value), a sign. Returns what is known at each start.
+function waysIn(map, label) {
+  const list = [];
+  for (const o of map.object_events || []) if (o.script === label) list.push(/^FLAG_/.test(o.flag) ? { [o.flag]: 0 } : {});
+  for (const c of map.coord_events || []) if (c.script === label) list.push(/^VAR_/.test(c.var) && num(String(c.var_value)) !== undefined ? { [c.var]: num(String(c.var_value)) } : {});
+  if ((map.bg_events || []).some((b) => b.script === label)) list.push({});
+  return list;
+}
+// With flag f set by the script itself, what can a later run still write to the shared story? `left` is that
+// line, `ends` says that some way sets f and nothing is left after any of them. (Neither: the script is too long to follow.)
+function leftAfter(map, label, f) {
+  const objs = map.object_events || [];
+  const ways = waysIn(map, label);
+  let set = false;
+  for (const way of ways) {
+    const objFlag = (id) => {
+      const o = id === 'VAR_LAST_TALKED' ? objs.find((x) => x.script === label) : objs.find((x) => x.local_id === id) ?? objs[(num(id) ?? 0) - 1];
+      return o && /^FLAG_/.test(o.flag) ? o.flag : null;
+    };
+    for (const end of runs(label, { ...way, [f]: 0 }, objFlag).ends) {
+      if (end[f] !== 1) continue;
+      set = true;
+      for (const again of ways) {
+        if (Object.entries(again).some(([n, v]) => n in end && end[n] !== v)) continue; // that way in is closed: the person is gone, the tile's var moved on
+        const r = runs(label, { ...again, ...end }, objFlag);
+        if (r.writes) return { left: r.cut ? null : r.writes, ends: false };
+      }
+    }
+  }
+  return { left: null, ends: set };
+}
+
+// kind 0 = a per-player service or a switch, 1 = trainer, 2 = shared story scene, 3 = a unique legendary's encounter (each player's own battle)
 const oneTime = []; // { label, addr, flag, kind }
 const stats = { trainer: 0, story: 0, service: 0, own: 0, noAddr: 0, rematchOnly: 0 };
 const LEGEND_IDS = new Set(LEGEND_FLAGS.map((n) => C(n)));
+const switches = [];
+const goesOn = []; // scenes whose first flag does not end them
 const seenLabels = new Set();
 for (const d of readdirSync(mapsDir)) {
   const f = join(mapsDir, d, 'map.json');
@@ -422,10 +566,11 @@ for (const d of readdirSync(mapsDir)) {
     seenLabels.add(label);
     const a = analyse(label);
     const b = STORY.cases || STORY.services ? analyse(label, true) : a; // the longer reading: `case` followed, deeper
+    const toggles = isSwitch(label, b);
     let kind = 0; let flag = 0;
     if (a.trainer) {
       kind = 1; flag = TRAINER_FLAGS_START + C(a.trainer);
-    } else if (isService(label, b)) {
+    } else if (toggles || isService(label, b)) {
       kind = 0; flag = C(b.flags.find((n) => !/^FLAG_HIDE_/.test(n)) || b.flags[0]);
     } else if (a.flags.length || a.vars || (STORY.cases && (b.flags.length || b.vars))) {
       const w = a.flags.length || a.vars ? a : b; // the older reading decides the done flag of a row it already found
@@ -440,11 +585,22 @@ for (const d of readdirSync(mapsDir)) {
       // scene. The loader, the stub's table and Lua all read this one kind.
       const closer = w.flags.find((n) => LEGEND_IDS.has(C(n)) && !/^FLAG_HIDE_/.test(n));
       if (closer) { kind = 3; flag = C(closer); }
+      else if (real && syms.has(label)) {
+        const { left } = leftAfter(map, label, real);
+        if (left) { // it goes on after that flag: the flag that does end it, or no "done" flag at all
+          const all = [...new Set([...marks, ...b.flags.filter((n) => !presetFlags.has(n))])].filter((n) => !/^FLAG_NO_ROOM_/.test(n));
+          const good = all.filter((n) => n !== real && leftAfter(map, label, n).ends);
+          const end = good.find((n) => !/^FLAG_HIDE_/.test(n)); // (a HIDE_ flag comes and goes with the person)
+          flag = end ? C(end) : 0;
+          goesOn.push(`${label}: ${real} -> ${end ?? 'none'} (left: ${left})`);
+        }
+      }
     } else {
       if (a.rematchOnly) stats.rematchOnly++;
       continue;
     }
     if (!syms.has(label)) { stats.noAddr++; continue; }
+    if (toggles) switches.push(label);
     oneTime.push({ label, addr: sym(label), flag, kind, map: d, object: (map.object_events || []).some((o) => o.script === label), b });
     if (kind === 1) stats.trainer++; else if (kind === 0) stats.service++; else if (kind === 3) stats.own++; else stats.story++;
   }
@@ -837,5 +993,6 @@ if (headerPath) out.write(headerPath, h);
 
 const shared = (s) => [...s].filter((c) => c !== '0').length;
 console.log(`flags: ${FLAGS_COUNT} (${shared(flagPolicy.join(''))} shared); vars: ${shared(varPolicy.join(''))} shared of ${VARS_COUNT}`);
-console.log(`one-time: ${stats.trainer} trainers, ${stats.story} story, ${stats.service} services, ${stats.own} legendaries${stats.pick ? `, ${stats.pick} in a pick` : ''} (no address: ${stats.noAddr}, rematch only: ${stats.rematchOnly})`);
+console.log(`one-time: ${stats.trainer} trainers, ${stats.story} story, ${stats.service} services${switches.length ? ` (switches: ${switches.join(', ')})` : ''}, ${stats.own} legendaries${stats.pick ? `, ${stats.pick} in a pick` : ''} (no address: ${stats.noAddr}, rematch only: ${stats.rematchOnly})`);
+for (const l of goesOn) console.log(`  goes on after its first flag: ${l}`);
 process.exit(out.done(`gen-tables ${G.id}`));

@@ -8,7 +8,7 @@
 --   back (the joint save of the battery save while an older checkpoint is played: Store:set_back), top (Store:top),
 --   keys (the pair's secrets, newest first: Store:keys), nkeys (given and not answered yet), kt (when the last came) } },
 --   solo = { e }, hand = { e }, before = { newest first, at most BEFORE_KEEP }, alone = os.time() of the last native save made with no partner (newer than every checkpoint until a pair makes one) }   with e = { id, t (os.time()), zone, n (the joint save the game had), pre (true: "Autosave of <date>", the
---   game as it was before a load), from (a load: the KEY of the label it came from: "slot:3", "auto:<t>", "own", "some"; an old index holds the English words, read back by lib/coop.lua M.label_text), fp (the build that took it: lib/build.lua; absent in a
+--   game as it was before a load), from (a load: the KEY of the label it came from: "slot:3", "auto:<t>", "own", "some"; an old index holds the English words, read back by lib/coop.lua M.label_text), past (a load: the highest number a slot had then: Store:newest_of), fp (the build that took it: lib/build.lua; absent in a
 --   checkpoint of an older build), x (true: refused by this build, never offered or loaded again) }
 -- solo is the rolling autosave of "Play alone", hand its "Save now" (only the next one replaces it), before this device's game as it
 -- was right before a load replaced it (no partner's copy). The three share the ids solo-<n>. An index without hand or before reads as
@@ -104,7 +104,7 @@ end
 local function entry(e)
   if type(e) ~= "table" or not M.valid_id(e.id) then return nil end
   return { id = e.id, t = math.tointeger(e.t) or 0, zone = type(e.zone) == "string" and e.zone or "",
-    n = math.tointeger(e.n) or 0, pre = e.pre == true or nil, from = type(e.from) == "string" and e.from or nil,
+    n = math.tointeger(e.n) or 0, pre = e.pre == true or nil, from = type(e.from) == "string" and e.from or nil, past = math.tointeger(e.past),
     fp = build.clean(e.fp), x = e.x == true or nil,
     away = e.away == true or nil, apart = (e.away or e.apart) == true or nil }
 end
@@ -361,8 +361,9 @@ function Store:gc(gone)
   end
 end
 
+local function number(id) return tonumber(id:match("%d+$")) or 0 end
 -- An entry's number keeps the pair's counter ahead of it (ids the partner made count too)
-local function bump(d, e) d.seq = math.max(d.seq, tonumber(e.id:match("%d+$")) or 0) end
+local function bump(d, e) d.seq = math.max(d.seq, number(e.id)) end
 
 --- A new autosave of pair p: first in the history (an older entry of the same id leaves it), the oldest beyond AUTO_KEEP goes
 --- (never `keep`, the checkpoint a load is about to read: the "before a load" autosave would otherwise delete the save picked)
@@ -373,6 +374,10 @@ local function bump(d, e) d.seq = math.max(d.seq, tonumber(e.id:match("%d+$")) o
 function Store:add_auto(p, e, keep)
   local d, gone = self:pair(p), {}
   e = entry(e)
+  if e.from then
+    e.past = 0
+    for _, s in pairs(d.slots) do e.past = math.max(e.past, number(s.id)) end
+  end
   for i = #d.auto, 1, -1 do if d.auto[i].id == e.id then table.remove(d.auto, i) end end
   table.insert(d.auto, 1, e)
   bump(d, e)
@@ -684,8 +689,29 @@ function Store:announce(also)
   return out
 end
 
---- The pair both devices know with the newest entry here, and the first id of this device's list (history first: a loaded slot
---- goes on as the newest autosave although its id is older) that the partner has too. theirs: a partner's announce(). nil when
+--- The newest checkpoint of pair p among those in `set`: the first of the history, unless a slot was saved after it, told by its number,
+--- never by the device's clock, which can be set back. A loaded one goes on as the newest autosave although its number is older: only a
+--- slot past those there were at the load (`past`; an index without it has the times) comes after that.
+---@param p string pair id
+---@param set table<string, any> the ids that count
+---@return string|nil
+function Store:newest_of(p, set)
+  local best, at
+  for _, id in ipairs(self:ids(p)) do
+    if set[id] then
+      local e, k = self:find(p, id)
+      local seq = number(id)
+      if not best or k and (at.t and e.t > at.t or not at.t and seq > at.seq) then
+        local loaded = not k and e.from
+        best, at = id, { seq = loaded and e.past or seq, t = loaded and not e.past and e.t or nil }
+      end
+    end
+  end
+  return best
+end
+
+--- The pair both devices know with the newest entry here, and the newest id of this device's list (Store:newest_of) that the partner
+--- has too. theirs: a partner's announce(). nil when
 --- they share none.
 ---@param theirs table the partner's announce()
 ---@return string|nil pair id
@@ -696,12 +722,10 @@ function Store:common(theirs)
     if M.valid_pair(p) and type(ids) == "table" then
       local set = {}
       for _, id in ipairs(ids) do set[id] = true end
-      for _, id in ipairs(self:ids(p)) do
-        if set[id] then
-          local t = self:newest_t(p)
-          if not best or t > best_t or (t == best_t and p < best) then best, best_t, best_id = p, t, id end
-          break
-        end
+      local id = self:newest_of(p, set)
+      if id then
+        local t = self:newest_t(p)
+        if not best or t > best_t or (t == best_t and p < best) then best, best_t, best_id = p, t, id end
       end
     end
   end

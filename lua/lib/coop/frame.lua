@@ -38,6 +38,29 @@ function Coop:_coord_script(ptr)
   return false
 end
 
+-- sGlobalScriptContextStatus (pret script.c): 1 waiting, 2 no script; ScriptContext.mode 1 is bytecode, its scriptPtr at +8
+local SCRIPT_WAITING, SCRIPT_NONE, MODE_BYTECODE = 1, 2, 1
+local OP_END, OP_WAITSTATE, OP_RELEASEALL = 0x02, 0x27, 0x6B
+
+--- Every frame, before anything reads the script status: closes a script the game walked away from. A smashed rock's script does
+--- `special RockSmashWildEncounter; waitstate; releaseall; end`, and a wild battle returns to the field without resuming it (only a
+--- trainer's or a scripted battle does): the status stays "waiting" with the controls free until another script starts or the map
+--- reloads, so save checkpoints, Save now and the challenge rules would take the player for busy. Recognised strictly: waiting, the
+--- controls free, in the overworld, and a ROM script with nothing left but releaseall and end. A live script waits with the controls
+--- locked. The game itself cannot tell 1 from 2 (both run nothing; ScriptContext_Enable resumes whatever the status).
+function Coop:_leftover_script_tick()
+  local m = self.env.mem
+  if m.read8(A.sGlobalScriptContextStatus) ~= SCRIPT_WAITING or m.read8(A.sLockFieldControls) ~= 0 or not self.save:overworld() then
+    return
+  end
+  local ctx = A.sGlobalScriptContext
+  local at = m.read32(ctx + 8)
+  if m.read8(ctx + 1) ~= MODE_BYTECODE or at <= 0x08000000 or at >= 0x0A000000 then return end
+  if m.read8(at - 1) ~= OP_WAITSTATE or m.read8(at) ~= OP_RELEASEALL or m.read8(at + 1) ~= OP_END then return end
+  m.write8(A.sGlobalScriptContextStatus, SCRIPT_NONE)
+  self.env.log("a script the game left waiting (nothing left but its release): closed")
+end
+
 local HELD_KEYS = 0x2C -- struct Main's heldKeys
 local WAY_BACK = { { 0, -1, 0x40 }, { 0, 1, 0x80 }, { 1, 0, 0x10 }, { -1, 0, 0x20 } } -- facing 1 south .. 4 east: dx, dy, D-pad key
 
@@ -77,17 +100,7 @@ function Coop:_stub_collect_result()
       if p.obj == self.obj_id3 then self.obj_id3 = nil end
       if p.obj == self.obj_id4 then self.obj_id4 = nil end
     elseif p.cmd == mailbox.CMD.GIFT then
-      local g, res = table.remove(self.gift_q, 1), box:u8("CMD_RESULT")
-      self:_applied(g)
-      if g.msg.story then -- an item the story this game continues assumes (lib/reunite.lua)
-        self.env.log(string.format("story item: %d -> %d", g.msg.i, res))
-        if res ~= 2 then self:notify(gifts.story_text(g.msg.i, res, self:_names())) end
-      else
-        self.env.log(string.format("partner delivery: type %d, %d -> %d", g.msg.k, g.msg.i, res))
-        self:_once_got(g.msg, res)
-        local text = gifts.describe(g.msg, res, self:_names())
-        if text then self:notify(text) end
-      end
+      self:_gift_done(box:u8("CMD_RESULT"))
     elseif p.cmd == mailbox.CMD.BLOB then -- the blob sprite (see Coop:_blob_cmd)
       self.blobs[p.slot] = p.arg == 1 and box:u8("CMD_RESULT") == 0 and { sp = box:u8("CMD_OBJ"), obj = p.obj } or nil
       if p.arg == 1 and not self.blobs[p.slot] then self.blob_at[p.slot] = self.frame end -- no free sprite: asked again later
@@ -333,6 +346,13 @@ function Coop:_stub_lookup_ghosts()
   return { obj = obj, extra = extra, obj2 = obj2, extra2 = extra2, obj3 = obj3, extra3 = extra3, obj4 = obj4, extra4 = extra4 }
 end
 
+--- No ghost is drawn by a game that is not on screen (self.ghosts_shown, nil = shown), nor inside the Quest Log recap: it
+--- replays a past scene, where the partner's position of now has no place.
+---@return boolean
+function Coop:_ghosts_hidden()
+  return self.ghosts_shown == false or self:_ql_replaying()
+end
+
 --- Computes each ghost's target (stored in `gh`) and replays the partner's steps; sets self.replaying and self.replaying2.
 ---@param pos table the player's position this frame
 ---@param gh table the lookup from Coop:_stub_lookup_ghosts; gains r1, r2, v1, v2
@@ -340,7 +360,7 @@ function Coop:_stub_replay_ghosts(pos, gh)
   local obj, obj2 = gh.obj, gh.obj2
   -- each ghost's target on this map's grid (a partner on a connected map too) and the steps it replays (the trio's second ghost too)
   local r1, r2, v1, v2, src1, src2 = self:_ghost_targets(pos)
-  if self.ghosts_shown == false then r1, r2, src1, src2 = partner.target(r1, false), partner.target(r2, false), nil, nil end -- nothing to replay either
+  if self:_ghosts_hidden() then r1, r2, src1, src2 = partner.target(r1, false), partner.target(r2, false), nil, nil end -- nothing to replay either
   if partner.map_shifting(self.save:object(self.save:player_object_id()), pos) then
     self.replaying, self.replaying2 = true, true -- the objects are still on the old map's grid; the ghosts wait a frame
   else
@@ -369,10 +389,12 @@ end
 function Coop:_stub_pair_requests()
   local box = self.box
   -- pending trainer battle
-  local pb_on = self:_partner_ok() and 1 or 0
+  -- also with the partner's connection just dropped, for a trainer that waits for its word (Coop:_won_word)
+  local pb_on = (self:_partner_ok() or self.won_wait and self.frame < self.won_wait.till) and 1 or 0
   if box:u8("PB_ENABLED") ~= pb_on then box:set_u8("PB_ENABLED", pb_on) end
   if box:u8("PB_REQ") == 1 and not self.pb_request then self:_on_trainer_battle() end
   if box:u8("WB_REQ") == 1 and not self.pb_request then self:_on_wild_battle() end
+  if self.second then self:_second_wild() end
   local r = self.pb_request
   local go = self.duel_go
   if go and (r or self.frame > go.till) then
@@ -419,7 +441,7 @@ function Coop:_stub_pair_requests()
   return false
 end
 
---- Starts the next lend, heal, follow, lock-step or trade command.
+--- Starts the next lend, heal, door (lib/coop/doors.lua), follow, lock-step or trade command.
 ---@param pos table the player's position this frame
 ---@return boolean sent true when one was sent and the frame ends
 function Coop:_stub_start_command(pos)
@@ -428,6 +450,12 @@ function Coop:_stub_start_command(pos)
   if lc then
     box:send(lc)
     self.pending = lc
+    return true
+  end
+  local dc = self:_door_cmd(pos) -- before a story scene's walk: it goes through that door
+  if dc then
+    box:send(dc)
+    self.pending = dc
     return true
   end
   local sf = self:_follow_start(pos)
@@ -484,6 +512,34 @@ function Coop:_stub_roamer_command()
   return true
 end
 
+--- Whether the bag has no place for what the command c would add. Asked before c goes out: Radical Red's engine says yes on a full
+--- pocket and writes the item outside it (Save:bag_room; true on every other game, which answers it itself).
+---@param c table command
+---@return boolean
+function Coop:_no_room(c)
+  if c.cmd ~= mailbox.CMD.GIFT or c.arg ~= mailbox.GIFT.ADD then return false end
+  local function has(id) return id ~= 0 and (self.save:item_count(id) or 0) > 0 end
+  if c.gfx == 1 and (has(c.x) or has(c.y)) then return false end -- "only if they lack it": nothing is added
+  return not self.save:bag_room(c.x, c.obj)
+end
+
+--- The delivery at the head of the queue was answered: 0 given, 1 no room, 2 already here.
+---@param res integer
+function Coop:_gift_done(res)
+  local g = table.remove(self.gift_q, 1)
+  self:_applied(g)
+  self:_item_in(g.msg, res)
+  if g.msg.story then -- an item the story this game continues assumes (lib/reunite.lua)
+    self.env.log(string.format("story item: %d -> %d", g.msg.i, res))
+    if res ~= 2 and not (res == 1 and g.msg.late and g.msg.late > 1) then self:notify(gifts.story_text(g.msg.i, res, self:_names())) end
+  else
+    self.env.log(string.format("partner delivery: type %d, %d -> %d", g.msg.k, g.msg.i, res))
+    self:_once_got(g.msg, res)
+    local text = gifts.describe(g.msg, res, self:_names())
+    if text then self:notify(text) end
+  end
+end
+
 --- Sends the next queued effect, delivery or extras command.
 ---@return boolean sent true when one was sent and the frame ends
 function Coop:_stub_queued_command()
@@ -500,9 +556,15 @@ function Coop:_stub_queued_command()
   if g and g.c and (not self.seen or self.synced) and not self.cp_expect
     and (self:_free_for_pair() or g.c.cmd == mailbox.CMD.REMOVE_OBJ and self:_free_for_remove()) then
     local done = g.msg and gifts.once_flags(g.msg)
-    if done and self.save:flag(done) == 1 then -- this player already had theirs: nobody gets it twice
+    if self:_gift_here(g.msg) or self:_gift_over(g.msg) then
+      self:_applied(table.remove(self.gift_q, 1))
+      self:_item_in(g.msg, 2)
+      self.env.log(string.format("item %d not given twice", g.msg.i))
+    elseif done and self.save:flag(done) == 1 or g.msg and g.msg.had then -- this player already had theirs: nobody gets it twice
       self:_applied(table.remove(self.gift_q, 1))
       self.env.log(string.format("partner delivery: type %d, %d not given (already received)", g.msg.k, g.msg.i))
+    elseif g.msg and self:_no_room(g.c) then -- answered as the other games' engines do; waiting would hold every joint save
+      self:_gift_done(1)
     else
       box:send(g.c)
       self.pending = g.c
@@ -510,7 +572,10 @@ function Coop:_stub_queued_command()
     end
   end
   local ec = self.extras:plan(self:_free_for_pair(), self.frame) -- convenience and cheat commands
-  if ec then
+  if ec and self:_no_room(ec) then -- answered here as Emerald's engine answers it: told, kept or asked again by who asked
+    local text = self.extras:done(ec, 1, self.frame)
+    if text then self:notify(text) end
+  elseif ec then
     box:send(ec)
     self.pending = ec
     return true
@@ -549,8 +614,7 @@ function Coop:_stub_ghost_plan(pos, gh)
   local obj, extra, obj2, extra2 = gh.obj, gh.extra, gh.obj2, gh.extra2
   local obj3, extra3, obj4, extra4 = gh.obj3, gh.extra3, gh.obj4, gh.extra4
   local viewer = self.is_host and "host" or "guest"
-  -- a game that is not on screen draws no ghosts (the plan below then removes any it holds); self.ghosts_shown is nil = shown
-  local hide = self.ghosts_shown == false
+  local hide = self:_ghosts_hidden() -- the plan below then removes any it holds
   r1, r2 = self:_as_siblings(pos, r1), self:_as_siblings(pos, r2)
   local l1, l2 = self:_trio_looks(r1, r2, v1 or viewer, v2 or viewer) -- a trio: the avatar states its sprites can show
   local shown1 = not hide and self:_shown_remote(pos, l1, 1) or nil

@@ -119,6 +119,8 @@ const settled = {
   // The reference build resolves both (FireRed's own), so they are withheld: written false, as the committed data always had them.
   FldEff_PokecenterHeal: ['none', 'not applicable: the mod replays the Pokemon Center heal effect for the partner on the FireRed/LeafGreen ports only; this CFRU hack keeps GAME_SERVICES 0'],
   Task_PokecenterHeal: ['none', 'not applicable: the mod replays the Pokemon Center heal effect for the partner on the FireRed/LeafGreen ports only; this CFRU hack keeps GAME_SERVICES 0'],
+  FieldEffectStart: ['none', 'not applicable: the mod replays the Pokemon Center heal effect for the partner on the FireRed/LeafGreen ports only; this CFRU hack keeps GAME_SERVICES 0'],
+  sSpritePaletteTags: ['none', 'not applicable: the mod replays the Pokemon Center heal effect for the partner on the FireRed/LeafGreen ports only; this CFRU hack keeps GAME_SERVICES 0'],
   // the config carries this line (a hand edit of names.lua would differ from every regeneration)
   gDecorations: ['none', 'not on this game, guide decoration shops are Emerald-only'],
   // found in the image, kept off: the feed omits the names until the hack's own tables are read
@@ -126,7 +128,7 @@ const settled = {
   gTypeNames: ['none', 'not resolved for this hack, the feed omits type names until it is'],
 };
 // found in the image but written false (a private generator resolve): see each one's reason in `settled`
-export const withheld = ['ItemUseOutOfBattle_CannotUse', 'FldEff_PokecenterHeal', 'Task_PokecenterHeal', 'gNatureNamePointers', 'gTypeNames'];
+export const withheld = ['ItemUseOutOfBattle_CannotUse', 'FldEff_PokecenterHeal', 'Task_PokecenterHeal', 'FieldEffectStart', 'sSpritePaletteTags', 'gNatureNamePointers', 'gTypeNames'];
 const phaseByName = new Map([...Object.entries(byModule).flatMap(([p, ns]) => ns.map((n) => [n, p])),
   ...Object.entries(settled).map(([n, [p]]) => [n, p])]);
 // The tweak sites (Name+0xOFF, lib/tweaks.lua): FireRed's code is kept by CFRU almost everywhere, so a site is FireRed's address when the
@@ -310,6 +312,23 @@ function scriptFlagHits(img, op, flag, from, to) {
 const modeFlag = (flag) => (img) => {
   const s = scriptFlagHits(img, 0x29, flag, ...MODE_SPAN), c = scriptFlagHits(img, 0x2A, flag, ...MODE_SPAN);
   return s && c ? flag : `flag 0x${flag.toString(16)} is set ${s} and cleared ${c} times in the new-game scripts 0x0904F000..0x0904F900`;
+};
+// The bedroom's questions hide SAVE in the START menu with a flag (set first thing by the script at 0x0904EDD0), and the step on the
+// bedroom's stairs shows it again (0x0904F71E: clearflag, a goto to the next command, then its own trigger var set to 1)
+// The step is a trigger tile of the bedroom (map 4.1), on the warp to the ground floor: nobody leaves on foot without it
+const NO_SAVE = { flag: 0x91D, var: 0x511B, ask: 0x0904EDD0, step: 0x0904F71E, group: 4, map: 1 };
+const noSave = (what) => (img) => {
+  const u8 = (a) => img.u16(a) & 0xFF;
+  if (u8(NO_SAVE.ask + 5) !== 0x29 || img.u16(NO_SAVE.ask + 6) !== NO_SAVE.flag) return `the questions do not set flag 0x${NO_SAVE.flag.toString(16)}`;
+  if (u8(NO_SAVE.step) !== 0x2A || img.u16(NO_SAVE.step + 1) !== NO_SAVE.flag) return `the stairs do not clear flag 0x${NO_SAVE.flag.toString(16)}`;
+  if (u8(NO_SAVE.step + 8) !== 0x16 || img.u16(NO_SAVE.step + 9) !== NO_SAVE.var || img.u16(NO_SAVE.step + 11) !== 1) return `the stairs do not set var 0x${NO_SAVE.var.toString(16)} to 1`;
+  // the bedroom's header (gMapGroups 0x083526A8), its events (+4), and among the triggers (count +2, list +0xC, 16 bytes each: x, y,
+  // elevation, var, value, script) the step's, with a warp (count +1, list +8, 8 bytes each: x, y) on the same tile
+  const ev = img.u32(img.u32(img.u32(0x083526A8 + NO_SAVE.group * 4) + NO_SAVE.map * 4) + 4), tiles = img.u32(ev + 0xC), warps = img.u32(ev + 8);
+  const at = Array.from({ length: u8(ev + 2) }, (_, i) => tiles + i * 16).find((p) => img.u32(p + 12) === NO_SAVE.step && img.u16(p + 6) === NO_SAVE.var && img.u16(p + 8) === 0);
+  if (!at) return `map ${NO_SAVE.group}.${NO_SAVE.map} has no trigger tile for the stairs' step`;
+  if (!Array.from({ length: u8(ev + 1) }, (_, i) => warps + i * 8).some((p) => img.u32(p) === img.u32(at))) return "the step's tile is not the bedroom's stairs";
+  return NO_SAVE[what];
 };
 // the Exp. Share is the key item's toggle (its script at 0x088015C8: checkflag 0x906 first, then setflag / clearflag)
 const expShareFlag = (img) => {
@@ -997,6 +1016,12 @@ export const extraConsts = {
   RR_FLAG_EASY: { witness: { image: modeFlag(0x1033), what: 'Easy mode: set and cleared by the new-game scripts' } },
   RR_FLAG_HARDCORE: { witness: { image: modeFlag(0x1034), what: 'Hardcore mode: set and cleared by the new-game scripts' } },
   RR_FLAG_RESTRICTED: { witness: { image: modeFlag(0x103C), what: 'Restricted mode: set and cleared by the new-game scripts' } },
+  // each player's own (the RR_FLAG_ prefix keeps the flag out of the shared story, extStory below): lib/gamerules.lua shows SAVE again
+  // to a player who is out of the bedroom with the flag still set
+  RR_FLAG_NO_SAVE: { witness: { image: noSave('flag'), what: 'the START menu has no SAVE while it is set: set by the new-game questions, cleared by the step on the bedroom stairs' } },
+  RR_NO_SAVE_GROUP: { witness: { image: noSave('group'), what: 'the map group of the bedroom, the one place where RR_FLAG_NO_SAVE has a reason to be set' } },
+  RR_NO_SAVE_MAP: { witness: { image: noSave('map'), what: 'as RR_NO_SAVE_GROUP: its map number' } },
+  RR_VAR_NO_SAVE_DONE: { witness: { image: noSave('var'), what: 'the var of that step, shared story up to 0.1.0-alpha.4: lib/reunite.lua compares it as they do when one of them is in the room' } },
   RR_FLAG_RESTRICT_PLAYER: { witness: { image: modeFlag(0x10BE), what: "the player's move and ability restrictions (Restricted and Hardcore set it)" } },
   // the randomizer menu's choices (the same script span; each flag is set by "has been set / turned on" and cleared by "toggled off",
   // read from the texts that follow the setflag / clearflag in the span)
@@ -1073,6 +1098,7 @@ export const extraConsts = {
 
 export default {
   id: 'rr41', ref: 'fr0', closed: true, keep: true, target: 'Pokémon Radical Red 4.1',
+  giftMarks: { base: 'bpre' }, // lua/data/rr41/giftmarks.lua (a private generator)
   // Oak's lab rival: the rival takes the third ball in both games, as in FireRed (the CFRU reference 'fr0' keeps 'own'). The hack's
   // own scripts were moved to 0x0904xxxx but its 30 rival compares (VAR_STARTER_MON == 0-2) still sit in FireRed's script area, so the
   // scan names that range. VAR_COOP_RIVAL is FireRed's 0x40C2 (extraConsts).
@@ -1170,9 +1196,10 @@ export default {
     ],
   },
   extStory: { flags: { first: 0x900, count: 0x1000, own: ['RR_FLAG_'], exclude: [...[0x952, 0x953, 0x954].map((id) => ({ id, why: 'the Fighting Dojo\'s "already picked" flag and its balls\' own: each player picks for themselves (bpre\'s per-player dojo flags)' })), { id: 0x1043, why: 'Celadon\'s Pokémon Center: the hide flag its arrival script toggles for the aide; synced, a player alone was held at the door' }, { id: 0x900, why: 'the engine\'s own flag, read by 33 byte patterns and set by scripts around battles: synced, the first rival battle in Oak\'s lab never ended' }, { id: 0x915, why: 'set by 44 scripts and cleared by 11 around trainer battles, read by none: the engine\'s own battle toggle; synced, it kept a pair battle from ending' }, { id: 0x104E, why: 'set by 11 scripts right before a trainerbattle or a battle special and cleared by 10, checked by none, read by 7 literals of the engine: a battle toggle; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x90E, why: 'set by 32 scripts before a boss trainerbattle (15 of them right after 0x915), cleared and checked by none, read by 3 literals of the engine: a battle toggle; synced, the Whitney and Bugsy rows ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x104F, why: 'set by 3 scripts right before a trainerbattle (the Cinnabar quiz and the like), cleared and checked by none, read by 2 literals of the engine: a battle toggle like 0x104E; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x926, why: 'set by 17 script commands and cleared by 11, checked by none, read by 5 literals of the engine: a battle toggle like 0x915; synced, the two games ended Archer and Ariana\'s Heatran battle with it different (found by the story sweep)' }, { id: 0x1054, why: 'hides the follower placeholder (lid 20) in the Viridian PC; synced, a player taking his follower made the partner\'s game spawn a stray placeholder there' }, { id: 0x1055, why: '"a follower is out", read by the engine\'s map-load code to rebuild the follower; synced, the partner\'s next map change built a phantom follower (flags 0) from his own party lead that CFRU treats as blocking the Bike, Fly and Escape Rope' }] }, vars: { first: 0x5000, count: 0x200,
-    // the ground floor scenes of four Pokémon Centers on the first visit: an aide's gifts and talk, each player's own. As shared
+    // the bedroom stairs show SAVE again after the questions: as shared story the partner's step was this player's too, theirs never ran
+    // and SAVE stayed hidden for the whole game. And the ground floor scenes of four Pokémon Centers on the first visit: an aide's gifts and talk, each player's own. As shared
     // story they held a player alone in Viridian's center without one step
-    own: [{ id: 0x513B, why: 'Viridian: an aide\'s items' }, { id: 0x5128, why: 'Celadon: an egg' }, { id: 0x5149, why: 'Fuchsia: an egg' },
+    own: [{ id: NO_SAVE.var, why: 'the bedroom stairs: the step that gives the START menu its SAVE back' }, { id: 0x513B, why: 'Viridian: an aide\'s items' }, { id: 0x5128, why: 'Celadon: an egg' }, { id: 0x5149, why: 'Fuchsia: an egg' },
       { id: 0x513D, why: 'Indigo Plateau: the challenge rules' }] } },
   // Radical Red's own one-off wild encounters (a setwildbattle of a legendary or mythical species in an event script, e.g.
   // Victory Road 2F's Suicune) are unique legendaries too: their flags join the legend list. National numbers: the never-drawn list
@@ -1212,6 +1239,14 @@ export default {
   // everything that reads a CFRU table not yet located is refused with its reason (data/roms.lua lacks them)
   tweaksLight: {
     rate: { div: 1600, orig: [0x21C8, 0x00C9] },
+    // the wild tables by the hour. CFRU's GetCurrentMapWildMonHeader looks the map up here first and falls back to gWildMonHeaders, per
+    // map and per kind (land, water, rods, rock), only where the table of the hour has none: for these 83 maps FireRed's table is
+    // read at no hour. 17:00 to 03:59 the first, 04:00 to 16:59 the second. Its swarm table is empty (length 0 at 0x09166424)
+    // clock: the lookup takes the first table when either of two functions says so (night: 20:00 to 03:59; evening: 17:00 to 19:59) and
+    // else the second. Both read one byte, the hour of CFRU's gClock (0x03005EA0 + 6), which the game refreshes from the cartridge's
+    // clock once a second (0x090B8A30; VAR 0x5132 forces 8, 1 or 18). The generator runs both for every hour
+    wildMore: { fn: 0x090C3550, size: 0xBC, tables: [[0x09166428, 'evening and night'], [0x09166AB8, 'morning and day']],
+      clock: { hour: 0x03005EA6, first: [0x0908CC04, 0x0908CFDC] } },
     add: [
       { at: 0x08046340, orig: 0x0600, key: 'egg_hatch', map: { 200: 0x0640 }, what: 'TryProduceOrHatchEgg+0x7c' },
       { at: 0x08046342, orig: 0x0E00, key: 'egg_hatch', map: { 200: 0x0E40 }, what: 'TryProduceOrHatchEgg+0x7e' },
@@ -1236,9 +1271,12 @@ export default {
     // (Koga 68 before Sabrina 58, Giovanni's row 350 is FireRed's own 50); the ninth entry (after eight badges) repeats the last
     boss: { ids: LEADER_IDS, party: 36, n: 32, mon: 16, lvl: 2 },
     species: { base: 0x097B98EC, bytes: 0x1C, at: 8, n: 1376, backup: 0x3000 },
+    // wild_level / wild_scaled write the level bytes of gWildMonHeaders and of the two tables by the hour (wildMore): 4533 slots, 9066
+    // bytes of originals, more than lib/tweaks.lua's block at 0x0800 (which lies over rnd_evos here). They take the free run behind
+    // trainer_ai's block, which moves down from 0xB200 to make room (0xAB00..0xB69B; wild_level 0xB700..0xDA69; the siblings' pages
+    // start at 0xE000). The app does not offer the two rules yet (data/roms.lua lacks them): no check in the game has proven them
+    backup: { wild: 0xB700, ai: 0xAB00 },
     off: {
-      wild_level: "Radical Red wiped FireRed's gWildMonHeaders (0xFF) and its lookup is CFRU code not found (GetCurrentMapWildMonHeaderId is FireRed's, still pointing at the wiped table)",
-      wild_scaled: "as wild_level: the wild table is not located",
       trade_evo: "the evolution table gEvolutionTable is CFRU's own and not located yet",
       hm_forget: "IsHMMove2 and IsMoveHm are CFRU's own code in Radical Red (thunks), not FireRed's",
       tm_reusable: "Task_LearnedMove was rewritten by CFRU: FireRed's site is not there",
@@ -1273,6 +1311,10 @@ export default {
       // the national number of species id s at (s - 1) * 2 (sSpeciesToNationalPokedexNum): the base forms (the first id of each number)
       // make the draw pool; the forms and megas after them keep their number and stay out of it
       national: 0x098218F0,
+      // the level-up lists (CFRU's pointer table, a pointer per species to { u16 move, u8 level } until level 0xFF): read, not written
+      // (rnd_moves is absent), to give a replaced trainer Pokémon with hand-written moves its own; the backup of those moves (767
+      // Pokémon x 4 x u16 = 6136 bytes) has an offset of its own
+      learnsets: 0x0980175C, trainerMovesBackup: 0xE600,
       // the draw's types: CFRU keeps FireRed's 0-17 (9 is ???) and adds Fairy 23
       types: [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 23],
       // abilities (u8 at +22 and +23; the hidden one at +26 is left as it is): the draw takes the ids real species hold, but Wonder
@@ -1286,9 +1328,9 @@ export default {
       legendDex: [...LEGEND_CFRU, 772, 773, 793, 794, 795, 796, 797, 798, 799, 803, 804, 805, 806, 808, 809, 888, 889, 890, 891, 892, 893, 894,
         895, 896, 897, 898, 905, 1001, 1002, 1003, 1004, 1007, 1008, 1009, 1010, 1014, 1015, 1016, 1017, 1024, 1025],
       // backups (lib/tweaks.lua; the free blocks of.md's rr41 row: money 0x0200, prices 0x1800, MARK 0x1F00,
-      // trainer levels 0x2000, catch 0x3000, trainer_ai 0xB200): each table in 0x100 blocks of its own
-      backup: { rnd_starters: 0x0000, rnd_evos: 0x0800, rnd_types: 0x3600, rnd_abilities: 0x4100, rnd_stats: 0x4C00, rnd_wild: 0x6D00,
-        rnd_trainers: 0x8000, rnd_items: 0x9000 },
+      // trainer levels 0x2000, catch 0x3000, trainer_ai 0xB200, the siblings' pages 0xE000): each table in 0x100 blocks of its own
+      backup: { rnd_starters: 0x0000, rnd_evos: 0x0800, rnd_types: 0x3600, rnd_abilities: 0x4100, rnd_stats: 0x4C00,
+        rnd_trainers: 0x6D00, rnd_wild: 0x8000, rnd_items: 0xA400 }, // rnd_wild: 4533 slots with the two tables by the hour (wildMore)
       // the options CFRU's tables do not carry for the mod (lib/randomizer.lua ABSENT: forced off here, coop.off_here() lists them)
       absent: {
         rnd_moves: "Radical Red's level-up lists (CFRU's pointer table at 0x0980175C, 3-byte entries) hold 18429 moves: their originals need 36.9 KB, more than the free backup blocks",

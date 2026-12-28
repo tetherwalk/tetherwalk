@@ -27,6 +27,11 @@ static func detect(patch: PackedByteArray) -> String:
 	return ""
 
 
+## The CRC-32 of the original a UPS or BPS patch was made for (both end with it); -1 when the format does not name its original.
+static func source_crc(patch: PackedByteArray) -> int:
+	return patch.decode_u32(patch.size() - 12) if detect(patch) in ["ups", "bps"] and patch.size() >= 16 else -1
+
+
 static func apply(rom: PackedByteArray, patch: PackedByteArray) -> Dictionary:
 	var fmt := detect(patch)
 	var r: Dictionary

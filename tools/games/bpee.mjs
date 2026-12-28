@@ -125,6 +125,9 @@ const syms = {
   // the Pokemon Center nurse's heal effect (field_effect.c), replayed on the partner's screen (patches/games/emerald.c svc_tick);
   // m4aMPlayContinue/gMPlayInfo_BGM resume the music a cancelled replay stopped
   FldEff_PokecenterHeal: true, Task_PokecenterHeal: true, m4aMPlayContinue: true, gMPlayInfo_BGM: false,
+  // the replay starts through the engine's field effect script, which loads the effect's sprite palettes first; the palette
+  // tags are what npc-animation-sync reads
+  FieldEffectStart: true, sSpritePaletteTags: false,
   // the surf blob under the partner's ghost, the game's own field effect (patches/coop.c CMD_BLOB); Lua tells a blob
   // sprite by its callback (lib/coop.lua _ghost_blob)
   FldEff_SurfBlob: true, gFieldEffectArguments: false, DestroySprite: true, UpdateSurfBlobFieldEffect: true,

@@ -9,6 +9,7 @@ const Ups := preload("res://patch_ups.gd")
 const Bps := preload("res://patch_bps.gd")
 const RomLibrary := preload("res://rom_library.gd")
 const HackLibrary := preload("res://hack_library.gd")
+const ModifiedLibrary := preload("res://modified_library.gd")
 const BetaScope := preload("res://beta_scope.gd")
 
 const SIZE := 16777216
@@ -397,6 +398,112 @@ func _init() -> void:
 	var unknown_add := hl.add_patch(lib, unk_file)
 	ok("disk_unknown_hack_refused_and_nothing_stored", unknown_add.has("error") and "is not supported" in unknown_add.error
 		and not DirAccess.dir_exists_absolute(hl.patches_dir) and not DirAccess.dir_exists_absolute(hl.index_dir), str(unknown_add))
+	# every refusal says why and what to do next
+	ok("disk_unknown_hack_names_what_the_app_plays", str(rec.name) in str(unknown_add.error), str(unknown_add))
+	var cut_file := tree.path_join("cut.bps")
+	var cf := FileAccess.open(cut_file, FileAccess.WRITE)
+	cf.store_buffer(bps.patch.slice(0, bps.patch.size() - 3))
+	cf.close()
+	var cut_add := hl.add_patch(lib, cut_file)
+	ok("disk_damaged_patch_says_what_to_do", cut_add.get("reason", "") == "bad_patch" and "download the patch again" in str(cut_add.get("why", "")), str(cut_add))
+	# a UPS or BPS cut short is told so itself, never only the general refusal: its checksum is read before its original
+	var cut_ups := tree.path_join("cut.ups")
+	var cuf := FileAccess.open(cut_ups, FileAccess.WRITE)
+	cuf.store_buffer(ups.patch.slice(0, ups.patch.size() - 3))
+	cuf.close()
+	var cut_ups_add := hl.add_patch(lib, cut_ups)
+	ok("disk_damaged_ups_says_why", cut_ups_add.get("reason", "") == "bad_patch" and "checksum does not match" in str(cut_ups_add.get("why", ""))
+		and "download the patch again" in str(cut_ups_add.get("why", "")), str(cut_ups_add))
+	var text_file := tree.path_join("notes.bps")
+	var nf := FileAccess.open(text_file, FileAccess.WRITE)
+	nf.store_string("not a patch at all")
+	nf.close()
+	var text_add := hl.add_patch(lib, text_file)
+	ok("disk_not_a_patch_says_what_to_choose", "IPS, UPS or BPS patch file" in str(text_add.get("why", "")), str(text_add))
+	var other_rom := tree.path_join("another.gba")
+	var of := FileAccess.open(other_rom, FileAccess.WRITE)
+	of.store_buffer(wrong)
+	of.close()
+	var other_lib := RomLibrary.new()
+	other_lib.dir = tree.path_join("roms-other")
+	other_lib.saves_dir = tree.path_join("saves-other")
+	other_lib.validator = func(_d: PackedByteArray) -> String: return ""
+	other_lib.import_file(other_rom)
+	var known_rec: Dictionary = rec.duplicate()
+	known_rec.patch_sha1 = RomLibrary.sha1_of(bps.patch)
+	var hl2 := HackLibrary.new()
+	hl2.patches_dir = tree.path_join("patches-other")
+	hl2.index_dir = tree.path_join("hacks-other")
+	hl2.hacks = [known_rec]
+	# the ROM in that library is another original of the app, as every ROM a player has added is: one that is in no list is refused
+	# before the patch is read, and nothing says what the patch was made for
+	var another := {"code": str(base.code), "revision": 0, "sha1": RomLibrary.sha1_of(wrong), "name": "Another original", "crc": Util.crc32(wrong)}
+	hl2.bases = [another, base]
+	var other_add := hl2.add_patch(other_lib, patch_file)
+	ok("disk_patch_for_another_rom_names_the_one_it_needs", other_add.get("reason", "") == "other_rom" and other_add.get("needs", "") == base.name, str(other_add))
+	# a UPS or BPS names its original by CRC-32: one the app supports is named and offered, whatever hack the patch is
+	var first := base.duplicate()
+	first["crc"] = Util.crc32(rom)
+	hl2.bases = [another, first]
+	hl2.hacks = [rec]
+	var missing := hl2.add_patch(other_lib, unk_file)
+	ok("disk_patch_for_a_missing_original_names_it", missing.get("needs", "") == base.name and not missing.has("why"), str(missing))
+	var for_another := tree.path_join("for-another.bps")
+	var af := FileAccess.open(for_another, FileAccess.WRITE)
+	af.store_buffer(make_bps(wrong).patch)
+	af.close()
+	var have_add := hl.add_patch(lib, for_another) # every original the app plays is in: nothing to add, only another patch
+	ok("disk_patch_for_another_rom_with_the_original_added_asks_for_the_patch", have_add.get("reason", "") == "other_rom"
+		and not have_add.has("needs") and "patch file" in str(have_add.get("why", "")), str(have_add))
+	# the same when every hack's original is in and the patch is for another supported game: the player has the first, not the second
+	var second := {"code": str(base.code), "revision": 1, "sha1": RomLibrary.sha1_of(wrong), "name": "Second game", "crc": Util.crc32(wrong)}
+	hl.bases = [base, second]
+	var for_second := hl.add_patch(lib, for_another)
+	ok("disk_patch_for_a_supported_game_not_added_offers_it", for_second.get("needs", "") == "Second game" and not for_second.has("why"), str(for_second))
+	# never a game the player already has, whatever failed: a patch that names the stored original but another size
+	var odd := bytes("BPS1")
+	for v in [1024, 1024, 0]:
+		odd.append_array(vint(v))
+	var odd_file := tree.path_join("odd-size.bps")
+	var od := FileAccess.open(odd_file, FileAccess.WRITE)
+	od.store_buffer(with_crcs(odd, first.crc, 0))
+	od.close()
+	hl.bases = [first]
+	var odd_add := hl.add_patch(lib, odd_file)
+	ok("disk_patch_never_names_a_game_already_added", odd_add.get("reason", "") == "other_rom" and not odd_add.has("needs")
+		and "patch file" in str(odd_add.get("why", "")), str(odd_add))
+	# the same when the stored ROM itself is not taken as an original any more
+	hl.bases = [second]
+	var untaken := hl.add_patch(lib, for_another)
+	ok("disk_patch_over_an_untaken_copy_adds_nothing", untaken.get("reason", "") == "other_rom" and not untaken.has("needs")
+		and "patch file" in str(untaken.get("why", "")), str(untaken))
+	# a supported game that no hack of the app is made on is still worth offering: once it is added, a patch over it that the app does
+	# not know is taken as a modified game (screens/rom_screen.gd, modified_library.gd), not refused
+	var emerald := make_rom()
+	for i in 4:
+		emerald[0xAC + i] = "BPEE".unicode_at(i)
+	emerald[0xB2] = 0x96
+	var em := {"code": "BPEE", "revision": 0, "sha1": RomLibrary.sha1_of(emerald), "name": "Made-up Emerald", "crc": Util.crc32(emerald)}
+	var em_gba := tree.path_join("emerald.gba")
+	var em_bps := tree.path_join("on-emerald.bps")
+	for made in [[em_gba, emerald], [em_bps, make_bps(emerald).patch]]:
+		var ef := FileAccess.open(made[0], FileAccess.WRITE)
+		ef.store_buffer(made[1])
+		ef.close()
+	var em_lib := RomLibrary.new()
+	em_lib.dir = tree.path_join("roms-emerald")
+	em_lib.saves_dir = tree.path_join("saves-emerald")
+	em_lib.validator = func(_d: PackedByteArray) -> String: return ""
+	em_lib.import_file(picked) # some ROM is in, not this patch's
+	hl.bases = [base, em]
+	var unadded := hl.add_patch(em_lib, em_bps)
+	ok("disk_patch_over_a_game_with_no_hack_names_it", unadded.get("needs", "") == em.name, str(unadded))
+	em_lib.import_file(em_gba)
+	var after := hl.add_patch(em_lib, em_bps)
+	var mods := ModifiedLibrary.new(em_lib)
+	mods.offered = [em]
+	ok("disk_and_once_added_it_is_a_modified_game", after.get("reason", "") == "unsupported_hack" and mods.patch_candidates(em_bps).size() == 1, str(after))
+	hl.bases = [base]
 	var t1 := Time.get_ticks_msec()
 	var added := hl.add_patch(lib, patch_file)
 	ok("disk_known_hack_added", added.has("sha1") and added.sha1 == out_sha and added.new, str(added))
@@ -407,10 +514,13 @@ func _init() -> void:
 	ok("disk_adding_twice_is_not_new", not hl.add_patch(lib, patch_file).new)
 	var biggest := 0
 	var derived := false
+	# The only other big files: the ROMs this check brought in and the libraries' copies of them, each at its own path and still that ROM
+	var roms := [base.sha1, another.sha1, em.sha1]
+	var rom_files := [picked, lib.rom_path(base.sha1), other_rom, other_lib.rom_path(another.sha1), em_gba, em_lib.rom_path(base.sha1), em_lib.rom_path(em.sha1)]
 	for f in all_files(tree):
 		var sz := FileAccess.get_file_as_bytes(f).size()
-		if f.ends_with("original.gba") or f.ends_with(base.sha1 + ".gba"):
-			continue # the player's own file and the library's copy of it
+		if rom_files.has(f) and roms.has(file_sha1(f)):
+			continue
 		if f == hl.cache_path(out_sha) or f == ProjectSettings.globalize_path(hl.cache_path(out_sha)):
 			continue # The one derived file there is, the patched-image cache inside the hacks folder
 		biggest = maxi(biggest, sz)

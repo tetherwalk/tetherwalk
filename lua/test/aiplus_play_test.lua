@@ -490,6 +490,17 @@ local function capable_over_rr41(strip)
 end
 
 
+-- Radical Red has the level and nobody gets it without picking it: the rules a new game starts with never ask for it, the Extreme level does
+function T.radical_red_has_extreme_plus_and_starts_without_it()
+  local ok, cap = capable_over_rr41(false)
+  assert(ok and cap == true, "the game can play it")
+  local pair = { id = 0 }
+  assert(not play.wanted(r({}), pair, cap), "a new game's rules")
+  assert(not play.wanted(r({ ai_level = "hard" }), pair, cap), "the level below")
+  assert(play.wanted(r({ ai_level = "extreme" }), pair, cap), "picked")
+  assert(not play.wanted(r({ ai_level = "extreme", ai_plus = false }), pair, cap), "picked, its switch off")
+end
+
 for _, name in ipairs({ "s1_wanted_solo_is_a_plain_single_trainer_battle_and_nothing_else", "s1_coop_plays_extreme_plus_in_a_solo_single_battle_and_lets_go",
   "s1_coop_leaves_every_other_solo_battle_to_the_game", "s1_the_extreme_step_mixes_the_search_into_a_solo_single_battle_from_the_singles_row" }) do
   local f = assert(T[name], name)

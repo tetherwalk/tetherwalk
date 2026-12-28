@@ -9,10 +9,9 @@
 // Invented memory setup (it does not exist in the game): each player's Pokémon (givePokemon; A with a fainted one
 // in slot 1, which must not come in), Route 101's opening scene marked as done, the test warp to Route 101 (warpVia) and, in (3), the outbreak written into A's save
 // (SaveBlock1, outbreak* fields, probability 100). Single sections: COOP_P17=1,2,3
-import { readFileSync } from 'node:fs';
-import { fontWidths } from '../../tools/text-width.mjs';
+import { wayOutArm, wayOut } from '../lib/way-out.mjs';
 import { Duo } from '../lib/duo.mjs';
-import { KEY, ROM } from '../lib/emu.mjs';
+import { KEY } from '../lib/emu.mjs';
 import { A, MON, BM, dexBase, nationalOf, DEX_BYTES, inOverworld, givePokemon, warpVia, setVar, pos, posStr, battleMons, BATTLERS_COUNT, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
 import { chooseMove, waitTurn, turnSelect, pairState, strong, ACTION_CURSOR, MOVE_CURSOR, GROWL, TACKLE } from './pair-battle-switches.mjs';
 import { sym, PLACE, K, SPECIES, FAMILY, REC } from '../lib/addr.mjs';
@@ -76,9 +75,10 @@ export async function bothToRoute101(d, walker = d.A) {
 }
 // `e` walks through the grass (4 tiles right and left) until an encounter: the pair battle starts or
 // the game leaves the world. Returns the legs walked or -1.
-export async function encounter(d, e, maxLegs = 150) {
+export async function encounter(d, e, maxLegs = 150, first = 'RIGHT') {
+  const back = first === 'RIGHT' ? 'LEFT' : 'RIGHT';
   for (let i = 0; i < maxLegs; i++) {
-    await d.walk(e, i % 2 ? 'LEFT' : 'RIGHT', 4);
+    await d.walk(e, i % 2 ? back : first, 4);
     if ((await pairState(e)) !== 'nil' || !(await inOverworld(e))) return i;
   }
   return -1;
@@ -141,53 +141,6 @@ const waitTurnVs = async (d, seen, max) => {
   }, { max });
   await d.step(90);
   return r >= 0;
-};
-
-
-// The versus screen's outcome word (FRLG: Huida / Capturado / Derrota). The fix draws it on window 21 (the native non-draw branch uses 22 or 23) (B_WIN_VS_OUTCOME_DRAW,
-// 8x2 tiles, 4 bits per pixel); a per-frame callback measures the width in pixels of the ink in that window's bitmap
-// (gWindows[21].tileData, pret's gWindows at 0x020204b4 on every FireRed / LeafGreen build) and keeps every width it saw.
-// The word's expected width is the sum of its glyph widths read from the ROM (tools/text-width.mjs), the ink is 1 to 3 px
-// narrower or wider: "Huida" 28 px against the false "Derrota" 39 px, in the same window.
-const GWINDOWS = 0x020204b4, VS_WINDOW = 21, VS_WIN_LEFT = 22, VS_WIN_RIGHT = 23;
-const vsWordArm = async (e) => {
-  if (FAMILY !== 'frlg') return;
-  await e.lua(`_vsw = {}; _vsok = true
-    callbacks:add("frame", function()
-      for _, id in ipairs({${VS_WINDOW}, ${VS_WIN_LEFT}, ${VS_WIN_RIGHT}}) do
-        local w = ${GWINDOWS} + id * 12
-        local data = emu:read32(w + 8)
-        if data >= 0x02000000 and data < 0x03000000 then
-          local cols = (id == ${VS_WINDOW}) and 8 or emu:read8(w + 3)
-          local rows = emu:read8(w + 4)
-          if id == ${VS_WINDOW} and (cols ~= 8 or rows ~= 2) then _vsok = false
-          elseif cols * rows > 0 and cols * rows <= 32 then
-            local cnt, px = {}, {}
-            for t = 0, cols * rows - 1 do for r = 0, 7 do for c = 0, 3 do
-              local b = emu:read8(data + t * 32 + r * 4 + c)
-              for h = 0, 1 do local v = (h == 0) and (b & 15) or (b >> 4); local x = (t % cols) * 8 + c * 2 + h
-                px[#px + 1] = {x, v}; cnt[v] = (cnt[v] or 0) + 1 end
-            end end end
-            local bg, best, minx, maxx = 0, -1, 999, -1
-            for v, n in pairs(cnt) do if n > best then bg, best = v, n end end
-            for _, q in ipairs(px) do if q[2] ~= bg then if q[1] < minx then minx = q[1] end if q[1] > maxx then maxx = q[1] end end end
-            if maxx >= 0 then _vsw[id .. ":" .. (maxx - minx + 1)] = true end
-          end
-        end
-      end
-    end)`);
-};
-// -> { ok, centre: ink widths seen on window 21, sides: "id:width" seen on the win/lose windows 22 and 23 }
-const vsWordGet = async (e) => {
-  const ok = await e.lua('return tostring(_vsok)'), s = await e.lua('local t = {}; for k in pairs(_vsw or {}) do t[#t + 1] = k end; table.sort(t); return table.concat(t, ",")');
-  const all = s.split(',').filter(Boolean);
-  return { ok: ok === 'true', centre: all.filter((x) => x.startsWith('21:')).map((x) => Number(x.slice(3))), sides: all.filter((x) => !x.startsWith('21:')) };
-};
-// FRLG per language: the word for "ran" (the game's charset letters, e acute as 0x1b)
-const RAN_WORD = { rr41: 'Fled', bpre: 'Fled', bpre1: 'Fled', bprs: 'Huida', bprf: 'Fuite', bprd: 'Flucht', bpri: 'Fuga' };
-const wordPx = (word) => {
-  const w = fontWidths(readFileSync(ROM));
-  return [...word].reduce((n, c) => n + w[/[A-Z]/.test(c) ? 0xbb + c.charCodeAt(0) - 65 : 0xd5 + c.charCodeAt(0) - 97], 0);
 };
 
 // Emerald: the game has no link versus screen; the end of a pair battle is the battle text box. A per-frame callback keeps every
@@ -293,7 +246,7 @@ export default async function (t, states) {
       t.check('(1) the turn ends and the selection returns', back >= 0, back >= 0 ? '' : await d.diag());
       await d.step(90);
 
-      await vsWordArm(d.A); await vsWordArm(d.B); await emMsgArm(d.A); await emMsgArm(d.B);
+      await wayOutArm(d.A); await wayOutArm(d.B); await emMsgArm(d.A); await emMsgArm(d.B);
       const rounds = await runBy(d, d.A, 0);
       const r = [await last(d.A), await last(d.B)], m1 = [await money(d.A), await money(d.B)];
       const pA = await party(d.A), pB = await party(d.B);
@@ -313,10 +266,9 @@ export default async function (t, states) {
           (!en || ['A', 'B'].every((k) => msgs[k].some((m) => /got away/i.test(m)))), JSON.stringify(msgs));
       }
       if (FAMILY === 'frlg') {
-        const word = RAN_WORD[REC.id.replace(/^bpg/, 'bpr')], px = wordPx(word), w = [await vsWordGet(d.A), await vsWordGet(d.B)];
-        t.check(`(1) versus screen after RUN: the outcome word is "${word}" (${px} px), not a false "Derrota", in both games`,
-          w.every((x) => x.ok && x.centre.length > 0 && x.centre.every((y) => Math.abs(y - px) <= 3) && x.sides.length === 0),
-          `expected ~${px} px; ink widths on window 21: A ${w[0].centre}, B ${w[1].centre}; on the win/lose windows 22 and 23 (the native word): A [${w[0].sides}], B [${w[1].sides}]${w.every((x) => x.ok) ? '' : '; window 21 is not 8x2: gWindows moved'}`);
+        const w = [await wayOut(d.A), await wayOut(d.B)];
+        t.check('(1) after RUN both games go straight back to the world: no link end screen, so no false "Defeat" on it',
+          w.every((x) => x.done && x.screen <= 2), `A ${w[0].out} frames, ${w[0].screen} on that screen; B ${w[1].out}, ${w[1].screen}`);
       }
     } finally { await d.close(); }
   }

@@ -323,6 +323,31 @@ function T.a_stranger_that_names_the_pair_as_the_host_is_given_nothing()
   assert(print_of(disks[2], p) == was, "nothing of the pair was touched")
 end
 
+-- A refused save gives the reason there is: the partner there but not shown yet, or silent, is not "play with your partner"
+function T.a_refused_save_says_why_while_the_partner_is_there()
+  local disks = friends(2)
+  local w = world(2)
+  w.app(1, disks[1]); w.app(2, disks[2])
+  w.lose = function(msg) return msg.t == "kv" end -- the host's proof does not arrive
+  w.meet()
+  w.frames(30)
+  local host, guest = w.c[1], w.c[2]
+  local ids = host:saves_view()
+  assert(host.partner_present and not host:_pp_proved() and ids.apart == "unproved" and not ids.together, "there, not shown yet")
+  for _, c in ipairs({ host, guest }) do
+    local ok, why = c:cp_save(1)
+    assert(ok == false and why == "slots save both games: your partner is not confirmed yet", tostring(why))
+  end
+  host.peer_silent = true
+  local ok, why = host:cp_save(1)
+  assert(ok == false and why == "slots save both games: your partner's game is not answering", tostring(why))
+  assert(host:saves_view().apart == "silent")
+  host.peer_silent, host.partner_present = false, false
+  ok, why = host:cp_save(1)
+  assert(ok == false and why == "slots save both games: play with your partner", tostring(why))
+  assert(host:saves_view().apart == nil, "alone: the screen keeps its own words")
+end
+
 -- A host that skips the proof and just says which pair it is, asks for a save, a load and a file of it
 function T.a_host_that_goes_on_without_the_proof_is_not_obeyed()
   local disks, p = friends(2)

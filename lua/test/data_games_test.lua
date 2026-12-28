@@ -109,7 +109,7 @@ local function entry_script_loads_and_installs(id)
         assert(env.mem.readRange(h[3], 4) ~= orig and env.mem.read16(h[3]) & 0xF800 == 0xF000, "bl hook " .. h[1])
       end
     end
-    assert(words == 7)
+    assert(words == 10)
     assert(env.mem.read32(mailbox.ADDR) == mailbox.MAGIC)
     -- The rival's walk list (16 bytes) is free ROM no other part of the patch writes: not the stub image (LeafGreen's stub
     -- reached the top of its region), not the one-time table, not the step-back scripts
@@ -126,6 +126,27 @@ local function entry_script_loads_and_installs(id)
   console, emu, callbacks, socket, coop = saved_globals.console, saved_globals.emu, saved_globals.callbacks, saved_globals.socket,
     saved_globals.coop
   assert(ok, err)
+end
+
+-- A symbol asked for in tools/games/bpre.mjs reaches every Kanto game: the stub compiles an optional part only where its symbols
+-- are, so a game left out of a regeneration loses a fix with nothing said (the eight translations missed close_again's).
+function T.every_kanto_game_has_the_same_addresses()
+  local ref = data("symbols", "bpre").addr
+  for id in pairs(GAMES) do
+    local own = data("symbols", id).addr
+    for name in pairs(ref) do assert(own[name], id .. " lacks " .. name) end
+    for name in pairs(own) do assert(ref[name], id .. " has an address of its own: " .. name) end
+  end
+end
+
+-- What the cable needs to carry a whole block in a frame (patches/coop_pair_battle.h cable_more): a folder without it keeps the
+-- engine's one command a frame, with no other sign than a slow start
+function T.every_kanto_cable_carries_whole_blocks()
+  local names = { "LinkMain2", "LinkCB_BlockSendBegin", "LinkCB_BlockSend", "gLinkCallback", "gLinkStatus", "sLinkOpen", "gBlockReceivedStatus" }
+  for _, id in ipairs({ "bpre", "bpre1", "bpge", "bpge1", "bprs", "bprf", "bprd", "bpri", "bpgs", "bpgf", "bpgd", "bpgi", "rr41" }) do
+    local addr = dofile("lua/data/" .. id .. "/symbols.lua").addr
+    for _, n in ipairs(names) do assert(addr[n], id .. ": " .. n) end
+  end
 end
 
 function T.fr_entry_script_loads_and_installs() entry_script_loads_and_installs("bpre") end
@@ -163,11 +184,11 @@ local function data_is_well_formed(id)
   assert(#e.sites > 0 and e.stubBase >= 0x08EB0B20 and e.stubBase + e.stubMax <= e.tableBase)
   -- the stub carries its hook list (header order); expected.lua has a row per written place (a 'word' hook may have several)
   local s = data("stub")
-  assert(s.base == e.stubBase and s.size <= e.stubMax and #s.hooks == 62)
+  assert(s.base == e.stubBase and s.size <= e.stubMax and #s.hooks == 63)
   local rows = {}
   for _, h in ipairs(e.hooks) do rows[h[1]] = (rows[h[1]] or 0) + 1 end
   for _, name in ipairs(s.hooks) do assert(rows[name], "no expected.lua row for hook " .. name) end
-  assert(#e.hooks == 66 and rows.ctrl_link_opp == 5)
+  assert(#e.hooks == 68 and rows.ctrl_link_opp == 5 and rows.end_link == 2 and rows.intro_mons == 1)
   local f = data("flags")
   assert(#f.flags == f.flags_count and #f.vars == f.vars_count)
   local last = -1

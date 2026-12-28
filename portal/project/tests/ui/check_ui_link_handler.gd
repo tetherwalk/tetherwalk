@@ -35,6 +35,7 @@ func _initialize() -> void:
 	engine_keeps_options_out()
 	handover()
 	await open_window_takes_it()
+	await long_paste()
 	LinkHandler.override = {}
 	clean(root_dir)
 	finish_run()
@@ -328,6 +329,40 @@ func open_window_takes_it() -> void:
 	await create_timer(1.0).timeout
 	var join: Node = main.join_screen
 	ok("open_window_fills_the_join_form", is_instance_valid(join) and join.room_edit.text == "AB23" and main.core == null)
+	clear_dialogs()
+	main.queue_free()
+	for i in 5:
+		await process_frame
+
+
+# A field never cuts a pasted link short: a query an app added before "#" counts for nothing in the link's length, so the text is longer
+# than a link may be, and what a field cut off its end would leave another address, or another relay's port
+func long_paste() -> void:
+	reset()
+	var join := LocalGame.new()
+	join.join_only = true
+	join.net_file = "user://check_link_handler_net.cfg"
+	join.find_port = 0
+	join.setup(func(): return "", func(_i): pass, "")
+	root.add_child(join)
+	for i in 3:
+		await process_frame
+	var far := InviteLink.make_far("100.101.102.103:7777", "AB23", "")
+	join.room_edit.text = far.replace("/join#", "/join?fbclid=" + "a".repeat(400) + "#")
+	join._room_edited()
+	ok("long_link_keeps_the_whole_address", join.far_edit.text == "100.101.102.103:7777" and join.room_edit.text == "AB23", "%s | %s" % [join.far_edit.text, join.room_edit.text])
+	join.queue_free()
+	var main: Node = load("res://main.tscn").instantiate()
+	root.add_child(main)
+	for i in 5:
+		await process_frame
+	clear_dialogs()
+	main.online_rooms = true
+	var own := InviteLink.make({"room": "AB23CD", "relay": "tls://relay.example.org:8443", "game": "abc", "players": 2})
+	var query := "?fbclid=" + "a".repeat(216 - own.length() - 8)
+	main.room_edit.text = own.replace("/join#", "/join" + query + "#")
+	main.lobby_ctl._room_edited()
+	ok("long_link_keeps_the_whole_relay", str(main.link_invite.get("relay", "")) == "tls://relay.example.org:8443", str(main.link_invite))
 	clear_dialogs()
 	main.queue_free()
 	for i in 5:

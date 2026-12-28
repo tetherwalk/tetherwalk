@@ -114,7 +114,8 @@ func _poll_continue() -> void:
 		if at != "":
 			_continue_found("%s:%d" % [at, scr._find.found_port], scr._find.found_room, scr._find.found_key, scr._find.found_gname, scr._find.found_find)
 			return
-	if now - scr._search_ms > int(scr.find_limit_s * 1000.0):
+	# a long line is still answering: the question is out, so the search lasts until that ask ends (lan_find.gd)
+	if now - scr._search_ms > int(scr.find_limit_s * 1000.0) and not (scr._find != null and scr._find.answer_pending()):
 		scr._continue_failed()
 
 

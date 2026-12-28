@@ -9,6 +9,7 @@ local npcs = require("lib.npcs")
 local tune = require("lib.tune")
 local policy = require("lib.flagpolicy")
 local reunite = require("lib.reunite")
+local solo = require("lib.solo")
 local mailbox = require("lib.mailbox")
 local syms = require("data.symbols")
 local A = syms.addr
@@ -559,6 +560,7 @@ end
 
 function T.reunite_runs_pair_by_pair_with_the_seat_of_the_exchange()
   local w = trio()
+  for _, env in ipairs(w.env) do F.started(env) end
   local c = w.cc
   local was = policy.individual
   policy.individual = true
@@ -582,6 +584,78 @@ function T.reunite_runs_pair_by_pair_with_the_seat_of_the_exchange()
   c.peers[1].rd = { h = mine, p = 10 }
   assert(not c:stories_differ(), "all equal: together may come back")
   policy.individual = was
+end
+
+-- Three stories made one by two reunites, then "together": each game merges the other two whole. What a giver still there keeps for each
+-- player stays each player's own, and what nobody gives any more comes once, with its mark
+function T.together_after_the_reunites_brings_no_mark_without_its_item()
+  local COIN, EXP_SHARE, CAVE, CUT, HOUSE = 0x85, 0x8C, 0x60, 0x89, 0x2DF
+  local fs = require("lib.flagsync")
+  for _, reunited in ipairs({ true, false }) do
+    local w = trio()
+    for _, env in ipairs(w.env) do F.started(env) end
+    w.a.pair.rules = { free_mode = true }
+    w.frames(30)
+    assert(policy.individual, "each their own story")
+    F.set_flag(w.env[1], COIN); F.set_flag(w.env[2], EXP_SHARE); F.set_flag(w.env[3], HOUSE)
+    F.set_flag(w.env[1], CAVE)
+    if reunited then F.set_flag(w.env[1], CUT) end
+    w.frames(30)
+    if reunited then
+      for i = 2, 3 do assert(w.c[i]:_reunite_apply(fs.hex(w.a.save:flags_raw()), fs.hex(w.a.save:vars_raw()))) end
+      w.frames(60)
+      for i = 1, 3 do assert(not w.c[i]:stories_differ(), "one story") end
+      assert(w.a:set_rule("free_mode", false))
+    else
+      w.a.pair.rules.free_mode = false
+      solo.set_mode(w.a.save, 0) -- a host's save without the mark (alpha 4's): merged unasked
+    end
+    w.frames(200)
+    assert(not policy.individual, "together")
+    for i = 1, 3 do w.c[i].state_due = true end -- and the merge again
+    w.frames(100)
+    for i = 1, 3 do
+      local env = w.env[i]
+      local function at_home(id, seat) assert(F.flag(env, id) == (i == seat and 1 or 0), string.format("mark %x in seat %d", id, i - 1)) end
+      at_home(COIN, 1); at_home(EXP_SHARE, 2); at_home(HOUSE, 3)
+      local n = 0
+      for _, g in ipairs(env.gifts or {}) do if g.id == 331 then n = n + 1 end end
+      assert(F.flag(env, CAVE) == 1 and n == (i == 1 and 0 or 1), string.format("seat %d has %d of the cave's TM", i - 1, n))
+      assert(not w.c[i]:stories_differ(), "and one story")
+    end
+    policy.individual = false
+  end
+end
+
+-- Two givers who do not read the mark: one player has the thing and is the furthest on or the furthest back, the other two lack it
+function T.together_no_giver_stands_there_for_any_of_the_three()
+  for holder = 1, 3 do
+    for ahead = 1, 3 do
+      local w = trio()
+      for _, env in ipairs(w.env) do F.started(env) end
+      w.a.pair.rules = { free_mode = true }
+      w.frames(30)
+      for _, id in ipairs({ 0x10D, 0x3C5, 0x14F, 0x3C3, 0x3C4 }) do F.set_flag(w.env[holder], id) end
+      F.set_var(w.env[holder], 0xCB, 3)
+      for _, id in ipairs({ 0x89, 0x6E, 0x7A, 0x6A, 0x6D }) do F.set_flag(w.env[ahead], id) end
+      w.frames(30)
+      w.a.pair.rules.free_mode = false
+      solo.set_mode(w.a.save, 0) -- a host's save without the mark (alpha 4's): merged unasked
+      w.frames(200)
+      for i = 1, 3 do w.c[i].state_due = true end
+      w.frames(100)
+      for i = 1, 3 do
+        local env, n = w.env[i], { [334] = 0, [286] = 0 }
+        for _, g in ipairs(env.gifts or {}) do if n[g.id] then n[g.id] = n[g.id] + 1 end end
+        local how = string.format("seat %d, seat %d has them, seat %d is ahead", i - 1, holder - 1, ahead - 1)
+        for id, k in pairs(n) do assert(k == (i == holder and 0 or 1), how .. ": item " .. id .. " x" .. k) end
+        for _, id in ipairs({ 0x10D, 0x3C5, 0x14F, 0x3C3, 0x3C4 }) do assert(F.flag(env, id) == 1, string.format("%s: %x", how, id)) end
+        assert(F.var(env, 0xCB) == 3, how .. ": the fossils again")
+        assert(not w.c[i]:stories_differ(), how .. ": one story")
+      end
+      policy.individual = false
+    end
+  end
 end
 
 -- ---- the double wild battle for three ---------------------------------------------------------------------------------

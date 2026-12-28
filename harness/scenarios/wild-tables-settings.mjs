@@ -290,28 +290,36 @@ async function throws(g, species, from = null) { // from: the saved battle of an
 // rr41 reads the catch rate of the Pokemon that was met, not of the species written into the battle, and those of the first
 // routes are always caught: there every species gets the rate to test (invented), on a game where nothing has been changed yet
 // (the mod keeps the originals at the first change), and all the throws are at one saved battle. 80: about 8, 11 and 15 of 24
-// are expected; at 25 the three settings are 2, 4 and 5 apart, which 24 throws cannot tell
+// are expected; at 25 the three settings are 2, 4 and 5 apart, which 24 throws cannot tell. The cap (190) and catch_min (3) go the same way
 const SPECIES = (K.SPECIES_COUNT ?? 412) - 1;
 const setRates = (g, rate) => g.e.lua(`local rom, w = require("lib.rom"), coop.client.tweaks.env
   for i = 1, ${SPECIES} do w.rom_write8(${A.gSpeciesInfo} - rom.START + i * ${K.INFO_BYTES ?? 0x1C} + 8, ${rate}) end return "ok"`);
+// every setting of a call throws at the same saved battle with the same seeds, so the first (no setting) is the control and a throw it
+// catches may never be lost with a setting on
+const count = (x) => [...x].filter((c) => c === '1').length, share = (x) => `${count(x)}/${N_CATCH}`;
+const more = (a, b) => count(b) > count(a) && [...a].every((c, i) => c === '0' || b[i] === '1');
 async function catchByRate(t, states) {
-  const n = (x) => [...x].filter((c) => c === '1').length, say = (x) => `${n(x)}/${N_CATCH}`;
-  const at = async (rate, values) => {
+  const at = async (rate, rules) => { // rules: [key, value], or null for the control
     const g = await grassSpot(states), out = [];
     try {
       await setRates(g, rate);
-      for (const v of values) {
-        if (v) await g.apply('catch_mult', v); else await g.e.load(g.state);
+      for (const r of rules) {
+        if (r) await g.apply(...r); else await g.e.load(g.state);
         out.push(await throws(g, 0, out.length ? `${g.state}.battle` : null));
         const met = await g.e.r16(A.gBattleMons + BM.bytes + BM.species);
-        t.note(`(4) rr41, rate set ${rate}, catch_mult ${v || 100}: species ${met} at rate ${await g.e.r8(A.gSpeciesInfo + met * (K.INFO_BYTES ?? 0x1C) + 8)}, ${say(out.at(-1))}`);
+        t.note(`(4) rr41, rate set ${rate}, ${r ? r.join(' ') : 'no setting'}: species ${met} at rate ${await g.e.r8(A.gSpeciesInfo + met * (K.INFO_BYTES ?? 0x1C) + 8)}, ${share(out.at(-1))}`);
       }
     } finally { await g.close(); }
     return out;
   };
-  const [a, b, c] = await at(80, [0, 150, 200]);
+  const [a, b, c] = await at(80, [null, ['catch_mult', 150], ['catch_mult', 200]]);
   t.check('(4) catch_mult 150 and 200: the same throws at rate 80 catch more than at 100, and more again at 200',
-    n(b) > n(a) && n(c) > n(b), `caught 100: ${say(a)}, 150: ${say(b)}, 200: ${say(c)}`);
+    more(a, b) && more(b, c), `caught 100: ${share(a)}, 150: ${share(b)}, 200: ${share(c)}`);
+  const [d, e, f] = await at(190, [null, ['catch_mult', 150], ['catch_mult', 200]]);
+  t.check('(4) catch_mult never passes 255: a rate-190 Pokemon (285 at 150, 380 at 200) gives the same throws at both, above 100\'s',
+    e === f && more(d, f), `caught 100: ${share(d)}, 150: ${share(e)}, 200: ${share(f)}`);
+  const [off, on] = await at(3, [null, ['catch_min', '255']]);
+  t.check('(4b) catch_min 255: the same throws catch a 3-rate Pokemon more often than with it off', more(off, on), `caught off: ${share(off)}, 255: ${share(on)}`);
 }
 async function catchSection(t, states) {
   const g = await grassSpot(states);
@@ -320,12 +328,10 @@ async function catchSection(t, states) {
       if (v) await g.apply('catch_mult', v); else await g.e.load(g.state);
       return throws(g, species);
     };
-    const n = (x) => [...x].filter((c) => c === '1').length;
-    const more = (a, b) => n(b) > n(a) && [...a].every((c, i) => c === '0' || b[i] === '1'); // same seeds: none lost
+    const n = count, say = share;
     const p100 = await run(null, POLIWHIRL), m100 = await run(null, MARILL);
     const p150 = await run(150, POLIWHIRL), m150 = await run(150, MARILL);
     const p200 = await run(200, POLIWHIRL), m200 = await run(200, MARILL);
-    const say = (x) => `${n(x)}/${N_CATCH}`;
     t.check('(4) catch_mult 150 and 200: the same throws at a rate-120 Pokemon catch more than at 100, and more again at 200',
       more(p100, p150) && more(p150, p200), `caught 100: ${say(p100)}, 150: ${say(p150)}, 200: ${say(p200)}`);
     t.check('(4) catch_mult never passes 255: a rate-190 Pokemon (285 at 150, 380 at 200) gives the same throws at both, above 100\'s',
@@ -355,7 +361,7 @@ async function catchMinSection(t, states) {
     await g.d.until(async () => `${await rates(g.d.B)}` === `${orig}`, { max: 400 }).catch(() => {});
     t.check('(4b) both off: the original bytes in both games', `${await rates(g.e)}` === `${orig}` && `${await rates(g.d.B)}` === `${orig}`);
     if (REC.id !== 'rr41') { // rr41 reads the rate of the Pokemon met, not of the one written into the battle (see catchByRate)
-      const n = (x) => [...x].filter((c) => c === '1').length;
+      const n = count;
       await g.apply('catch_min', 'off');
       const off = await throws(g, MEWTWO);
       await g.apply('catch_min', '255');

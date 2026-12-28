@@ -189,12 +189,16 @@ return function(Coop, D)
         self.env.log("trainer battle: lost by the two fighters, the script ends (the trainer stays)")
       end
     end
+    if won and bp.ch ~= self.seat then -- this seat did not fight: as for the fighter who did not talk (Coop:_won_hold)
+      self:_won_hold({ bp.a, bp.kb and not bp.lone and bp.b or 0 }, bp.ch)
+    end
     self:event("br", { won = won })
     self.bp = nil
   end
 
   --- The result of a pick the challenged reserve did not see (gf kind `br`, from the queue). Still waiting on it: the same as the
   --- echo. Its script already ended (this game dropped and lost the pick): a win writes the trainers' flags now, so they stay beaten.
+  --- Not a Leader's or the rival's: what comes after them (the badge, the scene) is the script's, so they battle again.
   ---@param msg table
   function Coop:_bpk_late(msg)
     local won = msg.won == true
@@ -205,7 +209,7 @@ return function(Coop, D)
     end
     if won then
       for _, id in ipairs({ int(msg.ta) or 0, int(msg.tb) or 0 }) do
-        if id ~= 0 then self.save:write_flag(K.TRAINER_FLAGS_START + id, 1) end
+        if id ~= 0 and not pair.script_gives(id) then self.save:write_flag(K.TRAINER_FLAGS_START + id, 1) end
       end
     end
     self.env.log("trainer battle: the result came late (" .. (won and "won" or "lost") .. ")")
@@ -360,6 +364,7 @@ return function(Coop, D)
       self.env.log("trainer pick: the reserve has no Pokemon that can fight, it lends none")
       return
     end
+    self.pair:owe(self.lend and self.lend.evo) -- the evolutions of the last lend that did not get their turn
     self.lend = { k = k, f = { bp.q[1], bp.q[2] }, mons = mons, state = "out", frame = self.frame }
     self.lent_out = { k = k, mons = mons, items = {} } -- what went out: outlives the hold (a late `rb` is compared with it)
     self.env.log(string.format("trainer pick: the reserve lends %d Pokemon", math.min(#elig, 2)))
@@ -502,10 +507,11 @@ return function(Coop, D)
     self.env.log(string.format("trainer pick: %d of the reserve's Pokemon back%s", back,
       msg.lost == true and ", the trio lost" or (", +" .. share)))
     self.challenge:faints(self:_rules()) -- before the heal below: the rules look only every 8 frames
+    if self.lend then self.pair:owe(self.lend.evo) end -- a late one, over the evolutions of another
     if msg.lost == true then
       self.lend = { k = k, state = "white", ml = int(msg.ml) or 50, frame = self.frame }
     elseif #evo > 0 then
-      self.lend = { k = k, state = "evolve", evo = evo, frame = self.frame }
+      self.lend = { k = k, state = "evolve", evo = self.pair:collect(evo), frame = self.frame }
     end
     self:event("rb", { back = back, share = share, lost = msg.lost == true })
   end

@@ -238,11 +238,11 @@ func _patch_problem(r: Dictionary, path: String) -> void:
 		"no_rom":
 			_refused("D8", {}, {"add": _browse})
 		"other_rom":
-			_refused("D9", {}, {"add": _browse, "other": _browse_patch})
+			_refused("D9", r, {"add": _browse, "other": _browse_patch})
 		"unsupported_hack":
 			_refused("N1", {"text": raw}, {"other": _browse_patch})
 		_:
-			_refused("D7", {}, {"other": _browse_patch})
+			_refused("D7", r, {"other": _browse_patch})
 
 func _show_supported() -> void:
 	var names := PackedStringArray()

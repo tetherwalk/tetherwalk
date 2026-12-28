@@ -12,6 +12,7 @@ const HOME := {"name": "wlan0", "addresses": ["192.168.0.27"]}
 const VPN := {"name": "tailscale0", "addresses": ["100.90.1.2"]}
 const PAIR := "0a1b2c3d"
 const QR := preload("res://qr.gd")
+const LanFind := preload("res://lan_find.gd")
 const NEW_CODE := "A new game, or reopening the app, makes a new code"
 
 var failed := 0
@@ -38,10 +39,12 @@ func _run() -> void:
 	await refused()
 	await older_app()
 	await silent()
+	await slow_line()
 	await code_alone()
 	await pasted_link()
 	await continue_udp_blocked()
 	await continue_new_address()
+	await continue_slow_line()
 	await newcomer_pastes()
 	await newcomer_old_code()
 	await newcomer_network()
@@ -230,6 +233,35 @@ func silent() -> void:
 	await drop(s, host)
 
 
+# A long line: opening the connection takes 2 of the ask's 3 seconds and the answer 1.5 s more (a relayed virtual network on mobile
+# data). Each half is in time, so the host is found. The slow opening is made by dating the attempt 2 s back.
+func slow_line() -> void:
+	var server := TCPServer.new()
+	server.listen(0, "127.0.0.1")
+	var port := server.get_local_port()
+	var find := LanFind.new(deaf_port(), port, PackedStringArray(), "ABCD")
+	find.direct = "127.0.0.1"
+	find._tcp_next = 0
+	find.poll()
+	find._tcp_since -= 2000
+	var seen := {"peer": null, "asked": 0}
+	await pump([], func():
+		if seen.peer == null and server.is_connection_available():
+			seen.peer = server.take_connection()
+		var peer: StreamPeerTCP = seen.peer
+		if peer != null and peer.poll() == OK and peer.get_available_bytes() > 0:
+			peer.get_utf8_string(peer.get_available_bytes())
+			seen.asked = Time.get_ticks_msec()
+		if peer != null and seen.asked > 0 and Time.get_ticks_msec() - int(seen.asked) > 1500:
+			peer.put_data((JSON.stringify({"t": "here", "port": port, "room": "ABCD"}) + "\n").to_utf8_buffer())
+			seen.asked = -1
+		find.poll()
+		return find.found != "", 4500)
+	ok("slow_line_still_found", find.found == "127.0.0.1", "%s %s" % [find.found, find.tcp_state])
+	find.close()
+	server.stop()
+
+
 # A code alone that nobody answers: only a device on a virtual network is told to ask for the address
 func code_alone() -> void:
 	for on in [true, false]:
@@ -386,4 +418,36 @@ func continue_new_address() -> void:
 		field.call().text = "127.0.0.1:%d" % host.relay.port()
 		field.call().text_submitted.emit(field.call().text)
 		ok("continue_at_the_new_address", await pump([host], func(): return s.host_ready), "%s | %s" % [s.wait_title.text, told(s)])
+	await drop(s, host)
+
+
+# Continue over a long line: the direct ask starts 3 s into the search and its answer comes 2 s later, past the 4 s this search lasts
+# here. A question already out on an open line is waited for. An address nobody answers is given up no later than before.
+func continue_slow_line() -> void:
+	var host: Lan.Host = await a_host()
+	var server := TCPServer.new()
+	server.listen(0, "127.0.0.1")
+	var s := _continuer(host, "127.0.0.1:%d" % server.get_local_port())
+	s.find_limit_s = 4.0
+	var seen := {"peer": null, "asked": 0}
+	var found := await pump([host], func():
+		if seen.peer == null and server.is_connection_available():
+			seen.peer = server.take_connection()
+		var peer: StreamPeerTCP = seen.peer
+		if peer != null and peer.poll() == OK and peer.get_status() == StreamPeerTCP.STATUS_CONNECTED:
+			if peer.get_available_bytes() > 0:
+				peer.get_utf8_string(peer.get_available_bytes())
+				seen.asked = Time.get_ticks_msec()
+			if seen.asked > 0 and Time.get_ticks_msec() - int(seen.asked) > 2000:
+				peer.put_data((JSON.stringify({"t": "here", "port": host.relay.port(), "pair": PAIR, "room": host.game.room,
+					"key": host.relay.room_key(host.game.room)}) + "\n").to_utf8_buffer())
+				seen.asked = -1
+		return s.host_ready)
+	ok("continue_slow_line_finds_the_host", found, "%s | %s" % [s.wait_title.text, told(s)])
+	await drop(s, null)
+	server.stop()
+	s = _continuer(host, "100.64.0.9:%d" % host.relay.port()) # nobody there at all
+	s.find_limit_s = 4.0
+	var from := Time.get_ticks_msec()
+	ok("continue_nobody_is_given_up_in_time", await pump([host], func(): return s.look_again.visible, 6000) and Time.get_ticks_msec() - from < 4600, str(Time.get_ticks_msec() - from))
 	await drop(s, host)

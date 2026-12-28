@@ -5,8 +5,8 @@
  *  - FireRed has no second opponent: the pair battle is the game's own link multi battle, with the two trainers as the two
  *    link opponents. Battler 3 is trainer A (enemy slots 0-2), battler 1 is trainer B (slots 3-5). The master runs both AIs
  *    (Opponent controllers), the slave shows them (LinkOpponent controllers).
- *  - three pool words are redirected for good (pass-through when the pair battle is off): CB2_PreInitMultiBattle -> pre_init,
- *    CB2_HandleStartMultiBattle -> start_multi, SetControllerToLinkOpponent -> ctrl_link_opp.
+ *  - four pool words are redirected for good (pass-through when the pair battle is off): CB2_PreInitMultiBattle -> pre_init,
+ *    CB2_HandleStartMultiBattle -> start_multi, SetControllerToLinkOpponent -> ctrl_link_opp, CB2_InitEndLinkBattle -> end_link.
  * Every FireRed-only macro is FR_*: coop.c's own helpers (FLAGS, ENEMY_MON, is_master...) are defined after some parts. */
 #if COOP_PART == COOP_PART_DEFS
 /* The stub's hooks, in header order (patches/build.sh writes this list into lua/data/<id>/stub.lua) */
@@ -17,13 +17,13 @@
     X(lvl_getexp) X(lvl_learn) X(lvl_stop) X(lvl_box) X(turn_choose) \
     X(show_intro_text) X(pool_partner_pal) \
     X(pair_wild_battle) X(wild_gen_land) X(wild_gen_fish) X(wild_intro) \
-    X(wild_finish) FR_ENDTEXT_HOOK(X) X(wild_run) X(wild_run_check) X(wild_ball_use) X(wild_ball) \
+    X(wild_finish) X(end_link) X(wild_run) X(wild_run_check) X(wild_ball_use) X(wild_ball) \
     X(catch_dex) X(catch_dexinfo) X(catch_nick) X(catch_give) X(catch_count) \
     X(lvl_traded) X(ot_check) X(ball_emit) X(ball_anim) X(ball_anim_partner) X(ball_task) \
     X(link_send) X(link_recv) \
     X(gift_additem) X(gift_removeitem) X(gift_givemon) X(gift_giveegg) X(trade_talk) X(save_message) \
     X(ff_first) X(ff_next) X(hm_knows) X(hm_surf) FR_EVO_ITEM_HOOK(X) \
-    X(pre_init) X(start_multi) X(ctrl_link_opp) X(opp_exec_completed) X(opp_intro_wait) \
+    X(pre_init) X(start_multi) X(intro_mons) X(ctrl_link_opp) X(opp_exec_completed) X(opp_intro_wait) \
     FR_PIC_HOOKS(X) X(ai_setup) X(ai_switch) X(opp_choose_mon) \
     X(tr_bag_pc) FR_CFRU_HOOKS(X)
 /* trade items as stones (not a CFRU build: it keeps its own item effects and trade_evo is not offered there) */
@@ -32,10 +32,8 @@
 #else
 #define FR_EVO_ITEM_HOOK(X) X(evo_item) X(evo_item_cb)
 #endif
-/* the link VS screen's outcome word after a wild pair battle (a flee or a catch is not a defeat). Every FireRed/LeafGreen build,
- * the CFRU one too: its DrawLinkBattleVsScreenOutcomeText is FireRed's, byte for byte */
-#define FR_ENDTEXT_HOOK(X) X(wild_end_text)
-void wild_end_text(void);
+void end_link(void);
+void intro_mons(void);
 /* a build whose engine draws the trainers itself leaves the presentation hooks out (GAME_NO_TRAINER_PICS) */
 #ifdef GAME_NO_TRAINER_PICS
 #define FR_PIC_HOOKS(X)
@@ -396,6 +394,7 @@ static void intro_classes(void)
 /* Hook of BufferStringBattle (same prologue as Emerald's, orig_buffer_string is shared):
  *  - "{B_PLAYER_NAME} used X" names the player of the battler (swap_player_name, as Emerald);
  *  - a lone trainer (PB_LONE) is introduced as a normal double battle against one trainer;
+ *  - a lone trainer's end line is the link battle's one-opponent one ("Player defeated X!"), not "Player beat X and X!";
  *  - one intro order on both machines: the master reads the opponents as the slave does (trainer A first). The game takes
  *    "opponent 1" from gLinkPlayers[me].id ^ 1, so the master's id reads as the slave's (2) while the two texts are formatted.
  *    The end text ("Player beat A and B!") takes the same order. The wild pair battle has no trainers: its texts stay native. */
@@ -411,6 +410,7 @@ void show_intro_text(u16 id)
     volatile u16 *idx = (volatile u16 *)ADDR_gBattlerPartyIndexes;
     u8 empty = 0;
     u16 kept = 0;
+    u8 end = FR_PAIR_BATTLE && id == FR_STRINGID_BATTLEEND;
 
     if (opp && MB8(MB_OFF_PB_LONE)) {
         FR_FLAGS = saved & ~(GAME_BT_LINK | GAME_BT_MULTI);
@@ -419,8 +419,10 @@ void show_intro_text(u16 id)
             kept = idx[empty];
             idx[empty] = idx[empty ^ 2];
         }
-    } else if ((opp || (FR_PAIR_BATTLE && id == FR_STRINGID_BATTLEEND)) && !(MB8(MB_OFF_VL_ID) & 1))
+    } else if ((opp || end) && !(MB8(MB_OFF_VL_ID) & 1))
         *my_id = 2;
+    if (end && MB8(MB_OFF_PB_LONE))
+        FR_FLAGS = saved & ~GAME_BT_MULTI;
     if (swap)
         swap_player_name(who);
     orig_buffer_string(id);
@@ -608,49 +610,23 @@ void wild_finish(void)
 #endif
     orig_finish();
 }
-/* push {lr}; ldr r0,=gBattleOutcome; ldrb r2,[r0]; cmp r2,#3 (the next instruction is the bne that reads the flags) */
-__attribute__((naked)) static void orig_end_text(void)
+/* The two pool words of SetLinkBattleEndCallbacks that hold CB2_InitEndLinkBattle. A link battle ends on the VS screen again, with
+ * the outcome word and both teams' balls: five seconds a battle alone does not have (Emerald leaves them out by itself). The pair
+ * battle goes straight to that screen's last step, the engine's own: back to gMain.savedCallback, the quest log's event, the frees.
+ * The screen is black and the cable closed here, so each game does it on its own. The battle's sprites and tasks go first, as in
+ * CB2_InitEndLinkBattle: that last step still animates one frame after the frees. That screen's start also turned off the HBlank
+ * interrupt and cleared the scanline effect: on the way to the map (or the whiteout) the game does both by itself, as after a battle
+ * alone (FieldClearVBlankHBlankCallbacks, ResumeMap). The Final Duel keeps the screen. */
+void end_link(void)
 {
-    asm volatile("push {lr}\n\tldr r0, =%c0\n\tldrb r2, [r0]\n\tcmp r2, #3\n\tldr r3, =%c1\n\tbx r3\n\t.ltorg"
-                 : : "i"(ADDR_gBattleOutcome), "i"((ADDR_DrawLinkBattleVsScreenOutcomeText + 8) | 1));
-}
-
-/* Hook of DrawLinkBattleVsScreenOutcomeText: it paints "Defeat" for every outcome but a win and a draw, so a wild pair battle that
- * ended in a flee or a catch read "Defeat". The rule here: Fled / Caught, and Defeat only when both teams were wiped out. Those two
- * outcomes print their word on the draw's centred window (instant: window 21 has speed 0, so the stack buffer is safe); every
- * other outcome runs the native code. The word is in the game's language (the fourth letter of the game code) in its charset. */
-static u8 end_char(u8 c)
-{
-    if (c >= 'A' && c <= 'Z')
-        return 0xBB + (c - 'A');
-    if (c >= 'a' && c <= 'z')
-        return 0xD5 + (c - 'a');
-    return c == 0xE9 ? 0x1B : 0x00; /* e acute, else a space */
-}
-
-void wild_end_text(void)
-{
-    u8 out = *(volatile u8 *)ADDR_gBattleOutcome;
-
-    if ((out == 4 || out == 7) && wild_on()) {
-        u8 buf[16];
-        const char *w;
-        u32 lang = COOP_GAME_CODE >> 24, i = 0, n = 3;
-
-        if (out == 4)
-            w = lang == 'S' ? "Huida" : lang == 'F' ? "Fuite" : lang == 'D' ? "Flucht" : lang == 'I' ? "Fuga" : "Fled";
-        else
-            w = lang == 'S' ? "Capturado" : lang == 'F' ? "Captur\xe9" : lang == 'D' ? "Gefangen" : lang == 'I' ? "Catturato" : "Caught";
-        buf[0] = 0xFC; /* {HIGHLIGHT 0}, as the native words begin */
-        buf[1] = 0x02;
-        buf[2] = 0x00;
-        while (w[i] && n < 14)
-            buf[n++] = end_char((u8)w[i++]);
-        buf[n] = 0xFF;
-        ((void (*)(const u8 *, u8))ADDR_BattlePutTextOnWindow)(buf, 21 /* B_WIN_VS_OUTCOME_DRAW */);
+    if (!PAIR_ON) {
+        ((VoidFn)ADDR_CB2_InitEndLinkBattle)();
         return;
     }
-    orig_end_text();
+    ((VoidFn)ADDR_ResetSpriteData)();
+    ((VoidFn)ADDR_ResetTasks)();
+    *(volatile u8 *)ADDR_gBattleCommunication = 2;
+    ((SetCb2Fn)ADDR_SetMainCallback2)((VoidFn)ADDR_CB2_EndLinkBattle);
 }
 #elif COOP_PART == COOP_PART_BALL_USE
 /* BattleUseFunc_PokeBallEtc, rewritten whole (its first 8 bytes split a BL): "not the time" when a rule refuses the throw,
@@ -834,14 +810,18 @@ static void starter_refuse(void)
 }
 #elif COOP_PART == COOP_PART_SERVICES
 /* the partner's game plays this game's service animation. Lua (lib/npcs.lua) writes SVC_REQ when the other player's nurse
- * heal runs and holds the controls with SVC_HOLD (a frame countdown) while the effect lasts. The effect is FieldEffect
- * FldEff_PokecenterHeal: its task puts the balls and the monitor at fixed screen spots (data 2..5), so a partner who stands
+ * heal runs and holds the controls with SVC_HOLD (a frame countdown) while the effect lasts. The effect is the field effect
+ * FLDEFF_POKECENTER_HEAL: its task puts the balls and the monitor at fixed screen spots (data 2..5), so a partner who stands
  * elsewhere gets them moved by the tiles between the two players. Cosmetic: no party, money, flag or script is touched (the
  * game's own heal is in the script, which this game does not run). Its jingle is kept: PlayFanfare stops the music and a task
  * lets it go on, and SVC_ABORT (the map changed first, which kills that task) lets it go on here too (m4aMPlayContinue is a
  * no-op on a track that is playing). */
 #define SVC_TASK_FUNC  (ADDR_Task_PokecenterHeal) /* the thumb address, bit 0 set: what struct Task.func holds */
 #define SVC_DATA(t, i) (*(volatile s16 *)((t) + 8 + (i) * 2))
+#define SVC_FLDEFF_HEAL 25     /* FLDEFF_POKECENTER_HEAL */
+#define SVC_PAL_BALLS   0x1007 /* the two palettes its field effect script loads: the balls' glow ... */
+#define SVC_PAL_GENERAL 0x1004 /* ... and the general field effect one */
+#define SVC_PAL_SLOT(tag) ((u32)((u8 (*)(u16))ADDR_IndexOfSpritePaletteTag)(tag))
 
 static u32 svc_task(void)
 {
@@ -856,6 +836,20 @@ static u32 svc_task(void)
     return 0;
 }
 
+/* The effect starts through its field effect script (FieldEffectStart), as the nurse's does: the script loads the sprite palettes,
+ * weathered as the map is, and only then calls FldEff_PokecenterHeal (called directly, the sprites have no palette of their own
+ * and draw black). The script does not check for room: with too few free slots its loads write outside the palette buffers, so the
+ * replay is skipped then. */
+static int svc_palettes_fit(void)
+{
+    const volatile u16 *tags = (const volatile u16 *)ADDR_sSpritePaletteTags;
+    u32 i, need = (SVC_PAL_SLOT(SVC_PAL_BALLS) == 0xFF) + (SVC_PAL_SLOT(SVC_PAL_GENERAL) == 0xFF), room = 0;
+
+    for (i = SVC_PAL_SLOT(0xFFFF); i < 16; i++) /* from the first free slot past the reserved ones; none: 0xFF */
+        room += tags[i] == 0xFFFF;
+    return room >= need;
+}
+
 static void svc_tick(void)
 {
     u8 req = MB8(MB_OFF_SVC_REQ), hold = MB8(MB_OFF_SVC_HOLD);
@@ -863,8 +857,12 @@ static void svc_tick(void)
 
     if (req) {
         MB8(MB_OFF_SVC_REQ) = 0;
-        if ((req & 3) == SVC_HEAL && !svc_task()) {
-            ((VoidFn)ADDR_FldEff_PokecenterHeal)();
+        if ((req & 3) == SVC_HEAL && !svc_task() && svc_palettes_fit()) {
+            u32 lent = SVC_PAL_SLOT(SVC_PAL_GENERAL) == 0xFF;
+
+            ((u32 (*)(u8))ADDR_FieldEffectStart)(SVC_FLDEFF_HEAL);
+            if (lent) /* FireRed's effect sprites use the balls' palette only: what the script lent is not left loaded */
+                ((void (*)(u16))ADDR_FreeSpritePaletteByTag)(SVC_PAL_GENERAL);
             t = svc_task();
             if (t) {
                 if ((req >> 2) != 0)
@@ -1137,7 +1135,11 @@ void start_multi(void)
         BCOMM(0) = 14;
         break;
     case 14:
-        if (((u8 (*)(volatile u8 *, volatile u8 *))ADDR_BattleInitAllSprites)(&BCOMM(1), &BCOMM(2))) {
+        if (((u8 (*)(volatile u8 *, volatile u8 *))ADDR_BattleInitAllSprites)(&BCOMM(1), &BCOMM(2)))
+            BCOMM(0) = 15;
+        break;
+    case 15: /* the VS screen's own slide (some 47 frames) moves the backgrounds and the letters the battle's intro takes over */
+        if (!((u8 (*)(u32))ADDR_FuncIsActiveTask)(ADDR_InitLinkBattleVsScreen)) {
             *(volatile u32 *)ADDR_gPreBattleCallback1 = *(volatile u32 *)ADDR_gMain;
             *(volatile u32 *)ADDR_gMain = ADDR_BattleMainCB1;
             ((SetCb2Fn)ADDR_SetMainCallback2)((VoidFn)ADDR_BattleMainCB2);
@@ -1145,6 +1147,30 @@ void start_multi(void)
         }
         break;
     }
+}
+
+/* Pool word in BeginBattleIntro: BattleIntroGetMonsData (only the master's battle script runs it). It asks each battler's controller for
+ * its Pokemon and waits for both games' answer, battler by battler: over two seconds with the cable. start_multi has just left the same
+ * two parties in both games, so the master asks its own four controllers, without the cable (the LINK flag is what sends a command
+ * through it) and all in one frame. The slave takes no part: it only ever answered this command. */
+void intro_mons(void)
+{
+    u32 flags = FR_FLAGS;
+    u8 b;
+
+    if (!PAIR_ON) {
+        ((VoidFn)ADDR_BattleIntroGetMonsData)();
+        return;
+    }
+    FR_FLAGS = flags & ~GAME_BT_LINK;
+    for (b = 0; b < 4; b++) {
+        FR_ACTIVE = b;
+        ((void (*)(u8, u8, u8))ADDR_BtlController_EmitGetMonData)(0, 0, 0); /* buffer A, REQUEST_ALL_BATTLE */
+        EXEC_FLAGS |= 1u << b;
+        ((VoidFn)((volatile u32 *)ADDR_gBattlerControllerFuncs)[b])();
+    }
+    FR_FLAGS = flags;
+    *(volatile u32 *)ADDR_gBattleMainFunc = ADDR_BattleIntroPrepareBackgroundSlide;
 }
 
 /* Pool word in InitLinkBtlControllers: SetControllerToLinkOpponent. In the pair battle the master's opponents are the AI */

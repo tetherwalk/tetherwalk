@@ -4,6 +4,7 @@ return {
     IndexOfSpritePaletteTag = { 0x080089E8, "entry", 0x0908FAF1 },
     CB2_InitBattleInternal = { 0x0800FE24, "inside", 12, 3 },
     CreateNPCTrainerParty = { 0x080112E0, "inside", 16, 4 },
+    CB2_InitEndLinkBattle = { 0x08011A1C, "inside", 4, 1 },
     BattleStartClearSetData = { 0x08012434, "inside", 4, 1 },
     BattleIntroDrawTrainersOrMonsSprites = { 0x08013070, "inside", 26, 5 },
     IsRunningFromBattleImpossible = { 0x08013D54, "entry", 0x09090475 },

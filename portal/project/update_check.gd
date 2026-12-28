@@ -2,6 +2,8 @@
 
 extends RefCounted
 
+const AndroidPlugin := preload("res://android_plugin.gd")
+
 const SECTION := "portal"
 const KEY_SOURCE := "update_source"
 const KEY_URL := "update_url"
@@ -445,7 +447,7 @@ static func install_android(path: String, plugin: Object = null) -> String:
 	var p: Object = plugin
 	if p == null and Engine.has_singleton("LocalHotspot"):
 		p = Engine.get_singleton("LocalHotspot")
-	if p == null or not p.has_method("install_apk"):
+	if not AndroidPlugin.has(p, "install_apk"):
 		return "no_plugin"
 	return str(p.call("install_apk", ProjectSettings.globalize_path(path)))
 

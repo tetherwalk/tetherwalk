@@ -9,7 +9,7 @@ local here = arg[0]:gsub("\\", "/"):match("^(.*)/[^/]*$") or "."
 local root = here .. "/.."
 package.path = root .. "/?.lua;" .. package.path
 
-local files = { "json", "framing", "flagsync", "together", "partner", "skin", "mailbox", "data", "loader", "veneer", "romselect", "data_games", "bounds", "rr41", "closed_load", "cut_sweep", "strings", "coop", "entry", "mon", "packed_pc", "rr41_balls", "pair", "gifts", "trade", "story", "rivalline", "art", "cheats", "duel", "options", "settings", "screen", "scene_rules", "solo", "reunite", "invite", "follow", "checkpoint", "pairproof", "build", "tweaks", "crownart", "gamerules", "challenge", "randomizer", "randomizer_tables", "chosen_starters", "hud", "obs", "icons_cfru", "npcs", "race", "guide", "notices", "logline", "gamebox", "aiplus", "aiplus_play", "tune", "achieve", "runrec", "pair_cfg", "trio", "sibtext", "trio_world", "trio_starter", "trio_pick", "trio_reserve", "trio_trade_cut", "leash", "own_view", "bubble", "follower", "watch", "cfru_unstall", "reason", "fuzz", "wait_notice", "netretry", "deliveries", "away", "roamer", "selftest", "oldnew", "oldnew2", "cut" }
+local files = { "json", "framing", "flagsync", "together", "partner", "skin", "mailbox", "data", "loader", "veneer", "romselect", "data_games", "bounds", "rr41", "closed_load", "cut_sweep", "strings", "coop", "entry", "mon", "packed_pc", "rr41_balls", "pair", "gifts", "trade", "story", "rivalline", "art", "cheats", "duel", "options", "settings", "screen", "scene_rules", "solo", "reunite", "reunite_old", "converge", "separate", "reunite_marks", "invite", "follow", "checkpoint", "pairproof", "build", "tweaks", "crownart", "gamerules", "challenge", "randomizer", "randomizer_tables", "chosen_starters", "hud", "obs", "icons_cfru", "npcs", "race", "guide", "notices", "logline", "gamebox", "aiplus", "aiplus_play", "tune", "achieve", "runrec", "pair_cfg", "trio", "sibtext", "trio_world", "trio_starter", "trio_pick", "trio_reserve", "trio_trade_cut", "leash", "own_view", "bubble", "follower", "watch", "cfru_unstall", "reason", "fuzz", "wait_notice", "netretry", "deliveries", "away", "roamer", "selftest", "oldnew", "oldnew2", "cut", "owed" }
 if not arg[1] then
   local quoted = function(s) return '"' .. s .. '"' end
   local command = quoted(arg[-1]) .. " " .. quoted(arg[0]) .. " "
@@ -33,7 +33,48 @@ if part then
 elseif arg[1] then
   files = { table.unpack(arg) }
 end
-local seen = 0 -- the parts share the tests out one by one, not the files: a few files hold most of the time
+-- The parts share the tests out one by one, not the files: a few files hold most of the time. The slowest tests are placed first,
+-- by what each one took (CPU seconds, 2026-12), each in the part with the least so far; every other test then goes to the part with
+-- the least. All parts work this out alike, so each test runs in exactly one. A name that is gone or a time that is old only makes
+-- the parts less even.
+local SLOW = { -- heaviest first
+  { "trio_trade_cut.a_room_of_two_between_two_rooms_of_three", 69 },
+  { "oldnew2.trade_with_each_message_lost_once", 26 },
+  { "pairproof.a_cut_at_any_step_of_the_way_back_leaves_the_two_in_one_game", 21 },
+  { "oldnew.trade_with_each_message_lost_once", 19 },
+  { "trio_trade_cut.nor_is_one_at_the_day_care", 13 },
+  { "pairproof.three_players_go_back_only_when_the_three_say_yes", 12 },
+  { "pairproof.a_new_game_that_does_not_get_there_is_not_written_over_the_pair_it_left", 11 },
+  { "pairproof.a_question_nobody_answers_ends_by_itself", 11 },
+  { "trio_trade_cut.a_seat_that_loads_the_same_checkpoint_later_sends_nobody_back", 10 },
+  { "trio_trade_cut.batteries_at_two_joint_saves_do_not_go_back_for_ever", 10 },
+  { "netretry.only_a_lost_connection_is_reconnecting", 8 },
+  { "race.story_menus_in_every_order_and_network", 8 },
+  { "trio_trade_cut.long_games_with_everything_at_once", 8 },
+  { "trio_trade_cut.nor_is_one_in_a_packed_pc", 8 },
+  { "race.gameclear_waits_for_both_in_every_order_and_network", 7 },
+  { "trio_trade_cut.a_gift_in_the_pc_is_not_given_again_after_a_checkpoint", 7 },
+  { "checkpoint.refusing_one_closes_the_older_checkpoints_of_that_build_too", 6 },
+  { "cut_sweep.cut_sweep_sample", 6 },
+  { "pairproof.both_say_yes_and_the_two_go_back_and_lose_nothing", 6 },
+  { "race.battle_barrier_in_every_order_and_network", 6 },
+  { "race.step_barrier_in_every_order_and_network", 6 },
+  { "checkpoint.partners_on_another_build_are_told_and_share_no_checkpoint", 5 },
+  { "cut.a_cut_during_a_first_trade", 5 },
+  { "pairproof.a_relay_in_the_middle_cannot_say_yes_for_anybody", 5 },
+  { "pairproof.with_no_calm_moment_they_stay_where_they_are", 5 },
+  { "trio_trade_cut.long_games_that_use_the_pc", 5 },
+  { "race.own_menus_in_every_order_and_network", 4 },
+}
+local load, placed = {}, {}
+for i = 1, parts or 1 do load[i] = 0 end
+local function place(seconds)
+  local to = 1
+  for i = 2, #load do if load[i] < load[to] then to = i end end
+  load[to] = load[to] + seconds
+  return to
+end
+for _, s in ipairs(SLOW) do placed[s[1]] = place(s[2]) end
 local pass, fail, skip = 0, 0, 0 -- a test that returns "skip: why" could not run here
 for _, name in ipairs(files) do
   local tests = dofile(here .. "/" .. name .. "_test.lua")
@@ -41,8 +82,8 @@ for _, name in ipairs(files) do
   for k in pairs(tests) do keys[#keys + 1] = k end
   table.sort(keys)
   for _, k in ipairs(keys) do
-    seen = seen + 1
-    if not part or (seen - 1) % parts == part - 1 then
+    local to = placed[name .. "." .. k] or place(0.1) -- 0.1 s: about what a test not named above takes
+    if not part or to == part then
       local ok, err = xpcall(tests[k], debug.traceback) -- err: the message, or what the test returned
       if ok and type(err) == "string" and err:find("^skip:") then skip = skip + 1; print("SKIP " .. name .. "." .. k .. ": " .. err:sub(7))
       elseif ok then pass = pass + 1 else fail = fail + 1; print("FAIL " .. name .. "." .. k .. "\n" .. tostring(err)) end

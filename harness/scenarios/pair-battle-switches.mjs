@@ -24,7 +24,7 @@ export const unlocked = true;
 // pret (bench only)
 export const TURN_SELECT = sym('HandleTurnActionSelectionState'), MAIN_FUNC = sym('gBattleMainFunc'), CB2_PARTY_MENU = fn('CB2_UpdatePartyMenu'), PARTY_MENU = sym('gPartyMenu');
 export const ACTION_CURSOR = sym('gActionSelectionCursor'), MOVE_CURSOR = sym('gMoveSelectionCursor'), ABSENT = sym('gAbsentBattlerFlags');
-const BATTLE_STRUCT = sym('gBattleStruct'), BATTLE_COMM = sym('gBattleCommunication');
+const BATTLE_STRUCT = sym('gBattleStruct'), BATTLE_COMM = sym('gBattleCommunication'), CHOSEN_MOVE = sym('gChosenMoveByBattler');
 // struct BattleStruct: moveTarget[4], a u8 at +0x0c in pokeemerald and pokefirered; the expansion's is a u16 (its symbols.lua)
 const MOVE_TARGET = K.BS_MOVE_TARGET ?? 0x0c, MOVE_TARGET_BYTES = K.BS_MOVE_TARGET_BYTES ?? 1;
 // gBattleCommunication[battler] once its choice is in (moveTarget written): STATE_WAIT_ACTION_CONFIRMED_STANDBY / _CONFIRMED, read from
@@ -145,6 +145,12 @@ export async function pinTargets(d, targets) {
   const base = (await d.A.r32(BATTLE_STRUCT)) + MOVE_TARGET;
   const at = (b) => base + b * MOVE_TARGET_BYTES;
   for (const b of bs) await (MOVE_TARGET_BYTES === 2 ? d.A.w16(at(b), targets[b]) : d.A.w8(at(b), targets[b]));
+  // enemyMoves may come after the game took the choice (a fast cable): the move it kept is then not the one in the slot, and the
+  // engine, as after an Encore, plays the slot's move on a target it rolls again. With one move in all four slots, that is the choice.
+  for (const b of bs) {
+    const mv = []; for (let i = 0; i < 4; i++) mv.push(await d.A.r16(A.gBattleMons + b * BM.bytes + BM.moves + 2 * i));
+    if (mv.every((m) => m === mv[0])) await d.A.w16(CHOSEN_MOVE + 2 * b, mv[0]);
+  }
   const out = [];
   for (const b of bs) out.push(`${b}>${await (MOVE_TARGET_BYTES === 2 ? d.A.r16(at(b)) : d.A.r8(at(b)))} (state ${await d.A.r8(BATTLE_COMM + b)})`);
   return { ok: waited >= 0, text: out.join(' ') + (waited < 0 ? ' (TIMEOUT: the choices never came in)' : '') };

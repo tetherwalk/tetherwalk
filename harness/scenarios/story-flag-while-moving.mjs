@@ -35,10 +35,17 @@ const WATCH = `local c = coop.client
     end
   end)
   return tostring(probe)`;
+// A Leader's mark is left out: with no badge it is never told (lib/flagsync.lua), so written alone it stays in its own game on purpose
+// (story-flag-across-a-drop checks that). FLAG_WRITER.leaders holds { mark, badge } per Leader.
 export const WRITER = `local c, P = coop.client, require("lib.flagpolicy")
-  local W = { ids = {}, want = {}, i = 0, on = true, writes = 0 }
+  local W = { ids = {}, want = {}, leaders = {}, i = 0, on = true, writes = 0 }
   _G.FLAG_WRITER = W
-  for id = ${FIRST}, ${FIRST + COUNT - 1} do if P.flag(id) == 1 then W.ids[#W.ids + 1] = id; W.want[id] = c.save:flag(id) end end
+  local K, leader = require("data.symbols").const, {}
+  for n = 1, 8 do
+    local id = K["GYM_LEADER_" .. n] and K.TRAINER_FLAGS_START + K["GYM_LEADER_" .. n]
+    if id then leader[id] = true; W.leaders[#W.leaders + 1] = { id, K.BADGE1_FLAG + n - 1 } end
+  end
+  for id = ${FIRST}, ${FIRST + COUNT - 1} do if P.flag(id) == 1 and not leader[id] then W.ids[#W.ids + 1] = id; W.want[id] = c.save:flag(id) end end
   require("lib.coop").SYNC_EVERY = 1
   callbacks:add("frame", function()
     if not W.on or not c.save:overworld() then return end

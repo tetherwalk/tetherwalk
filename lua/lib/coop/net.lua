@@ -74,12 +74,14 @@ function Coop:disconnect(kind, detail)
   end
   local was = self.in_room
   self.outq = ""
-  self.ping_at = nil
+  self.ping_at, self.pings, self.pongs = nil, 0, 0 -- the pings of this connection and their answers, which come in order
   self.in_room, self.partner_present, self.remote, self.room = false, false, nil, nil
+  self.npcs:partner_at()
   self.aways, self.partner_away, self.away_sent = nil, false, nil
   self:_pp_reset()
   self.peer_hi, self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil, nil
   self.pending_state = nil -- the partner's story still waiting: its game may be another one by the rejoin, where it tells it again
+  if self.peer_rd then self.peer_rd.stale = true end -- it may have played on: not weighed before it tells its story again
   self.mine = {} -- the host drops a request whose asker goes: nothing of ours waits for an answer any more
   if self.trio then self:_trio_lost() end -- what each seat was is kept for the rejoin
   if self.link then
@@ -104,13 +106,15 @@ end
 --- next frames, so a line is never cut. Any other send error is a real disconnect.
 ---@param msg table the message; its type goes in msg.t
 ---@return boolean false when there is no connection or the send failed
-function Coop:send(msg)
+---@param more boolean? the next message goes with it: it waits for that one, and the two leave in one write
+function Coop:send(msg, more)
   -- a delivery is kept until the relay answers, connection or not (coop/outbox.lua)
   if not (self.sock or msg.t == "gf") then return false end
   if self.trio then msg = self:_trio_out(msg) end -- who it goes to (lib/peers.lua M.CLASSES)
   if msg.t == "gf" then return self:_ob_give(msg) end
+  if msg.t == "ping" then self.pings = (self.pings or 0) + 1 end
   self.outq = self.outq .. framing.encode(msg)
-  return self:_flush()
+  return more == true or self:_flush()
 end
 
 --- Sends as much of the output queue as the socket takes.
@@ -433,6 +437,7 @@ function Coop:ping_now()
   if self.sock and not self.ping_at then
     self.ping_at = self.frame
     self:send({ t = "ping" })
+    self.ping_n = self.pings
   end
   return self.rtt
 end
@@ -507,16 +512,18 @@ end
 
 --- A snapshot of the partner's (a trio: of the seat greeted, or of every one) is on its way: what is written live until it is merged
 --- is newer than it.
-function Coop:_story_open()
-  if not self.trio then self.sync:open()
-  elseif self.hello_to then self.sync:open(self.hello_to)
-  else for s in pairs(self.peers or {}) do if s ~= self.seat then self.sync:open(s) end end end -- the relay has not told yet who is in
+---@param same boolean? the line did not change (Sync:open)
+function Coop:_story_open(same)
+  if not self.trio then self.sync:open(nil, same)
+  elseif self.hello_to then self.sync:open(self.hello_to, same)
+  else for s in pairs(self.peers or {}) do if s ~= self.seat then self.sync:open(s, same) end end end -- the relay has not told yet who is in
 end
 
 --- Marks everything this game sent about itself to be sent again, after the room (re)joined or the partner changed.
-function Coop:_hello()
+---@param same boolean? a silence is over: the line is the one there was, and a write from just before may still be on it
+function Coop:_hello(same)
   self.hi_key = nil -- our "hi" again
-  self.sent_ru = nil -- the host's shared rules are sent again
+  if not self.hello_to then self.sent_ru = nil end -- the host's shared rules are sent again
   self.own_tid_sent, self.own_rnd_sent = nil, nil -- and its hack's own randomizer and mode ("rt", "ro"): a third player has none
   self.dex_sent = nil -- and our Pokédex "seen" (rule seen "shared")
   self.challenge:hello() -- and what the challenge rules tell the partner ("cl")
@@ -529,8 +536,8 @@ function Coop:_hello()
   if pos then self:_send_pos(pos) end
   -- our story goes on the first frame in the overworld: before that the save block holds no game in progress (the title
   -- screen, the new-game intro, an old save before NEW GAME) and the partner would take it as ours
-  self.state_due = true
-  self:_story_open()
+  self.state_due, self.tell_again = true, nil
+  self:_story_open(same)
   self.rd_sent = nil -- and our story digest in "individual"
   self.ts_sent = nil -- and where this game is (the screens before the game, the intro)
   self.trade:hello()

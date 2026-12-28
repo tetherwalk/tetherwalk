@@ -14,7 +14,9 @@ const ROM := 0x08000000
 const MIN_IMAGE := 0x200
 const MAX_IMAGE := 0x2000000
 const MAX_MANIFEST := 0x100000
-const VERSION := 1
+const VERSION := 2
+const RULES := 5 # raise it when this file starts answering differently for the same image and manifest: stored verdicts are asked again
+const TEXT_MAX := 256
 const DIR := "res://mods/"
 
 # The only record ids the app ever hands to the client (COOP_ROM_BASE): one per manifest.
@@ -30,10 +32,10 @@ const HACKS_OVER := {"bpre": "rr41"} # the game's record -> the hack built on it
 static var manifest_dir := DIR # tests point it elsewhere
 
 
-# Which manifest a verdict was reached with: the format version and the manifest's own checksum (its last 20 bytes). A stored verdict
-# with another stamp is stale.
+# Which rules and manifest a verdict was reached with: the format version, the comparison's rules and the manifest's own checksum (its
+# last 20 bytes). A stored verdict with another stamp is stale.
 static func stamp(record: String) -> String:
-	var out := "%d:%s" % [VERSION, _manifest_sum(record)]
+	var out := "%d.%d:%s" % [VERSION, RULES, _manifest_sum(record)]
 	var hack: String = HACKS_OVER.get(record, "") # the game's verdict also depends on the hack's manifest
 	var other := _manifest_sum(hack)
 	return out if other == "none" else out + "+" + other
@@ -121,7 +123,7 @@ static func check(image: PackedByteArray, manifest: PackedByteArray, full := fal
 	for x in m.exact:
 		if _same(image, x.at, x.len, x.hash):
 			continue
-		if x.flags & 2:
+		if x.flags & 2 and not _text_in_place(image, x.name, x.at):
 			refused.append(x.name)
 		if not (x.flags & 4) or (x.flags & 1):
 			broken.append([x.name, x.group])
@@ -133,7 +135,7 @@ static func check(image: PackedByteArray, manifest: PackedByteArray, full := fal
 			changed_scripts += 1
 
 	var room: bool = _free(image, m.stub_base, m.stub_max) and _free(image, m.table_base, m.table_max) \
-		and _free(image, ROM + m.size - 0x10000, 0x10000) and _ewram_words(image, m.ewram_lo, m.ewram_hi) == m.ewram_count
+		and _free(image, ROM + m.size - 0x10000, 0x10000) and _ewram_words(image, m.ewram_lo, m.ewram_hi) <= m.ewram_count
 
 	var names: Array = []
 	var groups: Array = []
@@ -157,7 +159,7 @@ static func check(image: PackedByteArray, manifest: PackedByteArray, full := fal
 		out = _answer("S", "loader_refuses", m)
 	elif not groups.is_empty():
 		out = _answer("C", "limited", m)
-	elif _engine_changed(image, m.text):
+	elif _engine_changed(image, m.text) or _pointers_changed(image, m):
 		out = _answer("B", "engine", m)
 	else:
 		out = _answer("A", "data", m)
@@ -189,6 +191,18 @@ static func _h(b: PackedByteArray) -> PackedByteArray:
 static func _same(image: PackedByteArray, at: int, n: int, hash: PackedByteArray) -> bool:
 	var off := at - ROM
 	return off >= 0 and off + n <= image.size() and _h(image.slice(off, off + n)) == hash
+
+
+# The loader compares a few texts only to know they are still there: a translation made in place rewrites them. The rule of
+# lua/lib/loader.lua text_in_place; a code site never passes this way.
+static func _text_in_place(image: PackedByteArray, name: String, at: int) -> bool:
+	var off := at - ROM
+	if not (name.begins_with("gText_") or name.begins_with("sText_")) or off < 1 or off + 2 >= image.size():
+		return false
+	var first := off + 1 if image[off] == 0xFF else off # a text on an odd address is listed on the terminator before it
+	if image[first - 1] != 0xFF:
+		return false
+	return image.slice(first, first + TEXT_MAX).find(0xFF) > 0
 
 
 static func _in_text(text: Array, at: int) -> bool:
@@ -265,7 +279,8 @@ static func _free(image: PackedByteArray, at: int, n: int) -> bool:
 	return off >= 0 and off + n <= image.size() and image.slice(off, off + n).count(0xFF) == n
 
 
-# Aligned words holding an address in [lo, hi). Searched by their top byte, which lo and hi - 1 share.
+# Aligned words holding an address in [lo, hi) that code loads (a chance word inside a picture or a sound is loaded by none).
+# Searched by their top byte, which lo and hi - 1 share.
 static func _ewram_words(image: PackedByteArray, lo: int, hi: int) -> int:
 	var top := lo >> 24
 	var count := 0
@@ -273,10 +288,21 @@ static func _ewram_words(image: PackedByteArray, lo: int, hi: int) -> int:
 	while i >= 0:
 		if (i & 3) == 3:
 			var v := image.decode_u32(i - 3)
-			if v >= lo and v < hi:
+			if v >= lo and v < hi and _loaded(image, i - 3):
 				count += 1
 		i = image.find(top, i + 1)
 	return count
+
+
+# Whether a Thumb "ldr rN, [pc]" before the word at w names it.
+static func _loaded(image: PackedByteArray, w: int) -> bool:
+	var p := w - 2
+	while p >= 0 and p >= w - 1024:
+		var h := image.decode_u16(p)
+		if (h & 0xF800) == 0x4800 and ((p + 4) & ~3) + (h & 0xFF) * 4 == w:
+			return true
+		p -= 2
+	return false
 
 
 static func _engine_changed(image: PackedByteArray, text: Array) -> bool:
@@ -284,6 +310,15 @@ static func _engine_changed(image: PackedByteArray, text: Array) -> bool:
 		if not _same(image, t[0], t[1] - t[0], t[2]):
 			return true
 	return false
+
+
+# The function pointers the clean game holds in data, hashed together.
+static func _pointers_changed(image: PackedByteArray, m: Dictionary) -> bool:
+	var words := PackedByteArray()
+	for p in m.pointers:
+		var off: int = p[0] - ROM
+		words.append_array(image.slice(off, off + p[1] * 4))
+	return _h(words) != m.pointer_hash
 
 
 # The manifest as a dictionary, {} when it is not one: wrong magic, version or checksum, cut short or too large.
@@ -317,6 +352,13 @@ static func _parse(bytes: PackedByteArray) -> Dictionary:
 		if not r.ok:
 			return {}
 	m.text = ranges
+	var pointers: Array = []
+	for i in r.u16():
+		pointers.append([r.u32(), r.u16()])
+		if not r.ok:
+			return {}
+	m.pointers = pointers
+	m.pointer_hash = r.raw(8)
 	m.fn_total = r.u16()
 	var fns: Array = []
 	for i in r.u16():

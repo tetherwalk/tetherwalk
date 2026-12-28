@@ -33,7 +33,7 @@ class AndroidExport extends EditorExportPlugin:
 		return PackedStringArray(["com.journeyapps:zxing-android-embedded:4.3.0", "com.google.zxing:core:3.5.3"])
 
 	# Invitation links (invite_link.gd): "tetherwalk://join#..." opens the app. In every build: a game on a virtual network has a link too.
-	# A link to an online room in a build that does not offer them only opens the app (lobby_play.gd open_invite).
+	# A link to an online room in a build that does not offer them opens the app, which says so (lobby_play.gd open_invite).
 	func _get_android_manifest_activity_element_contents(_platform: EditorExportPlatform, _debug: bool) -> String:
 		return """<intent-filter>
 	<action android:name="android.intent.action.VIEW" />

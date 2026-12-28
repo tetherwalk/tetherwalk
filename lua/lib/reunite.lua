@@ -35,43 +35,65 @@ function M.progress(flags)
   return #M.DONE > 0 and (100 * n) // #M.DONE or 0
 end
 
--- The story's fingerprint: FNV-1a (32 bit) over the one-time flags (policy 1) and the shared vars. Policy 2 toggles are left
--- out: they flip with map changes and would make two equal stories look different.
-local last_in, last_out
---- The story's fingerprint: FNV-1a (32 bit) over the one-time flags (policy 1) and the shared vars. Policy 2 toggles are left out: they flip with map changes and would make two equal stories look different. The last result is cached.
+-- The badge of each Gym Leader's mark, by flag (as lib/flagsync.lua). A mark without its badge is a battle cut before the script gave
+-- it: no part of a story, it would close the Leader for good in the game that takes it. Versions up to 0.1.0-alpha.4 read it like any
+-- other flag: with one of them in the room (`old`, Coop:_reunite_old) both sides do, or the two would never agree on having one story.
+local BADGE_OF = {}
+for n = 1, 8 do
+  local id = K["GYM_LEADER_" .. n]
+  if id then BADGE_OF[K.TRAINER_FLAGS_START + id] = K.BADGE1_FLAG + n - 1 end
+end
+local function story_bit(raw, id, old)
+  local badge = not old and BADGE_OF[id]
+  return badge and bit(raw, badge) == 0 and 0 or bit(raw, id)
+end
+
+-- Radical Red's step on the bedroom stairs is each player's own since then; those versions hold it as shared story
+local ONCE_SHARED = K.RR_VAR_NO_SAVE_DONE and K.RR_VAR_NO_SAVE_DONE - policy.VARS_START
+local function story_var(i, old) return policy.base_var(i) or (old and i == ONCE_SHARED) end
+
+-- Takes out of the two blocks what is each player's own (lib/coop/continue_marks.lua sets it: M.plain)
+M.plain = nil
+
+local last_in, last_old, last_out
+--- The story's fingerprint: FNV-1a (32 bit) over the one-time flags (policy 1) and the shared vars. Policy 2 toggles are left out: they flip with map changes and would make two equal stories look different; and so are a Leader's mark without its badge, which M.copy leaves behind, and what each player collects for themselves (M.plain). The last result is cached.
 ---@param flags string raw flag block
 ---@param vars string raw var block
+---@param old? boolean as versions up to 0.1.0-alpha.4 compute it
 ---@return integer hash 32-bit FNV-1a
-function M.digest(flags, vars)
+function M.digest(flags, vars, old)
   local key = flags .. vars
-  if key == last_in then return last_out end
+  old = old and true or false
+  if key == last_in and old == last_old then return last_out end
+  if M.plain and not old then flags, vars = M.plain(flags, vars) end
   local h = 0x811C9DC5
   local function mix(b) h = ((h ~ b) * 0x01000193) & 0xFFFFFFFF end
   for id = 0, policy.FLAGS_COUNT - 1 do
-    if policy.base(id) == 1 then mix(bit(flags, id)) end
+    if policy.base(id) == 1 then mix(story_bit(flags, id, old)) end
   end
   for i = 0, policy.VARS_COUNT - 1 do
-    if policy.base_var(i) then local v = var(vars, i); mix(v & 0xFF); mix(v >> 8) end
+    if story_var(i, old) then local v = var(vars, i); mix(v & 0xFF); mix(v >> 8) end
   end
-  last_in, last_out = key, h
+  last_in, last_old, last_out = key, old, h
   return h
 end
 
---- What to write so `mine` holds exactly the story of `theirs`: every story flag (policy ~= 0, set and clear) and every shared var that differs. Badges are story flags, so they travel too.
+--- What to write so `mine` holds exactly the story of `theirs`: every story flag (policy ~= 0, set and clear) and every shared var that differs. Badges are story flags, so they travel too; a Leader's mark without its badge counts as clear.
 ---@param mine table { flags, vars } raw blocks of this game
 ---@param theirs table { flags, vars } raw blocks of the story to adopt
+---@param old? boolean as versions up to 0.1.0-alpha.4 copy it: the mark too
 ---@return table[] flags list of { id, value }
 ---@return table[] vars list of { index, value }
-function M.copy(mine, theirs)
+function M.copy(mine, theirs, old)
   local fch, vch = {}, {}
   for id = 0, policy.FLAGS_COUNT - 1 do
     if policy.base(id) ~= 0 then
-      local tb = bit(theirs.flags, id)
+      local tb = story_bit(theirs.flags, id, old)
       if tb ~= bit(mine.flags, id) then fch[#fch + 1] = { id, tb } end
     end
   end
   for i = 0, policy.VARS_COUNT - 1 do
-    if policy.base_var(i) then
+    if story_var(i, old) then
       local tv = var(theirs.vars, i)
       if tv ~= var(mine.vars, i) then vch[#vch + 1] = { i, tv } end
     end
@@ -121,6 +143,33 @@ M.ITEMS_NAMED = {
   { 261, "FLAG_GOT_ITEMFINDER" }, { 362, "FLAG_GOT_VS_SEEKER" }, { 359, "FLAG_HIDE_SILPH_SCOPE", nil, "FLAG_HIDE_CELADON_ROCKETS" },
 }
 
+-- The Gym Leaders' TMs: { item id, the flag set when the Leader gives it }, only with the rule leader_tm_late (M.leader_tms, set
+-- by lib/coop/rules.lua with the host's rule). Read off each Leader's script in the ROMs. Radical Red's Leaders set other flags, so
+-- it has no list: there only the delivery while both are connected (Coop:_gifts_out) reaches a partner who is away.
+M.leader_tms = false
+M.LEADER_TMS = { -- Emerald
+  { 327, 0xA5 }, { 296, 0xA6 }, { 322, 0xA7 }, { 338, 0xA8 }, { 330, 0xA9 }, { 328, 0xAA }, { 292, 0xAB }, { 291, 0xAC },
+}
+M.LEADER_TMS_FRLG = {
+  { 327, 0x254 }, { 291, 0x297 }, { 322, 0x231 }, { 307, 0x293 }, { 294, 0x259 }, { 292, 0x29A }, { 326, 0x24E }, { 314, 0x298 },
+}
+local function leader_list(any)
+  if not (any or M.leader_tms) or K.CFRU_EXT_FLAGS then return {} end
+  if policy.named.FLAG_GOT_HM01 then return M.LEADER_TMS_FRLG end
+  return (K.ITEM_HM01 == nil or K.ITEM_HM01 == M.ITEMS[1][1]) and M.LEADER_TMS or {}
+end
+
+--- The flag a Gym Leader sets once their TM is given, and which Gym it is (1..8); nil with the rule off, for any other item, and in a
+--- game with no list. The lists go in the order of the Gyms.
+---@param item integer
+---@param any boolean? with the rule off too
+---@return integer? flag
+---@return integer? gym
+function M.leader_flag(item, any)
+  for i, g in ipairs(leader_list(any)) do if g[1] == item then return g[2], i end end
+  return nil
+end
+
 --- `M.ITEMS` with this game's ids: the data's `K.ITEM_<name>` where it has one, or the base game's id where the game keeps its numbering. An item the data does not name on a renumbered game is left out rather than given as another item.
 ---@return table[] items list of { item id, flag, optional flag that ends the need }
 function M.emerald_items()
@@ -132,26 +181,62 @@ function M.emerald_items()
   return out
 end
 
---- Item ids to give a game that adopts `theirs`: the story says the NPC gave it (flag set in theirs), the adopter's own story never got it (flag clear in mine) and the story does not already use it up (the end flag is clear in theirs).
----@param mine_flags string raw flag block of the adopter
----@param theirs_flags string raw flag block of the adopted story
----@return integer[] items item ids
-function M.gifts(mine_flags, theirs_flags)
-  local out = {}
-  -- a game with named gift flags uses those (ITEMS holds Emerald's literal ids, wrong on FireRed); else ITEMS
+-- The items this game's story gives, { item id, flag, optional flag that ends the need, optional second flag }: a game with named gift
+-- flags uses those (ITEMS holds Emerald's literal ids, wrong on FireRed); else ITEMS
+---@return table[]
+function M.story_list()
   local list = {}
   for _, g in ipairs(M.ITEMS_NAMED) do
     local id = policy.named[g[2]]
     if id then list[#list + 1] = { g[1], id, g[3] and policy.named[g[3]], g[4] and policy.named[g[4]] } end
   end
-  if #list == 0 then list = M.emerald_items() end
+  return #list > 0 and list or M.emerald_items()
+end
+
+--- The item a one-time flag says "received" of: the HMs, the key items and the Leaders' TMs, whatever the rule. An object's hide flag
+--- (the Silph Scope's) says more than that and is none.
+---@param flag integer
+---@return integer? item
+---@return integer? ends the flag that ends the need
+---@return boolean? leader a Leader's TM: only owed with the rule leader_tm_late
+function M.mark_item(flag)
+  if policy.base(flag) ~= 1 then return nil end
+  for _, g in ipairs(M.story_list()) do if g[2] == flag and not g[4] then return g[1], g[3], false end end
+  for _, g in ipairs(leader_list(true)) do if g[2] == flag then return g[1], nil, true end end
+  return nil
+end
+
+--- The flag that says the story has used an item up (it was handed over), or nil.
+---@param item integer
+---@return integer?
+function M.item_ends(item)
+  for _, g in ipairs(M.story_list()) do if g[1] == item then return g[3] end end
+  return nil
+end
+
+--- Item ids to give a game that adopts `theirs`: the story says the NPC gave it (flag set in theirs), the adopter's own story never got it (flag clear in mine) and the story does not already use it up (the end flag is clear in theirs).
+---@param mine_flags string raw flag block of the adopter
+---@param theirs_flags string raw flag block of the adopted story
+---@return integer[] items item ids
+---@return table<integer, integer> marks by position in `items`: the one-time flag that says this game has the item (none when
+--- it is set already, or is an object's hide flag, which goes both ways: left clear here it could come back clear in the partner's game)
+function M.gifts(mine_flags, theirs_flags)
+  local out, marks = {}, {}
+  local function add(g)
+    out[#out + 1] = g[1]
+    if bit(mine_flags, g[2]) == 0 and policy.base(g[2]) == 1 then marks[#out] = g[2] end
+  end
   local function given(flags, g) return bit(flags, g[2]) == 1 and (not g[4] or bit(flags, g[4]) == 1) end
-  for _, g in ipairs(list) do
+  for _, g in ipairs(M.story_list()) do
     if given(theirs_flags, g) and not given(mine_flags, g) and not (g[3] and bit(theirs_flags, g[3]) == 1) then
-      out[#out + 1] = g[1]
+      add(g)
     end
   end
-  return out
+  -- a flag set in both games says nothing of who got the TM (used up, tossed, missed before the rule was on): never given again
+  for _, g in ipairs(leader_list()) do
+    if given(theirs_flags, g) and not given(mine_flags, g) then add(g) end
+  end
+  return out, marks
 end
 
 return M

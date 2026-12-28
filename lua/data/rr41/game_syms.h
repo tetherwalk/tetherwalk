@@ -287,6 +287,11 @@
 #define ADDR_FreeSpritePaletteByTag 0x08008A31u
 #define ADDR_IndexOfSpritePaletteTag 0x080089E9u
 #define ADDR_AddItemIconObject 0x08098759u
+#define ADDR_LinkMain2 0x08009AB1u
+#define ADDR_LinkCB_BlockSendBegin 0x0800A319u
+#define ADDR_LinkCB_BlockSend 0x0800A33Du
+#define ADDR_gLinkCallback 0x03003F80u
+#define ADDR_gLinkStatus 0x03003F20u
 #define ADDR_GetBlockReceivedStatus 0x0800A4EDu
 #define ADDR_SendBlock 0x0800A449u
 #define ADDR_BitmaskAllOtherLinkPlayers 0x0800A42Du
@@ -323,8 +328,12 @@
 #define ADDR_GetBattlerPosition 0x080751D9u
 #define ADDR_BattleStringExpandPlaceholders 0x080D7869u
 #define ADDR_sText_TwoLinkTrainersWantToBattle 0x083FD397u
-#define ADDR_DrawLinkBattleVsScreenOutcomeText 0x0800F5CDu
-#define ADDR_BattlePutTextOnWindow 0x080D87BDu
+#define ADDR_BeginBattleIntro 0x080123C1u
+#define ADDR_BattleIntroGetMonsData 0x08012FADu
+#define ADDR_BattleIntroPrepareBackgroundSlide 0x08013021u
+#define ADDR_BtlController_EmitGetMonData 0x0800DFA5u
+#define ADDR_CB2_InitEndLinkBattle 0x08011A1Du
+#define ADDR_CB2_EndLinkBattle 0x08011B95u
 #define ADDR_GetPartyBoxPaletteFlags 0x0811F945u
 #define ADDR_PrintNotTheTimeToUseThat 0x080A1111u
 #define ADDR_IsPlayerPartyAndPokemonStorageFull 0x08040F6Du
@@ -575,6 +584,10 @@
 #define GAME_RR_FLAG_EASY 4147u
 #define GAME_RR_FLAG_HARDCORE 4148u
 #define GAME_RR_FLAG_RESTRICTED 4156u
+#define GAME_RR_FLAG_NO_SAVE 2333u
+#define GAME_RR_NO_SAVE_GROUP 4u
+#define GAME_RR_NO_SAVE_MAP 1u
+#define GAME_RR_VAR_NO_SAVE_DONE 20763u
 #define GAME_RR_FLAG_RESTRICT_PLAYER 4286u
 #define GAME_RR_FLAG_RANDOM_SPECIES 2368u
 #define GAME_RR_FLAG_RANDOM_SCALED 2362u

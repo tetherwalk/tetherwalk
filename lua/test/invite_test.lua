@@ -268,4 +268,23 @@ function T.a_map_in_group_40_is_seen_on_the_firered_family()
   invite.GROUPS = saved
 end
 
+-- the seat's secret (the relay's `vk`, what a battle picture is asked for with) is not the text the hint line is compared with
+function T.walking_does_not_overwrite_the_seats_secret()
+  local relay = F.relay()
+  local envA, envB = F.rom_env(), F.rom_env()
+  F.game_boot(envA, 0, 9, 10, 10, 1, 0); F.game_boot(envB, 0, 9, 14, 10, 2, 1)
+  envA.socket, envB.socket = relay.socket, relay.socket
+  local a, b = Coop.new(envA), Coop.new(envB)
+  local function frames(n)
+    for _ = 1, n do
+      relay.pump(a.sock or { poll = function() end }, b.sock or { poll = function() end })
+      a:on_frame(); F.stub_frame(envA); b:on_frame(); F.stub_frame(envB)
+    end
+  end
+  assert(a:host("127.0.0.1")); frames(1)
+  assert(b:join(a.room, "127.0.0.1")); frames(30)
+  assert(a.view_rev > 0 and b.view_rev > 0, "the hint line was worked out")
+  assert(a.view_key == "k0" and b.view_key == "k1", tostring(a.view_key) .. " / " .. tostring(b.view_key))
+end
+
 return T

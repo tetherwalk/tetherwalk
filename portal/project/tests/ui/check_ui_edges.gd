@@ -23,6 +23,7 @@ func _initialize() -> void:
 	await link_over_a_dialog()
 	await link_over_pages()
 	await link_over_the_route_guide()
+	await links_this_build_cannot_open()
 	await zip_of_games()
 	await no_to_a_trial()
 	wipe(BASE)
@@ -174,6 +175,34 @@ func link_over_the_route_guide() -> void:
 	main.game.queue_free()
 	main.core = null
 	await drop_main()
+
+
+# The online rooms are not offered: a link the app cannot open is answered in words, never with silence
+func links_this_build_cannot_open() -> void:
+	await fresh_main()
+	main.online_rooms = false
+	var room := InviteLink.make({"room": "AB23CD", "game": "0".repeat(40), "players": 2})
+	for c: Array in [["online_room", room, "online room"], ["newer", InviteLink.WEB_PREFIX + "v=2&zz=1", "newer version"],
+			["broken", InviteLink.WEB_PREFIX + "v=1&r=", "send the link again"], ["bare_page", InviteLink.SITE + "/join", "send the link again"]]:
+		var taken: bool = main.play_ctl.open_invite(c[1])
+		await frames(6)
+		ok("link_%s_is_answered" % c[0], taken and says(shown(), c[2]) and main.link_invite.is_empty(), str(shown()))
+		await android_back()
+	main.core = FakeCore.new() # in a game: the reason, not "leave the game first", which would not help
+	main.touch = true
+	main._game_screen()
+	await frames(3)
+	main.play_ctl.open_invite(room)
+	await frames(6)
+	ok("link_over_a_game_says_why", says(shown(), "online room"), str(shown()))
+	await android_back()
+	main.game.queue_free()
+	main.core = null
+	await drop_main()
+
+
+func says(d: Control, words: String) -> bool:
+	return d != null and d.find_children("*", "Label", true, false).any(func(l): return l.text.contains(words))
 
 
 func zip_path() -> String:

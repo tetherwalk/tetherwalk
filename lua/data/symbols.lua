@@ -302,6 +302,8 @@ return {
     Task_PokecenterHeal = 0x080B61E4,
     m4aMPlayContinue = 0x082E02A8,
     gMPlayInfo_BGM = 0x03007420,
+    FieldEffectStart = 0x080B5B18,
+    sSpritePaletteTags = 0x03000CF0,
     FldEff_SurfBlob = 0x08155534,
     gFieldEffectArguments = 0x02038C08,
     DestroySprite = 0x080070E8,

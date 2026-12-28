@@ -5,6 +5,7 @@
 ## sheet), which needs no permission.
 extends RefCounted
 
+const AndroidPlugin := preload("res://android_plugin.gd")
 const Portal := preload("res://portal.gd")
 
 const SCALE := 4
@@ -81,6 +82,6 @@ static func share(path: String, mime: String, plugin: Object = null) -> Dictiona
 	var p: Object = plugin
 	if p == null and Engine.has_singleton("LocalHotspot"):
 		p = Engine.get_singleton("LocalHotspot")
-	if p == null or not p.has_method("share_file") or str(p.call("share_file", ProjectSettings.globalize_path(path), mime)) != "":
+	if not AndroidPlugin.has(p, "share_file") or str(p.call("share_file", ProjectSettings.globalize_path(path), mime)) != "":
 		return {"error": "cannot_share"}
 	return {"saved": "downloads", "path": path}

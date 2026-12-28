@@ -843,6 +843,18 @@ func coop(sha_a: String, flash: PackedByteArray) -> void:
 	main.roms_ctl._fill_roms()
 	await settle()
 	ok("new_manifest_rechecked", checks[0] > before and mods.full_coop(sha), "%d %d" % [before, checks[0]])
+	# "play alone" saved before the comparison itself changed, same manifest: nobody should have to remove the game and add it again
+	var old := ConfigFile.new()
+	old.load(mods._cfg_path(sha))
+	old.set_value("coop", "level", "S")
+	old.set_value("coop", "why", "loader_refuses")
+	old.set_value("coop", "manifest", "%d:%s" % [ModCheck.VERSION, ModCheck._manifest_sum("bpee")])
+	old.save(mods._cfg_path(sha))
+	before = checks[0]
+	ok("old_rules_stale", mods.verdict(sha).is_empty())
+	main.roms_ctl._fill_roms()
+	await settle()
+	ok("old_rules_rechecked", checks[0] > before and mods.full_coop(sha), "%d %d %s" % [before, checks[0], mods.verdict(sha)])
 	await failed_try(sha, manifests)
 
 	# saves apart, and a copy made once before the first start together

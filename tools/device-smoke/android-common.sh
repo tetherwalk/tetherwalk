@@ -38,28 +38,62 @@ check() { # check "name" <command...>: runs the command, prints ok/FAIL
   if "$@" >/dev/null 2>&1; then say "  ok    $name"; else say "  FAIL  $name"; FAILS=$((FAILS + 1)); fi
 }
 
-emu_running() { adb get-state 2>/dev/null | grep -q device; }
+# The scripts uninstall the app, clear its data and push files: on a real phone that is the player's game and saves. So they act on an
+# emulator only: adb's serial "emulator-<port>" AND the system itself saying it runs under QEMU. The one that passes is written to
+# ANDROID_SERIAL, which pins every later adb call to it, a phone plugged in meanwhile included.
+SMOKE_PORT="${SMOKE_PORT:-5554}" # the console port of the emulator emu_start boots: its serial is emulator-<port>
+EMU_PINNED=""
+emu_serial_ok() { case "$1" in emulator-*) return 0 ;; *) return 1 ;; esac; }
+emu_refuse() { say "  FAIL  $1 is not an emulator: nothing is done to it"; return 1; }
+# The serial of a running emulator ("" none): the one on SMOKE_PORT, else the first listed. Phones are not looked at.
+running_emulator() {
+  adb devices 2>/dev/null | tr -d '\r' | awk -v want="emulator-$SMOKE_PORT" \
+    '$1 ~ /^emulator-/ && $2 == "device" { if ($1 == want) w = $1; else if (f == "") f = $1 } END { print (w != "" ? w : f) }'
+}
+emu_pin() { # emu_pin SERIAL: false, and nothing pinned, unless it is an emulator
+  emu_serial_ok "$1" || { emu_refuse "'$1'"; return 1; }
+  [ "$(adb -s "$1" shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r')" = 1 ] ||
+    [ "$(adb -s "$1" shell getprop ro.boot.qemu 2>/dev/null | tr -d '\r')" = 1 ] || { emu_refuse "$1 (no QEMU property)"; return 1; }
+  export ANDROID_SERIAL="$1"
+  EMU_PINNED="$1"
+}
+emu_guard() { # what writes to the device calls this first, in case no emu_start ran before it
+  [ -n "$EMU_PINNED" ] && [ "$EMU_PINNED" = "${ANDROID_SERIAL:-}" ] && return 0
+  _es="${ANDROID_SERIAL:-$(running_emulator)}"
+  emu_pin "${_es:-no running emulator}"
+}
 
 # Starts the headless emulator in the background (unless one runs) and waits for the boot to finish (deadline 8 min).
 emu_start() {
-  if emu_running; then say "emulator already running"; return 0; fi
+  [ -z "${ANDROID_SERIAL:-}" ] || emu_serial_ok "$ANDROID_SERIAL" || { emu_refuse "ANDROID_SERIAL=$ANDROID_SERIAL"; return 1; }
+  _es="${ANDROID_SERIAL:-$(running_emulator)}"
+  if [ -n "$_es" ] && [ "$(adb -s "$_es" get-state 2>/dev/null | tr -d '\r')" = device ]; then
+    emu_pin "$_es" || return 1
+    say "emulator already running ($_es)"
+    return 0
+  fi
+  _port="${ANDROID_SERIAL:-emulator-$SMOKE_PORT}"
+  _port="${_port#emulator-}"
+  _es="emulator-$_port"
   # shellcheck disable=SC2086 # the optional flags are word-split on purpose
-  nohup sh "$NOLOCK" emulator -avd "$AVD" -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot ${SMOKE_RAM:+-memory $SMOKE_RAM} ${SMOKE_WIPE:+-wipe-data} >"$SCRATCH/emulator.log" 2>&1 &
+  nohup sh "$NOLOCK" emulator -avd "$AVD" -port "$_port" -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot ${SMOKE_RAM:+-memory $SMOKE_RAM} ${SMOKE_WIPE:+-wipe-data} >"$SCRATCH/emulator.log" 2>&1 &
   EMU_T0=$(date +%s)
   echo $! >"$SCRATCH/emulator.pid"
-  timeout 480 "$ADB_BIN" wait-for-device || { say "emulator never showed up as a device (8 min)"; return 1; }
+  timeout 480 "$ADB_BIN" -s "$_es" wait-for-device || { say "emulator never showed up as a device (8 min)"; return 1; }
   end=$(( $(date +%s) + 480 ))
-  until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+  until [ "$(adb -s "$_es" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
     [ "$(date +%s)" -gt "$end" ] && { say "emulator boot timed out"; return 1; }
     sleep 5
   done
+  emu_pin "$_es" || return 1
   adb root >/dev/null 2>&1; timeout 120 adb wait-for-device || { say "device gone after adb root"; return 1; }
   adb shell settings put global window_animation_scale 0 >/dev/null 2>&1
   say "emulator up in $(( $(date +%s) - EMU_T0 )) s ($(adb shell getprop ro.product.cpu.abilist | tr -d '\r'))"
 }
 
 emu_stop() {
-  adb emu kill >/dev/null 2>&1
+  _es="${ANDROID_SERIAL:-$(running_emulator)}"
+  if emu_serial_ok "$_es"; then adb -s "$_es" emu kill >/dev/null 2>&1; fi
   if [ -f "$SCRATCH/emulator.pid" ]; then
     end=$(( $(date +%s) + 60 ))
     while kill -0 "$(cat "$SCRATCH/emulator.pid")" 2>/dev/null && [ "$(date +%s)" -lt "$end" ]; do sleep 2; done
@@ -104,6 +138,23 @@ own_files() {
   bad="$(adb shell "ls -RZ $1" | tr -d '\r' | grep 'u:object_r' | grep -c -v -F "${ctx:-none}")"
   case "$ctx" in u:object_r:app_data_file:*) ;; *) bad="no context read ($ctx)" ;; esac
   [ "$bad" = 0 ] && say "  ok    pushed files carry the app's context ($ctx)" || { say "  FAIL  $bad pushed files keep another SELinux context"; FAILS=$((FAILS + 1)); }
+}
+
+# apk_version APK: the versionName written in it. installed_version: the one the device reports for the installed app.
+apk_version() { "$SDK/build-tools/35.0.1/aapt" dump badging "$1" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p"; }
+installed_version() { adb shell dumpsys package $PKG | tr -d '\r' | sed -n 's/^ *versionName=//p' | head -1; }
+
+# fresh_install APK [VERSIONNAME]: removes whatever build is installed, installs APK and checks that what is installed is it.
+# A development build of another key left on the device makes Android refuse the new APK, and every later check would then run
+# against the old one. VERSIONNAME defaults to the one written in the APK.
+fresh_install() {
+  emu_guard || { FAILS=$((FAILS + 1)); return 1; }
+  want="${2:-$(apk_version "$1")}"
+  adb uninstall $PKG >/dev/null 2>&1
+  adb install "$1" >"$SCRATCH/install.log" 2>&1 || { say "  FAIL  install of $(basename "$1"): $(tail -n 1 "$SCRATCH/install.log")"; FAILS=$((FAILS + 1)); return 1; }
+  got="$(installed_version)"
+  [ -n "$want" ] && [ "$got" = "$want" ] || { say "  FAIL  installed versionName is '$got', expected '$want'"; FAILS=$((FAILS + 1)); return 1; }
+  say "  ok    installed $(basename "$1"), versionName $got"
 }
 
 alive() { [ -n "$(adb shell pidof $PKG | tr -d '\r')" ]; }

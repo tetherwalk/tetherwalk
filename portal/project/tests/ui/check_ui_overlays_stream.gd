@@ -188,6 +188,17 @@ func overlay_in_the_game() -> void:
 	main.overlay_prefs.set_value("notice_secs", 12)
 	main._notice("again")
 	ok("notice_time_is_the_players", main.notice_until - Time.get_ticks_msec() > 11000)
+	# under a page over the game (guide, settings, saves, keys list) a notice does not run out: it has its time when the page goes
+	main.panels_ctl._dismiss_notice()
+	main.shortcuts_page = Control.new()
+	main._notice("Under a page")
+	main.notice_until = Time.get_ticks_msec() - 1
+	main._process(0.016)
+	ok("notice_waits_under_a_page", main.notice.visible and main.notice.text == "Under a page" and main.notice_until - Time.get_ticks_msec() > 11000)
+	main.shortcuts_page.free()
+	main.shortcuts_page = null
+	main._process(0.016)
+	ok("notice_still_there_when_the_page_goes", main.notice.visible)
 	main.overlay_prefs.set_value("notice_secs", 0)
 	main._notice("Stay here")
 	main._process(0.016)

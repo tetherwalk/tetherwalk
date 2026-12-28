@@ -8,7 +8,7 @@
 // Invented memory setup: as wild-pair-catch-one-rule (1 Master Ball each, the left wild Pokémon 1 HP, the right one 999),
 // and each one's Pokémon given the route's map section as its met location (another one for the second encounter).
 import { Duo } from '../lib/duo.mjs';
-import { A, BM, MON, givePokemon, inOverworld, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
+import { A, BM, MON, pos, givePokemon, inOverworld, PLAYER_PARTY, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { chooseMove, waitTurn, pairState, strong, tap, GROWL, TACKLE } from './pair-battle-switches.mjs';
 import { bothToRoute101, encounter } from './wild-pair-battle.mjs';
@@ -62,7 +62,9 @@ const noCatch = (e) => e.lua('return tostring(coop.client.challenge.no_catch)');
 
 // a wild pair battle up to the first action menu; `wild` HP of the left and right one
 async function meet(d, t, label, wild) {
-  const legs = await encounter(d, d.A);
+  // towards the partner first: away from them the walk ends 8 tiles apart, past the rule's 6, where an encounter is each one's own
+  const near = (await pos(d.A)).x > (await pos(d.B)).x ? 'LEFT' : 'RIGHT';
+  const legs = await encounter(d, d.A, 150, near);
   const turn = await waitTurn(d, { max: 3 * 3600 });
   t.check(`${label} pair wild battle in both`, legs >= 0 && turn && (await pairState(d.B)) === 'battle', turn ? '' : await d.diag());
   if (PLACE.grass.sturdy) await d.A.w16(A.gBattleMons + BM.bytes + BM.hp, 1); else await setHp(d.A, 1, wild[0]);
@@ -131,7 +133,7 @@ export default async function (t, states) {
       await setMet(d.A, 0, sec + 1); await setMet(d.B, 0, sec + 1);
       for (const x of d.all) await balls(x, 1);
       const fails = n === 2;
-      await d.step(300); // the notices of the first battle go by; asked too soon, the second one is each one's own
+      await d.step(300); // the notices of the first battle go by
       await meet(d, t, `(${n}) second encounter:`, fails ? [1, 1] : [999, 999]);
       await d.step(30);
       const nc = { A: await noCatch(d.A), B: await noCatch(d.B) };

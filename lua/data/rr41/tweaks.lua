@@ -9,11 +9,11 @@ return {
   },
   counts = { trainers = 743, items = 750, species = 1376 },
   boss = { [0] = 14, 27, 34, 44, 68, 68, 76, 76, 76 },
+  wild_more = { 0x09166428, 0x09166AB8 },
+  wild_clock = { at = 0x03005EA6, from = 4, to = 16 },
   guide = { groups = 43, itemGfx = 92, species = 1376 },
   refuse = true,
   off = {
-    wild_level = "Radical Red wiped FireRed's gWildMonHeaders (0xFF) and its lookup is CFRU code not found (GetCurrentMapWildMonHeaderId is FireRed's, still pointing at the wiped table)",
-    wild_scaled = "as wild_level: the wild table is not located",
     trade_evo = "the evolution table gEvolutionTable is CFRU's own and not located yet",
     hm_forget = "IsHMMove2 and IsMoveHm are CFRU's own code in Radical Red (thunks), not FireRed's",
     tm_reusable = "Task_LearnedMove was rewritten by CFRU: FireRed's site is not there",
@@ -29,6 +29,8 @@ return {
   layout = {
     items = { bytes = 44, price = 16, size = 2, backup = 0x1800 },
     catch = { backup = 0x3000 },
+    wild = { backup = 0xB700 },
+    ai = { backup = 0xAB00 },
   },
   rnd = {
     species = 1376, trainers = 743, groups = 43, itemGfx = 92, itemMax = 749, keyPocket = 2,
@@ -91,8 +93,9 @@ return {
     },
     rival = { classes = { 81, 89, 90 }, slots = { 1, 1, 1, 3, 3, 3, 2, 2, 2 } },
     ours = true,
-    backup = { rnd_starters = 0x0, rnd_evos = 0x800, rnd_types = 0x3600, rnd_abilities = 0x4100, rnd_stats = 0x4C00, rnd_wild = 0x6D00, rnd_trainers = 0x8000, rnd_items = 0x9000 },
+    backup = { rnd_starters = 0x0, rnd_evos = 0x800, rnd_types = 0x3600, rnd_abilities = 0x4100, rnd_stats = 0x4C00, rnd_trainers = 0x6D00, rnd_wild = 0x8000, rnd_items = 0xA400 },
     cfru = {
+      learnsets = 0x0980175C, trainer_moves_backup = 0xE600,
       evo = { base = 0x097CD9B0, per = 16, bytes = 8, skip = { [254] = true } },
       types = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 23 },
       abilities = {

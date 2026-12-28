@@ -11,7 +11,7 @@ import { pos, posStr, bagCount, warpVia } from '../lib/game.mjs';
 import { PLACE } from '../lib/addr.mjs';
 import { continueAndSettle } from '../lib/continue-bench.mjs';
 import { lua, saveFromMenu, joint } from './joint-save.mjs';
-import { ITEM, SHINY, ZIG, FILLER, PARTY_COUNT, readMon, hexOf, talk, drive, setParty, otherTrainer, setPocket } from './pair-trade.mjs';
+import { ITEM, SHINY, ZIG, FILLER, PARTY_COUNT, readMon, hexOf, talk, drive, setParty, otherTrainer, setPocket, refusesTrades } from './pair-trade.mjs';
 
 export const title = 'two builds: gifts, SAVE from each start menu, close, CONTINUE: everything as saved';
 export const unlocked = true;
@@ -52,7 +52,9 @@ export default async function (t, states) {
     await talk(d);
     const g2 = await drive(d, new Map([[d.A, { menu: 2 }], [d.B, { ask: [true] }]]));
     const given = [await d.A.r8(PARTY_COUNT), await d.B.r8(PARTY_COUNT), await bagCount(d.A, ITEM.POTION), await bagCount(d.B, ITEM.POTION)];
-    t.check('(1) a Pokemon and a Potion move from A to B once', g1 >= 0 && g2 >= 0 && given.join() === '1,2,2,1', `${g1}/${g2} frames; parties and potions ${given}`);
+    const refused = await refusesTrades(d); // two versions of the app, one of them knowing that they do not trade (trade-other-build)
+    t.check(refused ? '(1) two versions: neither the Pokemon nor the Potion moves' : '(1) a Pokemon and a Potion move from A to B once',
+      g1 >= 0 && g2 >= 0 && given.join() === (refused ? '2,1,3,0' : '1,2,2,1'), `${g1}/${g2} frames; parties and potions ${given}`);
     for (const e of [d.A, d.B]) {
       const from = [d.A.logs.length, d.B.logs.length];
       const r = await saveFromMenu(d, e);

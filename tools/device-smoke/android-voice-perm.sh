@@ -52,6 +52,7 @@ root_shell() {
   done
   [ "$(A shell id -u 2>/dev/null | tr -d '\r')" = 0 ] || say "  WARN  the shell is not root: the launch will be refused"
 }
+emu_pin "$SER" || exit 2 # before the first write (android-common.sh: emulators only)
 root_shell
 A shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1
 # the full-screen app would first show Android's "Viewing full screen" cling over the permission dialog and take its taps

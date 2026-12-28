@@ -94,6 +94,14 @@ function M.decide(req, defeated, tbl)
   return { a = req.a, b = partner, lone = false, keep_b = true }
 end
 
+--- The script of a Leader or of the rival gives more after the battle than the trainer's mark (the badge, the rest of the scene).
+---@param id integer
+---@return boolean
+function M.script_gives(id)
+  local k = (pairs_table[id] or {})[2]
+  return k == M.KIND.LEADER or k == M.KIND.LEADER_ALONE or k == M.KIND.RIVAL
+end
+
 --- A player's part of an amount split by the prize_split rule (the host's percent; the host is the battle's master, id 0),
 --- rounded down: 50 is half for each.
 ---@param total integer
@@ -289,7 +297,7 @@ Pair.__index = Pair
 ---@return table Pair
 function M.new(env, send, save)
   return setmetatable({ env = env, mem = env.mem, box = mailbox.new(env.mem), send = send, save = save,
-    state = nil, inbox = {}, results = {}, frame = 0, rules = nil,
+    state = nil, inbox = {}, results = {}, owed = {}, frame = 0, rules = nil,
     host_rules = nil }, Pair) -- host_rules: the host's shared values (Coop sets it on a guest): they replace the shared keys of rules
 end
 
@@ -1349,13 +1357,17 @@ function Pair:_page_tick()
 end
 
 -- struct Task (pret include/task.h): func, isActive, prev, next, priority, data[16]; and the two words of the battle's
--- sending task (Task_HandleSendLinkBuffersData): data[11] its state, data[13] the frames it still waits
-local TASK, TASKS, T_ACTIVE, T_PREV, SEND_STATE, SEND_PAUSE = 0x28, 16, 4, 5, 8 + 11 * 2, 8 + 13 * 2
-local SEND_NEXT, PAUSE = 3, 5 -- the state that sends the next block; the frames the game waits before it
+-- sending task (Task_HandleSendLinkBuffersData): data[10] what is left of its first count, data[11] its state, data[13] the frames
+-- it still waits
+local TASK, TASKS, T_ACTIVE, T_PREV = 0x28, 16, 4, 5
+local SEND_COUNT, SEND_STATE, SEND_PAUSE = 8 + 10 * 2, 8 + 11 * 2, 8 + 13 * 2
+local SEND_FIRST, SEND_NEXT, PAUSE = 1, 3, 5 -- the state of the first count, the one that sends the next block; the wait before it
 
 --- Between two blocks of a battle the game waits 5 frames on purpose, for the other side of a real cable. Here a block waits
 --- in the queue until the game on the other side can take it (patches/coop_pair_battle.h), so the wait is cut: some 10 to 15
 --- seconds of a FireRed pair battle. The sending task is the one made just before the task that receives.
+--- Before its first block it counts 100 frames, for the same reason. Where a block goes whole (A.LinkMain2: the stub's cable_more)
+--- the start is shorter than that count, so it ends at once; only with the players in, or the game would wait for four of them.
 function Pair:_cable_tick()
   local recv = A.Task_HandleCopyReceivedLinkBuffersData
   if self.state ~= "battle" or not recv then return end
@@ -1369,6 +1381,9 @@ function Pair:_cable_tick()
       local wait = m.read16(s + SEND_PAUSE)
       if m.read8(s + T_ACTIVE) == 1 and m.read16(s + SEND_STATE) == SEND_NEXT and wait > 0 and wait <= PAUSE then
         m.write16(s + SEND_PAUSE, 0)
+      elseif A.LinkMain2 and m.read8(s + T_ACTIVE) == 1 and m.read16(s + SEND_STATE) == SEND_FIRST
+        and m.read16(s + SEND_COUNT) > 1 and m.read8(A.gReceivedRemoteLinkPlayers) ~= 0 then
+        m.write16(s + SEND_COUNT, 1)
       end
       return
     end
@@ -1410,29 +1425,69 @@ end
 function M.next_evo(m, evo)
   while evo[1] do
     local e = table.remove(evo, 1)
-    local slot = M.slot_of(party_bytes(m), e.id, e.slot)
-    if slot then return slot - 1 end
+    local party = party_bytes(m)
+    local slot = M.slot_of(party, e.id, e.slot)
+    -- one that evolved meanwhile (a stone, a battle of the game's own after this one) had its evolution
+    if slot and mon.species(party:sub((slot - 1) * M.MON_BYTES + 1, slot * M.MON_BYTES)) == mon.species(e.id) then return slot - 1 end
   end
   return nil
+end
+
+--- The evolutions earned in one battle join those still owed from others: each Pokémon once, as its newest battle left it.
+---@param more? table[] { slot, id }
+function Pair:owe(more)
+  for _, e in ipairs(more or {}) do
+    local at = #self.owed + 1
+    for i, o in ipairs(self.owed) do if same_mon(o.id, e.id) then at = i; break end end
+    self.owed[at] = e
+  end
+end
+
+--- A battle was won: the evolutions still owed and its own, for whoever plays them now.
+---@param more table[]
+---@return table[]
+function Pair:collect(more)
+  self:owe(more)
+  local all = self.owed
+  self.owed = {}
+  return all
+end
+
+--- Whether an evolution earned here still waits with no session to play it: a script asked for its next battle first.
+---@return boolean
+function Pair:owes() return self.state == nil and #self.owed > 0 end
+
+--- The player is free at last: a session with nothing left but the evolutions owed. Its battles gave their results already, so it has
+--- none of its own (close returns nil), and no message belongs to it.
+function Pair:resume()
+  self.o, self.active_rules, self.evolving = { sid = false, id = 0, role = 0, a = 0, b = 0 }, nil, nil
+  self.evo, self.owed, self.state = self.owed, {}, "evolve"
 end
 
 -- Evolution after the battle (wild and trainer): like the original, only on a win and for those that levelled up.
 -- Each one in their game, one after another, with the native scene (B cancels it); it waits for the player to be free (the trainer's
 -- script already ended).
+-- That script may ask for another battle first, and it waits for the answer while this waits for its end. So the battle just fought gives
+-- way: it closes with its result, and what evolves is owed until the player is free (Pair:resume) or the next battle's end takes it in.
 function Pair:_pump_evolve(overworld, stub_free)
   local m, box = self.mem, self.box
   local ev = self.evolving
+  local asked = overworld and (box:u8("PB_REQ") == 1 or box:u8("WB_REQ") == 1)
   if ev == "sent" then
     if box:idle() then self.evolving = box:u8("CMD_RESULT") == 0 and "in" or nil end
   elseif ev == "in" then
     if not overworld then self.evolving = "back" end
   elseif ev == "back" then
-    if overworld and m.read8(A.sLockFieldControls) == 0 then
+    if overworld and (asked or m.read8(A.sLockFieldControls) == 0) then
       self.evolving = nil
-      self.r.evolved = (self.r.evolved or 0) + 1
+      local r = self.r or self.results[#self.results] -- owed from before: the newest battle's record counts it
+      if r then r.evolved = (r.evolved or 0) + 1 end
     end
   elseif #self.evo == 0 then
     self.state = "done"
+  elseif asked then
+    self:owe(self.evo)
+    self.evo, self.state = {}, "done"
   elseif overworld and stub_free and m.read8(A.sLockFieldControls) == 0 and m.read8(A.sGlobalScriptContextStatus) ~= 0
     and m.read8(A.gPlayerAvatar + 2) == 0 and m.read8(A.gPlayerAvatar + 3) == 0 then
     -- still: neither turning (runningState 1, the frames a held key turns the player before the walk), walking nor mid-step
@@ -1468,6 +1523,13 @@ function Pair:end_battle()
   if o.wild and r.outcome == M.OUTCOME.CAUGHT and r.catch_who ~= 0 and r.catch_who ~= o.id + 1 and self.env.notify then
     local name = require("lib.trade").untext(m.readRange(A.gEnemyParty + 8, 10)) -- the nickname of the caught one
     if name ~= "" then self.env.notify(string.format(strings.get("note.partner_caught"), self:_who(), name)) end
+  end
+  -- the rule "second_catch": the other wild Pokemon, as the battle left it (slot 3 in both games, "cs"), is this player's to meet
+  -- alone once back on the map (Coop:_second_wild)
+  if o.wild and self.active_rules and self.active_rules.second_catch == true and r.outcome == M.OUTCOME.CAUGHT
+    and r.catch_who ~= 0 and r.catch_who ~= o.id + 1 then
+    local rest = m.readRange(A.gEnemyParty + 3 * M.MON_BYTES, M.MON_BYTES)
+    if mon.has(rest) and mon.valid(rest) and mon.hp(rest) > 0 then r.rest = rest end
   end
   local lost = r.outcome == M.OUTCOME.LOST or r.outcome == M.OUTCOME.DREW
   if self.money0 then
@@ -1591,6 +1653,7 @@ function Pair:merge()
         self.evo[#self.evo + 1] = { slot = s, id = kept[i] }
       end
     end
+    self.evo = self:collect(self.evo) -- with those owed from the battles before; not won, they stay owed until this session is over
   end
   if self:trio3() and self.o.id == 0 then self:_lend_back() end
   if self.party_back then self.party_back() end -- the rules look at who fell before the heal

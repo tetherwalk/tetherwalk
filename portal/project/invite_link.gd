@@ -5,6 +5,7 @@
 ## Everything follows "#", so no web server receives the room code. APP_PREFIX carries the same payload for the web page to hand
 ## over to the app. `s` is there only when the relay is not the default one, and it can only mean a TLS relay: it has no scheme.
 ## Never in a link: a seat secret, a pair key, a player's name. The text is read as hostile (parse).
+## A query before "#" (an app that passes the link on may add one) is dropped unread (plain).
 ## A game on a virtual network has its own link, `v=1&r=CODE&a=host:port[&g=<game>]` (make_far / parse_far): the host's address there
 ## and the room code, which only that network's members can use.
 extends RefCounted
@@ -48,7 +49,7 @@ static func make_far(addr: String, room: String, game: String) -> String:
 
 ## -> {addr, room}, {} when the text holds no such link. It may come with the words of a message around it.
 static func parse_far(text: String) -> Dictionary:
-	var found := RegEx.create_from_string("(%s/join/?#|tetherwalk://join/?#)\\S+" % SITE.replace(".", "\\.")).search(text)
+	var found := RegEx.create_from_string("(%s|tetherwalk://join)/?(\\?[^#\\s]*)?#\\S+" % (SITE + "/join").replace(".", "\\.")).search(text)
 	if found == null:
 		return {}
 	var f := _fields(found.get_string().rstrip(".,;:!?)]>\"'»”"))
@@ -59,13 +60,20 @@ static func parse_far(text: String) -> Dictionary:
 	return {"addr": addr, "room": room}
 
 
+# The link without what does not change it (and counts for nothing in its length): the slash of the web page's address (/join/, as a
+# link copied from the address bar has it) and a query before "#" ("?fbclid=..."). Any other text is returned as it came
+static func _plain(text: String) -> String:
+	for prefix: String in [WEB_PREFIX, APP_PREFIX]:
+		var head := prefix.trim_suffix("#")
+		var hash_at := text.find("#", head.length())
+		if text.begins_with(head) and hash_at >= 0 and _whole("/?(\\?\\S*)?", text.substr(head.length(), hash_at - head.length())):
+			return prefix + text.substr(hash_at + 1)
+	return text
+
+
 # The "name=value" pairs after the prefix, {} when the text is not a well formed link
 static func _fields(text: String) -> Dictionary:
-	# the web page lives at /join/, so a link copied from the address bar has that slash: the same link (and no longer for it)
-	for prefix: String in [WEB_PREFIX, APP_PREFIX]:
-		var slashed := prefix.trim_suffix("#") + "/#"
-		if text.begins_with(slashed):
-			text = prefix + text.substr(slashed.length())
+	text = _plain(text)
 	if text.length() > MAX_LEN:
 		return {}
 	var payload := ""
@@ -85,7 +93,7 @@ static func _fields(text: String) -> Dictionary:
 
 ## -> {room, game, players, relay ("" = the default one, else "tls://host[:port]")}, or {error} (a sentence for the player)
 static func parse(text: String) -> Dictionary:
-	var junk := {"error": Lang.t("That is not a Tetherwalk invitation.")}
+	var junk := {"error": Lang.t("That is not a Tetherwalk invitation.") + " " + Lang.t("Ask your friend to send the link again.")}
 	var f := _fields(text.strip_edges())
 	if f.is_empty():
 		return junk

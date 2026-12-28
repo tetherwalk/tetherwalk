@@ -389,6 +389,7 @@ static void lm_run(void)
 
 #endif /* GAME_NO_SHARED_PARTY */
 
+#define CTRL_GETMONDATA     0
 #define CTRL_CHOOSEACTION   18 /* pret include/constants/battle_controllers.h (CONTROLLER_*), the same in FRLG and Emerald */
 #define CTRL_CHOOSEMOVE     20
 #define CTRL_OPENBAG        21
@@ -770,6 +771,19 @@ __attribute__((naked)) static void orig_link_send(u8 bufferId, u16 size, u8 *dat
     asm volatile(GAME_ORIG_LINK_SEND ".ltorg" : : "i"((ADDR_PrepareBufferDataTransferLink + 8) | 1));
 }
 
+/* An item that heals a Pokemon on the field asks that battler for its data from the party screen (PokemonUseItemEffects: GETMONDATA, then
+ * MarkBattlerForControllerExec), and nobody reads the answer. Over the cable it lands in the ring ahead of the bag's own answer and
+ * "finished", and waits there for that "finished": when the player whose game runs the battle healed, both games waited for ever. It
+ * is not sent; and as the item code reads gActiveBattler again to mark it and then puts its own value back, battler 4 marks
+ * nothing (gBitTable[4] << 28 is 0). The engine's own GETMONDATA are all sent with BattleMainCB2 running. */
+static u8 item_ask(u8 bufferId, const u8 *data)
+{
+    if (bufferId != 0 || data[0] != CTRL_GETMONDATA || *(volatile u32 *)(ADDR_gMain + 4) == ADDR_BattleMainCB2)
+        return 0;
+    *(volatile u8 *)ADDR_gActiveBattler = 4;
+    return 1;
+}
+
 /* Hook of PrepareBufferDataTransferLink: everything a controller or the engine sends over the cable in the battle
  * (bufferId 0 = command, 1 = answer, 2 = finished). */
 void link_send(u8 bufferId, u16 size, u8 *data)
@@ -777,6 +791,8 @@ void link_send(u8 bufferId, u16 size, u8 *data)
     u8 b = *(volatile u8 *)ADDR_gActiveBattler;
 
     if (PAIR_ON) {
+        if (item_ask(bufferId, data))
+            return;
         if (MB8(MB_OFF_VL_ID) & 1) {
             if (bufferId != 0 && !link_sync(b)) {
                 if (bufferId == 2)

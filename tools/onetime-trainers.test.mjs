@@ -33,3 +33,14 @@ for (const [id, dir] of [['bpee', data], ...own.map((d) => [d, join(data, d)])])
     assert.deepEqual(missing, []);
   });
 }
+
+// Pokemon Mansion's statues are a switch, pressed as often as the players like: as a shared scene (kind 2) the first press was the last
+// one, and one player alone could not press it at all.
+const FLAG_MANSION_SWITCH = 0x26C;
+for (const id of own.filter((d) => /^(bpr|bpg|rr)/.test(d))) {
+  test(`one-time rows: the Mansion's switch is nobody's scene in ${id}`, () => {
+    const kinds = [...readFileSync(join(data, id, 'onetime.lua'), 'utf8').matchAll(/^ {2}\{ 0x[0-9A-Fa-f]+, 0x([0-9A-Fa-f]+), (\d) \}/gm)]
+      .filter((m) => parseInt(m[1], 16) === FLAG_MANSION_SWITCH).map((m) => m[2]);
+    assert.deepEqual(kinds, ['0', '0', '0', '0']);
+  });
+}

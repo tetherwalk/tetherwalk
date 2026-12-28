@@ -359,6 +359,27 @@ function Save:set_bag_raw(b)
   return true
 end
 
+--- CFRU (Radical Red) answers yes on a full pocket and writes the item just before it, over the last slot of the pocket before:
+--- whether the pocket of `item` really takes `n` more, to be asked before adding them. True on every other game, whose
+--- AddBagItem says it itself. Measured on Radical Red 4.1: a stack takes the units up to 999 (beyond, the engine says no, free
+--- slots or not); another item needs a free slot.
+---@param item integer
+---@param n? integer units, 1 by default
+---@return boolean
+function Save:bag_room(item, n)
+  if not M.BAG_PTR then return true end
+  local row = M.BAG_PTR + 8 * (self.mem.read8(A.gItems + item * (K.ITEM_BYTES or 44) + 26) - 1) -- struct Item's pocket
+  local base, k = self.mem.read32(row), key(self) & 0xFFFF
+  if row < M.BAG_PTR or not ewram(base) then return false end
+  local b, free = self.mem.readRange(base, 4 * self.mem.read16(row + 4)), false
+  for i = 1, #b, 4 do
+    local id, q = string.unpack("<I2I2", b, i)
+    if id == item then return (q ~ k) + (n or 1) <= 999 end
+    free = free or id == 0
+  end
+  return free
+end
+
 --- Takes one of an item out of the bag (the first slot that holds it; an emptied slot is cleared).
 ---@param id integer item id
 ---@return boolean ok false when the bag has none

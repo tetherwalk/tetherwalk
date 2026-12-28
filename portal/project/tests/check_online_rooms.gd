@@ -297,7 +297,13 @@ func invitation(h: Node, g: Node) -> void:
 	ok("scanned_link_reaches_the_join_step", g.room_edit.text == "AB23CD" and not is_instance_valid(g.join_screen) and g.lobby.visible, g.room_edit.text)
 	h._as_seat()
 	h.online_rooms = false
-	ok("invite_ignored_with_the_flag_off", not h.play_ctl.open_invite(link) and h.link_invite.is_empty())
+	var answered: bool = h.play_ctl.open_invite(link)
+	Seats.current = 0
+	await process_frame
+	var why := dialog(h, "InviteRefused")
+	ok("invite_with_the_flag_off_says_why", answered and why != null and str(why.body_text).contains("online room") and h.link_invite.is_empty())
+	ChoiceDialog.reset()
+	h._as_seat()
 	var far := InviteLink.make_far("100.101.1.2:7777", "AB23", "")
 	var far_open: bool = h.play_ctl.open_invite(far)
 	Seats.current = 0

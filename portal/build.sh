@@ -202,6 +202,8 @@ case $TARGET in windows|macos) ;; *) LINKMAP="-Wl,--build-id=none" ;; esac
 for d in "$BUILD/opus" "$BUILD/mgba" "$BUILD/ext"; do
   if [ -f "$d/CMakeCache.txt" ] && ! grep -q 'ffile-prefix-map' "$d/CMakeCache.txt"; then rm -rf "$d"; fi
 done
+# and so is an mGBA tree that was configured without finding Lua (see the Lua flags below)
+if grep -q 'LUA_INCLUDE_DIR-NOTFOUND' "$BUILD/mgba/CMakeCache.txt" 2>/dev/null; then rm -rf "$BUILD/mgba"; fi
 if [ -d "$BUILD/lua" ] && [ ! -f "$BUILD/lua/.pathmap" ]; then rm -rf "$BUILD/lua"; fi
 
 # ---- sources -------------------------------------------------------------------------------------------------------
@@ -275,8 +277,19 @@ echo "libopus: $OPUS_BUILD/libopus.a"
 MGBA_SRC="$DEPS/mgba-$MGBA_VERSION"
 MGBA_BUILD="$BUILD/mgba"
 [ "$TARGET" = macos ] || sed -i 's/message(FATAL_ERROR "Windows requires epoxy module!")/message(STATUS "portal: no epoxy, no OpenGL")/' "$MGBA_SRC/CMakeLists.txt"
+# CMake before 3.18 (Ubuntu 20.04, where the portable Linux libraries are built, ships 3.16) does not know Lua 5.4: it throws
+# away the LUA_INCLUDE_DIR given below and mGBA turns Lua off. There the answer is handed over instead of looked up.
+CMAKE_NUM=$(cmake --version | sed -n '1s/[^0-9]*//p')
+CMAKE_MAJOR=${CMAKE_NUM%%.*}
+CMAKE_MINOR=${CMAKE_NUM#*.}
+CMAKE_MINOR=${CMAKE_MINOR%%.*}
+LUA_GIVEN=
+if [ "$CMAKE_MAJOR" -eq 3 ] && [ "$CMAKE_MINOR" -lt 18 ]; then
+  LUA_MINOR=${LUA_VERSION#*.}
+  LUA_GIVEN="-DLua_FOUND=ON -DLUA_VERSION_MAJOR=${LUA_VERSION%%.*} -DLUA_VERSION_MINOR=${LUA_MINOR%%.*} -DLUA_VERSION_STRING=$LUA_VERSION"
+fi
 if [ ! -f "$MGBA_BUILD/build.ninja" ]; then
-  # shellcheck disable=SC2086 # CROSS is a list of flags
+  # shellcheck disable=SC2086 # CROSS and LUA_GIVEN are lists of flags
   cmake -S "$MGBA_SRC" -B "$MGBA_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     $CROSS "-DCMAKE_C_FLAGS=$PATHMAP" "-DCMAKE_CXX_FLAGS=$PATHMAP" -DBUILD_LTO=OFF \
     -DBUILD_QT=OFF -DBUILD_SDL=OFF -DBUILD_STATIC=ON -DBUILD_SHARED=OFF \
@@ -284,7 +297,7 @@ if [ ! -f "$MGBA_BUILD/build.ninja" ]; then
     -DM_CORE_GB=ON -DM_CORE_GBA=ON -DUSE_DEBUGGERS=ON -DENABLE_SCRIPTING=ON -DUSE_LUA=ON \
     -DUSE_PNG=OFF -DUSE_ZLIB=OFF -DUSE_FFMPEG=OFF -DUSE_LIBZIP=OFF -DUSE_LZMA=OFF -DUSE_SQLITE3=OFF -DUSE_ELF=OFF \
     -DUSE_EDITLINE=OFF -DUSE_DISCORD_RPC=OFF -DUSE_GDB_STUB=OFF -DUSE_MINIZIP=OFF \
-    -DLUA_INCLUDE_DIR="$LUA_SRC" -DLUA_LIBRARY="$LUA_LIB" -Wno-dev >"$BUILD/mgba-configure.log" 2>&1 || { tail -30 "$BUILD/mgba-configure.log"; exit 1; }
+    -DLUA_INCLUDE_DIR="$LUA_SRC" -DLUA_LIBRARY="$LUA_LIB" $LUA_GIVEN -Wno-dev >"$BUILD/mgba-configure.log" 2>&1 || { tail -30 "$BUILD/mgba-configure.log"; exit 1; }
 fi
 cmake --build "$MGBA_BUILD" --target mgba >"$BUILD/mgba-build.log" 2>&1 || { tail -30 "$BUILD/mgba-build.log"; exit 1; }
 grep -q "define USE_LUA" "$MGBA_BUILD/include/mgba/flags.h" || { echo "libmgba was configured without Lua" >&2; exit 1; }

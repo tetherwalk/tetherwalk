@@ -41,6 +41,14 @@ function Coop:_door_watch(pos, r)
   end
 end
 
+--- The notice that the partner is with the person this player talked to.
+---@param seat? integer the partner's seat (a trio)
+function Coop:_npc_refused(seat)
+  if self.frame - self.npc_notice < M.NOTICE_EVERY then return end
+  self.npc_notice = self.frame
+  self:notify(string.format(strings.get("npc.busy"), seat and string.format(strings.get("note.player"), seat + 1) or self:_partner_name()))
+end
+
 --- Per-frame NPC sync (lib/npcs.lua): tells the stub which story scripts and objects the partner holds busy and reports this player's talks.
 ---@param pos table this player's position
 function Coop:_npc_tick(pos)
@@ -55,6 +63,9 @@ function Coop:_npc_tick(pos)
     frame = self.frame, host = host, lower = lower, pos = pos, mem = mem, box = self.box, on = on, here = here,
     per_player = function(f) return policy.base(f) == 0 end,
     free = function(from) return self:_free_since(from) end,
+    -- a pair battle: whoever talked to its trainer before it is still with them after it
+    fighting = self.pair:busy() and self:_partner_ok(),
+    reading = function(from) return self:_won_read(from) end,
     own_script = function(a) return OWN_SCRIPT[a] == true end,
     -- a shared scene runs (both games run the same script), or one is about to start here
     paused = self.scene ~= nil or (i ~= nil and i.state ~= nil),
@@ -94,10 +105,7 @@ function Coop:_npc_tick(pos)
     end,
     refused = function(seat)
       self.env.log("npc: a talk to a busy NPC was refused")
-      if self.frame - self.npc_notice >= M.NOTICE_EVERY then
-        self.npc_notice = self.frame
-        self:notify(string.format(strings.get("npc.busy"), seat and string.format(strings.get("note.player"), seat + 1) or self:_partner_name()))
-      end
+      self:_npc_refused(seat)
     end,
   }
   for _, m in ipairs(self.npcs:tick(ctx)) do self:send(m) end
@@ -153,6 +161,43 @@ function Coop:_talked(p)
   return 0, 0
 end
 
+--- The character of the map next door that runs one-time story script p: its object stays when the player walks over the border, and the
+--- game lets the player talk to it from there. The current map lists no such script, so the talk was taken for a trigger tile and the
+--- partner refused it ("not of this map").
+---@param g integer the player's map group
+---@param mp integer the player's map
+---@param p integer script address
+---@return table? person { lid, g, m }
+function Coop:_next_door(g, mp, p)
+  local here = STORY[p] ~= nil and self.geo:map(g, mp)
+  local m = self.env.mem
+  for _, c in ipairs(here and here.conns or {}) do
+    local h = follow.header(m, c.group, c.map)
+    local ev = h and m.read32(h + 4)
+    if ev and rom.has(ev) then
+      local base = m.read32(ev + 4)
+      for i = 0, m.read8(ev) - 1 do
+        if m.read32(base + i * 24 + 0x10) == p then return { lid = m.read8(base + i * 24), g = c.group, m = c.map } end
+      end
+    end
+  end
+end
+
+-- A shared scene of a character next door starts here: what the field sets when the player talks to it. Not on this game's field (it came
+-- another way): a slot with nobody in it, or the script would turn and wait for whoever this player talked to last.
+function Coop:_select_next_door(n, dir)
+  local m, at, empty = self.env.mem, nil, nil
+  for i = 0, 15 do
+    local a = A.gObjectEvents + i * 0x24
+    if m.read8(a) & 1 == 0 then empty = empty or i
+    elseif m.read8(a + 8) == n.lid and m.read8(a + 9) == n.m and m.read8(a + 10) == n.g then at = i break end
+  end
+  if not (at or empty) then return end
+  m.write8(SELECTED_OBJECT, at or empty)
+  m.write16(LAST_TALKED, n.lid)
+  m.write16(FACING, dir or 0)
+end
+
 -- Is p's one-time scene already done in this game (its flag set)?
 function Coop:_story_done(p)
   local f = STORY[p]
@@ -197,10 +242,12 @@ function Coop:_continues(pos, p)
 end
 
 --- Is request r (`ls_in`, `ls_out`) for the scene that script p starts at x, y? The same script, or a trigger tile a few steps from
---- r's: a scene's row of tiles often has a script per tile (Emerald's running shoes). A talk (lt) is only itself.
-local function same_scene(r, p, g, m, x, y, lt)
+--- r's: a scene's row of tiles often has a script per tile (Emerald's running shoes). A talk (lt, or nd: a character next door) is
+--- only itself.
+local function same_scene(r, p, g, m, x, y, lt, nd)
   if not r or r.g ~= g or r.m ~= m then return false end
   if r.p == p then return true end
+  if r.nd or nd then return false end
   return lt == 0 and r.lt == 0 and r.x and r.y and x and y and math.abs(r.x - x) + math.abs(r.y - y) <= M.SCENE_ROW or false
 end
 
@@ -234,7 +281,8 @@ function Coop:_ls_blocked(pos, p)
   local i = self.ls_in
   if self.ls_out or self.follow_in then return end -- already asking (an ON_FRAME scene fires on every free frame), or following
   local lt, f = self:_talked(p)
-  local same = same_scene(i, p, pos.group, pos.map, pos.x, pos.y, lt)
+  local nd = lt == 0 and self:_next_door(pos.group, pos.map, p) or nil
+  local same = same_scene(i, p, pos.group, pos.map, pos.x, pos.y, lt, nd)
   if i and not self:_ls_wins(i.from) then -- the host's request counts: this game answers it instead
     if same then i.go = true end -- asked ("ask") and walked into that very scene: that is the Go
     return
@@ -243,7 +291,7 @@ function Coop:_ls_blocked(pos, p)
   self.ls_n = self.ls_n + 1
   local ask = self:_rules().story_follow == "ask" and not self:_continues(pos, p) and not (same and i.ask) -- the other asked for it too
   self:_step_fresh(self.ls_n)
-  self.ls_out = { s = self.ls_n, p = p, g = pos.group, m = pos.map, x = pos.x, y = pos.y, d = pos.dir, ask = ask, state = "wait", lt = lt }
+  self.ls_out = { s = self.ls_n, p = p, g = pos.group, m = pos.map, x = pos.x, y = pos.y, d = pos.dir, ask = ask, state = "wait", lt = lt, nd = nd }
   if self.trio then self.ls_out.g8 = peers.gather(self.ls_n, self:_trio_present()) end -- both others answer
   local id = lt ~= 0 and self.save:objects_with(lt)[1]
   local ob = id and self.save:object(id)
@@ -266,12 +314,26 @@ function Coop:_ls_wins(f)
   return self.is_host
 end
 
+--- An older build's player waits at a question of the script it runs alone (_on_ls_request): it takes that for a scene of the two, and
+--- would wait for this player's answer for ever. Told that this game's scene is over ("te"), it goes on by its own player's.
+---@param from integer? a trio's seat
+function Coop:_ls_own_run(from)
+  if not (self.own_run and self.own_run[from or 0]) then return end
+  if self.scene and self.scene.state == "shared" then self.own_run = nil return end
+  self:send({ t = "te", to = from })
+end
+
 --- The partner's request ("zq"); from: a trio's asker seat (its answers go to it alone)
 ---@param msg table the "zq" request
 ---@param from integer? asking seat
 function Coop:_on_ls_request(msg, from)
   local s, p, g, m = int(msg.s), int(msg.p), int(msg.g), int(msg.m)
   if not (s and p and g and m and rom.has(p)) then return end -- p: the script this game would run
+  -- A switch (kind 0: Pokemon Mansion's statues) is no shared scene here, but an older build still asks for it, and was refused once
+  -- it was pressed: "ready" at once, so theirs runs on alone, without taking this player anywhere.
+  self.own_run = self.own_run or {} -- by seat
+  self.own_run[from or 0] = loader.is_service(p) or nil
+  if self.own_run[from or 0] then return self:send({ t = "zr", s = s, to = from }) end
   if not self:_lockstep() then return self:send({ t = "zn", s = s, why = "not together", to = from }) end
   -- This game holds its own script until the partner has chosen (Oak's lab): it cannot join a scene before that, and the partner
   -- cannot choose while it waits for this answer. The request is refused at once, so neither waits for the other.
@@ -279,7 +341,8 @@ function Coop:_on_ls_request(msg, from)
   local i = self.ls_in
   if self.trio and i and i.from ~= from and i.from ~= nil and i.from < (from or 0) then return end -- a lower seat's is held
   local mine = self.ls_out
-  local both = same_scene(mine, p, g, m, int(msg.x), int(msg.y), int(msg.lt) or 0) -- both walked into the same scene: nobody is asked
+  local nd = (int(msg.lt) or 0) == 0 and self:_next_door(g, m, p) or nil
+  local both = same_scene(mine, p, g, m, int(msg.x), int(msg.y), int(msg.lt) or 0, nd) -- both walked into the same scene: nobody is asked
   if mine then
     if self:_ls_wins(from) then return end -- this game's request counts: the guest drops its own on hearing it
     self.env.log("story lock-step: both asked at once, the host's request counts")
@@ -289,7 +352,7 @@ function Coop:_on_ls_request(msg, from)
   local o = type(msg.o) == "table" and int(msg.o[1]) and int(msg.o[2]) and msg.o or nil
   self:_step_fresh(s)
   self.ls_in = { s = s, p = p, g = g, m = m, lt = int(msg.lt) or 0, f = int(msg.f) or 0, ask = msg.a == true, go = both,
-    x = int(msg.x), y = int(msg.y), d = int(msg.d), o = o, from = from, tv = msg.tv }
+    x = int(msg.x), y = int(msg.y), d = int(msg.d), o = o, from = from, tv = msg.tv, nd = nd }
 end
 
 --- Handles the replies of a lock-step scene: "zr" (ready), "zg" (go), "zx" (let go), "zn" (refused) and "zu" (a per-player step is done).
@@ -344,7 +407,8 @@ function Coop:_ls_gone()
   if self.ls_again then self.ls_again, self.ls_pend = nil, nil end
 end
 
---- May the partner's request start script p here? Only what the partner's stub can have stopped on this map: a script the map starts.
+--- May the partner's request start script p here? Only what the partner's stub can have stopped on this map: a script the map starts, or a
+--- story character of the map next door.
 --- A map that cannot be read leaves the one-time story scripts.
 ---@param pos table this player's position
 ---@param p integer script address
@@ -353,7 +417,7 @@ function Coop:_ls_known(pos, p)
   local mem = self.env.mem
   local here = follow.starts_here(mem, follow.header(mem, pos.group, pos.map), p)
   if here == nil then return STORY[p] ~= nil end
-  return here
+  return here or self:_next_door(pos.group, pos.map, p) ~= nil
 end
 
 --- Every frame in the overworld: the requests' state and the controls they hold. Returns the command that starts the scene, or
@@ -401,7 +465,7 @@ function Coop:_ls_start(pos)
       m.write8(SELECTED_OBJECT, id)
       m.write16(LAST_TALKED, i.lt)
       m.write16(FACING, i.f)
-    end
+    elseif i.nd then self:_select_next_door(i.nd, i.d) end
     c = { cmd = mailbox.CMD.SCENE, go = i.p, ls = i, side = "follow" }
     self.ls_pend = self.frame -- the lead's scene writes wait until this copy runs (`_scene_holds`)
   elseif i and not i.state and (not i.ask or i.go) and pos.group == i.g and pos.map == i.m
@@ -501,13 +565,17 @@ end
 -- Not a new life: the partner's game must not take it as a return to the last joint save; the life, the joint save number and
 -- the deliveries stay (the deliveries applied after the state are asked again from the server with the state's last one, `q`).
 -- The partner, once back, is told ("zb"): a game that still keeps the same scene's state (it did not see the loss) goes back too.
+-- A kept state holds fast-forward at x1 (going back undoes what was played since), so it is let go of as soon as nobody can go back:
+-- a game whose copy ran to its end with the partner there never does on its own again, and says so ("zo"); once this game's copy is
+-- over too and every player who ran the scene beside it has said it, the state goes. Without that word (an older build, a link
+-- down) it is kept SCENE_KEEP frames.
 -- Its answer is its story again (a "state" that carries the same `zb`), told after going back if it does. Until then its story
 -- waits here (Coop:_rb_waits): what it tells at the join is still the story after the scene, and taken in, that would stay in this
 -- game alone once the partner has gone back.
 -- frames without the partner before a shared scene they were in goes back: 16 s, so that the second try to come back (up to 5 + 10 s
 -- after the loss, Coop:_retry_delay) still finds the scene
 M.SCENE_GRACE = 960
-M.SCENE_KEEP = 1800 -- frames the state is kept after the scene ended with the partner there (a "zb" may still come)
+M.SCENE_KEEP = 1800 -- frames the state is kept after the scene ended here without everybody's "zo" (a "zb" may still come)
 M.ROLLBACK_FADE = 16
 M.RB_ANSWER = 300 -- frames the partner's story waits for its answer to "zb" (an older game goes back within them but never says it)
 local REG_BLDCNT, REG_BLDY = 0x04000050, 0x04000054
@@ -526,7 +594,19 @@ end
 function Coop:_snap_take(p, s)
   local st = self:_state_mem()
   if type(st) ~= "string" or #st == 0 then return end
-  self.snap = { st = st, p = p, s = s, key = p .. ":" .. s }
+  -- over: who said "zo"; seats: a trio's others who were there while the scene ran
+  self.snap = { st = st, p = p, s = s, key = p .. ":" .. s, over = {}, seats = {} }
+end
+
+--- True once every player whose copy of the kept state's scene ran beside this one said theirs is over ("zo")
+---@param sn table the kept state
+---@return boolean
+function Coop:_snap_done(sn)
+  if not self.trio then return sn.over.p == true end
+  for seat in pairs(sn.seats) do
+    if not sn.over[seat] then return false end
+  end
+  return next(sn.seats) ~= nil
 end
 
 --- The partner's story (a trio: seat from's) came while this game waits for the answer to its "zb": the writes held before it are in
@@ -569,7 +649,11 @@ function Coop:_snap_tick()
   local sn = self.snap
   if not sn then return false end
   local sc = self.scene
-  if sc and sc.sid == sn.s and sc.p == sn.p then sn.started = true
+  if sc and sc.sid == sn.s and sc.p == sn.p then
+    sn.started = true
+    if self.trio then
+      for _, seat in ipairs(self:_trio_present()) do sn.seats[seat] = true end
+    end
   elseif sn.started and not sn.ended then sn.ended = self.frame end
   if sn.ended and self.frame - sn.ended > M.SCENE_KEEP then self.snap = nil; return false end
   if sn.started and sc and self:_step_holds() and self.seen then -- at the ending's door: kept however long a partner is away...
@@ -579,6 +663,7 @@ function Coop:_snap_tick()
   end
   if not self:_partner_ok() then
     sn.lost = sn.lost or self.frame
+    sn.told = nil -- the word may have gone with the link: said again
     if not sn.started then
       self.snap = nil -- nothing ran yet: nothing to take back
     elseif not (sn.ended and sn.ended < sn.lost) and (self.frame - sn.lost >= M.SCENE_GRACE or not self.seen) then
@@ -587,6 +672,10 @@ function Coop:_snap_tick()
     return false
   end
   sn.lost = nil
+  if sn.ended then
+    sn.told = sn.told or self:send({ t = "zo", k = sn.key })
+    if sn.told and self:_snap_done(sn) then self.snap = nil; return false end
+  end
   local p, again = self.pending, self.ls_again
   local asked = (self.ls_in and self.ls_in.s == sn.s) or (p and p.ls and p.ls.s == sn.s) or (p and p.move)
     or (again and again.ls and again.ls.s == sn.s)
@@ -600,7 +689,7 @@ function Coop:_rollback(why)
   local sn = self.snap
   self.snap = nil
   self.rbf = { n = 0, st = sn.st, key = sn.key }
-  self.sync.live = {} -- the live writes noted (lib/flagsync.lua) are of the story that is undone
+  self.sync:forget() -- the live writes noted (lib/flagsync.lua) are of the story that is undone
   self.env.log(string.format("shared scene 0x%08X: %s, back to before it", sn.p, why))
 end
 
@@ -636,6 +725,7 @@ function Coop:_rb_frame()
   self.install_err, self.was_installed, self.want_stub = nil, true, true
   self:_cp_forget()
   self.gift_q, self.gift_last, self.hi_key = {}, self:_qin(), nil -- deliveries after the state: sent again (hi q)
+  self.item_got, self.mark_wait = {}, {}
   -- The partner's story writes held during the scene (Coop:_handle "flags") were its copy of the scene: they go back with it.
   -- Applied after the load they left the scene's first writes behind (a bedroom trigger's intro var and hide flags).
   self.flags_held, self.ql_held = {}, {}
