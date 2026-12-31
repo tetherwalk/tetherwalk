@@ -13,6 +13,10 @@ return {
   },
   counts = { trainers = 743, items = 375, money = 105 },
   dex = { magic = 0x1B },
+  dexStory = {
+    slot = 0x08160424, orig = 0x0806E271, none = 0x08160494,
+    celio = 0x4076, trip = 0x4071, delivered = { 0x02FB, 0x02FE },
+  },
   areas = { off = 0x40 },
   boss = { [0] = 14, 21, 24, 29, 43, 43, 47, 50, 63 },
   rnd = {

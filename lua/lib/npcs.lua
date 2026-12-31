@@ -22,7 +22,9 @@
 -- action through the ring (a cut and a smash end with CMD_REMOVE_OBJ, which also sets the template's flag, so it stays gone when
 -- the object leaves the screen and comes back; a push is one slow walk of the boulder). That removal does nothing, and sets no
 -- flag, for an object this game does not hold (a partner too far from it): the cut or smash is remembered and the removal sent
--- when the object comes into view, until either player leaves the map (the trees' and rocks' flags are temporary ones).
+-- when the object comes into view, until either player leaves the map. Each game notes what is cut or smashed on its map, and a
+-- partner that comes there is told again ("fq" with w: removed with no action), only for an object on a temporary flag: a rock
+-- on a story flag (Rusturf Tunnel's) travels with the story, and where each player has their own it is never taken at all.
 --
 -- Everything ROM-specific comes from data: the movement-type classes (data/npc.lua, generated), the FACE_<dir> movement types and
 -- the walk/run actions (data/symbols.lua). The object-event and template offsets are pret's struct layouts, the same in Emerald
@@ -49,9 +51,10 @@ M.SVC_MAX = 600        -- frames a replayed service effect holds the controls at
 M.SVC_WAIT = 30        -- frames a replay waits for a free moment (no script running here) before it is dropped
 M.SVC_HOLD = 20        -- frames the stub keeps the controls held after the last refresh (it counts them down itself)
 M.SVC_START = 8        -- frames the stub gets to start the effect before a missing task means "it is not coming"
-M.FO_WAIT = 300        -- frames a partner's obstacle waits for a free moment (no script, the object not busy) before it is dropped
+M.FO_WAIT = 300        -- frames a replayed step may wait in the ring (held by the stub) before it is withdrawn
 M.FO_ACT = 180         -- frames a replayed cut or smash may take to end before the object is removed anyway
 M.FO_MUTE = 240        -- frames the replayed action of an object is not reported back (the echo)
+M.FLAG_TEMP_LAST = 0x1F -- FLAG_TEMP_1F: the flags up to it are cleared on every map load; a tree's or rock's past it is story
 M.GONE_AGAIN = 300     -- frames before the removal of a cut or smashed object that is still here is sent again
 M.TW_STABLE = 10       -- frames a trainer's new tile must hold before "tw" tells the partner (the approach is over)
 M.TW_WAIT = 3600       -- frames a partner's trainer tile waits for a free moment (no script, no battle) before it is dropped
@@ -112,6 +115,11 @@ local function poke(box, off, v) box.mem.write8(mailbox.ADDR + off, v) end
 
 -- ---- pure logic --------------------------------------------------------------------------------------------------------
 
+--- Does this map's floor turn its people (Emerald's Mossdeep Gym, a room of the Trick House)?
+---@param key? string "group:map"
+---@return boolean
+function M.turns(key) return key ~= nil and npcdata.turning ~= nil and npcdata.turning[key] == true end
+
 --- The current map's object templates (ROM, gMapHeader.events): lid -> { type, flag, synced, solo }. per_player(flag) -> true
 --- for a flag each player keeps (an object hidden by it is never synced). own_script(address) -> true for a script each
 --- player runs on its own, at the same time as the partner (an exclusive pick's root: a ball or a fossil, coop.lua's
@@ -119,9 +127,12 @@ local function poke(box, off, v) box.mem.write8(mailbox.ADDR + off, v) end
 ---@param mem table memory accessor
 ---@param per_player function per_player(flag) -> boolean
 ---@param own_script function own_script(address) -> boolean
+--- key ("group:map"): on a map whose floor turns its people (data/npc.lua `turning`: each game's own puzzle) nobody is synced nor told
+--- of as a trainer that walked: the partner's arrangement, put over this game's, shut the way this player had opened.
+---@param key? string
 ---@return table<integer, table>
-function M.templates(mem, per_player, own_script)
-  local out = {}
+function M.templates(mem, per_player, own_script, key)
+  local out, turns = {}, M.turns(key)
   local ev = mem.read32(A.gMapHeader + 4)
   if ev < 0x08000000 or ev >= 0x0A000000 then return out end
   local base = mem.read32(ev + 4)
@@ -131,7 +142,8 @@ function M.templates(mem, per_player, own_script)
     local lid, t, f = mem.read8(a), mem.read8(a + T_TYPE), mem.read16(a + T_FLAG)
     local own = f ~= 0 and per_player ~= nil and per_player(f)
     local solo = own_script ~= nil and own_script(mem.read32(a + T_SCRIPT)) or nil
-    out[lid] = { type = t, flag = f, synced = M.synced(t) and not own, solo = solo, trainer = mem.read16(a + T_TRAINER) ~= 0 }
+    out[lid] = { type = t, flag = f, synced = M.synced(t) and not own and not turns, solo = solo,
+      trainer = mem.read16(a + T_TRAINER) ~= 0 and not turns }
   end
   return out
 end
@@ -367,6 +379,8 @@ function M.new()
     tw_base = {}, tw_cand = {}, tw = {}, -- lid -> the tile this game knows a trainer stands on / a new tile on trial / the partner's tile to replay
     fo_act = {}, fo_mute = {}, fo = {}, -- lid -> the obstacle action seen last / frame its replay was muted / the partner's obstacle to replay
     gone = {}, -- lid -> { from, at }: cut or smashed by the partner (seat `from`) on this map; at: when its removal was last sent
+    felled = {}, -- lid -> { k, x, y }: cut or smashed, by either player, since this game came onto this map
+    where = {}, -- seat (0: the partner of a pair) -> the map it last said; retell: one of them has just come to this one
     stats = { fo_out = 0, fo_in = 0, fo_run = 0, nm = 0, ns = 0, steps = 0, places = 0, faces = 0, types = 0, cancels = 0, nt = 0, refused = 0, sv_out = 0, sv_in = 0, sv_run = 0, tw_out = 0, tw_in = 0, tw_run = 0, dust = 0, ex_out = 0, ex_in = 0 },
   }, S)
 end
@@ -384,13 +398,14 @@ function S:_reset(g, m)
   self.key, self.g, self.m = g .. ":" .. m, g, m
   self.prev, self.out, self.peer, self.host_set, self.q, self.driven, self.orig, self.given = {}, {}, {}, {}, {}, {}, {}, {}
   self.busy, self.ended, self.want_snap, self.ask, self.snap_at, self.sets = {}, {}, true, true, 0, {}
-  self.fo_act, self.fo_mute, self.fo, self.gone = {}, {}, {}, {}
+  self.fo_act, self.fo_mute, self.fo, self.gone, self.felled, self.retell = {}, {}, {}, {}, {}, false
   self.tw_base, self.tw_cand, self.tw = {}, {}, {}
 end
 
 --- ctx (one overworld frame, from lib/coop.lua):
 ---   frame, host (bool), pos { group, map, x, y, dir }, mem, box, per_player(flag), own_script(address) (M.templates)
 ---   here (bool): the partner is on this map, also while a pair battle runs ("tw")
+---   flag(id): a story or temporary flag of this game is set
 ---   on (bool): the partner is connected and on this map (the sync runs)
 ---   lower (set or nil): a trio: the seats below this one on this map. The lowest seat on a map drives as the host
 ---     does (host = true); every other one replays the objects the seats below it hold and drives the rest.
@@ -412,7 +427,7 @@ function S:tick(ctx)
     for lid, t in pairs(self.given) do if now.orig[lid] == nil and M.ring_waits(box, lid) then now.orig[lid] = t end end
     self:_reset(pos.group, pos.map)
     self.left, self.back = now, left and left.key == key and left.orig or nil
-    self.tpl = M.templates(mem, ctx.per_player, ctx.own_script)
+    self.tpl = M.templates(mem, ctx.per_player, ctx.own_script, key)
     box:set_u8("NPC_MAP", pos.map); box:set_u8("NPC_GROUP", pos.group)
     box:set_u8("NPC_FLUSH", 1)
     self.busy_key = nil
@@ -444,11 +459,13 @@ function S:tick(ctx)
   self:_tw_tick(ctx, objs)
   self:_ex_tick(ctx, objs)
   self:_gone_tick(ctx, objs)
+  self:_fo_scan(ctx, objs, sends)
   if not ctx.on then
     self:_release_all(ctx, objs)
     self.prev, self.out, self.host_set, self.q, self.peer, self.want_snap, self.ask = {}, {}, {}, {}, {}, true, true
     self.sets = {}
     self.ended = {} -- a partner that restarted its game counts its talks from 1 again
+    if not ctx.paused then self:_fo_tick(ctx, objs) end -- what was done while this game was held is still owed
     return sends
   end
   if ctx.lower then self:_keep_sets(ctx.lower) end
@@ -458,7 +475,7 @@ function S:tick(ctx)
     self.q, self.want_snap = {}, true -- after a shared scene both stand where the same script left them: a snapshot heals the rest
     return sends
   end
-  self:_fo_scan(ctx, objs, sends)
+  self:_retell(ctx, objs, sends)
   self:_fo_tick(ctx, objs)
   self:_report(ctx, objs, sends)
   -- the host (a trio's lowest seat) drives nothing, but gives back what is still owed: the copies it replayed before a lower seat left,
@@ -551,7 +568,7 @@ end
 ---@param frame integer
 ---@param from? integer sender seat in a trio
 function S:on_message(t, msg, host, frame, from)
-  if int(msg.g) ~= self.g or int(msg.m) ~= self.m then return end
+  if int(msg.g) ~= self.g or int(msg.m) ~= self.m or M.turns(self.key) then return end -- (an older build still tells of them)
   local list = entries(msg.o)
   if t == "ns" then
     if msg.a == true then self.want_snap = true end
@@ -582,7 +599,11 @@ function S:_drive(ctx, objs)
   local box = ctx.box
   for lid in pairs(self.host_set) do
     local o, q = objs[lid], self.q[lid]
-    if not o then
+    -- A script of this game holds a trainer: one that walks, spotting this player, is walked to him by the game's own held
+    -- movements, and steps replayed over them never let the approach end (the player stayed locked). Nothing is driven then.
+    if o and ctx.script and self.tpl[lid] and self.tpl[lid].trainer then
+      if M.ring_waits(box, lid) then M.ring_cancel_steps(box, lid) end
+    elseif not o then
       if q and #q > 1 then self.q[lid] = { q[#q] } end -- not held here: only where it stands now matters
       self.driven[lid] = nil
     elseif not self.busy[lid] and not o.stepping and (not M.ring_waits(box, lid)
@@ -656,8 +677,10 @@ function S:_release_all(ctx, objs)
 end
 
 --- The partner's game (a trio: seat `from`'s) was left: its talks are over, and it may say nothing for long (its title screen).
+--- The game it loads next comes to its map anew.
 ---@param from integer?
 function S:talker_gone(from)
+  self.where[from or 0] = nil
   for _, b in pairs(self.busy) do if not b.own and b.from == from then b.gone = true end end
 end
 
@@ -823,7 +846,8 @@ end
 -- ---- field obstacles ----------------------------------------------------------------------------------------------------
 -- This game: an object that goes on an obstacle action (cut_tree, smash_rock, or a slow walk with no script running: the boulder's push is a
 -- task, not a script; the map's walkers go at the normal pace) is reported once per action ("fq": g, m, l, k, d, x, y; x and y are the
--- tile the object ends on). The echo of a replayed action is muted (fo_mute).
+-- tile the object ends on). The echo of a replayed action is muted (fo_mute). A cut or smash is noted (felled) also with no partner
+-- here to tell: one that comes later is told then (_retell).
 function S:_fo_scan(ctx, objs, sends)
   if next(OBSTACLE) == nil then return end
   for lid in pairs(self.fo_act) do if not objs[lid] then self.fo_act[lid], self.fo_mute[lid] = nil, nil end end
@@ -835,8 +859,13 @@ function S:_fo_scan(ctx, objs, sends)
       self.fo_mute[lid] = nil
     elseif o.act ~= prev then
       local mute = self.fo_mute[lid]
-      if mute and ctx.frame - mute <= M.FO_MUTE then
-        -- the replay of the partner's own action
+      if e.k ~= 3 then
+        self.felled[lid] = { k = e.k, x = o.x, y = o.y }
+      elseif not ctx.script and not (mute and ctx.frame - mute <= M.FO_MUTE) then
+        self.fo[lid] = nil -- pushed here too, and later: a push of the partner's still waiting is out of date
+      end
+      if not ctx.on or ctx.paused or mute and ctx.frame - mute <= M.FO_MUTE then
+        -- nobody here to tell, or the replay of the partner's own action
       elseif e.k ~= 3 or not ctx.script then
         self.stats.fo_out = self.stats.fo_out + 1
         sends[#sends + 1] = { t = "fq", g = self.g, m = self.m, l = lid, k = e.k, d = e.d, x = o.x, y = o.y }
@@ -858,20 +887,64 @@ function S:on_obstacle(msg, ctx)
   else
     return -- an unknown kind, or a game whose data has no such action
   end
+  -- A rock on a story flag (removing it sets the flag, and smashing one can open its story): that travels with the story,
+  -- so it is never taken from a partner on arrival, nor at all where each player has their own (ctx.apart)
+  local t = self.tpl[lid]
+  if k ~= 3 and (msg.w == true or ctx.apart) and t and t.flag > M.FLAG_TEMP_LAST then return end
   self.stats.fo_in = self.stats.fo_in + 1
+  if k ~= 3 then
+    self.felled[lid] = { k = k, x = x, y = y }
+    if msg.w == true then -- it was gone before this game came: removed with no action to show
+      self.gone[lid] = self.gone[lid] or { from = ctx.from }
+      return
+    end
+    self.gone[lid] = { from = ctx.from }
+  end
   self.fo[lid] = { k = k, d = d, x = x, y = y, at = ctx.frame, stage = 0 }
-  if k ~= 3 then self.gone[lid] = { from = ctx.from } end
+end
+
+-- A partner came to this map, where the trees and rocks stand anew in its game: told again ("fq" with w) what is still gone in
+-- this one, as the object's own temporary flag says (a map load clears it). A cut or smash under way is waited for.
+function S:_retell(ctx, objs, sends)
+  if not self.retell then return end
+  for lid in pairs(self.felled) do
+    if self.fo[lid] or objs[lid] and (ctx.script or self.fo_act[lid] or self.gone[lid]) then return end
+  end
+  self.retell = false
+  for lid, r in pairs(self.felled) do
+    local t = self.tpl[lid]
+    if t and t.flag > 0 and t.flag <= M.FLAG_TEMP_LAST and ctx.flag and ctx.flag(t.flag) then
+      self.stats.fo_out = self.stats.fo_out + 1
+      sends[#sends + 1] = { t = "fq", g = self.g, m = self.m, l = lid, k = r.k, x = r.x, y = r.y, w = true }
+    end
+  end
 end
 
 --- Where a partner is now (a trio: seat `seat`; nil: the partner), or g nil: gone from the room. What they cut or smashed here is
---- back in their game once they are on another map, so it is forgotten.
+--- back in their game once they are on another map, so a removal not yet done is forgotten (unless a third player still here has
+-- it gone too); one who comes here is told (_retell).
 ---@param seat integer|nil
 ---@param g integer|nil map group
 ---@param m integer|nil map number
 function S:partner_at(seat, g, m)
+  local at = g and g .. ":" .. m
+  if at == nil and seat == nil then
+    self.where = {}
+  elseif self.where[seat or 0] ~= at then
+    self.where[seat or 0] = at
+    if at and at == self.key then self.retell = true end
+  end
   if next(self.gone) == nil or (g == self.g and m == self.m) then return end
+  local stays -- a trio: a seat still on this map has them gone too, and the note is now its own
+  for s, where in pairs(self.where) do
+    if where == self.key then stays = s end
+  end
   for lid, r in pairs(self.gone) do
-    if seat == nil or r.from == seat then self.gone[lid] = nil end
+    if seat == nil then
+      self.gone[lid] = nil
+    elseif r.from == seat then
+      if stays then r.from = stays else self.gone[lid] = nil end
+    end
   end
 end
 
@@ -891,23 +964,24 @@ end
 
 -- The replay, one object at a time: the ring entry (the cut or smash action, a slow walk, or a placement when the boulder is not where
 -- the push began), then for a cut or smash the removal once the action has run (CMD_REMOVE_OBJ through ctx.remove: it also sets the
--- object's flag). Nothing runs while a script does (the object may be that script's): a request that never gets a free moment is
--- dropped (a cut or smash is then only removed, by _gone_tick).
+-- object's flag). Nothing runs while a script does (the object may be that script's) or outside the overworld (ctx.field false: a
+-- menu, a battle): what the partner did waits, also once the partner has left the map. A boulder goes to the last tile pushed, never
+-- while a player stands there (ctx.stands). A map change here forgets it (the game loads the map's objects anew).
 function S:_fo_tick(ctx, objs)
-  local box = ctx.box
+  local box, field = ctx.box, ctx.field ~= false
   for lid, r in pairs(self.fo) do
     local o = objs[lid]
     if not o then
       self.fo[lid] = nil
     elseif r.stage == 0 then
-      if ctx.frame - r.at > M.FO_WAIT then
-        self.fo[lid] = nil
-      elseif not ctx.script and not ctx.saving and not self.busy[lid] and not o.stepping and not M.ring_waits(box, lid) then
+      if field and not ctx.script and not ctx.saving and not self.busy[lid] and not o.stepping and not M.ring_waits(box, lid) then
         local e
         if r.k == 3 then
           local v = DIRV[r.d]
           if o.x == r.x and o.y == r.y then
             self.fo[lid] = nil -- already pushed here
+          elseif ctx.stands and ctx.stands(r.x, r.y) then
+            e = nil -- a player stands where it goes: once they have gone
           elseif o.x == r.x - v[1] and o.y == r.y - v[2] then
             e = { kind = NPC.STEP, arg = PUSH_ACT[r.d], flags = r.d }
           else
@@ -924,7 +998,15 @@ function S:_fo_tick(ctx, objs)
         end
       end
     elseif M.ring_waits(box, lid) then
-      if ctx.frame - r.at > M.FO_WAIT then M.ring_cancel_steps(box, lid); self.fo[lid] = nil end
+      if not field then
+        r.at = ctx.frame -- the stub moves nothing in a battle: it waits in the ring
+      elseif ctx.frame - r.at > M.FO_WAIT then
+        if M.ring_cancel_steps(box, lid) and r.k == 3 then
+          r.stage, r.at = 0, ctx.frame -- a step the stub held: asked for again
+        else
+          self.fo[lid] = nil
+        end
+      end
     elseif r.k == 3 or r.place then
       self.fo[lid] = nil
     elseif o.done or ctx.frame - r.at > M.FO_ACT then
@@ -987,6 +1069,9 @@ end
 -- trainer's tile and facing that changed and held for TW_STABLE frames is sent ("tw": g, m, l, x, y, d); the partner walks its copy
 -- there (one step, or a placement when farther) and turns it, once no script and no battle runs. Objects the ring drives (a
 -- synced walker) are the "nm" sync's, not this one's.
+-- A turn on the same tile is told only once this game's script is over. Every talk turns a trainer to its talker and his own
+-- type turns him back; told at once, a partner reading the same words kept that tile and replayed it after its own script had
+-- walked him away (the stair guard of Emerald's Space Center stayed on the stairs in both games).
 
 function S:_tw_scan(ctx, objs, sends)
   for lid in pairs(self.tw_base) do
@@ -999,7 +1084,7 @@ function S:_tw_scan(ctx, objs, sends)
       self.tw_base[lid], self.tw_cand[lid] = nil, nil
     elseif not b or not ctx.here then
       self.tw_base[lid], self.tw_cand[lid] = { x = o.x, y = o.y, d = o.d }, nil -- nobody to tell: this is where it stands
-    elseif o.x == b.x and o.y == b.y and o.d == b.d then
+    elseif o.x == b.x and o.y == b.y and (o.d == b.d or ctx.script) then
       self.tw_cand[lid] = nil
     elseif not o.stepping then
       local c = self.tw_cand[lid]
@@ -1032,8 +1117,12 @@ function S:_tw_tick(ctx, objs)
   local box = ctx.box
   for lid, r in pairs(self.tw) do
     local o = objs[lid]
+    if o and r.turn == nil then r.turn = o.x == r.x and o.y == r.y end
     if not o or ctx.frame - r.at > M.TW_WAIT then
       self.tw[lid] = nil
+    elseif r.turn and (o.x ~= r.x or o.y ~= r.y) then
+      -- only a turn was asked and this game's own script has walked him since: that is newer, and the partner hears of it
+      self.tw[lid], self.tw_base[lid] = nil, { x = r.x, y = r.y, d = r.d }
     elseif ctx.on and not ctx.script and not ctx.saving and not ctx.paused and not self.busy[lid] and not o.stepping
         and not M.ring_waits(box, lid) then
       local e

@@ -644,6 +644,96 @@ function T.a_leaders_flag_is_no_debt_with_the_rule_off()
   assert(has(w, w.c[2], 0, 1))
 end
 
+-- ---- a gift the shared story gives to both, and one bag is full ---------------------------------------------------------------
+
+local SHARE = { id = 182, mark = 0x110, pocket = 1 } -- any thing of the bag whose giver stays: the Exp. Share
+local QUAKE = { id = 9, mark = 0x100, pocket = 1 } -- one whose giver goes away: with the mark, or never
+local LATE = 700 -- frames in which an item that did not fit is asked again
+
+-- The scene gave to the partner alone: the mark stays out, live, through a save, a closed app and a rejoin, and the giver still has it
+function T.a_full_bag_leaves_the_mark_of_a_giver_who_stays_out()
+  for _, n in ipairs({ 2, 3 }) do
+    local w = world({ n = n, item = SHARE })
+    local a, b = w.c[1], w.c[2]
+    b.full = true
+    assert(talk(w, a, 5))
+    frames(w, 100)
+    assert(has(w, a, 1, 1) and has(w, b, 0, 0), "the partner's mark did not close the giver")
+    save(w, a); save(w, b)
+    close(w, b)
+    b.full = nil
+    join(w, b)
+    frames(w, 100)
+    assert(has(w, a, 1, 1) and has(w, b, 0, 0), "nor at a rejoin")
+    assert(talk(w, b, 5))
+    frames(w, LATE)
+    for _, c in ipairs(n == 2 and w.c or { a, b }) do assert(has(w, c, 1, 1), "one each") end
+    clean(w)
+  end
+end
+
+-- The giver is gone, or the item is delivered too: once there is room it comes by itself, with its mark, once, and no rejoin is needed
+function T.a_full_bag_is_asked_again_without_a_rejoin()
+  for _, item in ipairs({ QUAKE, HM, KEY, { id = 372, mark = 0x151, pocket = 5 } }) do
+    for _, how in ipairs({ "room", "save" }) do
+      local w = world({ item = item })
+      local a, b = w.c[1], w.c[2]
+      b.full = true
+      assert(talk(w, a, 40))
+      frames(w, 100)
+      assert(has(w, a, 1, 1) and has(w, b, 0, 0), "no room")
+      frames(w, LATE * 2)
+      assert(has(w, b, 0, 0), "still none")
+      if how == "save" then save(w, a); save(w, b); close(w, b) end
+      b.full = nil
+      if how == "save" then join(w, b) end
+      frames(w, LATE)
+      if how == "save" and item.id == 372 then -- its giver stays: the join leaves it to them
+        assert(has(w, b, 0, 0) and talk(w, b, 5))
+        frames(w, 60)
+      end
+      assert(has(w, a, 1, 1) and has(w, b, 1, 1), string.format("item %d after %s: %d, flag %d", item.id, how, got(b), mark(w, b)))
+      frames(w, LATE)
+      settle(w)
+      clean(w)
+    end
+  end
+end
+
+-- A gift whose only mark is a scene's var (the Great Ball for the Devon Goods)
+function T.a_scene_with_no_flag_owes_its_gift_to_a_full_bag()
+  for _, mine in ipairs({ false, true }) do
+    local w = world({ item = { id = 3, mark = 0x90, pocket = 2 } })
+    w.strict = false
+    local a, b = w.c[1], w.c[2]
+    b.full = true
+    if mine then -- this game's own script gave it, and its var is about to follow
+      b.env.mem.write8(GOT, 1)
+      F.gift_note(b.env, mailbox.GIFT.ADD, 3, 0, 1, 2)
+      frames(w, 5)
+    end
+    F.set_var(a.env, 0x5A, 5)
+    frames(w, 60)
+    assert(b.coop.save:var(0x5A) == 5, "the story goes on")
+    b.full = nil
+    frames(w, LATE * 2)
+    assert(got(b) == 1, "one: " .. got(b))
+  end
+end
+
+-- What a live mark of a gift may be is said of flags the join tables hold
+function T.the_live_gifts_are_marks_of_the_join_tables()
+  local marks = require("lib.coop.continue_marks")
+  for _, t in ipairs({ marks.EMERALD, marks.FRLG }) do
+    local left = {}
+    for _, id in ipairs(t.left) do left[id] = true end
+    for id in pairs(t.left_until or {}) do left[id] = true end
+    for _, g in ipairs(t.give) do assert(not left[g[1]], "one kind") end
+    for _, id in ipairs(t.bag) do assert(left[id] and not t.things[id], string.format("0x%X", id)) end
+    for id in pairs(t.things) do assert(left[id], string.format("0x%X", id)) end
+  end
+end
+
 -- ---- anything in any order ---------------------------------------------------------------------------------------------------
 
 -- One run: random steps, a random pause after each, and then what everybody has. Returns what is wrong and the steps taken

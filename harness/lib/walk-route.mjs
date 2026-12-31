@@ -158,7 +158,9 @@ const train = (id, to) => ({
 export function legs(hack = !PLACE.gym) {
   const lab = PLACE.lab, parcel = PLACE.parcel, gym = PLACE.gym;
   // A takes Bulbasaur, B Squirtle: both hit Brock's rocks for double damage
-  const ball = (k) => ({ map: `${lab.group}.${lab.map}`, x: lab.balls[k][0], y: lab.balls[k][1], dir: 'UP' });
+  // (WALK_STARTERS="i,j" gives the two other balls, by their place in `lab.balls`: the other starter lines of walk-branches)
+  const picks = (process.env.WALK_STARTERS ?? '0,1').split(',').map(Number);
+  const ball = (k) => ({ map: `${lab.group}.${lab.map}`, x: lab.balls[picks[k]][0], y: lab.balls[picks[k]][1], dir: 'UP' });
   return [
     { id: 'oak', title: 'out of the house; Oak stops them at the grass and takes them to his lab', frames: 60 * 60 * 8,
       want: (ctx, k, s) => (s.vars.lab >= 1 || s.map === ctx.at.lab ? null : onMap(ctx.at.route1)),
@@ -250,7 +252,10 @@ function toCascade(hack = false) {
       want: (ctx, k, s) => {
         if (s.has(fossils.own[k])) return null;
         const [x, y, dir] = fossils.a[k];
-        return healing(ctx, k, s) ?? { spots: [{ map: ctx.at.moon3.key, x, y, dir }], id: 'fossil' };
+        // at its fossil, the partner's game holds it until this one chooses too (no flag yet): no walk back to a nurse then
+        const mate = ctx.me[1 - k].pos, [mx, my] = fossils.a[1 - k];
+        const held = !!mate && mate.map === ctx.at.moon3.key && mate.x === mx && mate.y === my;
+        return (held ? null : healing(ctx, k, s)) ?? { spots: [{ map: ctx.at.moon3.key, x, y, dir }], id: 'fossil' };
       },
       done: (ctx, k, s) => s.has(fossils.own[k]) && s.has(fossils.done) },
     { id: 'cerulean', title: 'out of Mt. Moon, Route 4, the center of Cerulean', frames: 60 * 60 * 60, ...road, flee: true,

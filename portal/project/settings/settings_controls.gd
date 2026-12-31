@@ -160,6 +160,8 @@ func _experimental(kind: String) -> Control:
 		"plus":
 			# Extreme+ ships in pair battles only
 			return UI.experimental_tag(Lang.t("Extreme+ is experimental in this alpha. It plays only in pair battles, on the games that have it, and it has not been checked in a long real game yet, so a battle may feel off. Single battles play Extreme. Your ROM and your saves are not affected."))
+		"own_language": # the pairs in GameLanguage.PROVEN_TOGETHER were played in stretches: reword this when one has been played through
+			return UI.experimental_tag(Lang.t("Each player in their own language is on trial: no pair of languages has been played through in a real game yet, so a scene may stop or a wait may not end. Turn it off to play as before. Your ROM and your saves are not affected."))
 		"controller":
 			return UI.experimental_tag(Lang.t("Game controller support is experimental in this alpha. Many pads work, but the button names or the layout may be wrong for some models, especially over Bluetooth on a phone. You can assign every button yourself on this page."))
 		_:

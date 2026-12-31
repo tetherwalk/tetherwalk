@@ -102,6 +102,7 @@ async function runCase(t, which, [netName, net]) {
   const d = await Duo.start({ net, apart: true }); // power-on, no state
   try {
     await d.A.lua(recLua); await d.B.lua(recLua); await d.A.lua(drawnLua); await d.B.lua(drawnLua);
+    await d.A.lua('coop.client:set_rule("siblings", "same")'); // this scenario covers the gender lock; the host's rule travels at connect
     await d.connect();
     const I = Object.fromEntries((await d.A.lua(`local I = coop.client.screen.I
       return table.concat({ I.speech.cb2, I.gender.choose, I.names[1].yesno, I.names[1].yes, (I.names[2] or {}).yes or 0, #I.names }, ",")`))

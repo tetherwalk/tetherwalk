@@ -68,6 +68,7 @@ var controls := {}            # name -> Control: "Dpad" and the six keys
 var _layer: Control
 var _defaults := {}           # name -> Rect2: where the default layout puts each control (follow_picture), refreshed by layout
 var _cross: Control
+var sign_rect := Rect2() # the sign that this screen is being seen (share_sign.gd): as card_rect
 var card_rect := Rect2() # a card over the picture that takes its own taps (the watch card): a tap there opens no menu
 var _handle: Label
 var _handle_until := 0
@@ -431,7 +432,7 @@ func press(finger: int, p: Vector2, now: int) -> void:
 		_touches[finger] = null
 		if _handle.visible and _handle.modulate.a > 0.3 and _handle.get_global_rect().has_point(p):
 			menu_requested.emit()
-		elif picture.has_point(p) and not card_rect.has_point(p):
+		elif picture.has_point(p) and not card_rect.has_point(p) and not sign_rect.has_point(p):
 			_tap(p, now)
 	_recompute()
 

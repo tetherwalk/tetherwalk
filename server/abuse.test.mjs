@@ -395,7 +395,7 @@ test('viewers: whoever left on purpose stops watching at once', async (t) => {
   assert.ok(await watch.next('viewing') && await screen.next('viewing'));
   p.b.say({ t: 'leave' });
   await p.a.next('peer_left');
-  screen.say({ t: 'fr', w: 1, h: 1, z: 0, d: 'x' });
+  screen.say({ t: 'fr', w: 1, h: 1, z: 'p5d', d: 'x' });
   assert.equal(await watch.next('fr', 400), null);
   assert.equal(screen.closed, false, 'the one who stayed keeps showing');
 });

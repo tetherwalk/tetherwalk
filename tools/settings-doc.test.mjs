@@ -3,7 +3,7 @@
 // docs/settings.md names every setting the app has, by the name the app shows, and names none it does not have.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 
@@ -96,4 +96,16 @@ test('each setting is called what the app calls it', () => {
     if (shown ? !fits(shown) : !english.some(fits)) wrong.push(`${key}: "${name}" (app: "${shown ?? '?'}")`);
   }
   assert.deepEqual(wrong, []);
+});
+
+// public/PRIVACY.md is the public repository's PRIVACY.md: the test runs in both.
+test('the privacy texts say when the picture of a game goes through the server, with two players and with three', () => {
+  const root = join(import.meta.dirname, '..');
+  const page = readFileSync(join(root, existsSync(join(root, 'public', 'PRIVACY.md')) ? 'public/PRIVACY.md' : 'PRIVACY.md'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(page, /With two players, only if you share your screen/);
+  assert.match(page, /With three players there is no setting/);
+  assert.match(page, /anybody who has the room code/, 'who can see it on a server without the view key');
+  assert.doesNotMatch(page, /keeps at most the newest one/);
+  const note = read('settings/settings_reports.gd');
+  assert.match(note, /with three players, while you are in a battle/);
 });

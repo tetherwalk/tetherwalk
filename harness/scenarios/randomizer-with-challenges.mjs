@@ -18,8 +18,7 @@ import { PLACE, SPECIES, FAMILY, REC } from '../lib/addr.mjs';
 
 export const title = 'randomizer with challenge rules in a pair: same random world, same random encounter, catch and Soul Link';
 export const unlocked = true;
-// Radical Red has its own randomizer: the app hides the mod's (lib/randomizer.lua RND_HIDDEN_ON_HACKS)
-export const skip = () => (REC.id === 'rr41' ? 'the mod\'s randomizer is not offered on Radical Red (it has its own)' : undefined);
+// Radical Red has its own randomizer: the mod's runs there only with rnd_ours "on", which hostRule sets first
 
 const FR = FAMILY === 'frlg';
 const RAZOR_LEAF = 75;

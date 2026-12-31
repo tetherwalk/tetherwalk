@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# the mod's own randomizer through the release's portal on a REAL ROM, English Emerald or English FireRed
-# (the games where the release shows it) and Radical Red (where it stays hidden). BetaScope is ON, as the public release ships it. One process per phase:
+# the mod's own randomizer through the release's portal on a REAL ROM: English Emerald, English FireRed and Radical Red
+# (which has a randomizer of its own, so the mod's needs "rnd_ours"). BetaScope is ON, as the public release ships it. One process per phase:
 #   --phase=on      the host seat turns on a few randomizer options with a seed in its settings, the pair starts by the Local game (two real
 #                   seats, two real mGBA cores, the real Lua clients), and both cores hold the same randomized tables (starter species, a wild table,
 #                   a trainer party), the same spoiler log and the same configuration in the save area, none of them the ROM file's
 #   --phase=off     every option off: the pair starts and nothing is written (no table kept, no save area, no log, the starters as in the file)
-#   --phase=hidden  Radical Red (--patch): every rnd_* key is hidden and not listed, and a stored "total" is sent and held as "off" in the game
-# Args after "--": --rom=PATH [--patch=PATH --id=HACK_ID] --phase=on|off|hidden [--seed=123]. COOP_PORTAL_ROMS is a scratch library.
+#   --phase=gated   Radical Red (--patch), "rnd_ours" left off: the options the game runs are listed, and a stored "total" changes nothing in the game
+#   --phase=own     Radical Red (--patch), "rnd_ours" on: the same stored options reach the game, which keeps a changed wild table and the seed
+# Args after "--": --rom=PATH [--patch=PATH --id=HACK_ID] --phase=on|off|gated|own [--seed=123]. COOP_PORTAL_ROMS is a scratch library.
 # Prints "RND name=ok|FAIL detail", "RNDF key=value" (facts the node test compares across phases) and "RND done failed=N".
 extends SceneTree
 
@@ -40,6 +41,15 @@ const SAVE_LUA := """(function() local rnd = require("lib.randomizer"); local c 
 const STARTERS_LUA := """(function() local tw = require("lib.tweaks"); local m = coop.client.env.mem; local out = {}
   for _, d in ipairs(tw.DATA) do if d[1] == "rnd_starters" then for _, a in ipairs(d[5](m)) do out[#out + 1] = a end end end
   return table.concat(out, ",") end)()"""
+
+# the rules as the game applies them: on Radical Red every option reads "off" unless "rnd_ours" is on
+# Radical Red's seed save stands past the first Pokemon, where a game keeps the randomizer it began with: the flag is cleared
+# in the running game, so the run sees a game not started yet
+const UNSTART := """(function() local K = require("data.symbols").const; coop.client.save:write_flag(K.FLAG_SYS_POKEMON_GET, 0); return "ok" end)()"""
+const STARTED := """(function() local K = require("data.symbols").const; return tostring(coop.client.save:flag(K.FLAG_SYS_POKEMON_GET)) end)()"""
+# what the game was given, before the gate
+const STORED := """(function() local p = coop.client.pair.rules or {}; return table.concat({tostring(p.rnd_ours), tostring(p.rnd_wild), tostring(p.rnd_seed)}, " ") end)()"""
+const EFFECTIVE := """require("lib.randomizer").effective(coop.client:_rules())"""
 
 var failed := 0
 var shell: Control
@@ -160,9 +170,9 @@ func read_seat(m: Node, starters := true) -> Dictionary:
 		"log": lv(m, LOG_LUA),
 		"save": lv(m, SAVE_LUA),
 		"starter_addrs": lv(m, STARTERS_LUA) if starters else "",
-		"wild_rule": lv(m, "coop.client:_rules().rnd_wild"),
-		"seed_rule": lv(m, "coop.client:_rules().rnd_seed"),
-		"starters_rule": lv(m, "coop.client:_rules().rnd_starters"),
+		"wild_rule": lv(m, EFFECTIVE + ".rnd_wild"),
+		"seed_rule": lv(m, EFFECTIVE + ".rnd_seed"),
+		"starters_rule": lv(m, EFFECTIVE + ".rnd_starters"),
 	}
 	m.app_paused = false
 	Seats.current = 0
@@ -188,6 +198,10 @@ func save_is_off(sig: String) -> bool:
 
 
 # the options of ON, and the texts that name the starters, which follow the starters (no option of their own)
+# no option of the configuration is on, whatever its seed
+func options_off(sig: String) -> bool:
+	return sig == "nil" or Array(sig.split(",")).slice(1).all(func(v: String) -> bool: return v == "off" or v == "0")
+
 func chosen(key: String) -> bool:
 	# a table with no option of its own follows the one that rewrites it: the starters' texts, and a random trainer Pokemon's moves
 	return ON.has(key) or (key == "rnd_starter_texts" and ON.has("rnd_starters")) or (key == "rnd_trainer_moves" and ON.has("rnd_trainers"))
@@ -224,6 +238,12 @@ func all_kept(tables: String, want: int, min_tables := 10) -> bool:
 		if int(part.split("=")[1].split(":")[2]) != want:
 			return false
 	return n >= min_tables
+
+
+# the game kept the original of the table `key`: it wrote over it
+func table_kept(tables: String, key: String) -> bool:
+	var parts := table_of(tables, key).split(":")
+	return parts.size() > 2 and parts[2] == "1"
 
 
 # the species at the starter addresses in the ROM file, as the game would read them before any change
@@ -273,8 +293,8 @@ func run() -> void:
 	var keys: Array = s.catalog.filter(func(e): return Settings.is_rnd(e.id)).map(func(e): return e.id)
 	ok("catalog_has_the_randomizer_keys", keys.size() > 10 and keys.has("rnd_seed") and keys.has("rnd_wild"), str(keys.size()))
 
-	if phase == "hidden":
-		await run_hidden(host, s, keys)
+	if phase == "gated" or phase == "own":
+		await run_hack(host, s, keys, phase == "own", seed_n)
 		finish()
 		return
 
@@ -369,28 +389,15 @@ func run() -> void:
 	finish()
 
 
-# Radical Red (the hack the release offers): the mod's randomizer stays hidden, whatever a slot stored for it
-func run_hidden(host: Node, s: Settings, keys: Array) -> void:
+# Radical Red (the hack the release offers): the mod's randomizer is offered and off; only "rnd_ours" lets the stored options act
+func run_hack(host: Node, s: Settings, keys: Array, ours: bool, seed_n: int) -> void:
 	ok("selected_game_is_a_hack", s.on_hack() and str(s.scopes[0]) == "rr41", str(s.scopes))
-	var hidden := true
-	var unlisted := true
+	s.lacks = host._lacks_of(host.selected_rom) # as the screens do before they show or start a game
+	var right := true
 	for id: String in keys:
-		hidden = hidden and s.is_hidden(id)
-		unlisted = unlisted and not s.is_listed(id)
-	ok("every_rnd_key_is_hidden_on_the_hack", hidden, "")
-	ok("no_rnd_key_is_listed_on_the_hack", unlisted and not s.ours_offered() and not s.randomizer_stand_in(), "")
-	# a value stored by another game (or an older build) must not go out
-	var now := "2026-11-16 00:00:00"
-	for id: String in ON:
-		s.set_value(id, ON[id], now)
-	s.set_value("rnd_ours", "on", now)
-	s.set_value("rnd_seed", 123, now)
-	var sent: Dictionary = s.for_client().rules
-	var defaults := true
-	for id: String in keys:
-		if sent.has(id):
-			defaults = defaults and sent[id] == Settings.default_of(id)
-	ok("portal_sends_every_rnd_key_as_its_default", defaults and sent.get("rnd_wild") == "off" and sent.get("rnd_ours") == "off", "%s %s" % [sent.get("rnd_wild"), sent.get("rnd_ours")])
+		var lacked: bool = s.lacks.has(id)
+		right = right and s.is_hidden(id) == lacked and (lacked or s.is_listed(id))
+	ok("the_options_the_hack_runs_are_offered", right and s.ours_offered() and s.randomizer_stand_in() and s.values.rnd_ours == "off", str(s.lacks))
 	# the slot holds the seed save (a character standing in the overworld), so the game can reach the map where the plan would be applied
 	var seed := FileAccess.get_file_as_bytes(args.sav)
 	ok("hack_seed_save_read", seed.size() >= 131072, str(seed.size()))
@@ -400,6 +407,17 @@ func run_hidden(host: Node, s: Settings, keys: Array) -> void:
 	var fw := FileAccess.open(dst, FileAccess.WRITE)
 	fw.store_buffer(seed)
 	fw.close()
+	# the choice is stored in that slot's own record, as Settings does for the game picked: a start reads the slot's values
+	s.bind_slot(host.roms_ctl._slot_store(), host.selected_rom, slot, "alone", host.cfg)
+	var now := "2026-11-16 00:00:00"
+	for id: String in ON:
+		s.set_value(id, ON[id], now)
+	s.set_value("rnd_seed", seed_n, now)
+	if ours:
+		s.set_value("rnd_ours", "on", now)
+	host.roms_ctl._save_cfg()
+	var sent: Dictionary = s.for_client().rules
+	ok("portal_sends_the_choice", sent.get("rnd_ours") == ("on" if ours else "off") and sent.get("rnd_wild") == "total" and sent.get("rnd_moves") == "off", "%s %s %s" % [sent.get("rnd_ours"), sent.get("rnd_wild"), sent.get("rnd_moves")])
 	host.slot_pick = slot
 	host._play_alone(true)
 	ok("hack_game_starts", host.core != null)
@@ -408,16 +426,35 @@ func run_hidden(host: Node, s: Settings, keys: Array) -> void:
 	await run_for(4000)
 	# the title screen: the tables as the game holds them before anything could be applied (the baseline of this run)
 	var t0 := read_seat(host, false)
-	ok("hack_title_screen_holds_the_rules_off", t0.wild_rule == "off" and t0.starters_rule == "off" and not t0.tables.is_empty(), "%s %s" % [t0.wild_rule, t0.starters_rule])
 	var in_game: bool = await into_game(host)
 	ok("hack_game_continues_to_the_overworld", in_game)
 	if not in_game:
 		return
-	await run_for(8000)
+	# FireRed puts the save's flags back when its "previously on your quest" replay ends, so the clear is repeated until it holds
+	for i in 4:
+		lv(host, UNSTART)
+		await run_for(5000)
+		if lv(host, STARTED) == "0":
+			break
+	await run_for(5000)
+	ok("hack_game_has_not_started", lv(host, STARTED) == "0")
 	var r := read_seat(host, false)
+	var got := lv(host, STORED)
+	ok("hack_game_received_the_choice", got == "%s total %d" % ["on" if ours else "off", seed_n], got)
+	if ours:
+		var end := Time.get_ticks_msec() + 120000
+		while Time.get_ticks_msec() < end and not (table_kept(r.tables, "rnd_wild") and r.save != "nil"):
+			await run_for(1500)
+			r = read_seat(host, false)
+		fact("hack.tables", r.tables)
+		ok("hack_game_holds_the_mods_rules", r.wild_rule == "total" and r.seed_rule == str(seed_n), "%s %s" % [r.wild_rule, r.seed_rule])
+		ok("hack_game_changed_the_wild_table", table_kept(r.tables, "rnd_wild"), r.tables.substr(0, 400))
+		ok("hack_save_holds_the_seed", r.save.begins_with("%d," % seed_n), r.save)
+		return
 	fact("hack.tables", r.tables)
 	ok("hack_game_holds_the_rules_off", r.wild_rule == "off" and r.starters_rule == "off", "%s %s" % [r.wild_rule, r.starters_rule])
-	ok("hack_game_changed_no_mod_table", all_kept(r.tables, 0, 1) and save_is_off(r.save), "%s | %s" % [r.tables.substr(0, 300), r.save])
+	# the save may hold the typed seed: with every option off it draws nothing
+	ok("hack_game_changed_no_mod_table", all_kept(r.tables, 0, 1) and options_off(r.save), "%s | %s" % [r.tables.substr(0, 300), r.save])
 	# every table the randomizer could touch is byte for byte what the title screen held (same count, digest and first values)
 	ok("overworld_tables_equal_the_title_ones", r.tables == t0.tables, "%s | %s" % [t0.tables.substr(0, 300), r.tables.substr(0, 300)])
 	# walk on the map, then read again

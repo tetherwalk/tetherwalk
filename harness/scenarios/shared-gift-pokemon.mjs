@@ -13,6 +13,7 @@ import { PLACE, sym } from '../lib/addr.mjs';
 import { gifts, START_MONEY, count, money, got, prepare, take, pressAround, state, tail } from '../lib/gift-once.mjs';
 import { otherTrainer, fillPc } from './pair-trade.mjs';
 import { stepTo } from './frlg-starters-pick.mjs';
+import { msgRe } from '../lib/msg.mjs';
 
 export const title = 'one-time gifts with both connected: each their own, also with no room';
 export const unlocked = true;
@@ -77,7 +78,7 @@ async function one(t, states, g) {
     } else {
       t.check(n('nothing changes in B\'s game, done flag clear, delivery refused'),
         (await count(d.B)) === before && after === boxes && boxes === 420 && done === 0 && (await money(d.B)) === START_MONEY && /-> 2$/.test(recv[0] ?? ''), detail);
-      t.check(n('B is told there was no room'), d.B.logs.slice(from).some((l) => l.includes('your party and PC are full')), tail(d.B));
+      t.check(n('B is told there was no room'), d.B.logs.slice(from).some((l) => msgRe('note.gift_none').test(l)), tail(d.B));
       // room made: B takes it from the giver (the slots too: the game looks for an empty one, not at the count)
       await d.B.lua(`for i = ${sym('gPlayerParty')} + 100, ${sym('gPlayerParty')} + 599 do coop.client.env.mem.write8(i, 0) end`);
       await d.B.w8(sym('gPlayerPartyCount'), 1);

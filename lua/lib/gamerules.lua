@@ -3,17 +3,20 @@
 -- Settings: the rules Lua keeps with plain writes into this game's own save and
 -- party, from Coop:_tune with the rules in force: the National Pokédex, the Set battle style, the second bike,
 -- held items back after a battle, and the party levels the scaled levels follow (lib/tweaks.lua). Every write is
--- in the overworld, outside a pair battle. With every rule at its default nothing is written, but for one repair of Radical Red's
--- START menu (_save_entry).
+-- in the overworld, outside a pair battle. With every rule at its default nothing is written, but for the repairs of a
+-- story that a room or an earlier version left where the game never leaves it (_celio, _left_out, _fifth_gym, _save_entry).
 local mailbox = require("lib.mailbox")
 local pair = require("lib.pair")
 local mon_lib = require("lib.mon")
 local policy = require("lib.flagpolicy")
+local rnd = require("lib.randomizer")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
 local GAME_CLEAR = require("data.flags").named.FLAG_SYS_GAME_CLEAR
+local has_x, X = pcall(require, "data.tweaks")
 
 local M = {}
+M.STORY = has_x and X.dexStory or nil -- (lib/tweaks.lua _story)
 -- pret labels, reference only (EnableNationalPokedex / IsNationalPokedexEnabled)
 M.FLAG_NATIONAL = K.NAT_FLAG                -- FLAG_SYS_NATIONAL_DEX
 M.VAR_NATIONAL = K.NAT_VAR and K.NAT_VAR - policy.VARS_START -- VAR_NATIONAL_DEX (false: not read on a rebuilt game)
@@ -35,6 +38,11 @@ M.NO_SAVE = K.RR_FLAG_NO_SAVE and { flag = K.RR_FLAG_NO_SAVE, group = K.RR_NO_SA
 -- Red; no unmodded game has one of these beaten and his flag unset. unless: a flag after which nothing is shut any more.
 M.LEFT_OUT = { { trainer = 179, flag = 0x269, unless = 0x826 }, { trainer = 544, flag = 0x2D5 } }
 M.LEFT_OUT_WAIT = 120 -- frames with no script anywhere before a mark with no flag is one of those: the flag may still be on its way
+-- Emerald's fifth Leader fights only while his gym's counter is exactly 6. Wally's lesson leaves it at 2 and each of the first four Leaders'
+-- scripts adds 1 (addvar), so two players who beat the same Leader apart add twice for one badge. No other game names these
+M.GYM5 = K.GYM5_VAR and { var = K.GYM5_VAR - policy.VARS_START, beaten = K.GYM5_BEATEN, no_guide = K.GYM5_HIDE_GUIDE, mart = K.GYM5_MART,
+  lesson = 2, ready = 6, done = 7, back = 8 }
+M.GYM5_WAIT, M.GYM5_WAIT_MAX = 120, 3600 -- frames the counter stays wrong before it is put right; doubled by every repair, up to the second
 local MON = pair.MON_BYTES
 
 local function ewram(p) return p >= 0x02000000 and p < 0x02040000 end
@@ -60,7 +68,8 @@ G.__index = G
 ---@param extras table
 ---@return table
 function M.new(mem, save, extras)
-  return setmetatable({ mem = mem, save = save, extras = extras, ref = nil, held = nil, battled = false, unbeaten = {} }, G)
+  return setmetatable({ mem = mem, save = save, extras = extras, ref = nil, held = nil, battled = false, unbeaten = {},
+    gym5 = { wait = M.GYM5_WAIT } }, G)
 end
 
 --- The levels of this game's party (eggs left out): { average, highest }, or nil with no Pokémon
@@ -93,6 +102,30 @@ function G:_national(on)
   elseif not on and enabled and s:flag(GAME_CLEAR) ~= 1 then M.national(m, s, false) end
 end
 
+-- Whether the map scripts must read "no National Pokedex" (lib/tweaks.lua _story): until the Hall of Fame, and past it while Bill's
+-- trip to the islands is not over (its variable below 3). The untouched game cannot say yes there: Oak asks for a visit to One
+-- Island, and nobody leaves the islands before the trip ends. With the Ruby delivered (Celio at 5) the quest is under way: the game's own answer.
+function G:first_run()
+  local d, s = M.STORY, self.save
+  if s:flag(GAME_CLEAR) ~= 1 then return true end
+  if not d or not s:sb1() then return false end
+  return s:var(d.trip - policy.VARS_START) < 3 and s:var(d.celio - policy.VARS_START) < 5
+end
+
+-- A save of an earlier version that talked to Celio during Bill's first trip, with the meteorite already delivered: the
+-- National Pokedex opened his Ruby quest there, Bill no longer leaves and the player may be unable to get off the islands.
+-- His variable goes back to "delivered" (2). In the untouched game he reads 4 only after the trip, when the trip's variable
+-- is past 2 (on the islands).
+function G:_celio()
+  local d, s = M.STORY, self.save
+  if not d or not s:sb1() then return end
+  local celio = d.celio - policy.VARS_START
+  if s:var(celio) ~= 4 or s:var(d.trip - policy.VARS_START) ~= 2 then return end
+  for _, f in ipairs(d.delivered) do
+    if s:flag(f) == 1 then return s:write_var(celio, 2) end
+  end
+end
+
 local function left_out_game()
   local cur = require("lib.romselect").current
   if not cur then return false end
@@ -121,6 +154,37 @@ function G:_left_out(frame)
       self.unbeaten[t.trainer] = true
     end
   end
+end
+
+-- What the counter must say follows from the badges, which are shared as flags and cannot be counted twice: 2 + those of the first four
+-- Leaders, and 7 (8 on the way out of the gym) once the fifth is beaten. Below 2 Wally's lesson is still to come: not touched. Both games
+-- come to the same number each on its own, so it does not matter who added last, and an older partner's number is put right here too.
+-- He is beaten by his flag or his badge and not by his trainer mark: the script writes the three with the 7 in one frame, and a mark
+-- alone would leave the story shut (his battle does not look at it). Never while a script runs, here or in a partner's game: a
+-- Leader's badge and what he adds may be on their way. Two games that hold different badges ask for different numbers: each repair
+-- doubles the wait, so they do not write over each other for ever.
+function G:_fifth_gym(frame)
+  local g, s = M.GYM5, self.save
+  if not g or not s:sb1() then return end
+  local have, now = s:var(g.var), self.gym5
+  if have < g.lesson or self.mem.read8(A.sGlobalScriptContextStatus) ~= 2 or self.reading and not policy.individual then now.since = nil return end
+  local want, wrong = g.lesson, false
+  for i = 0, 3 do want = want + s:flag(K.BADGE1_FLAG + i) end
+  if s:flag(g.beaten) == 1 or s:flag(K.BADGE1_FLAG + 4) == 1 then
+    want = have == g.back and have or g.done
+    wrong = have ~= want
+  else -- at 6 the fourth badge's script has also brought the guide to the door and filled the shop
+    wrong = have ~= want or want == g.ready and (s:flag(g.no_guide) == 1 or s:flag(g.mart) == 0)
+  end
+  if not wrong then now.since = nil return end
+  if not now.since or now.have ~= have or now.want ~= want then now.since, now.have, now.want = frame, have, want end
+  if frame - now.since < now.wait then return end
+  now.since, now.wait = nil, math.min(now.wait * 2, M.GYM5_WAIT_MAX)
+  if have ~= want then s:write_var(g.var, want) end
+  if want == g.ready then
+    s:write_flag(g.no_guide, 0)
+    s:write_flag(g.mart, 1)
+  elseif want < g.ready then s:write_flag(g.no_guide, 1) end -- what the shop already sells stays
 end
 
 -- "set" keeps the option on Set (the Options menu shows it); back to "option", the player's menu decides again
@@ -193,6 +257,7 @@ end
 --- one the loaded save has in the bag)
 function G:reset()
   self.held, self.battled, self.ref, self.unbeaten, self.quiet = nil, false, nil, {}, nil
+  self.gym5 = { wait = M.GYM5_WAIT }
 end
 
 --- A battle is seen from outside _tune too: the stub's hook is not in gMain during one, so tick (inside _tune) never runs then.
@@ -206,10 +271,12 @@ end
 ---@param frame integer
 function G:tick(r, free, frame)
   self:_held(r.held_restore, free)
-  if not free then self.quiet = nil return end -- a battle: whoever won it reads next
+  if not free then self.quiet, self.gym5.since = nil, nil return end -- a battle: whoever won it reads next
   if r.level_scale ~= "off" or r.wild_scaled ~= "off" then self.ref = M.party_ref(self.mem) end
-  self:_national(r.national_dex)
+  self:_national(r.national_dex or rnd.outside(r)) -- the randomizer turns it on by itself
+  self:_celio()
   self:_left_out(frame)
+  self:_fifth_gym(frame)
   self:_style(r.battle_style == "set")
   self:_options(r)
   self:_bikes(r.both_bikes, frame)

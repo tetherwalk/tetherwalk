@@ -15,6 +15,7 @@ import { clearFlag } from './starters-in-parallel.mjs';
 import { writeScene, startScene, where } from './screen-sync-shared-scene.mjs';
 import { SCENES, TAUROS, L50, free, key, shared } from './shared-scene-after-battle.mjs';
 import { pairState } from './first-rival-battle.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const unlocked = true;
 export const title = 'a player drops and returns in the middle of a shared scene: the other reads on, both end it and walk';
@@ -115,7 +116,7 @@ async function real(t, states, label, outage) {
     while (d.A.frame - cut < outage) await d.step(6);
     d.net.up(d.B);
     const rejoin = await back(d);
-    const rolled = d.A.logs.slice(from).some((l) => /back to before/.test(l));
+    const rolled = d.A.logs.slice(from).some((l) => msgAny(['note.scene_back', 'note.scene_back_fail']).test(l));
     t.check(`(${label}) B comes back`, rejoin >= 0, `${rejoin} frames after ${outage} without network`);
     if (outage < 600) t.check(`(${label}) the scene was not taken back`, !rolled, `rolled back ${rolled}`);
     else {
@@ -123,10 +124,10 @@ async function real(t, states, label, outage) {
       await d.step(300);
       // the game's own box says why: read it before walking
       for (let i = 0; i < 12 && !((await free(d.A)) && (await free(d.B))); i++) for (const e of [d.A, d.B]) if (!(await free(e))) await tap(d, e, 'A');
-      // the state from before the scene has A standing on the trigger's tile: it steps off and on again
+      // gone back to before the scene, A was stepped off the trigger's tile: walking on starts it again (twice: the first may only turn)
       const at = `A ${posStr(await pos(d.A))}, B ${posStr(await pos(d.B))}`;
       if ((await free(d.A)) && (await free(d.B)) && (await varGet(d.A, S.var)) === 0) {
-        await d.walk(d.A, 'DOWN', 1); await d.walk(d.A, 'UP', 1);
+        for (let k = 0; k < 2 && (await free(d.A)); k++) await d.walk(d.A, 'UP', 1);
         await d.until(async () => !(await free(d.A)), { max: 300 });
       }
       t.note(`(${label}) after the return: ${at}; then A ${posStr(await pos(d.A))}, A ${(await free(d.A)) ? 'free' : 'in the scene'}; ${d.A.logs.slice(from).filter((l) => /lock-step|back to before/.test(l)).join(' | ')}`);

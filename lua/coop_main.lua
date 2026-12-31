@@ -102,6 +102,7 @@ local c = Coop.new({
   end,
   state_restore = function(s) return emu:loadStateBuffer(s, 0) == true end,
   reg = function(name) return emu:readRegister(name) end, -- a CPU register ("pc", "lr", "sp", "cpsr")
+  set_reg = function(name, v) return emu:writeRegister(name, v) end,
 })
 
 local STATUS_PREFIX = "@@coop-status "
@@ -137,7 +138,7 @@ local function emit_status(force)
     v = 1, room = room, host = host, connected = connected, in_room = in_room, partner = partner, silent = silent, away = away, quiet = quiet,
     paused = paused, reconnecting = reconnecting, waiting = waiting, settings = view,
     invite = c.view and c.view.invite, hint = c.view and c.view.hint, saves = c:saves_view(), x = c:x_view(),
-    trio = trio, battle = battle, pick = pick, rc = rc, al = c:alone_view(), ov = c:ov_view(), leash = c:leash_view(), watch = c:watch_view(), selftest = test,
+    trio = trio, battle = battle, pick = pick, rc = rc, al = c:alone_view(), ov = c:ov_view(), leash = c:leash_view(), watch = c:watch_view(), screen = c:screen_view(), selftest = test,
   })
   if force or s ~= last_status then
     last_status = s
@@ -172,10 +173,12 @@ coop = {
     local rtt = c:ping_now()
     console:log("@@coop-perf " .. json.encode({ rtt = rtt or -1 }))
   end,
-  extras = function(o) c:set_extras(o) end, -- the portal's extras: { hp, pr, st, ob, rg, ff } (Coop:set_extras)
+  extras = function(o) c:set_extras(o) end, -- the portal's extras: { hp, pr, st, ob, rg, ff, fs } (Coop:set_extras)
   away = function(on) return c:away(on) end, -- the app went to the background (true) or came back (false)
   watch_stop = function() c:watch_stop() end, -- the portal's watch panel was closed
+  screen_stop = function() c:screen_stop() end, -- "Stop" on "… is watching your screen": no picture until the next battle
   panel = function(on) c:set_panel(on) end, -- a portal panel of this seat's is open (true) or closed: it needs its own view
+  own_language = function(on) c:set_own_language(on == true) end, -- "Each player in their own language" (off by default)
   shown = function(on) c:set_shown(on) end, -- this seat's game is on screen (true) or not (false: it draws no ghosts)
   one_view = function(on) c:set_one_view(on) end, -- the session is in One view (true) or not: the leash's screen box needs it
   signal = function(i) return c:send_signal(i) end, -- a quick signal to the partner (index 1-5 of lib/hud.lua SIGNALS)

@@ -7,7 +7,7 @@
 
 # Tetherwalk
 
-### Two players. Two games. One story, played together.
+### Play a Game Boy Advance story together, each with your own game.
 
 A free, open-source co-op mod for Game Boy Advance adventures, built on mGBA, an open-source Game Boy Advance core.
 
@@ -158,7 +158,7 @@ See [PRIVACY](PRIVACY.md).
 <details>
 <summary><strong>Was this made with AI?</strong></summary>
 
-Yes, with assistance. See [My role](#my-role).
+Yes. It is made with the help of AI. See [My role](#my-role).
 </details>
 
 ## Roadmap
@@ -177,8 +177,8 @@ The diagram, the data flow of a session and the folder map are in [docs/architec
 
 ## My role
 
-Tetherwalk is designed and directed by its author: the product design, the co-op rules, the architecture and the test strategy.
-The code is written with AI assistance ([Claude](https://claude.com/claude-code)) under the author's review, and every change has to pass the automated tests before it is merged.
+The author decides what Tetherwalk does: the co-op rules, how it is built and how it is tested.
+The code is written with the help of AI ([Claude](https://claude.com/claude-code)). Every version is tested before it goes out.
 
 ## Contributing and community
 

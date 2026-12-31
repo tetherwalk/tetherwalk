@@ -90,3 +90,19 @@ test('objects take their tile and a trainer watches the way it faces, up to a wa
   assert.deepEqual([...some.tiles].sort(), ['0,0', '3,0']);
   assert.deepEqual([...some.sight].sort(), ['1,0', '2,0']);
 });
+
+test('a spin tile carries the player to the stop tile, turning where the next arrow says', () => {
+  // arrow right at (1,0), arrow down at (3,0), stop at (3,2)
+  const m = map('0.0', ['....', '....', '....']);
+  m.beh[1] = 0x54; m.beh[3] = 0x57; m.beh[2 * 4 + 3] = 0x58;
+  const right = neighbors(world(m), at('0.0', 0, 0)).find((n) => n.dir === 'RIGHT');
+  assert.deepEqual([right.to.x, right.to.y], [3, 2]);
+});
+
+test('water is taken only with surf: asked for going on it, walked off it', () => {
+  const m = map('0.0', ['....']);
+  m.elev.set([3, 1, 1, 3]); m.beh[1] = 0x15; m.beh[2] = 0x15;
+  assert.equal(findPath(world(m), at('0.0', 0, 0), to('0.0', 3, 0)), null);
+  const path = findPath(world(m), at('0.0', 0, 0), to('0.0', 3, 0), { surf: true });
+  assert.deepEqual(path.map((s) => !!s.surf), [true, false, false]);
+});

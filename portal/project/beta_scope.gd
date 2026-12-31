@@ -14,8 +14,9 @@
 ##   HACKS_OFFERED    ids (rom_hacks.gd) of the ROM hacks the portal accepts a patch for. Hacks the project does not support are hidden here and are `playable: false`.
 ##   ONLINE_ROOMS_OFFERED  the online room entry of the lobby and the in-game menu (main.gd `online_rooms`); off, the one way in is Play locally.
 ##   OPTIONS_HIDDEN   settings the portal does not list and sends as their defaults (ai_plus would go out off, settings.gd HIDDEN_AS);
-##                    the mod's own randomizer (every rnd_* key) is hidden on a ROM hack through RND_HIDDEN_ON_HACKS (shown on the
-##                    original Emerald, FireRed and LeafGreen, where it is automated end to end), see hides_option. Extreme+ is offered, marked Experimental, in pair battles only.
+##                    the mod's own randomizer (every rnd_* key) is shown on the original Emerald, FireRed and LeafGreen, and hidden on a ROM
+##                    hack through RND_HIDDEN_ON_HACKS except the hacks in RND_OFFERED_HACKS (there it starts off and replaces the hack's
+##                    own, one at a time: settings.gd OURS_OFFERED), see hides_option. Extreme+ is offered, marked Experimental, in pair battles only.
 ## 
 ##   THREE_PLAYERS_OFFERED  the third seat on one window.
 ##   REPORT_BUNDLE_OFFERED  the report zip with saves.
@@ -28,7 +29,8 @@ extends RefCounted
 const ROMS_OFFERED := ["BPED:0", "BPEE:0", "BPEF:0", "BPEI:0", "BPES:0", "BPGD:0", "BPGE:0", "BPGE:1", "BPGF:0", "BPGI:0", "BPGS:0", "BPRD:0", "BPRE:0", "BPRE:1", "BPRF:0", "BPRI:0", "BPRS:0"]
 const HACKS_OFFERED := ["rr41"]
 const OPTIONS_HIDDEN := [] # Extreme+ is offered (experimental, pair battles only); an id here is listed nowhere and sent as its default
-const RND_HIDDEN_ON_HACKS := true # the mod's own randomizer: every rnd_* key, rnd_ours included, is hidden on a ROM hack (Radical Red has its own); the original games show it
+const RND_HIDDEN_ON_HACKS := true # the mod's own randomizer: every rnd_* key, rnd_ours included, is hidden on a ROM hack; the original games show it
+const RND_OFFERED_HACKS := ["rr41"] # the hacks RND_HIDDEN_ON_HACKS leaves out: the mod's randomizer passed its bench there
 const POKELINK_OFFERED := true
 const THREE_PLAYERS_OFFERED := true # three players on one shared window (the third seat of the Two players panel and of Settings), shown with the Experimental label;-12-04
 const REPORT_BUNDLE_OFFERED := false # the report zip with saves (report_bundle.gd: Send the report, Restore a report, Import a save, Undo the last restore) is not in the UI of this release; the crash-report area keeps only the public text report (report_public.gd: shown, then copied). The code stays;-12-04
@@ -57,11 +59,11 @@ static func hack_offered(rec: Dictionary) -> bool:
 	return not active or HACKS_OFFERED.has(str(rec.get("id", "")))
 
 
-## `on_hack`: the selected game is a ROM hack (settings.gd on_hack); the per-game rule for the randomizer.
-static func hides_option(id: String, on_hack := false) -> bool:
+## `on_hack`: the selected game is a ROM hack (settings.gd on_hack), `hack_id` its record id; the per-game rule for the randomizer.
+static func hides_option(id: String, on_hack := false, hack_id := "") -> bool:
 	if not active:
 		return false
-	return OPTIONS_HIDDEN.has(id) or (RND_HIDDEN_ON_HACKS and on_hack and id.begins_with("rnd_"))
+	return OPTIONS_HIDDEN.has(id) or (RND_HIDDEN_ON_HACKS and on_hack and not RND_OFFERED_HACKS.has(hack_id) and id.begins_with("rnd_"))
 
 
 ## Three players in one window: offered, marked Experimental (ui.gd experimental_tag). `active` false (the bench) offers everything too.

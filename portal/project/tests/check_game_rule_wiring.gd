@@ -167,16 +167,11 @@ func run(a: Dictionary) -> int:
 		for p in e.get("values_later", []):
 			ok("f0_%s_%s_later_not_offered" % [e.id, p[0]], e.live and not values_of(e).has(p[0]) and not Settings.valid(e, p[0]))
 			ok("f0_%s_%s_later_not_valid_in_rules_lua" % [e.id, p[0]], core.run_lua("assert(not require('lib.rules').valid(%s, %s))" % [Portal.to_lua(e.id), Portal.to_lua(p[0])]))
-	for h in RomHacks.HACKS:
-		if not ["rr41"].has(h.id):
-			continue
-		var u := Settings.new()
-		u.unavailable = Settings.unavailable_for(str(h.code), true, str(h.id))
-		u.values["siblings"] = "mixed"
-		if Settings.SIBLINGS_OK.has(str(h.id)):
-			ok("%s_siblings_offered_sent_as_set" % h.id, not u.unavailable.has("siblings") and u.for_client().rules.get("siblings") == "mixed", str(u.for_client().rules.get("siblings")))
-		else:
-			ok("%s_siblings_unavailable_sent_as_default" % h.id, u.unavailable.has("siblings") and u.for_client().rules.get("siblings") == "same", str(u.for_client().rules.get("siblings")))
+	# siblings: each keeps their own by default on every game, and either value goes out as set
+	var u := Settings.new()
+	ok("siblings_default_is_each_their_own", u.for_client().rules.get("siblings") == "mixed", str(u.for_client().rules.get("siblings")))
+	u.values["siblings"] = "same"
+	ok("siblings_same_sent_as_set", u.for_client().rules.get("siblings") == "same", str(u.for_client().rules.get("siblings")))
 	# Fairy as a player's type exists on Radical Red alone: listed and sent there, neither on any other game
 	for scope in [["rr41", "frlg"], ["emerald"], ["frlg", "frlg_game"]]:
 		var fy := Settings.new()
@@ -189,7 +184,7 @@ func run(a: Dictionary) -> int:
 	for e in s.catalog:
 		owners[e.get("owner", "")] = int(owners.get(e.get("owner", ""), 0)) + 1
 		ok("g2_%s_owner" % e.id, e.get("owner", "") == (Settings.OWNER_PORTAL if e.id.begins_with("own_") else Settings.OWNER_SLOT))
-	ok("g2_owner_counts", owners.get("slot", 0) == 127 and owners.get("portal", 0) == 10, str(owners))
+	ok("g2_owner_counts", owners.get("slot", 0) == 131 and owners.get("portal", 0) == 13, str(owners))
 	var g2_dir := "user://g2_audit_slots"
 	var lib := RomLibrary.new()
 	lib.saves_dir = g2_dir.path_join("saves")

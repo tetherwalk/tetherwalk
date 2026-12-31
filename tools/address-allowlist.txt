@@ -38,6 +38,7 @@ lua/lib/challenge.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every 
 lua/lib/coop/frame.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
 lua/lib/coop/lockstep.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
 lua/lib/coop/starters.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
+lua/lib/sound_guard.lua|0x03007ff0|SOUND_INFO_PTR: where the sound engine keeps the address of its state (fixed in the library, identical on every ROM that uses it)
 lua/lib/follow.lua|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)
 lua/lib/gamerules.lua|0x02000000|EWRAM bounds (GBA hardware, identical on every ROM)
 lua/lib/gamerules.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every ROM)
@@ -76,3 +77,6 @@ lua/lib/selftest.lua|0x02040000|EWRAM bounds (GBA hardware, identical on every R
 harness/scenarios/randomizer-trainers-evolve.mjs|0x0203ff10|bench-only script, in the mod's reserved EWRAM between the mailbox and the oracle block (same on the three originals)
 harness/scenarios/randomizer-trainer-moves.mjs|0x0203ff10|bench-only script, in the mod's reserved EWRAM between the mailbox and the oracle block (same on the three originals)
 harness/scenarios/trio-reserve-replaces-fighter.mjs|0x02000000|EWRAM..ROM bounds of a pointer read for a diagnostic (GBA hardware, identical on every ROM)
+harness/scenarios/pair-battle-acting-trainer.mjs|0x08000000|ROM base (GBA hardware, identical on every ROM): a ROM address to its cart0 offset
+harness/scenarios/pair-battle-long-names.mjs|0x08000000|ROM base (GBA hardware, identical on every ROM): a ROM address to its cart0 offset
+harness/scenarios/leader-tm-every-gym.mjs|0x08000000|ROM base / pointer-range test (GBA hardware, identical on every ROM)

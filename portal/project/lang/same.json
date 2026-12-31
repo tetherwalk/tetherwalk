@@ -22,7 +22,8 @@
   "%s (%d)",
   "%d BP",
   "Radical Red 4.1",
-  "%s x%d"
+  "%s x%d",
+  "Cagelocke"
  ],
  "es": [
   "Streaming",
@@ -96,7 +97,8 @@
   "Code",
   " s",
   "%d min",
-  "%d h %d min"
+  "%d h %d min",
+  "Orange"
  ],
  "de": [
   "Streaming",
@@ -160,7 +162,8 @@
   "%s Lv. %d",
   " s",
   "%d min",
-  "%d h %d min"
+  "%d h %d min",
+  "Orange"
  ],
  "it": [
   "Streaming",

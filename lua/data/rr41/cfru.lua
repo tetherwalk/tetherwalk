@@ -49,6 +49,7 @@ return {
     ObjectEventSetHeldMovement = { 0x08063CA4, "inside", 8, 1 },
     ScrCmd_waitbuttonpress = { 0x0806BA3C, "inside", 4, 1 },
     GetVarPointer = { 0x0806E454, "entry", 0x09042DC5 },
+    CB2_ReshowBattleScreenAfterMenu = { 0x080777E8, "inside", 4, 1 },
     FadeScreen = { 0x0807A818, "inside", 7, 1 },
     DoStandardWildBattle = { 0x0807F748, "entry", 0x090C3175 },
     CB2_EndWildBattle = { 0x0807FB40, "entry", 0x090C2755 },

@@ -3,7 +3,7 @@
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { inOverworld, givePokemon } from '../lib/game.mjs';
-import { PLACE, SPECIES, sym } from '../lib/addr.mjs';
+import { K, PLACE, SPECIES, sym } from '../lib/addr.mjs';
 import { strong, startBattle, enemyMoves, waitTurn, chooseMove, actionMenu, tap, fightToEnd, last, party, both, pairState, ACTION_CURSOR, MOVE_CURSOR, GROWL, TACKLE } from './pair-battle-switches.mjs';
 
 export const title = 'a Mega Evolution in a pair battle on a CFRU hack leaves the battle scripts stack whole; both back in the overworld';
@@ -13,14 +13,15 @@ export function skip() {
   return undefined;
 }
 
-const CTRL_FUNCS = sym('gBattlerControllerFuncs'), CHOOSE_MOVE = sym('HandleInputChooseMove'), RESOURCES = sym('gBattleResources');
+const CTRL_FUNCS = sym('gBattlerControllerFuncs'), CHOOSE_MOVE = sym('HandleInputChooseMove'), RESOURCES = sym('gBattleResources'), BUFFER_A = sym('gBattleBufferA');
 const { MUDKIP } = SPECIES;
 // gBattleResources->battleScriptsStack (pret's layout, CFRU's base): 8 pointers, then the size byte
 const stackSize = async (e) => { const r = await e.r32(RESOURCES); if (!r) return -1; const s = await e.r32(r + 8); return s ? e.r8(s + 0x20) : -1; };
 const fixed = (e) => e.lua('local p = coop.client.pair; return tostring(p and p.stack_fixed or 0)');
 
-// FIGHT, then START in the move menu (CFRU's Mega trigger), then the move of slot `slot`
-async function chooseMega(d, e, b, slot) {
+// FIGHT, then START in the move menu (CFRU's Mega trigger), then the move of slot `slot`. Returns null when the move menu does not
+// open, else whether the game offered the Mega Evolution there: canMegaEvolve in the move request, read on the player's own screen
+export async function chooseMega(d, e, b, slot) {
   await d.until(() => actionMenu(e, b), { max: 3600 });
   const c = await e.r8(ACTION_CURSOR + b);
   if (c & 1) await tap(d, e, KEY.LEFT);
@@ -28,13 +29,14 @@ async function chooseMega(d, e, b, slot) {
   await tap(d, e, KEY.A, 40);
   const open = await d.until(async () => ((await e.r32(CTRL_FUNCS + 4 * b)) & ~1) === CHOOSE_MOVE, { max: 600 });
   await d.step(30);
+  const offered = K.CFRU_CMS_MEGA === undefined || (await e.r8(BUFFER_A + b * 0x200 + K.CFRU_CMS_MEGA)) !== 0;
   await tap(d, e, KEY.START, 40);
   const m = await e.r8(MOVE_CURSOR + b);
   if ((m & 1) !== (slot & 1)) await tap(d, e, slot & 1 ? KEY.RIGHT : KEY.LEFT);
   if ((m & 2) !== (slot & 2)) await tap(d, e, slot & 2 ? KEY.DOWN : KEY.UP);
   await tap(d, e, KEY.A, 40);
   await tap(d, e, KEY.A, 40);
-  return open >= 0;
+  return open >= 0 ? offered : null;
 }
 
 export default async function (t, states) {
@@ -56,7 +58,7 @@ export default async function (t, states) {
     const size = await stackSize(d.A), n0 = await fixed(d.A), f1 = await both(d);
     t.check('(2) after the Mega turn the master\'s battle scripts stack is within its 8 slots and the lead is the Mega form in both',
       size >= 0 && size <= 8 && f1[0] === `0:${M.into} 3:${MUDKIP}` && f1[1] === f1[0],
-      `move menu ${menu}; stack size ${size}; underflows put right ${n0}; field A ${f1[0]}, B ${f1[1]}`);
+      `Mega Evolution offered ${menu}; stack size ${size}; underflows put right ${n0}; field A ${f1[0]}, B ${f1[1]}`);
     const n = await fightToEnd(d, { max: 3000 }); // bound: one level 50 lead each against six level 58-60 Pokémon
     const owA = await inOverworld(d.A), owB = await inOverworld(d.B), sA = await pairState(d.A), sB = await pairState(d.B);
     const rA = await last(d.A), rB = await last(d.B), pA = await party(d.A), pB = await party(d.B);

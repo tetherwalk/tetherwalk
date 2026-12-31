@@ -82,6 +82,29 @@ function T.a_tree_the_partner_cut_out_of_sight_is_gone_when_it_comes_into_view()
   end
 end
 
+-- Rusturf Tunnel's rocks have a story flag: where each player has their own story ("individual"), the partner's smash is
+-- not this player's, whose rock stays (removing it would set the flag here, and smashing one is what opens the tunnel)
+function T.a_story_rock_the_partner_smashed_stays_in_individual()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 14, 10, 2, 1 })
+  local K = syms.const
+  for _, env in ipairs({ w.envA, w.envB }) do
+    F.npc_map(env, { { TREE, K.MT_FACE_DOWN, 0x3A3 } })
+    env.mem.write8(A.sGlobalScriptContextStatus, 2)
+    F.npc_add(env, TREE_SLOT, TREE, 0, 9, 14, 12, 1, K.MT_FACE_DOWN)
+  end
+  w.connect()
+  w.a.pair.rules = { free_mode = true }
+  w.frames(40)
+  w.envA.mem.write8(A.gObjectEvents + TREE_SLOT * 0x24 + 0x1C, require("data.npc").actions.smash_rock)
+  w.frames(4)
+  w.envA.mem.write8(A.gObjectEvents + TREE_SLOT * 0x24, 0)
+  w.frames(400)
+  local apart, standing = policy.individual, F.npc_obj(w.envB, TREE) ~= nil
+  policy.individual = false
+  assert(apart, "the host's rule is in force")
+  assert(standing and #(w.envB.removed_objs or {}) == 0, "B keeps its rock")
+end
+
 function T.a_far_cut_waits_while_a_script_is_open()
   local w = far_tree()
   w.envB.mem.write8(A.sGlobalScriptContextStatus, 0) -- B is talking to it
@@ -363,6 +386,52 @@ function T.gifts_reach_partner()
   assert(not w.envA.gifts, "no echo: A receives nothing")
 end
 
+-- A Pokemon sold as often as the player pays for it (a prize counter's) is the buyer's alone; one a script gives once, paid or not,
+-- still reaches both (lib/guide.lua sold_again reads the map's own scripts)
+local function counter(m)
+  local S = require("data.scriptops")
+  local op, EVENTS, OBJS = S.op, 0x08F16000, 0x08F16100
+  local function script(at, ...)
+    for _, c in ipairs({ ... }) do
+      m.write8(at, c[1])
+      local len = S.len[c[1] + 1]
+      for i = 1, len - 1 do m.write8(at + i, c[i + 1] or 0) end
+      at = at + len
+    end
+  end
+  local function w(v) return v & 0xFF, v >> 8 end
+  m.write32(0x08F11100 + 4, EVENTS) -- F.world's header of (0, 9)
+  m.write8(EVENTS, 2); m.write32(EVENTS + 4, OBJS)
+  m.write32(OBJS + 16, 0x08F16200); m.write32(OBJS + 24 + 16, 0x08F16300)
+  -- the counter: the species from a var, coins taken, nothing marked
+  local lo, hi = w(0x4001)
+  -- (a flag of its own screen, set and cleared again: Radical Red's counters)
+  local x, y = w(0x913)
+  script(0x08F16200, { op.setflag, x, y }, { op.setvar, lo, hi, w(63) }, { op.givemon, lo, hi, 9 }, { op.removecoins, w(180) },
+    { op.clearflag, x, y }, { op["end"] })
+  -- the seller of one: money taken, and the flag that says it was bought
+  local a, b = w(129)
+  script(0x08F16300, { op.givemon, a, b, 5 }, { op.removemoney, w(500) }, { op.setflag, w(0x246) }, { op["end"] })
+end
+
+function T.a_pokemon_sold_again_and_again_is_the_buyers_alone()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 12, 10, 1, 1 })
+  F.world(w.envA); F.world(w.envB); counter(w.envA.mem); counter(w.envB.mem)
+  w.connect()
+  w.frames(5)
+  local G = mailbox.GIFT
+  w.envB.mem.write8(A.sGlobalScriptContextStatus, 2)
+  F.gift_note(w.envA, G.MON, 63, 0, 9, 0) -- a prize, the species the counter's var holds
+  F.gift_note(w.envA, G.MON, 63, 0, 9, 0) -- and again
+  w.frames(20)
+  assert(not w.envB.gifts, "a prize is the buyer's alone: " .. #(w.envB.gifts or {}))
+  F.gift_note(w.envA, G.MON, 129, 0, 5, 0) -- sold once
+  F.gift_note(w.envA, G.MON, 374, 0, 5, 0) -- given by no script of this map: as before
+  w.frames(20)
+  local g = w.envB.gifts or {}
+  assert(#g == 2 and g[1].id == 129 and g[2].id == 374, "what is had once reaches both: " .. #g)
+end
+
 -- Story lock-step: a story script the field starts in A is stopped there; it starts in both games
 -- at once (A asks, B holds still and says ready, both start), and each game gives its own gifts. A script that is not story runs
 -- alone. A busy partner makes A wait (never alone); B cancels the wait; both at once: the host's counts; a disconnect lets go.
@@ -464,6 +533,32 @@ function T.a_parked_pick_never_leaves_the_partner_waiting_at_the_door()
   assert(not w.b:_field_parked(), "parked no more once both have chosen")
 end
 
+-- Three at Mt. Moon's fossils: the two parked ones stand on the only tiles below them. Their word that they wait makes their sprites
+-- ones to walk through: not an answer, not a shared scene's step, not for a pick this player has made, not once they say it no more.
+function T.a_partner_parked_at_a_pick_is_known_to_wait_for_this_player()
+  local common = require("lib.coop.common")
+  local groups = common.FIELD_PICKS
+  assert(#groups == 0, "a game with field picks of its own")
+  local w = ls_pair()
+  local SID, FLAG = 0x08000001, 0x20
+  groups[1] = { roots = {}, confirm = {}, done_flag = FLAG }
+  w.a._pick_sid = function() return SID end
+  local ok, err = pcall(function()
+    w.a:_on_ls("zu", { s = SID, n = 1, c = 1 }, 1)
+    w.a:_on_ls("zu", { s = 5, n = 1 }, 1)
+    assert(not w.a:_waits_for_me(1), "an answer and a scene's step are no wait")
+    w.a:_on_ls("zu", { s = SID, n = 1 }, 1)
+    assert(w.a:_waits_for_me(1), "parked, and this player has not chosen")
+    w.a.frame = w.a.frame + common.M.PARK_HEARD + 1
+    assert(not w.a:_waits_for_me(1), "not said again: not waiting")
+    F.set_flag(w.envA, FLAG)
+    w.a:_on_ls("zu", { s = SID, n = 1 }, 1)
+    assert(not w.a:_waits_for_me(1), "this player has chosen")
+  end)
+  groups[1] = nil
+  assert(ok, err)
+end
+
 -- The same door as a real trigger tile, for the game that asks: an open floor whose tiles in `solid` ("x,y") are walls. A stands at
 -- (10,10), facing south on the trigger; B stands at (bx, by) and is parked by w.park().
 local function lab_door(solid, bx, by)
@@ -510,6 +605,55 @@ function T.a_refused_player_steps_back_off_the_trigger()
   end
 end
 
+-- Mt. Moon: the trainer's scene stands on the way to the fossil the parked partner waits for. Sent back, both would wait for ever,
+-- so a scene that battles or moves the story on is played alone: no shared scene, and its battle is this player's at once.
+function T.a_scene_on_the_way_to_the_choice_is_played_alone()
+  local scenes = { battle = { 0x69, 0x5C }, story = { 0x69, 0x16, 0x50, 0x40, 0x63, 0x00, 0x02 } } -- lockall, trainerbattle / setvar
+  for name, bytes in pairs(scenes) do
+    local w = lab_door(); w.park()
+    local m, sent, orig = w.envA.mem, {}, w.a.box.send
+    for k, b in ipairs(bytes) do m.write8(P + k - 1, b) end
+    w.a.box.send = function(b, c) if c.cmd == mailbox.CMD.SCENE then sent[#sent + 1] = c end return orig(b, c) end
+    F.field_start(w.envA, P); w.frames(8)
+    assert(#w.back == 0 and w.a.back == nil, name .. ": not stepped back")
+    assert(#sent == 1 and sent[1].go == P and sent[1].side == "alone", name .. ": started here, once: " .. #sent)
+    assert(not w.a.ls_out and not (w.a.scene and w.a.scene.state == "shared") and not w.a.snap, name .. ": no scene of the two")
+    assert(w.b:_field_parked() and not w.b.ls_in, name .. ": the partner still waits for the choice")
+    m.write8(A.sGlobalScriptContextStatus, 1); w.a.ls_solo = P
+    m.write16(A.gTrainerBattleOpponent_A, 170); w.a:_on_trainer_battle()
+    assert(w.a.pb_fallback and not w.a.pb_request, name .. ": the original battle, the partner is not asked")
+    w.idle(w.envA); w.a.pb_fallback = false; w.a:_ls_start(w.a.save:position())
+    assert(not w.a.ls_solo, name .. ": over with its script")
+  end
+end
+
+-- A pair battle that starts half way through a step takes the step's end away, and with it the trigger of that tile: the player came
+-- back on it and walked on past the scene. The request waits for the step (refused as busy, it is asked again).
+function T.a_battle_does_not_take_a_step_onto_a_due_trigger()
+  local w = lab_door()
+  local m, sent, mon = w.envA.mem, {}, string.rep("cd", 100)
+  local e, V = m.read32(m.read32(A.gMapHeader + 4) + 12), 0x50
+  m.write16(e, 10); m.write16(e + 2, 10); m.write16(e + 6, 0x4000 + V); m.write16(e + 8, 3)
+  w.a.send = function(_, x) sent[#sent + 1] = x; return true end
+  local function ask(moving, var, sid)
+    m.write8(A.gPlayerAvatar + 3, moving); m.write16(w.a.save:sb1() + syms.const.SB1_VARS + V * 2, var)
+    w.a:_on_pair_request({ t = "pb", a = 0, b = 0, tid = 5, s = sid, w = true, wa = mon, wb = mon, lone = false, keep_b = false })
+    return sent[#sent]
+  end
+  local no = ask(1, 3, 41)
+  assert(no.t == "pb_no" and no.why == "busy" and not w.a.pair:busy(), "half way onto a due trigger: asked again later")
+  m.write8(A.gPlayerAvatar + 2, 2)
+  assert(ask(0, 3, 45).t == "pb_no", "the first frame of a step from a standstill: on the tile, its transition not started")
+  m.write8(A.gPlayerAvatar + 2, 0)
+  w.a.back = { dir = 1, x = 10, y = 10 }
+  assert(ask(0, 3, 42).t == "pb_no", "about to be stepped off it")
+  w.a.back = nil
+  assert(ask(1, 4, 43).t == "pb_ok", "a trigger that is not due stops nothing")
+  w = lab_door(); m, sent = w.envA.mem, {}
+  w.a.send = function(_, x) sent[#sent + 1] = x; return true end
+  assert(ask(0, 3, 44).t == "pb_ok", "standing on it: nothing is lost")
+end
+
 -- The step ignores collisions, so it is never sent into a wall or off the map, nor onto someone: that waits, for so long at most
 function T.a_refused_player_is_not_stepped_into_anything()
   local w = lab_door({ ["10,9"] = true }); w.park()
@@ -533,6 +677,228 @@ function T.only_a_partner_parked_in_a_pick_steps_the_player_back()
     F.field_start(w.envA, P); w.frames(6)
     w.a:_on_ls("zn", { s = w.a.ls_out.s, why = why }); w.frames(6)
     assert(#w.back == 0 and w.a.back == nil and w.envA.mem.read8(A.sLockFieldControls) == 0, why .. ": " .. #w.back)
+  end
+end
+
+-- The giver keeps a thing for this player, whose bag was full when the scene gave to both: the partner has theirs, so it is played alone.
+-- One whose thing comes by itself (an HM) is refused as ever.
+function T.a_giver_who_had_no_room_gives_to_this_player_alone()
+  local STORY = require("lib.coop.common").STORY
+  for flag, alone in pairs({ [0x110] = true, [0x89] = false }) do -- the Exp. Share, HM01
+    local at
+    for p, f in pairs(STORY) do if f == flag then at = p end end
+    for _, bx in ipairs(alone and { 12, 40 } or { 12 }) do
+      local w = ls_pair()
+      F.set_flag(w.envB, flag)
+      if bx == 40 then w.envB.mem.write8(w.b.save:sb1() + 5, 11) end -- the partner is on another map
+      local sent, box = {}, w.a.box.send
+      w.a.box.send = function(b, x) if x.cmd == mailbox.CMD.SCENE then sent[#sent + 1] = x end return box(b, x) end
+      F.field_start(w.envA, at); w.frames(10)
+      local told = string.format("0x%X, partner at %d: %d started", flag, bx, #sent)
+      if alone then assert(#sent == 1 and sent[1].go == at and sent[1].side == "alone" and not w.a.ls_out, told)
+      else assert(#sent == 0, told) end
+      assert((w.envB.scenes or 0) == 0 and not w.b.ls_in, told .. ": nothing in the partner's game")
+    end
+  end
+end
+
+-- A scene the map starts by itself (Rusturf Tunnel's, once the rock is gone): the engine tries it before it reads the keys, on every
+-- free frame, so while the partner is away it must not be tried again and again (neither player could walk or open the menu).
+-- w.field(env): what the game does with one free frame; true when the player's keys are read.
+local function frame_scene(ax, bx)
+  local w = ls_pair({ 0, 9, bx or 12, 10, 1, 1 })
+  local V, h, tab, ent = 0x9A, 0x08F11100, 0x08F14001, 0x08F14101
+  local function put32(m, a, v) for k = 0, 3 do m.write8(a + k, (v >> (8 * k)) & 0xFF) end end
+  for _, env in ipairs({ w.envA, w.envB }) do
+    local m = env.mem
+    F.world(env)
+    m.write32(h + 8, tab); m.write8(tab, 2); put32(m, tab + 1, ent); m.write8(tab + 5, 0)
+    m.write8(ent, V); m.write8(ent + 1, 0x40); m.write8(ent + 2, 4); m.write8(ent + 3, 0); put32(m, ent + 4, P)
+    m.write8(ent + 8, 0); m.write8(ent + 9, 0)
+    m.write32(A.gMapHeader + 8, tab)
+  end
+  w.tab, w.V, w.ran, w.walks = tab, V, {}, {}
+  for _, c in ipairs({ w.a, w.b }) do -- the game runs what Coop sends: a walk ends on its tile, the scene moves the var on
+    local send, env = c.box.send, c.env
+    c.box.send = function(b, cmd)
+      if cmd.move or cmd.ls then
+        c.on_ran = function()
+          if cmd.move then
+            F.place_player(env, 0, 9, cmd.move.x, cmd.move.y, cmd.move.d)
+            w.walks[#w.walks + 1] = c == w.a and "A" or "B"
+          else
+            w.ran[c], w.at = (w.ran[c] or 0) + 1, w.at or {}
+            w.at[c] = c.save:position().x
+            w.due(c, 6)
+          end
+          w.idle(env)
+        end
+      end
+      return send(b, cmd)
+    end
+  end
+  function w.scripts(env) return env.mem.read32(A.gMapHeader + 8) end
+  function w.due(c, v) c.env.mem.write16(c.save:sb1() + syms.const.SB1_VARS + V * 2, v or 4) end
+  function w.field(env, c)
+    local m = env.mem
+    if m.read8(A.sLockFieldControls) ~= 0 or m.read8(A.sGlobalScriptContextStatus) ~= 2 then return false end
+    if w.scripts(env) == 0 or c.save:var(V) ~= 4 then return true end
+    F.field_start(env, P)
+    return false
+  end
+  function w.play(n) -- n frames of both games; how many of them each player's keys were read
+    local a, b = 0, 0
+    for _ = 1, n do
+      if w.field(w.envA, w.a) then a = a + 1 end
+      if w.field(w.envB, w.b) then b = b + 1 end
+      w.frames(1)
+      for _, c in ipairs({ w.a, w.b }) do
+        if c.on_ran and c.env.mem.read8(A.sGlobalScriptContextStatus) == 0 then
+          local f = c.on_ran
+          c.on_ran = nil; f()
+        end
+      end
+    end
+    return a, b
+  end
+  if ax then F.place_player(w.envA, 0, 9, ax, 10, 1) end
+  w.frames(3)
+  return w
+end
+
+function T.a_map_scene_that_waits_for_the_partner_leaves_the_controls()
+  local w = frame_scene(1, 18)
+  w.due(w.a) -- A's step made it due; the var reaches B as any other
+  w.play(20)
+  assert(w.b.save:var(w.V) == 4, "due in both games")
+  local a, b = w.play(60)
+  assert(a > 50 and b > 50, "both can walk and open the menu: " .. a .. " and " .. b .. " of 60 frames")
+  assert(not w.ran[w.a] and not w.ran[w.b], "the scene still waits")
+  -- a menu or a battle needs the map's scripts: they are back while the controls are locked
+  w.envA.mem.write8(A.sLockFieldControls, 1); w.play(2)
+  assert(w.scripts(w.envA) == w.tab, "put back for whatever locks the controls")
+  w.idle(w.envA)
+  assert(w.play(20) > 15, "and the controls stay after it")
+  -- they meet, away from the tile where it came due: it plays from that tile, once in each game
+  F.place_player(w.envA, 0, 9, 9, 10, 3); F.place_player(w.envB, 0, 9, 10, 10, 1)
+  w.play(200)
+  assert(w.ran[w.a] == 1 and w.ran[w.b] == 1, "once in each game: " .. tostring(w.ran[w.a]) .. ", " .. tostring(w.ran[w.b]))
+  assert(w.at[w.a] == 1 and w.at[w.b] == 1, "both on the tile where it came due: " .. w.at[w.a] .. ", " .. w.at[w.b])
+  assert(w.scripts(w.envA) == w.tab and w.scripts(w.envB) == w.tab, "the map has its scripts again")
+  assert(w.play(20) == 20 and not w.a.frame_wait and not w.b.frame_wait, "over")
+end
+
+-- Nobody to wait for any more ("individual"): the scene plays alone, from its tile
+function T.a_waiting_map_scene_plays_alone_in_individual()
+  local w = frame_scene(1, 18)
+  w.due(w.a); w.play(20)
+  F.place_player(w.envA, 0, 9, 5, 10, 4); w.play(5)
+  assert(w.a.frame_wait and w.a.frame_wait.x == 1, "it waits, and its tile is kept")
+  local at
+  local start = F.field_start
+  F.field_start = function(env, p)
+    if start(env, p) and env == w.envA then at = at or w.a.save:position().x end
+  end
+  w.a.pair.rules = { free_mode = true }
+  w.play(8)
+  F.field_start = start
+  assert(at == 1, "started by the game itself, with the player back on its tile: " .. tostring(at))
+end
+
+-- The partner it waits for leaves the room: the player keeps the controls, the scene goes on waiting as Together does (their
+-- seat may be taken again), and "individual" plays it
+function T.a_waiting_map_scene_of_a_partner_who_left_keeps_the_controls_and_plays_in_individual()
+  local w = frame_scene(1, 18)
+  w.due(w.a); w.play(20)
+  assert(w.a.frame_wait and not w.ran[w.a], "it waits")
+  w.b.link = nil
+  w.a:_handle({ t = "peer_left", quit = true })
+  local played = false
+  local start = F.field_start
+  F.field_start = function(env, p) if env == w.envA then played = true end return start(env, p) end
+  local function alone(n)
+    local read = 0
+    for _ = 1, n do
+      if w.field(w.envA, w.a) then read = read + 1 end
+      w.a:on_frame(); F.stub_frame(w.envA)
+      if w.a.on_ran and w.envA.mem.read8(A.sGlobalScriptContextStatus) == 0 then local f = w.a.on_ran; w.a.on_ran = nil; f() end
+    end
+    return read
+  end
+  local read = alone(300)
+  assert(read > 250 and not played, "controls, and no scene alone: " .. read)
+  w.a.pair.rules = { free_mode = true }
+  alone(30)
+  F.field_start = start
+  assert(played and w.scripts(w.envA) == w.tab, "individual: the scripts are back and the scene plays")
+end
+
+-- "ask", side by side: the partner's Later (or a B) ended the request, and the engine tried the scene again on the next frame, so the
+-- player could never walk nor open the menu. The refused scene rests for a while and is asked again after it.
+function T.a_refused_map_scene_leaves_the_controls_for_a_while()
+  local w = frame_scene(10, 12)
+  w.a.pair.rules = { story_follow = "ask" }; w.frames(3)
+  local function later() return w.b.ls_in ~= nil and w.b:invite_answer(false) end
+  w.due(w.a); w.envB.mem.write8(A.sLockFieldControls, 1) -- B reads a menu: only A's game tries the scene
+  local asked, free = 0, 0
+  for _ = 1, 200 do
+    free = free + w.play(1)
+    if later() then asked = asked + 1 end
+  end
+  assert(free > 150, "A walks after a Later: " .. free .. " of 200 frames, asked " .. asked .. " times")
+  assert(asked == 1, "and B is not asked at once again: " .. asked)
+  for _ = 1, 700 do w.play(1); if later() then asked = asked + 1 end end
+  assert(asked == 2, "asked again later: " .. asked)
+end
+
+-- A walk is no way from the water to a tile on land (the player would surf on the ground): the scene waits until they are ashore
+function T.a_waiting_map_scene_does_not_walk_a_surfer_ashore()
+  local w = frame_scene(1, 18)
+  w.due(w.a); w.play(20)
+  F.place_player(w.envA, 0, 9, 9, 10, 3); w.envA.mem.write8(A.gPlayerAvatar, 8)
+  F.place_player(w.envB, 0, 9, 10, 10, 1); w.play(100)
+  assert(#w.walks == 0 and not w.ran[w.a], "surfing: it waits, " .. #w.walks .. " walks")
+  w.envA.mem.write8(A.gPlayerAvatar, 1); w.play(400)
+  assert(w.ran[w.a] == 1 and w.at[w.a] == 1, "ashore: it plays from its tile")
+end
+
+-- A state saved while the map's scripts were out, loaded by a client that knows nothing of it
+function T.a_state_saved_while_a_map_scene_waited_gets_the_scripts_back()
+  local w = frame_scene(1, 18)
+  w.due(w.a); w.play(20)
+  assert(w.scripts(w.envA) == 0, "out")
+  w.a.frame_wait = nil; w.frames(1)
+  assert(w.scripts(w.envA) == w.tab, "back")
+end
+
+-- The partner's whole story comes again (a load, a new connection) and says what this game already had: the scene is still its own
+function T.a_map_scene_told_again_is_still_of_whose_step_made_it_due()
+  local w = frame_scene(1, 18)
+  w.due(w.a); w.play(20)
+  w.a.sync:apply({}, { { w.V, 4 } }, w.a:_io())
+  assert(w.a.sync.told[w.V] ~= 4 and w.b.sync.told[w.V] == 4, "told only to the partner")
+end
+
+-- After a load both games may take it for their own: neither waits for the other for ever
+function T.a_map_scene_both_take_for_their_own_still_plays()
+  local w = frame_scene(1, 18)
+  w.due(w.a); w.play(20)
+  w.a.frame_wait.theirs, w.b.frame_wait.theirs = false, false
+  F.place_player(w.envA, 0, 9, 16, 10, 4); w.play(1500)
+  assert(w.ran[w.a] == 1 and w.ran[w.b] == 1, "once in each game")
+end
+
+-- The player whose step made it due opens a menu beside the partner: the partner's game, tired of waiting, asks from ITS tile
+function T.a_map_scene_runs_from_the_tile_of_whose_step_made_it_due()
+  for _, who in ipairs({ "a", "b" }) do -- the host's step, then the guest's
+    local w = frame_scene(who == "a" and 1 or 18, who == "a" and 18 or 1)
+    local own, other = w[who], w[who == "a" and "b" or "a"]
+    w.due(own); w.play(20)
+    F.place_player(own.env, 0, 9, 16, 10, 4)
+    own.env.mem.write8(A.sLockFieldControls, 1); w.play(400)
+    w.idle(own.env); w.play(400)
+    assert(w.ran[own] == 1 and w.ran[other] == 1, who .. ": once in each game")
+    assert(w.at[own] == 1 and w.at[other] == 1, who .. ": both on its tile: " .. w.at[own] .. ", " .. w.at[other])
   end
 end
 
@@ -653,6 +1019,142 @@ function T.a_refused_scene_start_is_dropped_when_the_partner_goes_in_that_frame(
   assert(refused, "the start was refused once")
   assert(w.a.ls_again == nil and w.envA.scenes == nil, "the partner is gone: no start, not " .. tostring(w.envA.scenes))
   assert(w.a.ls_pend == nil and w.envA.mem.read8(A.sLockFieldControls) == 0, "and nothing holds A")
+end
+
+-- A script that ends right after its `warp` gives the controls back while the old map still fades out: held until the load, and never
+-- for ever (a load that does not come frees the player).
+function T.the_controls_are_held_while_a_warp_fades_out_and_only_then()
+  local w = ls_pair()
+  local m = w.envA.mem
+  local function lock() return m.read8(A.sLockFieldControls) end
+  m.write32(A.gFieldCallback, 0x08000001); w.frames(2)
+  assert(lock() == 1, "held while the load is due")
+  m.write32(A.gFieldCallback, 0); m.write8(A.sLockFieldControls, 0); w.frames(5) -- the load, which frees them itself
+  assert(lock() == 0, "free on the new map")
+  m.write32(A.gFieldCallback, 0x08000001); w.frames(100)
+  assert(lock() == 1, "held again for the next warp")
+  m.write8(A.sLockFieldControls, 0); w.frames(1)
+  assert(lock() == 1, "a release in the middle does not end it")
+  w.frames(300); m.write8(A.sLockFieldControls, 0); w.frames(5)
+  assert(lock() == 0, "nothing loaded in all that time: the player walks")
+end
+
+-- A warp already under way loads the next map under a request: the asker gives it up (it held still in the new map for an answer
+-- nobody could give).
+function T.a_scene_request_is_dropped_when_its_map_is_left()
+  local w = ls_pair()
+  w.envB.mem.write8(A.sLockFieldControls, 1) -- B reads a box: the request waits
+  F.field_start(w.envA, P); w.frames(6)
+  assert(w.a.ls_out and w.b.ls_in and w.a.holding, "A asks and holds still")
+  F.place_player(w.envA, 0, 10, 5, 5, 1); w.frames(6)
+  assert(w.a.ls_out == nil and w.b.ls_in == nil, "the request ended in both games")
+  assert(w.envA.mem.read8(A.sLockFieldControls) == 0, "and A walks")
+  w.envB.mem.write8(A.sLockFieldControls, 0); w.frames(30)
+  assert(not w.envA.scenes and not w.envB.scenes, "and it starts nowhere")
+end
+
+-- An older build keeps its request on the next map and holds still for the answer: it is refused there, and lets go.
+function T.a_request_an_older_partner_took_to_another_map_is_refused()
+  local w = ls_pair()
+  w.a._ls_map_left = function() end -- alpha 4
+  w.envB.mem.write8(A.sLockFieldControls, 1)
+  F.field_start(w.envA, P); w.frames(6)
+  assert(w.a.ls_out and w.b.ls_in, "A asks")
+  w.frames(60)
+  assert(w.a.ls_out and w.b.ls_in, "and it stands while A is on its map")
+  F.place_player(w.envA, 0, 10, 5, 5, 1); w.frames(30)
+  assert(w.a.ls_out == nil and w.b.ls_in == nil, "refused once A is seen elsewhere")
+  assert(w.envA.mem.read8(A.sLockFieldControls) == 0, "and A walks")
+end
+
+-- Asked for a trigger tile's scene while busy, the partner takes the stairs: refused, and the asker steps back off the tile. It stood
+-- still on it until the partner came back. A talk's request still waits for them.
+function T.an_asked_partner_who_leaves_the_map_refuses_a_trigger_tile()
+  for _, tile in ipairs({ true, false }) do
+    local w = lab_door()
+    for _, o in ipairs({ 0, 2, 12 }) do w.envB.mem.write32(0x08F00000 + o, w.envA.mem.read32(0x08F00000 + o)) end
+    w.envB.mem.write32(A.gMapHeader + 4, 0x08F00000); w.envB.mem.write32(0x08F0010C, tile and P or P + 4)
+    w.envB.mem.write8(A.sGlobalScriptContextStatus, 1); w.envB.mem.write8(A.sLockFieldControls, 1) -- on the way to the stairs
+    F.field_start(w.envA, P); w.frames(10)
+    assert(w.a.ls_out and w.b.ls_in and #w.back == 0, "asked, no answer yet")
+    F.place_player(w.envB, 0, 10, 5, 5, 1); w.frames(10)
+    if tile then assert(not w.a.ls_out and not w.b.ls_in and #w.back == 1, "refused, one step back: " .. #w.back)
+    else assert(w.a.ls_out and w.b.ls_in and #w.back == 0, "it waits for them to come") end
+  end
+end
+
+-- The follower was ready when the next map loaded under it, and the go came after: the old map's scene ran on the new one, and its
+-- page waited for the partner's press for ever.
+function T.a_go_that_comes_after_the_map_was_left_starts_nothing()
+  local w = ls_pair()
+  local go, sent = nil, {}
+  local asend, bsend = w.a.send, w.b.send
+  w.a.send = function(self, m) if m.t == "zg" then go = m return end return asend(self, m) end -- late
+  w.b.send = function(self, m) sent[#sent + 1] = m.t .. (m.why or "") return bsend(self, m) end
+  F.field_start(w.envA, P)
+  for _ = 1, 60 do w.frames(1); if go then break end end
+  assert(go and w.b.ls_in and w.b.ls_in.state == "ready" and w.b.holding, "B is ready and A said go")
+  F.place_player(w.envB, 0, 10, 5, 5, 1); w.frames(1)
+  asend(w.a, go); w.frames(30)
+  assert(w.b.ls_in == nil and not w.envB.scenes, "the old map's scene does not start on the new one")
+  assert(w.envB.mem.read8(A.sLockFieldControls) == 0, "and B walks")
+  local all = table.concat(sent, " ")
+  assert(all:find("znthe map was left", 1, true) and all:find(" te", 1, true), "A hears that B is not in it: " .. all)
+end
+
+-- Three players: a follower that drops a request under way tells both others that its part is over. The third seat may be running the
+-- scene by now, and its pages would wait for a press of this one.
+function T.a_scene_dropped_for_its_map_is_told_to_every_seat_of_a_trio()
+  local sent = {}
+  local c = setmetatable({ trio = true, peers = {}, env = { log = function() end },
+    send = function(_, m) sent[#sent + 1] = m end,
+    ls_in = { s = 1, p = P, g = 0, m = 9, state = "ready", from = 0 } }, getmetatable(Coop.new(F.rom_env())))
+  c:_ls_map_left({ group = 0, map = 10 })
+  local by = {}
+  for _, m in ipairs(sent) do by[m.t] = m end
+  assert(c.ls_in == nil and by.zn and by.zn.to == 0, "the asker is refused")
+  assert(by.te and by.te.to == nil, "and everybody hears that this seat is not in it, not seat " .. tostring(by.te and by.te.to))
+end
+
+-- The asker's position can come after its request: the one this game holds is then of the map before, and ends nothing.
+function T.a_position_that_comes_after_its_request_ends_nothing()
+  local w = ls_pair()
+  F.place_player(w.envA, 0, 10, 5, 5, 1); w.frames(10)
+  assert(w.b.remote.map == 10, "B knows A elsewhere")
+  local send, held = w.a.send, {}
+  w.a.send = function(self, m) if m.t == "pos" then held[#held + 1] = m return end return send(self, m) end
+  F.place_player(w.envA, 0, 9, 10, 10, 1); w.frames(1) -- A's own gate and list are those of the new map
+  w.envB.mem.write8(A.sLockFieldControls, 1) -- B reads a box
+  F.field_start(w.envA, P); w.frames(30)
+  assert(w.b.remote.map == 10 and w.a.ls_out and w.b.ls_in, "the request stands")
+  w.a.send = send
+  for _, m in ipairs(held) do send(w.a, m) end
+  w.frames(10)
+  w.envB.mem.write8(A.sLockFieldControls, 0); w.frames(30)
+  assert(w.envA.scenes == 1 and w.envB.scenes == 1, "and runs in both games")
+end
+
+-- A scene dropped with a map was never run: nothing of the story moved, and it is asked again and played at once, whichever of the
+-- two left.
+function T.a_dropped_scene_is_asked_again_and_played()
+  for _, who in ipairs({ "asker", "ready partner" }) do
+    local w = ls_pair()
+    local story = { w.a.save:vars_raw(), w.a.save:flags_raw(), w.b.save:vars_raw(), w.b.save:flags_raw() }
+    local bsend = w.b.send
+    w.b.send = function(self, m) if m.t == "zr" then return end return bsend(self, m) end -- B's "ready" is on its way
+    F.field_start(w.envA, P); w.frames(6)
+    assert(w.a.ls_out and w.b.ls_in and w.b.ls_in.state == "ready", who .. ": B is ready")
+    local env = who == "asker" and w.envA or w.envB
+    F.place_player(env, 0, 10, 5, 5, 1); w.frames(10)
+    w.b.send = bsend
+    assert(not w.a.ls_out and not w.b.ls_in and not w.envA.scenes and not w.envB.scenes, who .. ": dropped in both games")
+    assert(w.envA.mem.read8(A.sLockFieldControls) == 0 and w.envB.mem.read8(A.sLockFieldControls) == 0, who .. ": both walk")
+    local now = { w.a.save:vars_raw(), w.a.save:flags_raw(), w.b.save:vars_raw(), w.b.save:flags_raw() }
+    for k = 1, 4 do assert(now[k] == story[k], who .. ": the story is untouched") end
+    F.place_player(env, 0, 9, 10, 10, 1); w.frames(3)
+    F.field_start(w.envA, P); w.frames(30)
+    assert(w.envA.scenes == 1 and w.envB.scenes == 1, who .. ": asked again, it plays in both games")
+  end
 end
 
 -- A request held by a player who is in a menu goes with the partner who made it: back in the field, after the partner returned,
@@ -805,6 +1307,100 @@ function T.a_partner_lost_in_a_shared_scene_takes_the_game_back()
   w4.b.link = nil; w4.b:disconnect("cut")
   w4.frames(Coop.SCENE_GRACE + Coop.ROLLBACK_FADE + 5)
   assert(F.var(w4.envA, 0x20) == 6 and not w4.a.rbf, "a scene over before the drop is not taken back")
+end
+
+-- The scene's trainer battle is cancelled and the partner is back at once: its script ends with it, half done (the people moved, its var
+-- not set). Both games go back to before it, so that walking starts it again. Nothing is told as over ("zo") meanwhile.
+function T.a_shared_scene_whose_battle_is_cut_goes_back_to_before_it()
+  local function scene(lt)
+    local w = ls_pair()
+    mem_states(w.envA); mem_states(w.envB)
+    F.set_var(w.envA, 0x20, 5); F.set_var(w.envB, 0x20, 5)
+    w.frames(3)
+    F.field_start(w.envA, P); w.frames(7)
+    assert(w.a.scene and w.b.scene and w.a.snap and w.b.snap, "the scene runs in both")
+    if lt then w.a.snap.still, w.b.snap.still = w.a:_scene_look(), w.b:_scene_look() end
+    return w
+  end
+  local function cut(w, wild)
+    w.a.pb_request = { a = 10, b = 0, role = 1, tries = 0, sid = 7, wild = wild }
+    w.b.pb_request = { a = 10, b = 0, role = 0, tries = 0, sid = 7, wild = wild }
+    w.a:_pair_lost("cut", false); w.b:_pair_lost("cut", false)
+    w.idle(w.envA); w.idle(w.envB) -- the script ends there
+    w.frames(Coop.ROLLBACK_FADE + 10)
+  end
+  local w = scene()
+  F.set_var(w.envA, 0x20, 6); F.set_var(w.envB, 0x20, 6) -- what the scene did before its battle
+  cut(w)
+  assert(w.a.partner_present and w.b.partner_present, "the partner never left for long")
+  assert(F.var(w.envA, 0x20) == 5 and F.var(w.envB, 0x20) == 5, "both are back to before the scene")
+  assert(not w.a.snap and not w.b.snap and not w.a.pb_request and not w.b.pb_request)
+  -- the battle ended by itself before the cut arrived: the scene goes on
+  local w2 = scene()
+  F.set_var(w2.envA, 0x20, 6)
+  w2.a.snap.cut = "its battle was cut"; w2.a:_scene_goes_on()
+  w2.frames(Coop.ROLLBACK_FADE + 10)
+  assert(F.var(w2.envA, 0x20) == 6 and not w2.a.rbf, "its result stands")
+  -- a person talked to whose script changed nothing: as it was, free and not beaten
+  local w3 = scene(true)
+  local n = w3.envA.scenes
+  cut(w3)
+  assert(w3.envA.scenes == n and not w3.a.rbf, "no going back")
+  -- ...and one that had already changed the story
+  local w4 = scene(true)
+  F.set_var(w4.envA, 0x20, 6); F.set_var(w4.envB, 0x20, 6)
+  cut(w4)
+  assert(F.var(w4.envA, 0x20) == 5 and F.var(w4.envB, 0x20) == 5, "taken back")
+  -- a wild Pokémon is battled alone by whoever found it: the script goes on
+  local w5 = scene()
+  F.set_var(w5.envA, 0x20, 6)
+  cut(w5, true)
+  assert(F.var(w5.envA, 0x20) == 6, "nothing is taken back")
+end
+
+-- The state gone back to has the player ON the trigger's tile: walked on from there, the scene never came again (the S.S. Anne's
+-- rival). Once the message is read they are stepped back off it: the way they came, or to a side when the partner stands there, and
+-- never onto another tile of the same trigger.
+function T.gone_back_to_before_a_scene_the_player_steps_off_its_trigger()
+  local function gone_back(bx, by, side)
+    local w = lab_door(nil, bx, by)
+    mem_states(w.envA); mem_states(w.envB)
+    local m, coords = w.envA.mem, 0x08F00100
+    for k, t in ipairs({ { 10, 10 }, { side or 9, 10 } }) do -- two tiles of one trigger, due while var 0x4020 holds 5
+      local e = coords + (k - 1) * 16
+      m.write16(e, t[1]); m.write16(e + 2, t[2]); m.write16(e + 6, 0x4020); m.write16(e + 8, 5); m.write32(e + 12, P)
+    end
+    m.write8(0x08F00000 + 2, 2)
+    F.set_var(w.envA, 0x20, 5); F.set_var(w.envB, 0x20, 5); w.frames(3)
+    w.a.snap = { p = P, s = 1, key = P .. ":1", st = w.a:_state_mem(), started = true, seats = {} }
+    w.a:_rollback("the partner is gone")
+    w.frames(Coop.ROLLBACK_FADE + 10)
+    assert(not w.a.rbf or w.a.rbf.loaded, "the state is loaded")
+    m.write8(A.sGlobalScriptContextStatus, 1); m.write8(A.sLockFieldControls, 1); w.frames(20) -- the message is up
+    assert(#w.back == 0 and w.a.rb_off, "not under the message")
+    w.idle(w.envA); w.frames(6)
+    return w
+  end
+  local w = gone_back()
+  assert(#w.back == 1 and w.back[1].go == loader.BACK[1] and w.back[1].lock == 0, "one step, the way they came: " .. #w.back)
+  w.idle(w.envA); F.place_player(w.envA, 0, 9, 10, 9, 1); w.frames(5)
+  assert(#w.back == 1 and not w.a.back and not w.a.rb_off and w.envA.mem.read8(A.sLockFieldControls) == 0, "free, once")
+  w = gone_back(10, 9) -- the partner stands behind; the tile to the west is the trigger's too
+  assert(#w.back == 1 and w.back[1].go == loader.BACK[3], "to the free side")
+  w = gone_back(10, 9, 11)
+  assert(#w.back == 1 and w.back[1].go == loader.BACK[4], "to the other one")
+end
+
+-- Without a kept state (two stories apart) the scene's battle that was asked for and is cancelled is fought alone: the script goes on.
+-- An ordinary trainer's script still ends without a battle.
+function T.a_scene_with_no_kept_state_goes_on_alone_when_its_battle_is_cancelled()
+  for _, orig in ipairs({ false, { a = 10, b = 0, flags = 8, mode = 3 } }) do
+    local w = ls_pair()
+    assert(not w.a.snap)
+    w.a.pb_request = { a = 10, b = 0, role = 1, tries = 0, sid = 7, orig = orig or nil }
+    w.a:_pair_lost("cut", false)
+    assert((w.a.pb_fallback == true) == (orig ~= false) and (w.a.pb_release == true) == (orig == false))
+  end
 end
 
 -- ---- the speed asked for comes back after a shared scene ---------------------------------------------------------------------
@@ -1597,6 +2193,42 @@ function T.repel_renewal_survives_a_map_change()
   assert(renewal(), "and the next repel is renewed too")
 end
 
+-- An item chosen in a battle and never used: back where the bag had it, never more units than there were
+function T.an_unused_item_goes_back_to_its_pocket()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 14, 10, 2, 1 })
+  local save, m, K = w.a.save, w.envA.mem, syms.const
+  m.write32(m.read32(A.gSaveBlock2Ptr) + K.SB2_KEY, 0x5A5A1234)
+  local B = K.BAG_ITEMS_N + K.BAG_KEY_N -- the slots before the Balls
+  local function bag(slots)
+    local b = {}
+    for i = 1, #save:bag_raw() // 4 do b[i] = slots[i] and string.pack("<I2I2", slots[i][1], slots[i][2]) or "\0\0\0\0" end
+    return table.concat(b)
+  end
+  local function back(id, was, now, want)
+    assert(save:set_bag_raw(bag(now)))
+    local ok = save:put_back(id, bag(was))
+    assert(ok == (want ~= nil) and save:bag_raw() == bag(want or now), "item " .. id)
+  end
+  local full = {}
+  for i = 1, K.BAG_BALLS_N do full[B + i] = { i, 9 } end
+  back(4, { [B + 1] = { 4, 3 } }, { [B + 1] = { 4, 2 } }, { [B + 1] = { 4, 3 } })
+  back(4, { [B + 1] = { 4, 3 } }, { [B + 1] = { 4, 1 } }, { [B + 1] = { 4, 2 } }) -- one used, one not
+  back(1, { [B + 1] = { 1, 1 }, [B + 2] = { 4, 9 } }, { [B + 1] = { 4, 9 } }, { [B + 1] = { 4, 9 }, [B + 2] = { 1, 1 } }) -- its place closed up
+  back(80, { { 13, 1 }, { 80, 1 } }, { { 13, 1 } }, { { 13, 1 }, { 80, 1 } })
+  back(4, { [B + 1] = { 4, 100 } }, { [B + 1] = { 4, 99 } }, { [B + 1] = { 4, 100 } }) -- one stack, where a slot holds more than 99
+  back(4, { [B + 1] = { 4, 99 }, [B + 2] = { 4, 1 } }, { [B + 1] = { 4, 99 } }, { [B + 1] = { 4, 99 }, [B + 2] = { 4, 1 } }) -- and where not
+  back(4, { [B + 1] = { 4, 3 } }, { [B + 1] = { 4, 3 } }) -- nothing left the bag
+  back(4, {}, {}) -- it was never there
+  back(0, {}, {})
+  local other = {}
+  for k, v in pairs(full) do other[k] = v end
+  other[B + 3] = { 12 + 88, 1 }
+  back(3, full, other) -- its place was taken meanwhile: no other pocket is touched
+  assert(save:put_back(4, nil) == false and save:put_back(4, "short") == false)
+  local b = bag({ { 13, 1 }, [B + 1] = { 4, 3 } })
+  assert(save:is_ball_in(4, b) and not save:is_ball_in(13, b) and not save:is_ball_in(0, b) and not save:is_ball_in(4, nil))
+end
+
 -- An item a cancelled battle gives back: on its own slot, or on the first free one of the items pocket, never beyond it. The bag's
 -- quantities are stored under the save's key
 function T.a_returned_item_goes_to_its_slot_or_a_free_one()
@@ -1885,6 +2517,17 @@ function T.a_trainer_beaten_together_can_be_battled_again_later()
   fought(b, { a = PHOEBE }, 2)
   assert(asks(b, m, SIDNEY, NO_INTRO)() == "battle", "the pair lost to the next one: challenged again")
 
+  -- a practice battle (its row gives no money: Radical Red's Coach, paid each time) is fought again at once
+  local rows = require("data.pairs")
+  local row = rows[SIDNEY]
+  rows[SIDNEY] = { 0, 3, 0, 6, 0 }
+  w, b, m = world()
+  fought(b, { a = SIDNEY }, 1)
+  b:_story_take({ { FLAGS + SIDNEY, 1 } }, {})
+  local paid = asks(b, m, SIDNEY, NO_INTRO)()
+  rows[SIDNEY] = row
+  assert(paid == "battle", "paid for: fought, however soon")
+
   -- however long this player takes with the trainer's words, a mark that came after they began is a trainer already beaten
   w, b, m = world()
   fought(b, { a = 318, b = 615, lone = false, keep_b = true }, 1)
@@ -1906,6 +2549,20 @@ function T.a_trainer_beaten_together_can_be_battled_again_later()
     assert(look() == "goes on", id .. ": the script goes on")
   end
 
+  -- Emerald's Champion, beaten together from the room below: only his script opens the Hall's door and he has nothing to say afterwards,
+  -- so the script of the player who walks in later goes on, with the partner's word or before it
+  local WALLACE = 335
+  for _, told in ipairs({ true, false }) do
+    w, b, m = world()
+    fought(b, { a = WALLACE }, 1)
+    if told then b:_story_take({ { FLAGS + WALLACE, 1 } }, {}) end
+    local at = b.save.position
+    b.save.position = function() return { group = 16, map = 4, x = 6, y = 6 } end
+    local got = asks(b, m, WALLACE, NO_INTRO)()
+    b.save.position = at
+    assert(got == "goes on", "the Champion's scene goes on, not " .. got)
+  end
+
   -- a rematch is a battle of its own: never waited for, never skipped
   local REMATCH = 5 -- pret include/constants/battle_setup.h
   w, b, m = world()
@@ -1923,6 +2580,107 @@ function T.a_trainer_beaten_together_can_be_battled_again_later()
   end)
   policy.individual = false
   assert(ok, err)
+end
+
+-- FireRed's Champion has a row for each player's starter, so two games ask for the same battle by different ids. Emerald's data with
+-- FireRed's layout: Wallace's row twice more, the last room (16:3), his (16:4) and the Hall (16:11).
+function T.a_champion_with_a_row_for_each_starter_is_one_champion()
+  local A, C = require("data.symbols").addr, require("data.symbols").const
+  local rows, title = require("data.pairs"), require("lib.title")
+  local FLAGS, ONE, TWO, THREE = C.TRAINER_FLAGS_START, 335, 852, 853
+  local l = title.LEAGUES[C.SB1_FLAGS]
+  local function world(map_a, map_b)
+    local w = setup({ 16, map_a, 6, 6, 1, 0 }, { 16, map_b, 6, 7, 2, 1 })
+    w.connect()
+    for _, env in ipairs({ w.envA, w.envB }) do env.mem.write8(A.sGlobalScriptContextStatus, 2) end
+    for _, c in ipairs({ w.a, w.b }) do
+      c._ask_pair = function(self, q) self.asked = q.a end
+      c._none_to_pair = function() return false end
+    end
+    w.frames(10)
+    return w
+  end
+  local function won(c, role, a) -- a pair battle won ends here
+    local pump = c.pair.pump
+    c.pair.o = { id = role, role = role, a = a, b = 0, lone = true, keep_b = false }
+    c.pair.pump = function() return { outcome = 1, sent = 0, recv = 0, share = 0 } end
+    c:_pump_pair()
+    c.pair.pump, c.pair.o = pump, nil
+  end
+  local function asks(c, m, id)
+    c.pb_release, c.pb_fallback, c.pb_continue, c.pb_request, c.asked = false, false, false, nil, nil
+    m.write16(A.gTrainerBattleOpponent_A, id); m.write16(A.sTrainerBattleMode, C.TB_SINGLE_NO_INTRO_TEXT)
+    c.box:set_u8("PB_REQ", 1)
+    c:_on_trainer_battle()
+    return c.pb_release and "ends" or c.pb_continue and "goes on" or c.asked and "together" or c.pb_fallback and "alone" or "waits"
+  end
+  local function marks(c)
+    local s = ""
+    for _, id in ipairs({ ONE, TWO, THREE }) do s = s .. c.save:flag(FLAGS + id) end
+    return s
+  end
+  local ok, err = pcall(function()
+    rows[TWO], rows[THREE], l.hall = { table.unpack(rows[ONE]) }, { table.unpack(rows[ONE]) }, 11
+
+    -- B a room below, A's script asked: the word of A's row makes every row beaten in B's game, and no battle is asked for
+    local w = world(4, 3)
+    won(w.b, 0, TWO)
+    w.frames(5)
+    assert(marks(w.b) == "000", "nothing before the word: A's own battle may still be cut")
+    w.b:_story_take({ { FLAGS + TWO, 1 } }, {})
+    w.frames(3)
+    assert(marks(w.b) == "111", "beaten together: one Champion, not " .. marks(w.b))
+
+    -- B gets there before the word: its scene goes on, as after its own battle
+    w = world(4, 4)
+    won(w.b, 0, TWO)
+    assert(asks(w.b, w.envB.mem, ONE) == "goes on", "the one just beaten together, by another id")
+
+    -- A's own game does the same once its row is marked: a partner with an older client is let through by it
+    w = world(4, 3)
+    won(w.a, 1, TWO)
+    w.a.save:write_flag(FLAGS + TWO, 1)
+    w.frames(3)
+    assert(marks(w.a) == "111", "the asker's game too, not " .. marks(w.a))
+
+    -- out of the League before the word (the whole team fell): that game's League begins again, and nothing is marked late
+    w = world(4, 3)
+    won(w.b, 0, TWO)
+    w.b.save:write_flag(FLAGS + TWO, 0)
+    local at = w.envB.mem.read32(A.gSaveBlock1Ptr) + 4
+    w.envB.mem.write8(at + 1, 10)
+    w.frames(3)
+    w.b:_story_take({ { FLAGS + TWO, 1 } }, {})
+    w.frames(3)
+    assert(marks(w.b) == "010", "only what the partner said, not " .. marks(w.b))
+
+    -- the partner won alone and is in the Hall: this player's Champion is fought alone, and never asks for them
+    w = world(11, 4)
+    w.b:_story_take({ { FLAGS + TWO, 1 } }, {})
+    w.frames(3)
+    assert(asks(w.b, w.envB.mem, ONE) == "alone", "nobody is called out of the Hall")
+    -- an older client asks all the same: refused
+    local sent
+    w.a.send = function(_, msg) if msg.t == "pb_ok" or msg.t == "pb_no" then sent = msg end end
+    w.a:_on_pair_request({ t = "pb", a = ONE, b = 0, lone = true, keep_b = false, tid = 1, s = 7 })
+    assert(sent and sent.t == "pb_no" and sent.why == "busy", "refused from the Hall")
+    -- and from the room below it is accepted, as ever
+    w = world(3, 4)
+    w.a.send = function(_, msg) if msg.t == "pb_ok" or msg.t == "pb_no" then sent = msg end end
+    w.a._mid_frame, w.a._onto_trigger = function() return false end, function() return false end
+    w.a:_on_pair_request({ t = "pb", a = ONE, b = 0, lone = true, keep_b = false, tid = 1, s = 8 })
+    assert(sent.t == "pb_ok", "a room below: together, not " .. tostring(sent.why))
+    assert(asks(w.b, w.envB.mem, ONE) == "together")
+  end)
+  rows[TWO], rows[THREE], l.hall = nil, nil, nil
+  assert(ok, err)
+
+  -- the rows as the games have them
+  local pair = require("lib.pair")
+  local fr = dofile((package.searchpath("data.pairs", package.path):gsub("pairs%.lua$", "bpre/pairs.lua")))
+  assert(table.concat(pair.other_rows(439, fr), ",") == "438,440" and table.concat(pair.other_rows(740, fr), ",") == "739,741")
+  for _, id in ipairs({ 410, 411, 412, 413, 735, 738 }) do assert(#pair.other_rows(id, fr) == 0, id .. ": a member has one row") end
+  assert(#pair.other_rows(ONE) == 0, "Emerald's Champion has one row")
 end
 
 -- The rule "second_catch": what the partner's catch left standing is met alone, once this game is free
@@ -2085,11 +2843,12 @@ function T.who_asks_for_the_duel_stands_still_until_the_answer()
     { "no Pokémon left", no("no_mons") },
     { "ten refusals", function(w)
       for i = 1, Coop.PB_RETRIES do
-        no("invalid request")(w); w.frames(3)
+        no("busy")(w); w.frames(3)
         assert(w.a.pb_request and lock(w) == 1, "refusal " .. i .. ": still asking, still held")
       end
-      no("invalid request")(w)
+      no("busy")(w)
     end },
+    { "a request the partner calls invalid", function(w) for _ = 1, 1 + Coop.PB_INVALID_RETRIES do no("invalid request")(w) end end },
     { "the partner cancels", function(w) w.a:_pair_lost("cancelled by the partner", false) end },
     { "no news for ten seconds", function(w) w.a.last_peer = w.a.frame - Coop.PEER_SILENCE - 1 end },
     -- the lost-connection box opens at once: it only does over free controls, and takes them for itself
@@ -2450,6 +3209,25 @@ local function both_finish(w, at, play)
   assert(at[w.envA] == 3 and at[w.envB] == 3, ("both reach the end: A at %d, B at %d"):format(at[w.envA], at[w.envB]))
 end
 
+-- The same, through the lock-step's own start (its kept state, its commands): with the choice in both games the scene runs faster
+-- in both, and ends with the fast-forward closed to the one who did not choose it
+function T.a_locked_step_scene_runs_faster_in_both_games()
+  local w = ls_pair()
+  w.envA.state_mem_save = function() return "kept" end
+  w.a:set_extras({ ff = 4, fs = true })
+  w.b:set_extras({ ff = 4, fs = true })
+  w.frames(30)
+  F.field_start(w.envA, P); w.frames(7)
+  assert(w.a.scene and w.b.scene and w.b.scene.state == "shared", "the scene runs in both")
+  w.frames(60)
+  assert(w.a.snap, "the state from before it is kept")
+  assert(w.a:x_view().ff == true and w.b:x_view().ff == true,
+    "faster in both: " .. tostring(w.a:x_view().ff) .. " " .. tostring(w.b:x_view().ff))
+  w.b:set_extras({ ff = 1, fs = true })
+  w.frames(3)
+  assert(w.a:x_view().ff == false, "B lets go: x1 in A")
+end
+
 -- A warp inside a shared scene puts A on the new map before B: an answer A gives then must not be A's alone, or B waits at
 -- that question for ever and A at the next one
 function T.a_warp_in_a_shared_scene_leaves_nobody_waiting_at_a_yes_no()
@@ -2655,6 +3433,63 @@ function T.deliveries_are_numbered_once_and_go_into_the_save()
   w.b:_handle({ t = "gf", k = G.ADD, i = K.ITEM_HM01, n = 1, u = true, id = 1, b = 0 }) -- the server sends it again
   w.frames(10)
   assert(#w.envB.gifts == 1, "an id already received is not applied twice")
+end
+
+-- Both talk to the giver at once and each has its own battle with him first: each game's script gives its own, and nobody gets two. Later,
+-- the same Pokemon from somebody else reaches both again.
+-- The prize a trainer's script hands over after a battle both players won: only the one who talked runs that script
+function T.what_a_trainer_gives_after_a_battle_won_together_is_for_both()
+  local pair = require("lib.pair")
+  local G = mailbox.GIFT
+  local POTION, REPEL = 13, 86
+  local function won(c, outcome, script)
+    c.env.mem.write8(A.sGlobalScriptContextStatus, script and 1 or 2)
+    c.pair.r = { outcome = outcome, sent = 0, recv = 0, share = 0 }
+  end
+  for _, case in ipairs({ { pair.OUTCOME.WON, false, 1 }, { pair.OUTCOME.LOST, false, 0 }, { pair.OUTCOME.WON, true, 0 } }) do
+    local w = linked()
+    w.frames(10)
+    won(w.a, case[1], true)
+    won(w.b, case[1], case[2]) -- the partner only helped, or had the same scene and gets its own
+    w.frames(5)
+    F.gift_note(w.envA, G.ADD, POTION, 0, 1, 1)
+    if case[2] then F.gift_note(w.envB, G.ADD, POTION, 0, 1, 1) end
+    w.frames(60)
+    assert(#(w.envB.gifts or {}) == case[3] and #(w.envA.gifts or {}) == 0,
+      string.format("outcome %d, own script %s: %d", case[1], tostring(case[2]), #(w.envB.gifts or {})))
+    for _, e in ipairs({ w.envA, w.envB }) do e.mem.write8(A.sGlobalScriptContextStatus, 2) end
+    w.frames(5)
+    F.gift_note(w.envA, G.ADD, REPEL, 0, 1, 1) -- a later one, of another script, stays with whoever got it
+    w.frames(60)
+    assert(#(w.envB.gifts or {}) == case[3], "the script is over")
+  end
+end
+
+function T.a_pokemon_both_were_given_at_once_is_not_given_twice()
+  local G = mailbox.GIFT
+  for _, kind in ipairs({ G.MON, G.EGG }) do
+    for _, gap in ipairs({ 0, 5, 900 }) do -- the partner's battle ends so many frames later
+      local w = linked()
+      w.frames(10)
+      local id2 = kind == G.EGG and 175 or 133
+      for _, e in ipairs({ w.envA, w.envB }) do e.mem.write8(A.sGlobalScriptContextStatus, 0) end
+      w.frames(30)
+      F.gift_note(w.envA, kind, 133, 0, 5, 0)
+      w.frames(gap)
+      F.gift_note(w.envB, kind, id2, 0, 5, 0)
+      for _, e in ipairs({ w.envA, w.envB }) do e.mem.write8(A.sGlobalScriptContextStatus, 2) end
+      w.frames(120)
+      assert(#(w.envA.gifts or {}) == 0 and #(w.envB.gifts or {}) == 0, "each has the one of its own script, " .. gap)
+      w.frames(400)
+      F.gift_note(w.envA, kind, 133, 0, 5, 0)
+      w.frames(60)
+      assert(#(w.envB.gifts or {}) == 1 and #(w.envA.gifts or {}) == 0, "another one: both again, " .. gap)
+      w.frames(400)
+      F.gift_note(w.envB, kind, 133, 0, 5, 0)
+      w.frames(60)
+      assert(#(w.envA.gifts or {}) == 1, "and the partner's, long after")
+    end
+  end
 end
 
 -- Items belong to each player: a delivery for both only goes while together in "together"
@@ -3217,9 +4052,9 @@ function T.a_sprite_drawn_aside_lets_the_player_through_while_held_towards()
   local at = 0x02040000 + 0x0B
   c.save = { object_addr = function() return 0x02040000 end }
   local me, obj = { group = 0, map = 9, x = 2, y = 2, dir = 1 }, { id = 3, x = 3, y = 2 }
-  local function elev(keys, r)
+  local function elev(keys, r, waits)
     env.mem.write16(require("data.symbols").addr.gMain + 0x2C, keys)
-    c:_ghost_pass(me, obj, obj, r or c.remote)
+    c:_ghost_pass(me, obj, obj, r or c.remote, waits)
     return env.mem.read8(at)
   end
   env.mem.write8(at, 0x33)
@@ -3227,6 +4062,108 @@ function T.a_sprite_drawn_aside_lets_the_player_through_while_held_towards()
   assert(elev(0x10) == 0x3F, "held towards it: walked through")
   assert(elev(0x20) == 0x33, "held away: solid again")
   assert(elev(0x10, { x = 3, y = 2 }) == 0x33, "the partner's real tile: solid")
+  assert(elev(0x10, { x = 3, y = 2 }, true) == 0x3F, "parked at a pick, waiting for this player: walked through on its real tile")
+  assert(elev(0, { x = 3, y = 2 }, true) == 0x33, "nothing held: solid, a talk still finds it")
+end
+
+-- The game's own answer for a step from the player onto the tile of object `obj` (pret, IsElevationMismatchAt and
+-- AreElevationsCompatible, reference only): elevation 0 goes with every other one, 15 included.
+function T.a_player_at_elevation_0_walks_through_a_sprite_of_ours_while_held_towards()
+  local A, follow = require("data.symbols").addr, require("lib.follow")
+  local c, env = drawn_world(2, 2, 1)
+  local m, grid = env.mem, 0x02030000
+  local function tile(x, y, e) m.write16(grid + ((y + 7) * (6 + 15) + x + 7) * 2, e << 12) end
+  local me_at, obj_at = A.gObjectEvents, A.gObjectEvents + 0x24
+  local function place(at, x, y, b) m.write8(at, 1); m.write16(at + 0x10, x + 7); m.write16(at + 0x12, y + 7); m.write8(at + 0x0B, b) end
+  m.write8(A.gPlayerAvatar + 5, 0)
+  local me, obj = { group = 0, map = 9, x = 2, y = 2, dir = 1 }, { id = 1, x = 3, y = 2 }
+  local function frame(keys, o)
+    m.write16(A.gMain + 0x2C, keys)
+    c:_ghost_pass(me, o or obj, o or obj, c.remote)
+    c:_ghost_lend(me, o or obj)
+  end
+  local function blocked()
+    local a, b, t = m.read8(me_at + 0x0B) & 0xF, m.read8(obj_at + 0x0B) & 0xF, follow.elevation(m, obj.x, obj.y)
+    local mismatch = a ~= 0 and t ~= 0 and t ~= 15 and t ~= a
+    return mismatch or a == 0 or b == 0 or a == b
+  end
+  for _, case in ipairs({ { floor = 0, to = 0, was = 0x00 }, { floor = 0, to = 3, was = 0x30 }, { floor = 0, to = 4, was = 0x40 },
+    { floor = 0, to = 15, was = 0x30 } }) do
+    tile(2, 2, case.floor); tile(3, 2, case.to)
+    place(me_at, 2, 2, case.was); place(obj_at, 3, 2, 0x33)
+    frame(0)
+    assert(blocked() and m.read8(me_at + 0x0B) == case.was, "nothing held: solid, the player untouched")
+    frame(0x10); frame(0x10)
+    assert(not blocked(), "held towards it: walked through, to elevation " .. case.to)
+    assert(m.read8(me_at + 0x0B) >> 4 == case.was >> 4, "the drawing priority is kept")
+    frame(0x20)
+    assert(blocked() and m.read8(me_at + 0x0B) == case.was, "held away: the player is put back")
+  end
+  -- a partner's follower is marked for good and is walked through the same way
+  tile(2, 2, 0); tile(3, 2, 0)
+  place(me_at, 2, 2, 0x00); place(obj_at, 3, 2, 0x3F)
+  m.write16(A.gMain + 0x2C, 0x10); c:_ghost_lend(me, nil, obj)
+  assert(not blocked(), "a follower stops nobody at elevation 0 either")
+  -- the step: the game writes the elevation of the new tile, except on or off a tile of 15, where it keeps what it finds
+  place(me_at, 3, 2, m.read8(me_at + 0x0B)); tile(3, 2, 15)
+  m.write16(A.gMain + 0x2C, 0); c:_ghost_lend(me, nil, obj)
+  assert(m.read8(me_at + 0x0B) & 0xF == 0, "stepped onto a tile of 15: ours is taken back")
+  -- an elevation the game wrote with the step stays
+  tile(3, 2, 3)
+  place(me_at, 2, 2, 0x00); place(obj_at, 3, 2, 0x3F)
+  m.write16(A.gMain + 0x2C, 0x10); c:_ghost_lend(me, nil, obj)
+  place(me_at, 3, 2, 0x33); m.write16(A.gMain + 0x2C, 0); c:_ghost_lend(me, nil, obj)
+  assert(m.read8(me_at + 0x0B) == 0x33, "the game's own after a step")
+end
+
+-- The game walks one direction of those held (up, down, left, right), and reads none while the field controls are locked (a menu, a
+-- dialog, a save): nothing is lent for a sprite the player cannot be walking into.
+function T.an_elevation_is_lent_only_towards_where_the_game_walks()
+  local A = require("data.symbols").addr
+  local c, env = drawn_world(2, 2, 1)
+  local m, grid = env.mem, 0x02030000
+  local function tile(x, y, e) m.write16(grid + ((y + 7) * (6 + 15) + x + 7) * 2, e << 12) end
+  local me_at, obj_at = A.gObjectEvents, A.gObjectEvents + 0x24
+  local function place(at, x, y, b) m.write8(at, 1); m.write16(at + 0x10, x + 7); m.write16(at + 0x12, y + 7); m.write8(at + 0x0B, b) end
+  m.write8(A.gPlayerAvatar + 5, 0)
+  local me, obj = { group = 0, map = 9, x = 2, y = 2, dir = 1 }, { id = 1, x = 3, y = 2 }
+  tile(2, 1, 4); tile(3, 2, 3)
+  place(me_at, 2, 2, 0x00); place(obj_at, 3, 2, 0x3F)
+  local function lent(keys)
+    m.write16(A.gMain + 0x2C, keys)
+    c:_ghost_lend(me, obj)
+    return m.read8(me_at + 0x0B) & 0xF
+  end
+  assert(lent(0x10) == 3, "right, towards the sprite")
+  for _, k in ipairs({ 0x40, 0x80, 0x20 }) do
+    assert(lent(0x10 | k) == 0, "the game walks the other direction held: nothing lent, key " .. k)
+  end
+  assert(lent(0x10) == 3)
+  m.write8(A.sLockFieldControls, 1)
+  assert(lent(0x10) == 0, "a menu or a save dialog is open: given back at once")
+  m.write8(A.sLockFieldControls, 0)
+  assert(lent(0x10) == 3, "and lent again once it closes")
+end
+
+-- The same through the frame loop: without its call there, nothing is lent.
+function T.a_frame_lends_the_elevation_and_takes_it_back()
+  local w = setup({ 0, 9, 10, 10, 1, 0 }, { 0, 9, 14, 10, 2, 1 })
+  w.connect()
+  w.frames(10)
+  local m = w.envA.mem
+  local me_at = A.gObjectEvents + m.read8(A.gPlayerAvatar + 5) * 0x24
+  local i = partner_obj(w.envA)
+  local ghost_at = A.gObjectEvents + i * 0x24
+  m.write16(me_at + 0x10, 13 + 7); m.write16(me_at + 0x12, 10 + 7)
+  F.place_player(w.envA, 0, 9, 13, 10, 4)
+  m.write8(me_at + 0x0B, 0x30)
+  m.write8(ghost_at + 0x0B, 0x3F)
+  m.write16(A.gMain + 0x2C, 0x10)
+  w.frames(1)
+  assert(m.read8(me_at + 0x0B) == 0x33, "lent by the frame loop")
+  m.write16(A.gMain + 0x2C, 0)
+  w.frames(1)
+  assert(m.read8(me_at + 0x0B) == 0x30, "and taken back by it")
 end
 
 function T.the_sprite_stays_on_the_players_tile_only_when_no_tile_is_free()
@@ -3878,6 +4815,107 @@ function T.a_scene_request_runs_only_a_script_of_this_map()
     assert(said == (c[2] and "zr" or "zn"), string.format("0x%08X: %s", c[1], tostring(said)))
     assert((w.envB.scenes or 0) == (c[2] and 1 or 0), string.format("0x%08X: %d scenes", c[1], w.envB.scenes or 0))
   end
+end
+
+-- The cable car: whoever talks to its attendant rides, and the walk out waits on that player's own var. An older build still asks for both.
+function T.the_cable_car_takes_whoever_asks()
+  local loader, policy = require("lib.loader"), require("lib.flagpolicy")
+  local HEADER, LIST, SCRIPTS, WALK = 0x08F20000, 0x08F20100, 0x08F20300, 0x081E8203
+  assert(not policy.base_var(0xA3) and policy.own_var(0x40A3), "the travel state is each player's own")
+  assert(not loader.is_switch_flag(0), "a ride has no flag")
+  for _, p in ipairs({ 0x0822AB17, 0x0822AC4B, WALK }) do
+    assert(p == WALK or loader.is_service(p), "never held")
+    local w = ls_pair()
+    local m = w.envB.mem
+    m.write32(require("lib.invite").MAP_GROUPS, LIST); m.write32(LIST + 9 * 4, HEADER)
+    m.write32(HEADER + 8, SCRIPTS); m.write8(SCRIPTS, 2)
+    for k = 0, 3 do m.write8(SCRIPTS + 1 + k, ((SCRIPTS + 0x40) >> (8 * k)) & 0xFF) end
+    m.write16(SCRIPTS + 0x40, 0x40A3); m.write16(SCRIPTS + 0x42, 1); m.write32(SCRIPTS + 0x44, WALK)
+    local said
+    local send = w.b.send
+    w.b.send = function(self, msg) if msg.t == "zn" or msg.t == "zr" then said = msg.t end; return send(self, msg) end
+    w.a:send({ t = "zq", s = 1, p = p, g = 0, m = 9, lt = 0, f = 0, x = 10, y = 10, d = 1 })
+    w.frames(6)
+    w.a:send({ t = "zg", s = 1 })
+    w.frames(6)
+    assert(said == "zr" and (w.envB.scenes or 0) == 0, string.format("0x%08X: %s, %d scenes", p, tostring(said), w.envB.scenes or 0))
+  end
+end
+
+-- A boat with the sea between the two (Mr. Briney's, the S.S. Tidal): it takes whoever asks, alone and unasked, when its script changes
+-- nothing but the boat's own state. With the story in it, or in a script of no boat, it waits; on one shore both are asked as ever.
+function T.a_boat_takes_whoever_asks_with_the_sea_between()
+  local BOAT, HIDE = { 0x16, 0x8E, 0x40, 0x01, 0x00 }, { 0x2A, 0xE4, 0x02 } -- setvar 0x408E 1; clearflag 0x2E4
+  local STORY, SHIP = { 0x29, 0x93, 0x00 }, { 0x21, 0xB4, 0x40, 0x04, 0x00 } -- setflag 0x93; compare 0x40B4 4
+  local HOME, DEWFORD, ABOARD = { 0, 9 }, { 0, 11 }, { 25, 41 }
+  for name, c in pairs({ sails = { HOME, DEWFORD, "alone", BOAT, HIDE }, back = { DEWFORD, HOME, "alone", BOAT, HIDE },
+    first = { HOME, DEWFORD, "held", BOAT, STORY }, together = { HOME, HOME, "asked", BOAT, HIDE }, other = { HOME, DEWFORD, "held", { 0x69 } },
+    lands = { ABOARD, HOME, "alone", SHIP }, both_aboard = { ABOARD, ABOARD, "asked", SHIP } }) do
+    local w = setup({ c[1][1], c[1][2], 10, 10, 1, 0 }, { c[2][1], c[2][2], 10, 10, 1, 1 })
+    w.connect(); w.frames(5)
+    for _, env in ipairs({ w.envA, w.envB }) do env.mem.write8(A.sGlobalScriptContextStatus, 2); env.mem.write8(A.sLockFieldControls, 0) end
+    w.frames(2)
+    local at, asked, sent, send, box = P, 0, {}, w.a.send, w.a.box.send
+    for k = 4, #c do for _, b in ipairs(c[k]) do w.envA.mem.write8(at, b); at = at + 1 end end
+    w.envA.mem.write8(at, 0x02)
+    w.a.send = function(self, msg) if msg.t == "zq" then asked = asked + 1 end return send(self, msg) end
+    w.a.box.send = function(b, x) if x.cmd == mailbox.CMD.SCENE then sent[#sent + 1] = x end return box(b, x) end
+    F.field_start(w.envA, P); w.frames(8)
+    local told = name .. ": " .. asked .. " asked, " .. #sent .. " started"
+    if c[3] == "alone" then
+      assert(asked == 0 and #sent == 1 and sent[1].go == P and sent[1].side == "alone", told)
+      assert(not w.a.ls_out and not w.a.scene and (w.envB.scenes or 0) == 0, name .. ": no scene of the two")
+    elseif c[3] == "held" then assert(asked == 0 and #sent == 0 and (w.envA.scenes or 0) == 0, told)
+    else assert(asked == 1 and not (sent[1] and sent[1].side == "alone"), told) end
+  end
+end
+
+--- A boat that has become a ride (the FireRed pier once the S.S. Anne has left): its pier scene takes whoever asks, alone, with the
+--- partner beside them or far. Until the var says so it is the scene of the two it was.
+function T.a_boat_that_now_only_sails_takes_whoever_asks()
+  local OPEN = 0x4050
+  local NEAR, FAR = { 0, 9 }, { 0, 11 }
+  for name, c in pairs({ shut_together = { NEAR, 2, "asked" }, shut_far = { FAR, 2, "held" },
+    open_together = { NEAR, 3, "alone" }, open_far = { FAR, 3, "alone" } }) do
+    local w = setup({ NEAR[1], NEAR[2], 10, 10, 1, 0 }, { c[1][1], c[1][2], 10, 10, 1, 1 })
+    w.connect(); w.frames(5)
+    for _, env in ipairs({ w.envA, w.envB }) do env.mem.write8(A.sGlobalScriptContextStatus, 2); env.mem.write8(A.sLockFieldControls, 0) end
+    w.frames(2)
+    local ferries, scenes = policy.ferries, loader.boat_scenes
+    policy.ferries, loader.boat_scenes = { { own = {}, shore = {}, open = { [OPEN] = 3 } } }, { [P] = true }
+    w.a.save:write_var(OPEN - policy.VARS_START, c[2])
+    local asked, sent, send, box = 0, {}, w.a.send, w.a.box.send
+    w.a.send = function(self, msg) if msg.t == "zq" then asked = asked + 1 end return send(self, msg) end
+    w.a.box.send = function(b, x) if x.cmd == mailbox.CMD.SCENE then sent[#sent + 1] = x end return box(b, x) end
+    F.field_start(w.envA, P); w.frames(8)
+    policy.ferries, loader.boat_scenes = ferries, scenes
+    local told = name .. ": " .. asked .. " asked, " .. #sent .. " started"
+    if c[3] == "alone" then
+      assert(asked == 0 and #sent == 1 and sent[1].go == P and sent[1].side == "alone", told)
+      assert(not w.a.ls_out and not w.a.scene and (w.envB.scenes or 0) == 0, name .. ": no scene of the two")
+    elseif c[3] == "held" then assert(asked == 0 and #sent == 0 and (w.envA.scenes or 0) == 0, told)
+    else assert(asked == 1 and not (sent[1] and sent[1].side == "alone"), told) end
+  end
+end
+
+--- FireRed's family: the Vermilion harbour sailor is a service (each player's own, never held), and the pier's two ticket tiles are
+--- the boat's scene, shared until the S.S. Anne has left. Read from each game's table by the row's label, where it has one.
+function T.the_vermilion_harbour_is_no_scene_of_the_two()
+  local here, seen = debug.getinfo(1, "S").source:match("^@(.*)/test/[^/]*$") or "lua", 0
+  for _, id in ipairs({ "bpre", "bpre1", "bpge", "bpge1", "bprs", "bprf", "bprd", "bpri", "bpgs", "bpgf", "bpgd", "bpgi", "rr41" }) do
+    local f = io.open(here .. "/data/" .. id .. "/onetime.lua")
+    if f then
+      for kind, name in f:read("a"):gmatch("0x%x+, (%d) }, %-%- VermilionCity_EventScript_(%w+)") do
+        local want = ({ FerrySailor = "0", CheckTicketLeft = "4", CheckTicketRight = "4" })[name]
+        if want then
+          seen = seen + 1
+          assert(kind == want, id .. " " .. name .. ": kind " .. kind .. ", not " .. want)
+        end
+      end
+      f:close()
+    end
+  end
+  assert(seen == 0 or seen >= 13 * 3, "rows seen: " .. seen)
 end
 
 -- A scene is done for the partner when the flag that ends it is set, not the one its first talk sets: Steven in Mossdeep's Space
@@ -4687,6 +5725,21 @@ function T.a_scene_taken_back_takes_its_live_writes_with_it()
     w.b.sync:open(nil, arrived)
     local _, v = w.b.sync:settle(nil, flags, older)
     assert(v:byte(at) == 5, "the partner's snapshot is weighed as it was sent: " .. v:byte(at))
+  end
+end
+
+-- The partner's character number is 0 or 1; anything else is taken as 0 when it arrives.
+function T.a_partner_character_number_is_cleaned()
+  local w = setup({ 0, 9, 5, 5, 1, 0 }, { 0, 9, 7, 5, 1, 0 })
+  local handle, sent = w.relay.handle, 0
+  w.relay.handle = function(s, m) if m.t == "pos" then m.s = sent end return handle(s, m) end
+  w.connect()
+  for i, v in ipairs({ 1, 2, -1, 7, 1 << 40, "1", 0 }) do
+    sent = v
+    F.place_player(w.envA, 0, 9, 5 + i, 5, 4)
+    F.place_player(w.envB, 0, 9, 7 + i, 5, 4)
+    w.frames(20)
+    assert(w.a.remote.gender == (v == 1 and 1 or 0) and w.b.remote.gender == w.a.remote.gender, "s = " .. tostring(v))
   end
 end
 

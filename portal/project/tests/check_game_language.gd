@@ -12,7 +12,7 @@ const ROMS := "user://check_game_language_roms"
 
 var en := "a".repeat(40)     # Emerald, English
 var es := "b".repeat(40)     # Emerald, Spanish: the proven pair
-var de := "c".repeat(40)     # Emerald, German: untested
+var de := "c".repeat(40)     # Emerald, German, a revision no pair was proved with
 var ja := "d".repeat(40)     # Emerald, Japanese: never offered
 var fr_red := "e".repeat(40) # FireRed, English: another game
 var other := "f".repeat(40)  # a changed copy (modified game): its hash is in no list
@@ -27,7 +27,7 @@ func _initialize() -> void:
 	OS.set_environment("COOP_PORTAL_ROMS", ROMS)
 	wipe(ROMS)
 	GameLanguage.records = [{"code": "BPEE", "revision": 0, "sha1": en}, {"code": "BPES", "revision": 0, "sha1": es},
-		{"code": "BPED", "revision": 0, "sha1": de}, {"code": "BPEJ", "revision": 0, "sha1": ja}, {"code": "BPRE", "revision": 0, "sha1": fr_red}]
+		{"code": "BPED", "revision": 1, "sha1": de}, {"code": "BPEJ", "revision": 0, "sha1": ja}, {"code": "BPRE", "revision": 0, "sha1": fr_red}]
 	real_list()
 	var main = load("res://main.tscn").instantiate()
 	root.add_child(main)
@@ -53,7 +53,7 @@ func real_list() -> void:
 	var by := func(code: String, rev: int) -> Dictionary:
 		return RomLibrary.SUPPORTED.filter(func(r: Dictionary) -> bool: return r.code == code and r.revision == rev)[0]
 	ok("proven_emerald_and_firered", GameLanguage.proven(by.call("BPEE", 0), by.call("BPES", 0)) and GameLanguage.proven(by.call("BPRS", 0), by.call("BPRE", 0)))
-	ok("untested_others", not GameLanguage.proven(by.call("BPEE", 0), by.call("BPEF", 0)) and not GameLanguage.proven(by.call("BPRE", 1), by.call("BPRS", 0))
+	ok("untested_others", not GameLanguage.proven(by.call("BPEF", 0), by.call("BPED", 0)) and not GameLanguage.proven(by.call("BPRE", 1), by.call("BPRS", 0))
 		and not GameLanguage.proven(by.call("BPGE", 0), by.call("BPGS", 0)))
 	GameLanguage.records = kept
 

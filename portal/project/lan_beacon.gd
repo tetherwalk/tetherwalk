@@ -94,6 +94,8 @@ func answer(msg: Dictionary, ip: String) -> Dictionary:
 		reply["gname"] = str(mine.get("gname", ""))
 		if word != "":
 			reply["find"] = word
+		if mine.get("own", false) == true: # Each player in their own language
+			reply["own"] = true
 		var alone: Variant = msg.get("alone") # from the network: any JSON type
 		if (alone is float or alone is int) and int(alone) == 1:
 			alone_asked.emit(pair)
@@ -111,6 +113,8 @@ func answer(msg: Dictionary, ip: String) -> Dictionary:
 		reply["gname"] = str(held.get("gname", ""))
 		if str(held.get("find", "")) != "":
 			reply["find"] = str(held.find)
+		if held.get("own", false) == true:
+			reply["own"] = true
 	return reply
 
 

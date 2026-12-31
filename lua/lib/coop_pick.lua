@@ -192,6 +192,7 @@ return function(Coop, D)
     if won and bp.ch ~= self.seat then -- this seat did not fight: as for the fighter who did not talk (Coop:_won_hold)
       self:_won_hold({ bp.a, bp.kb and not bp.lone and bp.b or 0 }, bp.ch)
     end
+    if won then self:_champion_beaten(bp.a or 0) end
     self:event("br", { won = won })
     self.bp = nil
   end
@@ -231,7 +232,7 @@ return function(Coop, D)
     if not told then self:send({ t = "bx", s = self.seat, why = why, echo = true }) end
     local pr = self.pb_request
     if pr and pr.pick then self.pb_request, self.pb_retry_at = nil, nil end
-    if bp.held_script then self.pb_release = true end
+    if bp.held_script then self.pb_release = true; self:_scene_cut() end
     if not inside and self.pair:busy() and self.pair.o.pick then self:_pair_lost(why, false) end
     -- closed after the order and before the pair battle: the reserve already lent, and only the first fighter can say that
     -- nothing comes back (from the battle on it is _lend_pump's). Without it the reserve would be held for LEND_GRACE.

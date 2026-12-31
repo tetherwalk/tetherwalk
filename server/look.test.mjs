@@ -50,7 +50,7 @@ test('look: answers how the room stands, takes no seat, tells nobody, and the co
   const guest = r.dial();
   assert.equal((await guest.ask({ t: 'join', room: h.room, v: 4 })).t, 'joined');
   await wait(150);
-  assert.deepEqual(host.got.splice(0), [{ t: 'peer_joined' }]);
+  assert.deepEqual(host.got.splice(0).map((m) => m.t), ['peer_joined']);
   const full = r.dial();
   assert.equal((await full.ask({ t: 'look', room: h.room })).code, 'room_full');
   assert.equal(await full.closed(), true);

@@ -21,7 +21,7 @@
 import { Duo } from '../lib/duo.mjs';
 import { KEY, LOCAL } from '../lib/emu.mjs';
 import { join } from 'node:path';
-import { A, BM, pos, posStr, giveOwn, flag, faceNpc } from '../lib/game.mjs';
+import { A, BM, pos, posStr, giveOwn, flag, faceNpc, setVar } from '../lib/game.mjs';
 import { REC, PLACE, FAMILY, sym, flagId } from '../lib/addr.mjs';
 import { msgRe } from '../lib/msg.mjs';
 import { Bot, look, TICK } from '../lib/bot.mjs';
@@ -66,6 +66,9 @@ export default async function (t, states) {
     await d.step(30);
     for (const e of [d.A, d.B]) { await applyPre(e, plan); await giveOwn(e, STRONG); }
     for (const e of [d.B, d.A]) await teleport(d, e, FAR[1].group, FAR[1].map, FAR[1].x, FAR[1].y);
+    // a League won: its rooms' variable is past the four members. At 0 this is the League put back by a whiteout, where the first one
+    // in plays the scene alone (league-whiteout-restart)
+    if (!ENDING) for (const e of [d.A, d.B]) await setVar(e, FIRERED ? 0x68 : 0x9C, 4);
     await d.connect();
     await d.step(120);
     // both walk in through the Hall of Fame's door: the scene starts on arrival (VAR_TEMP_1 is cleared by the load); a game's own

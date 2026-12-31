@@ -16,7 +16,7 @@ export const title = 'a pair battle says when the partner is choosing after a fa
 export const unlocked = true;
 
 const { TREECKO, GROVYLE, MUDKIP, MARSHTOMP } = SPECIES;
-const CHOOSING = /is choosing their next/, RAN = /chose to run/;
+const CHOOSING = msgRe('note.partner_choosing'), RAN = msgRe('note.partner_ran');
 
 async function team(d) {
   const moves = [[GROWL, 40], [TACKLE, 35]];

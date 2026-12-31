@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { RULES } from './nav.mjs';
 import { nurseSpots, visit, legs, loneLeader, healing, concede, aside } from './walk-route.mjs';
+import { beside } from './walk-league-emerald.mjs';
 
 // a room of floor with a counter in front of the nurse at (2,0)
 function center(key, others) {
@@ -89,4 +90,14 @@ test('a fight the walk cannot win: the museum first, then the leader, each as it
   assert.ok(concede({ gymShut: true }, 1).flags(2336).includes(2336));
   assert.ok(concede({ gymShut: false }, 1).flags(2336).includes(1));
   assert.equal(concede({}, 1), null);
+});
+
+test('a partner standing before a story spot does not call back a player on its way to the nurse', () => {
+  const s = { map: '0.26', x: 21, y: 111, free: true, ow: true }, want = { id: 'nurse', spots: [] };
+  const ctx = { me: [{ changed: 0 }, { jam: 61, changed: 0 }] };
+  const other = { p: {}, map: '0.27', x: 11, y: 37, free: true, ow: true };
+  assert.equal(beside(ctx, 0, s, other, want, 5000).id, 'map:0.27'); // with nothing else to do, one goes to it
+  assert.equal(beside(ctx, 0, s, other, want, 5000, true), want);
+  // a partner the game itself holds in a scene is gone to all the same
+  assert.equal(beside(ctx, 0, s, { ...other, free: false }, want, 5000, true).id, 'map:0.27');
 });

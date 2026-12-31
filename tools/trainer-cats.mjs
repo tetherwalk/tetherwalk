@@ -55,7 +55,11 @@ export function classify({ trainers, rows, rematch, cfg, fail }) {
   };
   const catOf = new Map(), kindOf = new Map(); // kindOf: leader | elite | champion, for the person key
   const first = (t) => {
-    if (forced.has(t.id)) return forced.get(t.id);
+    if (forced.has(t.id)) {
+      const cat = forced.get(t.id);
+      if (GROUPS.includes(cat)) kindOf.set(t.id, cat); // a forced leader or elite is a person too
+      return cat;
+    }
     if (rematch.has(t.id) || (postName && postName.test(t.name ?? ''))) return 'post';
     const what = byClass(t);
     if (what === 'champion') { kindOf.set(t.id, 'champion'); return 'elite'; }

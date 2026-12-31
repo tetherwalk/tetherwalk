@@ -84,7 +84,34 @@ local function read(path)
   return s
 end
 
---- The files the entry point reaches through require("..."), read once: lib.x is lib/x.lua; data.x is this ROM's data/<dir>/x.lua
+-- The hash of every file the queued modules reach through require("..."), each module once. texts_of(mod) gives what stands for
+-- one module, a list of { name, text }; returns the hash and the number of files. `pcalls` also follows pcall(require, "...").
+local function walk(queue, texts_of, pcalls)
+  local h, seen, n = 0xCBF29CE484222325, {}, 0
+  while #queue > 0 do
+    local mod = table.remove(queue, 1)
+    if not seen[mod] then
+      seen[mod] = true
+      for _, t in ipairs(texts_of(mod)) do
+        local text = t[2]
+        n = n + 1
+        h = fnv(fnv(h, t[1]), text)
+        local found = {}
+        local at = text:find("require", 1, true) -- a plain search first: the pattern over a megabyte costs as much as the hash
+        while at do
+          found[#found + 1] = text:match("^require%s*%(?%s*[\"']([%w_%.]+)[\"']", at)
+            or pcalls and text:match("^require%s*,%s*[\"']([%w_%.]+)[\"']", at) or nil
+          at = text:find("require", at + 7, true)
+        end
+        table.sort(found)
+        for _, m in ipairs(found) do if not seen[m] then queue[#queue + 1] = m end end
+      end
+    end
+  end
+  return string.format("%016x", h), n
+end
+
+--- The files the entry point reaches through require("...") (not through pcall: today's version notice is what it is), read once: lib.x is lib/x.lua; data.x is this ROM's data/<dir>/x.lua
 --- when lib/romselect.lua routed one, else data/x.lua. A require built at run time ("data.text." .. lang) is not followed: the
 --- texts never decide whether a checkpoint loads. Returns the hash and the number of files.
 ---@param root? string the lua folder, M.ROOT by default
@@ -94,32 +121,68 @@ end
 function M.bundle_hash(root, dir)
   root = root or M.ROOT
   if not root then return "0000000000000000", 0 end
-  local h, seen, queue, n = 0xCBF29CE484222325, {}, { "coop_main" }, 0
-  local function text_of(mod)
+  return walk({ "coop_main" }, function(mod)
     local x = mod:match("^data%.([%w_]+)$")
     local own = x and dir and read(root .. "data/" .. dir .. "/" .. x .. ".lua")
-    return own or read(root .. mod:gsub("%.", "/") .. ".lua")
+    local text = own or read(root .. mod:gsub("%.", "/") .. ".lua")
+    return text and { { mod, text } } or {}
+  end)
+end
+
+-- ---- two languages of one game ----------------------------------------------------------------------------------------------------
+local FAMILIES = { BPR = true, BPG = true, BPE = true }
+
+--- The game a record is a language of ("BPR", "BPG", "BPE"): nil for a hack, which has one language, and for no record.
+---@param rec table? ROM record
+---@return string?
+function M.family(rec)
+  local f = rec and not rec.hack and type(rec.gameCode) == "string" and rec.gameCode:sub(1, 3)
+  return f and FAMILIES[f] and f or nil
+end
+
+-- Per-ROM files the client asks for by a name built at run time, or does not ask for yet
+local BY_NAME = { "data.tune", "data.scriptranges" }
+
+--- What two games of one family in two languages compare instead of the fingerprint: the same key means the same app. It is the
+--- bundle hash over the per-ROM data of EVERY language of the game (so each side gets the same value, and another version of any
+--- of those files, the stubs that patches/ builds among them, another key), the mailbox layout without its address and the save
+--- layout. Tool-only tables are not read by the client and do not count. Computed once per game, only when asked.
+---@param rec? table this ROM's record, `lib.romselect`'s current one by default
+---@param root? string the lua folder, M.ROOT by default
+---@param reader? fun(path: string): string? how a file is read
+---@return string? "BPR.<16 hex>.<8 hex>.<layout>", nil for a ROM with no family or no folder to read
+function M.compat_key(rec, root, reader)
+  rec = rec or (package.loaded["lib.romselect"] or {}).current
+  local family = M.family(rec)
+  local kept = not root and not reader
+  root = root or M.ROOT
+  if not (family and root) then return nil end
+  if kept and M.compat and M.compat[family] then return M.compat[family] end
+  local dirs = {}
+  for _, r in ipairs(require("data.roms")) do
+    if M.family(r) == family and r.dir then dirs[#dirs + 1] = r.dir end
   end
-  while #queue > 0 do
-    local mod = table.remove(queue, 1)
-    if not seen[mod] then
-      seen[mod] = true
-      local text = text_of(mod)
-      if text then
-        n = n + 1
-        h = fnv(fnv(h, mod), text)
-        local found = {}
-        local at = text:find("require", 1, true) -- a plain search first: the pattern over a megabyte costs as much as the hash
-        while at do
-          found[#found + 1] = text:match("^require%s*%(?%s*[\"']([%w_%.]+)[\"']", at)
-          at = text:find("require", at + 7, true)
-        end
-        table.sort(found)
-        for _, m in ipairs(found) do if not seen[m] then queue[#queue + 1] = m end end
-      end
+  table.sort(dirs)
+  reader = reader or read
+  local queue = { "coop_main" }
+  for _, mod in ipairs(BY_NAME) do queue[#queue + 1] = mod end
+  local h = walk(queue, function(mod)
+    local x = mod:match("^data%.([%w_]+)$")
+    local out = {}
+    local text = reader(root .. mod:gsub("%.", "/") .. ".lua")
+    if text then out[1] = { mod, text } end
+    for _, dir in ipairs(x and dirs or {}) do
+      local own = reader(root .. "data/" .. dir .. "/" .. x .. ".lua")
+      if own then out[#out + 1] = { mod .. "@" .. dir, own } end
     end
+    return out
+  end, true) -- most per-ROM tables are asked for that way, and a key that misses one calls two different games the same
+  local key = string.format("%s.%s.%s.%d", family, h, M.mailbox_hash(false), M.SAVE_LAYOUT)
+  if kept then
+    M.compat = M.compat or {}
+    M.compat[family] = key
   end
-  return string.format("%016x", h), n
+  return key
 end
 
 --- The mailbox layout: its size, its magic and every field's offset (patches/mailbox.h through lib/mailbox.lua); with_addr adds where

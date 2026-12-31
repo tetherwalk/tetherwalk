@@ -26,6 +26,19 @@ you would the password itself. Nothing of this goes to the internet.
 - **The game messages** that pass through it, one line of JSON each (`docs/protocol.md`): positions, battle choices, story progress, items,
   your in-game player name and team data (species, nickname, level, HP, and the whole Pokémon in a trade). Your ROM file and your save file
   are not sent.
+- **The picture of your game.** The relay passes it on in two cases. It is **not end-to-end encrypted**: whoever runs the relay could see
+  it. The relay writes none of it down.
+  - **With two players, only if you share your screen** ("Let my partner see my screen", off until you switch it on). While you battle alone
+    and your partner watches, the pictures go through the relay to them, and only to the partner you switched it on for. Your partner can
+    take a screenshot. The relay holds a picture only until it has been sent (a few of them for a connection that reads slowly) and drops
+    what it still holds when you stop sharing or leave.
+  - **With three players there is no setting.** While you are in a battle and somebody watches it, your app sends the picture of your game to
+    the relay, so that the third player can watch the battle they take part in. When nobody watches it sends none, unless the relay is older
+    than this rule: then it sends it during the whole battle. The relay gives it to whoever asks with a player's secret of that room. A relay that
+    does not require that secret (`VIEW_KEY`, in the server's README; the container image requires it) also gives it to anybody who has the
+    room code, without taking a seat in the room and without the players being told. The relay built into the app, for a game on your own
+    network, gives it without the secret only to the host's device and to the devices that joined with the room's secret. A viewer that reads
+    slowly makes the relay keep no more than the newest picture besides what is on its way.
 
 ## What the relay keeps
 

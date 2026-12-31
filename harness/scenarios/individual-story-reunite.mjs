@@ -8,7 +8,8 @@
 // Town.
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
-import { pos, posStr, warpVia, bagCount, runScript, flag, setFlag, givePokemon } from '../lib/game.mjs';
+import { pos, posStr, warpVia, bagCount, runScript, flag, setFlag, setVar, givePokemon } from '../lib/game.mjs';
+import { PLACE } from '../lib/addr.mjs';
 import { talk, drive, last, step, UI } from './pair-trade.mjs';
 import { lua, tap } from './joint-save.mjs';
 import { SCENE_GIFT } from './shared-hm-tm-key-items.mjs';
@@ -23,6 +24,21 @@ const REUNITE = 3;           // "Reunite": the fourth entry of the menu (no Fina
 const individual = async (e) => (await lua(e, 'require("lib.flagpolicy").individual')) === 'true';
 const differ = async (e) => (await lua(e, 'coop.client:stories_differ()')) === 'true';
 const both = async (d, f) => (await f(d.A)) && (await f(d.B));
+
+// Radical Red (PLACE.extFlags) has a table of its own, with no scene or fossil: one mark of each class of it, and what a Reunite from A's
+// story must leave in B, written out by hand so that a mark changing class is seen here (lua/data/rr41/giftmarks.lua).
+//   a, b: whether A and B have the mark before; after: B's mark after it; item, gain: what B's bag must gain
+const CLOSED_MARKS = [
+  { what: 'each their own, A has it', mark: 0x230, a: 1, b: 0, after: 0 },
+  { what: 'each their own, B has it', mark: 0x203, a: 0, b: 1, after: 1 },
+  // the Bike Voucher is each player's own until the Bicycle: A's story has it (set below), so the voucher is behind both
+  { what: 'their own until the story passes it, and A\'s has', mark: 0x241, a: 1, b: 0, after: 1 },
+  { what: 'bound to the story, item and mark together', mark: 0x2FC, a: 1, b: 0, after: 1, item: 588, gain: 1 },
+  { what: 'the Tea, of no use with the gates open', mark: 0x2A6, a: 1, b: 0, after: 1, item: 369, gain: 0 },
+  { what: 'its giver gives a Pokémon: copied', mark: 0x107B, a: 1, b: 0, after: 1 },
+  { what: 'not decided: copied', mark: 0x958, a: 1, b: 0, after: 1 },
+];
+const GATES = 0x62; // the var that says the guards were given a drink: set in A's story
 
 // A talks to B's avatar (left) and the menu is played with the keys
 async function reunite(d, plans) {
@@ -80,10 +96,12 @@ export default async function (t, states) {
     t.check('(2) together side by side, the flags stay apart', (await flag(d.B, CUT)) === 0 && (await flag(d.A, CUT)) === 1);
 
     // ---- (3) a Reunite where they pick different stories
+    // the three trades, Reunite and Cancel; with "Continue my game" in between where the game has it (lua/lib/coop/continue_marks.lua)
+    const entries = (await lua(d.A, 'require("lib.coop.continue_marks").continues() ~= nil')) === 'true' ? 6 : 5;
     let r = await reunite(d, new Map([[d.A, { menu: [REUNITE, 0] }], [d.B, { menu: [1] }]]));
     await d.step(60);
-    t.check('(3) the menu offers Reunite (5 entries); A picks its own story, B picks its own: nothing changes',
-      r.started && r.entries === '5' && r.frames >= 0 && (await last(d.A)).startsWith('I reunite differ') && (await last(d.B)).startsWith('P reunite differ') &&
+    t.check(`(3) the menu offers Reunite (${entries} entries); A picks its own story, B picks its own: nothing changes`,
+      r.started && r.entries === String(entries) && r.frames >= 0 && (await last(d.A)).startsWith('I reunite differ') && (await last(d.B)).startsWith('P reunite differ') &&
       (await flag(d.B, CUT)) === 0 && (await bagCount(d.B, HM01)) === 0 && (await both(d, differ)),
       `entries ${r.entries}; A ${await last(d.A)}; B ${await last(d.B)}`);
 
@@ -101,9 +119,21 @@ export default async function (t, states) {
     }
     // What a Reunite does with the marks of gifts (lua/lib/coop/continue_marks.lua, M.adopt), one of each kind from the game's own table and set by
     // hand like the above: a gift whose giver is gone, one whose giver is still there, a scene's gift with no mark, and a house switch
-    const marks = JSON.parse(await d.A.lua(`local M = require("lib.coop.continue_marks"); local t = M.of(); if not (t and t.fossils[1]) then return "null" end -- a closed build's table (Radical Red) has none of these shapes: not played here
+    const marks = JSON.parse(await d.A.lua(`local M = require("lib.coop.continue_marks"); local t = M.of(); if not (t and t.scenes[1]) then return "null" end -- a closed build reads no scene or fossil
       local g, s = t.give[1], t.scenes[1]
       return string.format('{"hide":[%s],"fossil":%d,"revived":%d,"mark":%d,"item":%d,"left":%d,"own":%d,"idx":%d,"value":%d,"scene":%d,"houses":[%s]}', table.concat(g.hide, ","), t.fossils[1][2], t.fossils[1][3], g[1], g[2], t.left[1], t.left[2], s[1], s[2], s[3], t == M.EMERALD and "735,736,758,759,761,762,784,785,817,818" or "")`));
+    const closed = PLACE.extFlags ? CLOSED_MARKS : null;
+    const closedFlags = async (e) => (await Promise.all(closed.map((m) => flag(e, m.mark)))).join('');
+    const closedBag = () => Promise.all(closed.map((m) => (m.item ? bagCount(d.B, m.item) : 0)));
+    let bagBefore;
+    if (closed) {
+      for (const m of closed) {
+        if (m.a) await setFlag(d.A, m.mark);
+        if (m.b) await setFlag(d.B, m.mark);
+      }
+      await setVar(d.A, GATES, 1);
+      bagBefore = await closedBag();
+    }
     let before;
     const houses = async (e) => (await Promise.all(marks.houses.map((id) => flag(e, id)))).join('');
     if (marks) {
@@ -135,6 +165,15 @@ export default async function (t, states) {
         had >= 0 && mark === 1 && left === 0 && house === before.houses && (!house || house.includes('0')),
         `items ${marks.item}, ${marks.scene}: +${(await gained()).join(', +')} after ${had} frames; marks ${mark}, ${left}; houses A ${await houses(d.A)}, B ${before.houses} then ${house}`);
     }
+    const gains = async () => (await closedBag()).map((n, i) => n - bagBefore[i]);
+    const wantFlags = closed?.map((m) => m.after).join(''), wantGains = closed?.map((m) => m.gain ?? 0).join();
+    const seenClosed = async () => `marks ${await closedFlags(d.B)} (want ${wantFlags}), items +${(await gains()).join()} (want ${wantGains}); ${closed.map((m) => m.what).join(' | ')}`;
+    if (closed) {
+      const had = await d.until(async () => (await gains()).join() === wantGains, { max: 1800 });
+      await d.step(120);
+      t.check('(4) a mark of each class: B keeps its own, gets the item of a mark bound to the story, and the rest is copied',
+        had >= 0 && (await closedFlags(d.B)) === wantFlags && (await gains()).join() === wantGains, await seenClosed());
+    }
     const settled = await d.until(async () => !(await differ(d.A)) && !(await differ(d.B)), { max: 300 });
     const qa = await pos(d.A), qb = await pos(d.B);
     t.check('(4) one story again, and both stay where they were', settled >= 0 && (await bagCount(d.A, HM01)) === 1 &&
@@ -144,6 +183,13 @@ export default async function (t, states) {
     const on2 = await d.A.lua('return tostring((coop.client:set_rule("free_mode", false)))');
     const back = await d.until(async () => !(await individual(d.A)) && !(await individual(d.B)), { max: 300 });
     t.check('(5) after the reunite the host\'s switch to "together" is accepted in both games', on2 === 'true' && back >= 0, `${on2}, ${back} frames`);
+    if (closed) {
+      await d.step(600);
+      const wantA = closed.map((m) => m.a).join('');
+      t.check('(5) and the merge that comes with it changes none of them: each keeps their own, nothing comes twice',
+        (await closedFlags(d.A)) === wantA && (await closedFlags(d.B)) === wantFlags && (await gains()).join() === wantGains,
+        `A ${await closedFlags(d.A)} (want ${wantA}); B ${await seenClosed()}`);
+    }
     if (marks) { // the merge of the two whole stories that comes with it (lua/lib/coop/continue_marks.lua, M.apart and M.met)
       await d.step(600);
       const story = (e) => lua(e, 'require("lib.reunite").digest(coop.client.save:flags_raw(), coop.client.save:vars_raw())');

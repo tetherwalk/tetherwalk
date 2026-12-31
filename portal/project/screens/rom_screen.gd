@@ -258,25 +258,13 @@ func _picked_name(p: String) -> String:
 	return file.get_slice(":", file.get_slice_count(":") - 1)
 
 # The option ids the selected game cannot offer: its record's "lacks" (rom_library.gd, or rom_hacks.gd for a hack's patched image).
-# a hack does not offer the FireRed-and-LeafGreen-only rows (Settings.FRLG_ONLY, e.g. `siblings`: the hack has its own intro and
-# Settings.unavailable_for already switches them off), so they are a `lacks` row there; the settings page shows it explained, and a hack where it passed
-# (Settings.SIBLINGS_OK, Radical Red) offers it.
 func _lacks_of(sha1: String) -> Array:
 	var rec = shell.library._record_of(sha1)
-	var hack := bool(rec.get("hack", false)) # a changed copy of a shipped hack that plays together
 	if rec.is_empty():
 		for h in shell.hacks.hacks:
 			if h.sha1 == sha1:
 				rec = h
-				hack = true
-	var out: Array = rec.get("lacks", []).duplicate()
-	if hack:
-		for id in Settings.FRLG_ONLY:
-			if id == "siblings" and Settings.SIBLINGS_OK.has(str(rec.get("id", ""))):
-				continue
-			if not out.has(id):
-				out.append(id)
-	return out
+	return rec.get("lacks", []).duplicate()
 
 # the first launch of this build gives every game that has saves its slot records, from the cfg sections as they
 # are now, before anything edits them (a game with a sidecar already is only read)
@@ -294,7 +282,7 @@ func _migrate_slots() -> void:
 func _slot_store() -> SlotStore:
 	return SlotStore.new(shell.library)
 
-# The options the selected game shows switched off, with why (settings.gd unavailable_for): none while no game is selected
+# The options the selected game shows switched off, with why (settings.gd with_slot_limits): none while no game is selected
 func _unavailable_of(sha1: String) -> Dictionary:
 	var rec = shell.library._record_of(sha1)
 	var hack := bool(rec.get("hack", false)) # a changed copy of a shipped hack that plays together
@@ -308,7 +296,7 @@ func _unavailable_of(sha1: String) -> Dictionary:
 	shell.settings.game_name = str(rec.get("name", rec.get("title", "")))
 	shell.settings.rom_game = "" if hack else SpeciesNames.game_of(rec)
 	shell.settings.rom_file = "" if hack or sha1 == "" else shell.library.rom_path(sha1)
-	return shell.settings.with_slot_limits(Settings.unavailable_for(str(rec.get("code", "")), hack, hack_id))
+	return shell.settings.with_slot_limits({})
 
 func _select_rom(sha1: String) -> void:
 	shell.selected_rom = sha1

@@ -212,11 +212,15 @@ const EXTRA_SHARED_VARS = G.vars.extraShared;
 for (const n of [...NOT_SHARED_VARS, ...EXTRA_SHARED_VARS]) {
   if (!vals.has(n)) throw new Error(`the vars list names a var that no longer exists: ${n}`);
 }
+const RIDE_VARS = G.vars.rides ?? []; // own-scene vars a ride sets for the one who takes it
+const ONCE_SHARED_VARS = G.vars.onceShared ?? []; // own-scene vars a published version still shared as story
 const OWN_SCENE_VARS = G.vars.ownScenes ?? []; // per-player states whose scenes are each player's own
 for (const n of OWN_SCENE_VARS) {
   if (!vals.has(n)) throw new Error(`the own-scene vars list names a var that no longer exists: ${n}`);
   if (!NOT_SHARED_VARS.includes(n)) throw new Error(`an own-scene var must be not shared: ${n}`);
 }
+// a boat's own state that is each player's own (G.vars.ferries): which side of the FireRed pier's ticket guard they stand on
+const FERRY_OWN_VARS = (G.vars.ferries ?? []).flatMap((f) => f.state).filter((n) => NOT_SHARED_VARS.includes(n));
 const UNUSED_VAR_RE = new RegExp(G.vars.unused);
 const varPolicy = new Array(VARS_COUNT).fill('0');
 const varNameById = new Map();
@@ -283,6 +287,7 @@ const isSharedVar = (n) => {
 };
 
 const STORY = G.story || {};
+const SAILINGS = new Set(STORY.sailings ?? []); // the specials that carry this player over the sea (FireRed's Seagallop)
 // Every flag name a reader mentions, per flag: the script labels that read it (anything but setflag / clearflag) and the lines of
 // C code and data outside the scripts that name it (a FlagSet / FlagClear is a write). A flag whose readers all lie in the
 // labels one root reaches carries nothing for any other script: a flavour flag.
@@ -342,6 +347,10 @@ function analyse(label, ext = false) {
       if (m && isSharedVar(m[1])) found.vars = true;
       m = line.match(/^(?:setvar|addvar|subvar|copyvar)\s+(VAR_\w+)/);
       if (m && isSharedVar(m[1])) found.varWrite = true;
+      if (m && RIDE_VARS.includes(m[1])) found.ride = true;
+      if (m && FERRY_OWN_VARS.includes(m[1])) found.ferry = true;
+      if (SAILINGS.has(line.match(/^special\s+(\w+)/)?.[1])) found.sails = true;
+      if (/^(?:msgbox|message|applymovement)\b/.test(line)) found.shows = true;
       if (/^(?:dowildbattle|setwildbattle)\b/.test(line)) found.battle = true;
       if (/^warp\w*\b/.test(line)) found.warp = true;
       if (!found.give && /^givemon\b/.test(line)) found.give = l; // the label that gives a Pokemon (story.picks)
@@ -410,6 +419,18 @@ function isService(label, a) {
   return a.flags.every((n) => {
     const r = flagReaders.get(n);
     return (r === undefined || (r !== '*' && [...r].every((l) => a.reach.has(l)))) && actReachable(label, n, true) && actReachable(label, n, false);
+  });
+}
+
+// A sailing: a script that reaches one of the sailing specials and writes nothing of the story but flavour flags (flags no other
+// script reads: "the sailor has seen your ticket"). It takes this player only, so it is each player's own, as a service is. One that
+// also writes a boat's own state (G.vars.ferries: FireRed's pier tiles, whose script is the ticket check of the S.S. Anne until she
+// has left) is the boat's scene, kind 4: shared as any scene until the var of `open` says the boat only sails (lib/coop/lockstep.lua).
+function isSailing(a, b) {
+  if (!b.sails || a.trainer || b.varWrite || b.battle || b.give || !b.flags.length) return false;
+  return b.flags.every((n) => {
+    const r = flagReaders.get(n);
+    return r === undefined || (r !== '*' && [...r].every((l) => b.reach.has(l)));
   });
 }
 
@@ -548,9 +569,10 @@ function leftAfter(map, label, f) {
   return { left: null, ends: set };
 }
 
-// kind 0 = a per-player service or a switch, 1 = trainer, 2 = shared story scene, 3 = a unique legendary's encounter (each player's own battle)
+// kind 0 = a per-player service or a switch, 1 = trainer, 2 = shared story scene, 3 = a unique legendary's encounter (each player's own battle),
+// 4 = a boat's scene that turns into a sailing (isSailing)
 const oneTime = []; // { label, addr, flag, kind }
-const stats = { trainer: 0, story: 0, service: 0, own: 0, noAddr: 0, rematchOnly: 0 };
+const stats = { trainer: 0, story: 0, service: 0, own: 0, boat: 0, noAddr: 0, rematchOnly: 0 };
 const LEGEND_IDS = new Set(LEGEND_FLAGS.map((n) => C(n)));
 const switches = [];
 const goesOn = []; // scenes whose first flag does not end them
@@ -572,6 +594,13 @@ for (const d of readdirSync(mapsDir)) {
       kind = 1; flag = TRAINER_FLAGS_START + C(a.trainer);
     } else if (toggles || isService(label, b)) {
       kind = 0; flag = C(b.flags.find((n) => !/^FLAG_HIDE_/.test(n)) || b.flags[0]);
+    } else if (isSailing(a, b)) {
+      kind = b.ferry ? 4 : 0;
+    } else if (b.ride && !b.flags.length && !b.vars && !b.varWrite) { // a ride (G.vars.rides): whoever asks, alone
+      kind = 0;
+    } else if (b.ferry && !b.flags.length && !b.vars && !b.varWrite) {
+      // a boat's own state and nothing shared: a scene (the ticket check, both show theirs) when it shows something, nobody's when it does not
+      kind = b.shows ? 2 : 0;
     } else if (a.flags.length || a.vars || (STORY.cases && (b.flags.length || b.vars))) {
       const w = a.flags.length || a.vars ? a : b; // the older reading decides the done flag of a row it already found
       kind = 2;
@@ -602,7 +631,7 @@ for (const d of readdirSync(mapsDir)) {
     if (!syms.has(label)) { stats.noAddr++; continue; }
     if (toggles) switches.push(label);
     oneTime.push({ label, addr: sym(label), flag, kind, map: d, object: (map.object_events || []).some((o) => o.script === label), b });
-    if (kind === 1) stats.trainer++; else if (kind === 0) stats.service++; else if (kind === 3) stats.own++; else stats.story++;
+    if (kind === 1) stats.trainer++; else if (kind === 0) stats.service++; else if (kind === 3) stats.own++; else if (kind === 4) stats.boat++; else stats.story++;
   }
 }
 // The exclusive picks (G.story.picks;): sibling story rows on one map, each an object (a ball) whose script
@@ -753,9 +782,37 @@ if (OWN_SCENE_VARS.length) {
   flagsLua += '  },\n  -- per-player states whose map scenes are each player\'s own, never shared (lib/flagpolicy.lua own_var)\n  own_vars = {\n';
   for (const n of OWN_SCENE_VARS) flagsLua += `    ${hex(C(n), 4)}, -- ${n}\n`;
 }
+if (ONCE_SHARED_VARS.length) {
+  flagsLua += '  },\n  -- each player\'s own now, shared story up to 0.1.0-alpha.5 (lib/reunite.lua, against an older build)\n  once_shared = {\n';
+  for (const n of ONCE_SHARED_VARS) flagsLua += `    ${hex(C(n), 4)}, -- ${n}\n`;
+}
+// the boats between two shores: their own state and the maps of each shore but the last (group << 8 | map)
+const mapGroups = JSON.parse(readFileSync(join(mapsDir, 'map_groups.json'), 'utf8'));
+if (G.vars.ferries) {
+  flagsLua += '  },\n  -- boats between two shores: own state (flag and var ids) and the shore of each map, group << 8 | map (lib/flagpolicy.lua apart)\n  ferries = {\n';
+  for (const f of G.vars.ferries) {
+    for (const n of f.state) if (!vals.has(n)) throw new Error(`a ferry names a flag or var that no longer exists: ${n}`);
+    flagsLua += `    { own = {\n${f.state.map((n) => `      [${hex(C(n), 4)}] = true, -- ${n}\n`).join('')}    }, shore = {\n`;
+    f.shores.forEach((re, i) => {
+      const ids = mapGroups.group_order.flatMap((g, gi) => mapGroups[g].flatMap((n, mi) => (f.shores.findIndex((r) => new RegExp(r).test(n)) === i ? [gi << 8 | mi] : [])));
+      if (!ids.length) throw new Error(`a ferry's shore names no map: ${re}`);
+      for (let k = 0; k < ids.length; k += 8) flagsLua += `      ${ids.slice(k, k + 8).map((id) => `[${hex(id, 4)}] = ${i + 1},`).join(' ')}\n`;
+    });
+    flagsLua += '    }';
+    if (f.open) {
+      flagsLua += `, open = { -- once the var holds this, its sailings are each player's own\n`;
+      for (const [n, v] of Object.entries(f.open)) {
+        if (!vals.has(n)) throw new Error(`a ferry names a var that no longer exists: ${n}`);
+        flagsLua += `      [${hex(C(n), 4)}] = ${v}, -- ${n}\n`;
+      }
+      flagsLua += '    }';
+    }
+    flagsLua += ' },\n';
+  }
+}
 flagsLua += '  },\n}\n';
 
-let oneLua = header('One-time scripts: { ROM address, "done" flag (0 = always), type 0=service 1=trainer 2=story 3=legendary }');
+let oneLua = header('One-time scripts: { ROM address, "done" flag (0 = always), type 0=service 1=trainer 2=story 3=legendary' + (stats.boat ? " 4=boat's scene" : '') + ' }');
 oneLua += `-- ${stats.trainer} trainers and ${stats.story} story scripts; sorted by address.\n`;
 oneLua += `return {\n`;
 for (const e of oneTime) oneLua += `  { ${hex(e.addr)}, ${hex(e.flag, 4)}, ${e.kind} }, -- ${e.label}\n`;
@@ -907,8 +964,12 @@ if (G.intro) {
 // the movement-type classes of the NPC sync, by pret's name of each type (tools/npc-classes.mjs)
 const moveTypes = parseMovementTypes(readFileSync(join(pretMaster, 'include/constants/event_object_movement.h'), 'utf8'));
 if (moveTypes.length < 60) throw new Error('event_object_movement.h: too few MOVEMENT_TYPE_ defines');
+const turning = mapGroups.group_order.flatMap((g, gi) => mapGroups[g].flatMap((name, mi) => {
+  const f = join(mapsDir, name, 'scripts.inc');
+  return existsSync(f) && /^\s*moverotatingtileobjects\b/m.test(readFileSync(f, 'utf8')) ? [{ key: `${gi}:${mi}`, name }] : [];
+}));
 const npcLua = renderNpcLua(header('Movement-type classes of the NPC sync'), moveTypes,
-  parseMovementActions(readFileSync(join(pretMaster, 'include/constants/event_object_movement.h'), 'utf8')));
+  parseMovementActions(readFileSync(join(pretMaster, 'include/constants/event_object_movement.h'), 'utf8')), turning);
 
 // tweaks.lua (lib/tweaks.lua, lib/randomizer.lua): what differs from Emerald's rules besides the address (G.tweaks)
 let tweaksLua = null;
@@ -926,6 +987,22 @@ if (G.tweaks) {
   tweaksLua += `  },\n  counts = { ${Object.entries(T.counts).map(([k, v]) => `${k} = ${v}`).join(', ')} },\n`;
   tweaksLua += `  dex = { magic = 0x${T.dex.magic.toString(16).toUpperCase().padStart(2, '0')} },
 `;
+  if (T.dexStory) {
+    const D = T.dexStory;
+    const specials = [...readFileSync(join(pretMaster, 'data/specials.inc'), 'utf8').matchAll(/^\s+def_special\s+(\w+)/gm)].map((m) => m[1]);
+    const slot = (n) => {
+      const i = specials.indexOf(n);
+      if (i < 0) throw new Error(`specials.inc: no ${n}`);
+      return hex(sym('gSpecials') + 4 * i);
+    };
+    const value = (n) => {
+      if (C(n) === undefined) throw new Error(`dexStory: unknown constant ${n}`);
+      return h(C(n));
+    };
+    tweaksLua += `  dexStory = { -- the National Pokedex during a first playthrough: gSpecials slots and the trip's marks\n`;
+    tweaksLua += `    slot = ${slot(D.special)}, orig = ${hex(sym(D.special) | 1)}, none = ${slot(D.none)},\n`;
+    tweaksLua += `    celio = ${value(D.celio)}, trip = ${value(D.trip)}, delivered = { ${D.delivered.map(value).join(', ')} },\n  },\n`;
+  }
   if (T.areas) tweaksLua += `  areas = { off = 0x${T.areas.off.toString(16)} }, -- one encounter per area: bitmap by map section in SaveBlock1's unused area\n`;
   if (T.boss) { // the strongest level of each boss party, from pret's trainer_parties.h
     const src = readFileSync(join(pretMaster, 'src/data/trainer_parties.h'), 'utf8');
@@ -993,6 +1070,6 @@ if (headerPath) out.write(headerPath, h);
 
 const shared = (s) => [...s].filter((c) => c !== '0').length;
 console.log(`flags: ${FLAGS_COUNT} (${shared(flagPolicy.join(''))} shared); vars: ${shared(varPolicy.join(''))} shared of ${VARS_COUNT}`);
-console.log(`one-time: ${stats.trainer} trainers, ${stats.story} story, ${stats.service} services${switches.length ? ` (switches: ${switches.join(', ')})` : ''}, ${stats.own} legendaries${stats.pick ? `, ${stats.pick} in a pick` : ''} (no address: ${stats.noAddr}, rematch only: ${stats.rematchOnly})`);
+console.log(`one-time: ${stats.trainer} trainers, ${stats.story} story, ${stats.service} services${switches.length ? ` (switches: ${switches.join(', ')})` : ''}, ${stats.own} legendaries${stats.boat ? `, ${stats.boat} boat's scenes` : ''}${stats.pick ? `, ${stats.pick} in a pick` : ''} (no address: ${stats.noAddr}, rematch only: ${stats.rematchOnly})`);
 for (const l of goesOn) console.log(`  goes on after its first flag: ${l}`);
 process.exit(out.done(`gen-tables ${G.id}`));

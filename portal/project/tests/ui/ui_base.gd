@@ -259,11 +259,7 @@ func why_games() -> Array:
 	for h in preload("res://rom_hacks.gd").HACKS:
 		if h.get("playable", false) != true:
 			continue
-		var lacks: Array = h.get("lacks", []).duplicate()
-		for fid in Settings.FRLG_ONLY:
-			if not lacks.has(fid) and not (fid == "siblings" and Settings.SIBLINGS_OK.has(str(h.id))):
-				lacks.append(fid)
-		out.append([str(h.id), str(h.code), str(h.id), lacks])
+		out.append([str(h.id), str(h.code), str(h.id), h.get("lacks", []).duplicate()])
 	return out
 
 # A Settings as the portal sets it for a game in a slot (main._unavailable_of)
@@ -273,7 +269,7 @@ func why_settings(g: Array, slot := 1) -> Settings:
 	s.lacks = g[3]
 	s.scopes = Settings.scope_of(g[1], g[2])
 	s.game_name = "Check game"
-	s.unavailable = s.with_slot_limits(Settings.unavailable_for(g[1], g[2] != "", g[2]))
+	s.unavailable = s.with_slot_limits({})
 	return s
 
 # What the client receives for an option, wherever it sits in the message
@@ -474,15 +470,26 @@ func beta_scope_checks() -> void:
 	ok("beta_offers_extreme_plus_where_the_game_has_it", not BetaScope.hides_option("ai_plus") and not s.is_hidden("ai_plus") and em_b.is_listed("ai_plus") and em_b.plus_scope("ai_level") == "extreme_plus"
 		and em_b.level_gets("ai_level", "extreme") == "extreme" and not em_lacks.is_listed("ai_plus") and em_lacks.plus_scope("ai_level") == "" and rr_b.is_listed("ai_plus") and rr_b.plus_scope("ai_level") == "extreme_plus_cfru" and rr_b.level_gets("ai_level", "extreme") == "extreme" and rr_b.level_gets("ai_cat_gym", "extreme") == "original",
 		"%s %s" % [em_b.plus_scope("ai_level"), rr_b.plus_scope("ai_level")])
-	# The mod's own randomizer is offered on the original games (automated end to end) and hidden on every ROM hack
+	# The mod's own randomizer is offered on the original games and on Radical Red (automated end to end), and hidden on any other ROM
+	# hack. On Radical Red, which has one of its own, "Our randomizer" comes off and only the options its data runs are offered
 	var g_fr: Array = why_games().filter(func(x): return x[0] == "frlg")[0]
 	var fr_b := why_settings(g_fr)
 	var rnd_ids: Array = s.catalog.filter(func(e): return Settings.is_rnd(e.id)).map(func(e): return e.id)
-	var hacked_hidden := true
-	for id: String in rnd_ids:
-		hacked_hidden = hacked_hidden and rr_b.is_hidden(id) and not rr_b.is_listed(id)
-	ok("beta_hides_every_own_randomizer_key_on_a_hack", rnd_ids.size() > 10 and hacked_hidden and rr_b.on_hack() and BetaScope.hides_option("rnd_ours", true) and BetaScope.hides_option("rnd_wild", true)
-		and not rr_b.ours_offered() and not rr_b.randomizer_stand_in() and rr_b.for_client().rules.get("rnd_ours") == "off", str(rnd_ids.size()))
+	var rr_runs: Array = rnd_ids.filter(func(id): return not rr_b.lacks.has(id))
+	ok("beta_offers_the_randomizer_on_radical_red", rr_runs.size() > 10 and rr_runs.all(func(id): return not rr_b.is_hidden(id) and rr_b.is_listed(id))
+		and rnd_ids.filter(func(id): return rr_b.lacks.has(id)).all(func(id): return rr_b.is_hidden(id)) and rr_b.on_hack() and rr_b.ours_offered() and rr_b.randomizer_stand_in()
+		and rr_b.values.rnd_ours == "off" and rr_b.for_client().rules.get("rnd_ours") == "off", str(rr_runs.size()))
+	ok("beta_hides_the_randomizer_on_other_hacks", BetaScope.hides_option("rnd_ours", true) and BetaScope.hides_option("rnd_wild", true, "no_such_hack")
+		and not BetaScope.hides_option("rnd_wild", true, "rr41"))
+	# the new-game wizard: the slot starts with the mod's randomizer off, so no randomizer-only profile is listed there
+	var wizard = SlotScreenForLang.new()
+	wizard.settings = rr_b
+	var rr_templates: Array = wizard._templates().map(func(p): return p.id)
+	wizard.settings = fr_b
+	var fr_templates: Array = wizard._templates().map(func(p): return p.id)
+	wizard.free()
+	ok("beta_wizard_lists_randomizer_profiles_only_where_they_act", not rr_templates.has("randomlocke") and not rr_templates.has("soul_link_random") and fr_templates.has("randomlocke") and fr_templates.has("soul_link_random")
+		and rr_templates.has("nuzlocke"), "%s | %s" % [rr_templates, fr_templates])
 	var originals_show := true
 	for t in [em_b, fr_b]:
 		for id: String in rnd_ids:

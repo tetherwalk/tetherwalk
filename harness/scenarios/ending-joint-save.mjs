@@ -13,7 +13,7 @@
 import { Duo } from '../lib/duo.mjs';
 import { KEY, LOCAL } from '../lib/emu.mjs';
 import { join } from 'node:path';
-import { pos, posStr, giveOwn, flag, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
+import { pos, posStr, giveOwn, flag, setVar, PLAYER_PARTY_COUNT } from '../lib/game.mjs';
 import { REC, PLACE, sym, flagId } from '../lib/addr.mjs';
 import { Bot, look, TICK } from '../lib/bot.mjs';
 import { luaErrors } from '../lib/invariants.mjs';
@@ -47,7 +47,7 @@ export default async function (t, states) {
   try {
     if (!trio) await d.connect();
     const all = d.all, last = fault === 'host' ? d.A : all.at(-1), from = all.map((e) => e.logs.length);
-    for (const e of all) { await applyPre(e, plan); await giveOwn(e, STRONG); }
+    for (const e of all) { await applyPre(e, plan); await setVar(e, FIRERED ? 0x68 : 0x9C, 4); await giveOwn(e, STRONG); } // past the four members, as a League won
     for (const e of [...all].reverse()) await teleport(d, e, HOME.group, HOME.map, HOME.x, HOME.y);
     await d.until(async () => (await Promise.all(all.map(free))).every(Boolean), { max: 1200 });
     const first = await saveFromMenu(d, d.A), n0 = await joint(d.A), size = await Promise.all(all.map((e) => e.r8(PLAYER_PARTY_COUNT)));

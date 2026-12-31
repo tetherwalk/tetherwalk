@@ -293,6 +293,8 @@ const notSharedVars = [ // per-player states, minigames or unrelated to the stor
   'VAR_SAFARI_ZONE_STATE', 'VAR_CYCLING_CHALLENGE_STATE', 'VAR_LILYCOVE_CONTEST_LOBBY_STATE',
   'VAR_DEX_UPGRADE_JOHTO_STARTER_STATE', 'VAR_FOSSIL_RESURRECTION_STATE', 'VAR_CABLE_CLUB_TUTORIAL_STATE',
   'VAR_TRICK_HOUSE_ENTRANCE_STATE', 'VAR_TRICK_HOUSE_BEING_WATCHED_STATE', 'VAR_REGISTER_BIRCH_STATE',
+  'VAR_SLATEPORT_MUSEUM_1F_STATE', // paid at the museum's counter on this visit: each player's own ticket (tools/latch-scan.mjs)
+  'VAR_CABLE_CAR_STATION_STATE', // which way this player rides (see rideVars)
   'VAR_BIRCH_STATE', // where Birch stands to rate the Pokédex: each game's own clock turns it a day at a time
 ];
 // written by a building's arrival script from this save's own state or as a map mark: synced, the arrival counted as story and a
@@ -324,12 +326,33 @@ const flagPolicy = {
 const ownSceneVars = [
   'VAR_CONTEST_HALL_STATE', 'VAR_LILYCOVE_CONTEST_LOBBY_STATE',
   'VAR_TRICK_HOUSE_ENTRANCE_STATE', 'VAR_TRICK_HOUSE_BEING_WATCHED_STATE',
-  'VAR_CABLE_CLUB_TUTORIAL_STATE',
+  'VAR_CABLE_CLUB_TUTORIAL_STATE', 'VAR_CABLE_CAR_STATION_STATE',
+];
+// The travel state of a ride that anybody takes at any time: set on boarding, back to 0 on the walk out at the other end. Shared, the
+// attendant was a story scene and served nobody whose partner was elsewhere, and the cable car is the one way back up to Lavaridge.
+// A script that writes one of these and nothing shared is kind 0 in the one-time table: never held, never in lock-step.
+const rideVars = ['VAR_CABLE_CAR_STATION_STATE'];
+// The boats that are the one way between two shores. Held for a partner over the sea, neither of the two could ever cross: with a
+// partner on another shore, a script that writes nothing of the shared story but the boat's own state runs for whoever asks, alone.
+// shores: regexes on the map's name, the first that fits; a map none fits is the last shore. lua/data/flags.lua `ferries`,
+// lib/flagpolicy.lua `apart`, lib/coop/lockstep.lua.
+const ferries = [
+  { // Mr. Briney's: Route 104, Dewford and Slateport's side, until Surf
+    state: ['VAR_BOARD_BRINEY_BOAT_STATE', 'FLAG_HIDE_ROUTE_104_MR_BRINEY', 'FLAG_HIDE_BRINEYS_HOUSE_MR_BRINEY', 'FLAG_HIDE_BRINEYS_HOUSE_PEEKO',
+      'FLAG_HIDE_MR_BRINEY_DEWFORD_TOWN', 'FLAG_HIDE_ROUTE_109_MR_BRINEY', 'FLAG_HIDE_ROUTE_104_MR_BRINEY_BOAT',
+      'FLAG_HIDE_MR_BRINEY_BOAT_DEWFORD_TOWN', 'FLAG_HIDE_ROUTE_109_MR_BRINEY_BOAT'],
+    shores: [String.raw`^(LittlerootTown|OldaleTown|PetalburgCity|PetalburgWoods|RustboroCity|RusturfTunnel|Route(101|102|103|104|115|116))(_|$)`,
+      String.raw`^(DewfordTown|GraniteCave|Route(106|107))(_|$)`],
+  },
+  { // the S.S. Tidal: whoever is aboard, and everybody else
+    state: ['VAR_SS_TIDAL_STATE', 'FLAG_HIDE_SS_TIDAL_ROOMS_SNATCH_GIVER'],
+    shores: ['^SSTidal(Corridor|LowerDeck|Rooms)$'],
+  },
 ];
 const varPolicy = {
   count: 0x100,     // 0x4000-0x40FF, the range saved in SaveBlock1 (feasibility section 2)
   tempCount: 0x10,  // vars below this index are temporary
-  shared: String.raw`_STATE(_\d)?$`, notShared: notSharedVars, ownScenes: ownSceneVars, extraShared: ['VAR_SCOTT_PETALBURG_ENCOUNTER', 'VAR_WHICH_FOSSIL_REVIVED'],
+  shared: String.raw`_STATE(_\d)?$`, notShared: notSharedVars, ownScenes: ownSceneVars, rides: rideVars, onceShared: [...rideVars, 'VAR_SLATEPORT_MUSEUM_1F_STATE'], ferries, extraShared: ['VAR_SCOTT_PETALBURG_ENCOUNTER', 'VAR_WHICH_FOSSIL_REVIVED'],
   unused: '_UNUSED|^VAR_UNUSED',  // never synced
 };
 
@@ -459,6 +482,10 @@ const config = {
     ['MT_FACE_LEFT', 'MOVEMENT_TYPE_FACE_LEFT'],
     ['MT_FACE_RIGHT', 'MOVEMENT_TYPE_FACE_RIGHT'],
     ['BADGE1_FLAG', 'FLAG_BADGE01_GET'],
+    // the fifth Leader fights only when his gym's counter says four badges (lua/lib/gamerules.lua _fifth_gym): 2 from Wally's lesson, 1 more
+    // from each of the first four Leaders' scripts, 7 once he is beaten; and what the fourth badge's script opens
+    ['GYM5_VAR', 'VAR_PETALBURG_GYM_STATE'], ['GYM5_BEATEN', 'FLAG_DEFEATED_PETALBURG_GYM'],
+    ['GYM5_HIDE_GUIDE', 'FLAG_HIDE_PETALBURG_GYM_GREETER'], ['GYM5_MART', 'FLAG_PETALBURG_MART_EXPANDED_ITEMS'],
     ['BT_DOUBLE', 'BATTLE_TYPE_DOUBLE'],
     ['BT_LINK', 'BATTLE_TYPE_LINK'],
     ['BT_TRAINER', 'BATTLE_TYPE_TRAINER'],

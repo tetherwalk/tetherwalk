@@ -6,12 +6,13 @@
 import { tradeDuo, SHINY, ZIG, FILLER } from './pair-trade.mjs';
 import { saveFromMenu, synced } from './joint-save.mjs';
 import { sym } from '../lib/addr.mjs';
+import { msgAny, msgRe } from '../lib/msg.mjs';
 
 export const title = 'joint save: the guest\'s START > SAVE ends with the game\'s "saved" message, not its save error';
 export const unlocked = true;
 
 const STRVAR4 = sym('gStringVar4');
-// Gen 3 characters, enough to read the save messages (an unknown one shows as '?')
+// Gen 3 characters, enough to read the save messages (an unknown one shows as '~')
 const dec = (b) => {
   let s = '';
   for (const c of b) {
@@ -22,6 +23,10 @@ const dec = (b) => {
   }
   return s;
 };
+
+// The game's two messages in the ROM's language, as `dec` reads them (an accented letter is a '~')
+const asRead = (re) => new RegExp(re.source.replace(/[^\x00-\x7f]/g, '~'), 'i');
+const SAVED = asRead(msgRe('save.saved')), NOT_SAVED = asRead(msgAny(['save.error'], ['error', 'erreur', 'fehler', 'problem']));
 
 // Runs `save` while sampling the text the game prints; returns the distinct texts seen, in order
 async function watched(d, e, save) {
@@ -45,7 +50,7 @@ export default async function (t, states) {
       const joined = seen.join(' | ');
       t.note(`${e.name} saves: ${JSON.stringify(r)}; texts: ${joined}`);
       t.check(`(${k}) ${e.name}'s START > SAVE shows "saved" and no save error`,
-        r.asked && r.frames >= 0 && /saved the game/i.test(joined) && !/error|not saved|problem/i.test(joined), joined);
+        r.asked && r.frames >= 0 && SAVED.test(joined) && !NOT_SAVED.test(joined), joined);
     }
   } finally { await d.close(); }
 }

@@ -82,21 +82,25 @@ local function is_bike(id) return IS_BIKE[id] == true end
 --- a fossil...): also for the partner, except the bikes (each keeps their own). Gift Pokémon and eggs: both
 --- players, each their own. own: the species the starter scripts give while rnd_starters is on (lib/randomizer.lua starter_gifts), each
 --- player's own pick like the original starters in OWN_CHOICE_MON (the table is static, so a randomized starter must not be shared).
---- once: the one-time gift of the map it was given on (M.once_at), sent as `o`.
+--- once: the one-time gift of the map it was given on (M.once_at), sent as `o`. sold: a Pokemon the player buys as often as they
+--- pay (lib/guide.lua sold_again): the buyer's alone, as the items bought are.
 ---@param e table gift event
 ---@param own table<integer,boolean>?
 ---@param once integer?
+---@param sold boolean?
+---@param won boolean? the giver's script goes on after a trainer battle both players won (Coop.won_script)
 ---@return table? msg
-function M.share(e, own, once)
+function M.share(e, own, once, sold, won)
   if (e.kind == G.ADD or e.kind == G.REMOVE) and OWN_ITEM[e.id] then return nil end
   local function own_pick(id) return OWN_CHOICE_MON[id] or (own ~= nil and own[id] == true) end
   if e.kind == G.ADD then
     if e.pocket == K.POCKET_KEY_ITEMS or is_hm(e.id) then return { t = "gf", k = G.ADD, i = e.id, n = e.n, u = true } end
     if LEADER_TM[e.id] then return { t = "gf", k = G.ADD, i = e.id, n = e.n } end
+    if won then return { t = "gf", k = G.ADD, i = e.id, n = e.n, w = true } end
   elseif e.kind == G.REMOVE then
     if e.pocket == K.POCKET_KEY_ITEMS and not is_bike(e.id) then return { t = "gf", k = G.REMOVE, i = e.id, n = e.n } end
   elseif e.kind == G.MON then
-    if not own_pick(e.id) then return { t = "gf", k = G.MON, i = e.id, n = e.n, h = e.item, o = once } end
+    if not own_pick(e.id) and (once or not sold) then return { t = "gf", k = G.MON, i = e.id, n = e.n, h = e.item, o = once } end
   elseif e.kind == G.CUSTOM then
     -- a hack's own give command (a custom give command): the partner's copy carries every field the hack chose
     if not own_pick(e.id) then

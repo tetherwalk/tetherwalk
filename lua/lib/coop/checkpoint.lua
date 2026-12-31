@@ -185,11 +185,14 @@ function Coop:_rom_crc()
 end
 
 --- Adds this player's build and ROM to `msg`: b = the build's key (lib/build.lua), bn = the export's number, r = the ROM's sha1
---- (the portal's; absent in the bench), rc = the ROM's CRC32 (the emulator's).
+--- (the portal's; absent in the bench), rc = the ROM's CRC32 (the emulator's), and lg with two languages chosen (lib/coop/langs.lua).
 ---@param msg table
 ---@return table msg the same table
 function Coop:_with_ident(msg)
   msg.b, msg.bn, msg.r, msg.rc = self.build_key or build.key(), build.info.build, build.info.rom, self:_rom_crc()
+  local lg = self:_lang_ident()
+  msg.lg = lg
+  if lg and self.trio and self.lg_on then lg.on, lg.w, msg.rc = true, self.lg_hold, "2:" .. msg.rc end -- lib/coop/langs.lua
   return msg
 end
 
@@ -197,32 +200,41 @@ end
 --- The result is nil (the same), "rom" (another game or dump: nothing of theirs is taken), "cfg" (another run) or "build"
 --- (another version of the mod, or one before builds carried an identity: the pair plays on, with no checkpoint across builds).
 --- Both players see the notice once per partner and per change.
----@param msg table the partner's message carrying b, bn, r and rc (and dg and dl on "hi")
+---@param msg table the partner's message carrying b, bn, r, rc and lg (and dg and dl on "hi")
 ---@return boolean ok false only for another ROM
 function Coop:_peer_ident(msg)
-  local mine_r = build.info.rom
-  local their_r = type(msg.r) == "string" and msg.r or nil
-  local bad
-  -- the file the portal picked, and the image the emulator runs (a ROM hack's patched image differs from its base)
-  if (mine_r and their_r and mine_r ~= their_r)
-    or (type(msg.rc) == "string" and msg.rc ~= "-" and self:_rom_crc() ~= "-" and msg.rc ~= self.rom_crc) then
-    bad = "rom"
-  end
   if msg.t == "hi" then -- only "hi" tells the run; kl, kp and kn keep the last one
     local v = int(msg.dg)
     self.peer_dg = v and v >= 0 and v <= 0xFFFFFFFF and { value = v, late = msg.dl == true } or nil
   end
-  self.peer_b = msg.b
-  self.peer_bbad = msg.b ~= (self.build_key or build.key()) and "build" or nil
-  if not bad and self:_cfg_differs() then bad = "cfg" end
-  bad = bad or self.peer_bbad
+  self.peer_said = { b = msg.b, r = msg.r, rc = msg.rc, lg = msg.lg }
+  self.lg_weighing = true -- two languages is decided first; the weighing below is the one that counts
+  self:_lang_apply()
+  self.lg_weighing = nil
   local bn = math.tointeger(msg.bn)
   if bn ~= self.peer_bn then self.peer_bn = bn; self.cp_rev = self.cp_rev + 1 end -- the portal's status line carries it (saves_view.pb)
-  self:_set_peer_bad(bad, tostring(their_r or msg.rc))
+  local bad = self:_peer_weigh()
   -- the first "hi" after a refusal ended: the partner takes messages again, so this game says hello once more (what it sent
   -- while the partner still refused, its rules among them, was dropped there)
   if self.cfg_rehello and msg.t == "hi" and bad ~= "rom" and bad ~= "cfg" then self.cfg_rehello = nil; self:_hello() end
   return bad ~= "rom"
+end
+
+--- What the partner is to this game, from the identity it told last (peer_said).
+---@return string? bad
+function Coop:_peer_weigh()
+  local said, mine = self.peer_said, self.build_key or build.key()
+  local other = self:_rom_differs(said)
+  -- the partner of two languages: its ROM differs and so does its build's key, which was compared as lg.k instead
+  local two = other and self.lg_on == true
+  if two then self.peer_b = mine else self.peer_b = said.b end
+  self.peer_bbad = self.peer_b ~= mine and "build" or nil
+  local bad
+  if other and not two then bad = "rom" elseif self:_cfg_differs() then bad = "cfg" else bad = self.peer_bbad end
+  -- the option switched off or another file, mid-session: what was under way with the partner ends
+  if bad == "rom" and self.peer_bad ~= "rom" then self:_pair_lost("the partner cannot play on") end
+  self:_set_peer_bad(bad, tostring(type(said.r) == "string" and said.r or said.rc))
+  return bad
 end
 
 --- Whether the two games are in different runs: two games that both started, as different runs (their RUN1 digests,
@@ -252,7 +264,7 @@ function Coop:_set_peer_bad(bad, theirs)
   self.cp_rev = self.cp_rev + 1
   self.rules_rev = self.rules_rev + 1 -- the status line's settings.peer_cfg
   if bad == "rom" or bad == "cfg" then self.remote, self.peer_hi, self.peer_sc, self.seen = nil, nil, nil, nil end -- what came before it
-  if was == "cfg" and bad ~= "rom" and not self.trio and self:_partner_ok() then -- the same run again: together as at a join (a trio: per seat, Coop:_trio_ident)
+  if (was == "cfg" or was == "rom") and bad ~= "rom" and not self.trio and self:_partner_ok() then -- the same run again: together as at a join (a trio: per seat, Coop:_trio_ident)
     self:_hello()
     self.cfg_rehello = true -- and again at the partner's next "hi" (Coop:_peer_ident)
   end
@@ -647,7 +659,7 @@ end
 --- progress, a lost battle's pending go-back, an open starter card.
 function Coop:_cp_forget_load()
   self.step_peer, self.step_seat, self.step_end, self.step_done, self.step_lost = {}, {}, {}, nil, nil
-  self.pick, self.ppark = nil, nil
+  self.pick, self.ppark, self.park_heard = nil, nil, nil
   for _, st in pairs(self.pgs or {}) do st.pick, st.ppark = nil, nil end
   self.extras:forget_orders() -- a heal, repel or item asked for in that game
   if self.cp_solo_want then self.cp_solo_want, self.cp_rev = nil, self.cp_rev + 1 end -- a "Save now" asked in that game
@@ -664,10 +676,10 @@ function Coop:_cp_forget()
   self.pb_request, self.pb_retry_at, self.pb_fallback, self.pb_release, self.duel_go = nil, nil, false, false, nil
   self.pb_continue, self.ask_held = false, false
   self.bp, self.bp_mine = nil, nil
-  self.second, self.won_wait = nil, nil -- a wild Pokemon and trainers of the game left behind
+  self.second, self.won_wait, self.champion_won = nil, nil, nil -- a wild Pokemon and trainers of the game left behind
   self.pair.owed = {} -- and evolutions of levels undone: sent now, one would share the mailbox with the go-back's message
-  self.scene, self.ls_out, self.ls_in, self.ls_again, self.cancel_ls, self.holding = nil, nil, nil, nil, false, false
-  self.follow, self.lead, self.wait, self.follow_in, self.back, self.cont = nil, nil, nil, nil, nil, nil
+  self.scene, self.ls_out, self.ls_in, self.ls_again, self.ls_solo, self.cancel_ls, self.holding = nil, nil, nil, nil, nil, false, false
+  self.follow, self.lead, self.wait, self.follow_in, self.back, self.cont, self.rb_off = nil, nil, nil, nil, nil, nil, nil
   self.sb_gave = nil
   self.flags_held, self.ql_held = {}, {} -- the partner's story writes not applied yet: they belong to the game left behind
   self.invite_out, self.invite_in, self.invite_next, self.at_map, self.calm, self.loaded_at = nil, nil, nil, nil, nil, nil
@@ -678,6 +690,7 @@ function Coop:_cp_forget()
   self.screen.peer, self.screen.mode, self.screen.host, self.screen.conflict = sc.peer, sc.mode, sc.host, sc.conflict
   self.screen.at, self.screen.peer_lm = sc.at, sc.peer_lm
   self.screen.saved = sc.saved
+  self.screen.langs, self.screen.pos = sc.langs, sc.pos -- two languages: not set again, which would forget what came meanwhile
   self.ts_sent, self.sync, self.state_due, self.last_sent, self.pending_state = nil, flagsync.new(), true, nil, nil
   self.cp_was_scene = false
   if self.keys_added ~= 0 and self.env.keys then self.env.keys.clear(self.keys_added) end
@@ -733,9 +746,10 @@ end
 ---@param probe? boolean
 ---@param manual? boolean
 ---@param only? boolean a trio: this game alone loads, the other two did before
+---@param lives? table a trio's guest: each seat's game when the load was asked
 ---@return boolean ok
 ---@return string? why "refused" (of another build and refused here, the notice given), "broken" (of this build, refused, the notice given); anything else: nothing changed
-function Coop:_cp_do_load(id, label, probe, manual, only)
+function Coop:_cp_do_load(id, label, probe, manual, only, lives)
   local env, cp = self.env, self.cp
   local e = self:_cp_entry(id)
   local how = (e and e.x) and "refuse" or build.classify(e and e.fp)
@@ -810,6 +824,14 @@ function Coop:_cp_do_load(id, label, probe, manual, only)
   if self.peers then self:_trio_forget_peers(only) end -- every game of the trio is a new one
   local x = self.cp_expect or {}
   x.till, x.armed, x.loaded = self.frame + M.CP_EXPECT, true, true
+  -- What a partner's game told of its puzzle pieces stays when its loaded game was already heard (it loads first: a guest), and
+  -- goes when it was the game left behind (Coop:_on_hi). `only`: the others had loaded before this one
+  if not only then
+    for s in pairs(self.pieces or {}) do
+      local newer = lives and self.peers[s] and self.peers[s].cp_life ~= lives[s]
+      if not (x.peer or x.got and x.got[s] or newer) then self:_pieces_drop(s) end
+    end
+  end
   self.cp_expect = self.in_room and self.partner_present and x or nil
   self:_art()
   local p = checkpoint.pair_of(id)
@@ -909,6 +931,11 @@ function Coop:_cp_on_msg(t, msg)
     if ok then
       local from = M.label_is_key(msg.fk) and msg.fk or type(msg.from) == "string" and logline.clip(msg.from, 60) or "some"
       self.cp_load_now, self.cp_mine = { id = id, label = from, ack = true, man = msg.m == true, only = self.trio and int(msg.to) == self.seat }, nil
+      -- a trio: the other guest may load first, and its new game be heard before this load (Coop:_cp_do_load)
+      for s, p in pairs(self.peers or {}) do
+        self.cp_load_now.lives = self.cp_load_now.lives or {}
+        self.cp_load_now.lives[s] = p.cp_life
+      end
       self.cp_rev = self.cp_rev + 1
     else
       if why == "busy" then self:_ff_asked() end
@@ -971,7 +998,7 @@ function Coop:_cp_tick()
   local now = self.cp_load_now
   if now then
     self.cp_load_now = nil
-    local ok, why = self:_cp_do_load(now.id, now.label, nil, now.man, now.only)
+    local ok, why = self:_cp_do_load(now.id, now.label, nil, now.man, now.only, now.lives)
     if ok and now.mark then cp:mark_alone() end -- the player's choice of this game: a rejoin does not load the pair's over it
     if now.ack then
       self:send({ t = "kd", id = now.id, ok = ok, why = not ok and ((why == "refused" or why == "broken") and why or "the load failed") or nil })

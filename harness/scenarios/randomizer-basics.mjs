@@ -68,10 +68,14 @@ const digests = async (e) => JSON.parse(await e.lua(`local tw = require("lib.twe
 const table = (s) => s.slice(0, s.lastIndexOf(':')); // without the "kept" mark
 const kept = (s) => s.endsWith(':1');
 
-// The species of the route pair (PLACE.pair: Calvin + Rick, Ben + Colton) as the ROM file has them, in party order
+// Which trainer of the pair fills which half of the enemy party: on CFRU's engine (the gated games) slots 0-2 are trainer B's and 3-5
+// trainer A's, each with the battler it stands on (patches/games/frlg.c build_enemy_party, FR_HALF)
+const bySlot = (a, b) => (OURS ? [b, a] : [a, b]);
+
+// The species of the route pair (PLACE.pair: Calvin + Rick, Ben + Colton) as the ROM file has them, in the enemy party's slot order
 function opponentsOf(rom) {
   const out = [];
-  for (const id of [PLACE.pair.a, PLACE.pair.b]) {
+  for (const id of bySlot(PLACE.pair.a, PLACE.pair.b)) {
     const t = A.gTrainers + id * TL.bytes - 0x08000000, size = poolOf(rom[t + TL.n], rom[t + (K.TRAINER_POOL_AT ?? 0)]), party = rom.readUInt32LE(t + TL.party) - 0x08000000, stride = TL.stride(rom[t]);
     for (let k = 0; k < size; k++) out.push(rom.readUInt16LE(party + k * stride + TL.species));
   }
@@ -121,6 +125,7 @@ const opponents = (e) => e.lua(`local mon_ = require("lib.mon"); local m = coop.
     if mon_.has(mon) then got[#got + 1] = tostring(mon_.species(mon)) end
   end
   local ids = { coop.client.box:u16("PB_OPP_A"), coop.client.box:u16("PB_OPP_B") }
+  if ${OURS} then ids = { ids[2], ids[1] } end -- slot order (bySlot)
   for _, id in ipairs(ids) do
     local t = ${A.gTrainers} + id * ${TL.bytes}
     local party, stride = m.read32(t + ${TL.party}), ${PK ? PK[4] : 'm.read8(t) & 1 == 1 and 16 or 8'}

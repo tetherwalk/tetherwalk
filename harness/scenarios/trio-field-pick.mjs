@@ -4,6 +4,7 @@
 // the Fighting Dojo's Hitmonlee and Hitmonchan. There is nothing "left over" for a third player there: the first two take
 // one each (as in a duo) and the third takes the one they want of the two.
 // Pass = the three get control back with the choice closed; A has the first one, B the second, C the one it asked for, nobody has two.
+// (3) the fossils again with C south of the two, who wait on the only tiles below the fossils: C walks there by keys, through A.
 // Invented memory setup, as frlg-fossil-pick's: new games with a level 100 lead and a Repel, warped next to the objects.
 import { flag, setVar, setFlag, bagCount, partyMon, givePokemon, pos, posStr, warpVia } from '../lib/game.mjs';
 import { A as ADDR, PLACE, K } from '../lib/addr.mjs';
@@ -43,14 +44,44 @@ export async function setup(t, d, P, at) {
   for (const i of [0, 1, 2]) await face(d, d.all[i], at[i]);
 }
 
-/** One pick by each of the three, as run's options say. */
-export async function round(t, d, P, what, { take, order = [0, 1, 2], cut = -1, label = '' }) {
+const parked = (e, from) => e.logs.slice(from).some((l) => /field pick: parked/.test(l));
+
+// `e` walks by held keys to tile [x, y] and turns to dir, the three games running (the others are waiting); false where it stops short
+async function walk(d, e, [x, y, dir]) {
+  for (let i = 0; i < 12; i++) {
+    const p = await pos(e);
+    if (p.x === x && p.y === y) break;
+    await e.keys(KEY[p.y < y ? 'DOWN' : p.y > y ? 'UP' : p.x < x ? 'RIGHT' : 'LEFT']); await d.step(17); await e.keys(0); await d.step(3);
+  }
+  const p = await pos(e);
+  if (p.x !== x || p.y !== y) return false;
+  await d.step(24);
+  await e.press(KEY[dir], 6, 10);
+  return true;
+}
+
+/** One pick by each of the three, as run's options say. walkTo: seat C walks there (walkTo = its tile and facing) only once
+ * the two before it are waiting. */
+export async function round(t, d, P, what, { take, order = [0, 1, 2], cut = -1, label = '', walkTo }) {
   const name = `${label}${P.names.join(' / ')}`;
   const from = d.all.map((e) => e.logs.length);
   const said = [];
   // one after the other: each talks to its object and says YES until the yes/no is gone
   for (const i of order) {
     const e = d.all[i];
+    if (walkTo && i === 2) {
+      // the two read their "obtained" messages through to the wait
+      let both = false;
+      for (let k = 0; k < 30 && !both; k++) {
+        both = parked(d.A, from[0]) && parked(d.B, from[1]);
+        for (const [j, x] of [d.A, d.B].entries()) if (!parked(x, from[j])) await x.press(KEY.A, 4, 4);
+        await d.step(30);
+      }
+      await d.step(1500); // past the repeats of the waiting ones' word: they are still waiting
+      const there = await walk(d, e, walkTo);
+      t.check(`${name}: ${e.name} walks up to its object past the two that wait`, both && there, `both parked ${both}; ${e.name} at ${posStr(await pos(e))}, wants (${walkTo[0]},${walkTo[1]})`);
+      if (!there) break;
+    }
     let open = -1;
     for (let k = 0; k < (cut < 0 ? 1 : 6) && open < 0; k++) {
       await e.press(KEY.A, 4, 4);
@@ -105,4 +136,7 @@ export default async function (t, states) {
   const { fossils: [F, f], dojo: [D, j] } = picks();
   await run(t, states.littleroot, F, f, { take: [0, 1, 0], at: [F.a[0], F.b[1], F.b[0]] });
   await run(t, states.littleroot, D, j, { take: [0, 1, 1], at: [D.a[0], D.b[1], D.a[1]] });
+  // two tiles below the first object, under the tile A waits on
+  const south = [F.a[0][0], F.a[0][1] + 2, 'UP'];
+  await run(t, states.littleroot, F, f, { take: [0, 1, 0], at: [F.a[0], F.a[1], south], walkTo: F.a[0], label: 'from the south: ' });
 }

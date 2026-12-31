@@ -7,6 +7,7 @@
 
 extends RefCounted
 
+const GameLanguage := preload("res://game_language.gd")
 const ChoiceDialog := preload("res://choice_dialog.gd")
 const CrashLog := preload("res://crash_log.gd")
 const HackCfg := preload("res://hack_cfg.gd")
@@ -328,6 +329,7 @@ func _open_join(resume := {}, plan := {}) -> void:
 	s.cannot_play = shell.play_ctl._cannot_play
 	shell.play_ctl._wire_join(s)
 	s.prepare_join = _prepare_join
+	s.language_pick = func(info: Dictionary, have: Array) -> Dictionary: return _language_pick(info, have)
 	var pair: Variant = shell.cfg.get_value("portal", "local_pair", {})
 	s.setup(shell.play_ctl.start_relay, func(info: Dictionary): shell.local_info = info, str(shell.cfg.get_value("portal", "local_server", Settings.server(shell.cfg))), null, Callable(),
 		pair if pair is Dictionary else {}, shell.play_ctl._remember_pairing)
@@ -383,6 +385,11 @@ func _prepare_join(info: Dictionary, then: Callable) -> void:
 		then.call()
 		return
 	var sha1 := _sha1_of_game(game)
+	var pick := {} if info.get("card", false) == true else _language_pick(info, _playable()) # a Continue's copy is its card's
+	if pick.has("sha1"): # the same game in this player's language: the join goes on as a join of that copy
+		sha1 = str(pick.sha1)
+		info["game"] = sha1
+		game = sha1
 	var mods = shell.roms_ctl.modified
 	if sha1 == "" and mods.lib.on_trial(game): # here, but not yet accepted to play together
 		mods._ask_trial(game, func(_s): _prepare_join(info, then))
@@ -407,6 +414,39 @@ func _prepare_join(info: Dictionary, then: Callable) -> void:
 		then.call())
 	shell.screens.push(ng, ng.request_back)
 	shell.add_child(ng)
+
+## Settings > My game > Each player in their own language
+func _own_language() -> bool:
+	return shell.settings.values.get("own_language", false) == true
+
+## The games of the library that can be played as they are
+func _playable() -> Array:
+	return shell.library.list().map(func(r: Dictionary) -> String: return str(r.sha1)).filter(func(s: String) -> bool: return shell.lobby_ctl._missing_of(s) == "")
+
+## GameLanguage.join_copy for what a code, a QR, a beacon or an invitation said of the host (`info`: game, own, pair, name). Tried
+## first: the copies that hold this pair's save file, then the game chosen here.
+func _language_pick(info: Dictionary, have: Array) -> Dictionary:
+	var mine := _own_language()
+	var theirs: bool = info.get("own", false) == true
+	var prefer: Array = _holders(info, have) if mine and theirs else [] # join_copy reads the order only with both on
+	prefer.append(shell.selected_rom)
+	return GameLanguage.join_copy(str(info.get("game", "")), have, mine, theirs, prefer)
+
+## The copies of `have` whose save file a join of this host resolves (join_game.gd resolve_slot), the one the player means first: a
+## save file with the pair id before one only the partner's name knows (older than pair ids), then the game chosen here, then the one
+## last played.
+func _holders(info: Dictionary, have: Array) -> Array:
+	var store: SlotStore = shell.roms_ctl._slot_store()
+	var pair := JoinGame.clean_pair(str(info.get("pair", "")))
+	var rank := {}
+	for s: String in have:
+		var n := JoinGame.resolve_slot(store, shell.cfg, s, info)
+		if n > 0:
+			var rec := store.get_slot(s, n, shell.cfg)
+			rank[s] = [int(pair != "" and str(rec.get("pair", "")) == pair), int(s == shell.selected_rom), int(rec.get("played", 0))]
+	var out: Array = rank.keys()
+	out.sort_custom(func(a: String, b: String) -> bool: return rank[a] > rank[b])
+	return out
 
 # The library ROM or stored hack a game identity names (qr.gd join_text: the hack's id, else the ROM's sha1); "" when it is not there
 func _sha1_of_game(game: String) -> String:
@@ -438,7 +478,7 @@ func _ask_missing_game(game: String, info: Dictionary) -> void:
 	var add: Callable = shell.roms_ctl._browse_game if bool(JoinGame.catalog(game).get("hack", false)) else shell.roms_ctl._browse
 	var steps := FailSteps.new()
 	steps.show_steps(JoinGame.missing_steps(game))
-	UI.choice(Lang.t("You do not have this game"), "", [
+	UI.choice(Lang.t("You do not have this game"), GameLanguage.why_text(str(_language_pick(info, _playable()).get("why", ""))), [
 		{"text": Lang.t("Add it"), "kind": "primary", "name": "join_add", "on": add},
 		{"text": Lang.t("Cancel"), "cancel": true, "on": func(): shell.join_resume = {}}], {"content": steps, "name": "JoinMissing"})
 
@@ -448,6 +488,8 @@ func _resume_join_if_ready() -> void:
 		return
 	var game = str(shell.join_resume.get("game", ""))
 	var sha1 := _sha1_of_game(game)
+	if shell.join_resume.get("card", false) != true:
+		sha1 = str(_language_pick(shell.join_resume, _playable()).get("sha1", sha1)) # the copy added may be this player's language
 	var mods = shell.roms_ctl.modified
 	if sha1 == "" and mods.lib.on_trial(game): # the file it waited for is here, on trial: asked, then the join goes on
 		var waiting: Dictionary = shell.join_resume

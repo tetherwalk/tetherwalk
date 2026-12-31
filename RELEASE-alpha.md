@@ -3,28 +3,36 @@
 Tetherwalk is an unofficial co-op mod for Game Boy Advance Pokémon games: two players, two games, one story. This is an **alpha** release:
 it is playable and under active development, and it has the known issues listed below.
 
-This release is version `v0.1.0-alpha.5`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
+This release is version `v0.1.0-alpha.6`, which is also its tag on GitHub, where alpha versions are marked as pre-releases. Inside the app,
 **Settings > About** shows the build number, the one in the download file names. That number, not the tag, tells which of two builds is newer: it only grows.
 
-## What is new since 0.1.0-alpha.4
+## What is new since 0.1.0-alpha.5
 
-Corrections only, with no new feature. Among them:
+New options and many corrections. Among them:
 
-- Android: "Update" inside the app installs the new version. Up to alpha 4 it downloaded it and then failed, on every phone and tablet.
-- After a lost connection or time apart, both games end up with the same story, and HMs and key items your partner gets are no longer lost.
-- The player who hosts can use a Potion, or any item that restores HP, in a pair battle. Before, both games stopped there.
-- Pair battles start sooner in FireRed, LeafGreen and Radical Red.
-- Radical Red: SAVE no longer goes missing from the START menu, and a full bag no longer overwrites an item.
-- Invitation links are no longer cut short, and a refused game or patch file says why.
+- Each player keeps the boy or girl they chose in the intro, in every game. For Player 2 to take Player 1's gender as before, set
+  "Player 2's gender" to "Same".
+- **Continue my game**, new in the menu you get by talking to your partner: offer the story of your saved game, and they go on from there with
+  their own team. Separate stories only, and you must both be in a Pokémon Center. Not in Radical Red.
+- Many places where the story could stop when players were apart or the line dropped are corrected (the League, story doors, boats, Mossdeep
+  Gym), and so are gifts or prizes that reached only one of the two.
+- Radical Red: a rare freeze, battles that were skipped for one player, and prizes and TMs that reached only one are corrected. The app's
+  randomizer can be used there (off by default, experimental).
+- Off until you turn them on: your partner's screen live (two players only), faster shared scenes, each player in their own language
+  (FireRed and LeafGreen, experimental), Cage match, No held items, Second catch, Leader TMs reach both, hair and clothes colors, and two
+  screen filters.
+- The app in Korean (written by AI, waiting for a native reader), and French proofread by [klopez-dev](https://github.com/klopez-dev), a
+  contributor.
 
 The [changelog](CHANGELOG.md) has the full list.
 
 **Both players should update before going on.** Your saves stay, and the new version installs over the one you have: on Android, install it
 over the old one; on Windows and Linux, unpack the new one and open it.
 
-**On Android, download this version from tetherwalk.com** or from this page: earlier versions cannot install it from inside the app.
+**On Android, "Update" inside the app installs this version if you have 0.1.0-alpha.5.** With 0.1.0-alpha.4 or earlier, download it once from
+tetherwalk.com and install it over the one you have.
 
-**Trades and gifts between 0.1.0-alpha.4 and 0.1.0-alpha.5 are refused with a message until both players update.**
+**Trades and gifts between 0.1.0-alpha.5 and 0.1.0-alpha.6 are refused with a message until both players update.**
 
 Coming from 0.1.0-alpha.3 or earlier, the app also asks "Is this <name>?" once for each partner you already have saves with. Answer yes if it
 is them. A "No" by mistake loses nothing: **Saves > Older saves** takes you both back when you both say yes.
@@ -35,8 +43,9 @@ is them. A "No" by mistake loses nothing: **Saves > Older saves** takes you both
 - Local play between two devices on the same network. Online play is not offered yet.
 - Support for the games below, each with a stability label.
 
-Stability labels: **Beta** means the game passed the full story sweep, the curated test set and the credits chain in automated co-op runs, but no person has
-finished a full co-op game on it yet, so rough edges remain. **Experimental** means it opens and plays but was tested less (a short sweep only), or it is a feature
+Stability labels: **Beta** means the game got the most testing in automated co-op runs (stretches of the story, a curated test set and
+checks near the end of the game), but no person has finished a full co-op game on it yet, so rough edges remain. **Experimental** means it
+opens and plays but was tested less (a short sweep only), or it is a feature
 not yet tried with real players; a bug may block progress, so please report it.
 
 ## Supported games
@@ -64,7 +73,7 @@ not yet tried with real players; a bug may block progress, so please report it.
 
 The 17 games are Emerald, FireRed and LeafGreen in English, Spanish, French, German and Italian, plus FireRed rev 1 and LeafGreen rev 1 in English. In the French, German and Italian games the app shows a **"Machine translation"** mark (see Languages below).
 
-**Experimental features** (marked with a label inside the app): speed x2 to x8, the randomizer, voice chat (PC only for now), playing with three players, a phone used as a controller (through its browser), the one-window view, achievements, game controllers, the OBS view (PC only), the streamer panel (phone and
+**Experimental features** (marked with a label inside the app): speed x2 to x8, the randomizer, voice chat (PC only for now), playing with three players, each player in their own language, a phone used as a controller (through its browser), the one-window view, achievements, game controllers, the OBS view (PC only), the streamer panel (phone and
 tablet), the Extreme+ difficulty and the Android build. Extreme+ is available on English Emerald, English FireRed rev 0 and Radical Red 4.1 only, and plays only in pair battles, where the two opposing trainers plan their moves together. Single battles on Extreme
 play Extreme. The bike switch is available in Emerald and English FireRed rev 0 only.
 
@@ -80,7 +89,9 @@ experimental (see [Playing from two different homes](docs/guide.md#playing-from-
 - Your own ROM dump of a supported game (see "Bring your own ROM").
 - Both devices on the same Wi-Fi, one on the other's hotspot, or both on the same virtual network (experimental).
 
-This version, 0.1.0-alpha.5, was tested on Linux desktops. It has not been tried on a real phone or a real Windows PC. 0.1.0-alpha.1 was tried on two Android phones and a Windows PC. See the known issues for what is not covered.
+This version, 0.1.0-alpha.6, was tested on Linux desktops. On Android it was started in an emulator, both new and over 0.1.0-alpha.5. It has
+not been tried on a real phone, a real Windows PC, or between two homes with different internet connections. 0.1.0-alpha.1 was tried on two
+Android phones and a Windows PC. See the known issues for what is not covered.
 
 ## Install
 
@@ -117,8 +128,11 @@ Saves and game slots of earlier alpha builds are read by newer builds. If a buil
 
 ## Languages
 
-The app and the games work in English, Spanish, French, German and Italian; Japanese is not supported. **French, German and Italian are machine translated**: the app carries a mark saying so, and a "report a translation" link opens
-the issue form of this repository. No native speaker has reviewed them yet, so expect awkward or wrong wording.
+The games work in English, Spanish, French, German and Italian; Japanese is not supported. The app also speaks Russian, Brazilian
+Portuguese, Polish, Turkish, Indonesian and, new in this version, Korean. **Every language other than English and Spanish is machine
+translated**: the app carries a mark saying so, and a "report a translation" link opens the issue form of this repository.
+[klopez-dev](https://github.com/klopez-dev), a contributor, has proofread French. No native speaker has reviewed the others yet, so expect
+awkward or wrong wording. Korean covers the app's texts only: they were written and read twice by AI and wait for a native reader.
 
 ## Bring your own ROM
 
@@ -160,16 +174,16 @@ For Radical Red you get the patch from its developers' own release and let Tethe
 - You must own a legal copy of each game you play. See [DISCLAIMER](DISCLAIMER.md) and [PRIVACY](PRIVACY.md).
 - Free software under GPL-3.0-or-later ([LICENSE](LICENSE)). The complete source code of this build is in this repository at the tag of this release (the "Source code" archives on the release page hold it too). No payment, donation or advertising.
 
-Built with AI-assisted development; every change is reviewed and tested before release.
+Made with the help of AI. Every version is tested before it goes out.
 
 ## Known issues
 
-- **No full human playthrough yet.** Every game was tested by automated co-op runs that jump from key battle to key battle up to the credits. No person has finished a full co-op game, and
-  no pair has played on two real devices over a long session.
+- **No full human playthrough yet.** Automated co-op runs check stretches of the story and key battles, not a whole game. No person has
+  finished a full co-op game, and no pair has played on two real devices over a long session.
 - **Extreme+ is experimental.** It plays in pair battles only. On Radical Red 4.1 its automated checks passed twice after one defect was fixed (see [testing](docs/testing.md)), but it is the least-tried path, so a battle may still feel off.
 - **Radical Red:** arena battles were not fully tested; treat long arena fights as untried. Some options do not apply to it and are greyed with a reason. How the story follows a partner on it is not
   measured yet.
-- **Translations and revision 1** (Spanish, French, German, Italian; FireRed and LeafGreen rev 1) got a short sweep, not the full story run, and can have bugs that block progress.
+- **Translations and revision 1** (Spanish, French, German, Italian; FireRed and LeafGreen rev 1) got a short sweep only, and can have bugs that block progress.
 - **Fast-forward (x2 to x8)** has not been measured on a phone: battery and heat are unknown. A device that cannot keep up with x8 goes back to x4.
 - **Online rooms, and voice chat through them, are not offered yet.** Play is local, on the same Wi-Fi or a phone's hotspot, or over a virtual network between two homes (experimental); voice chat works there as an Experimental feature, PC only for now, off until you turn it on.
 - **Joining depends on your network.** A router that keeps devices apart (a guest network, client isolation) stops a join over the home Wi-Fi; join the host phone's own hotspot instead.

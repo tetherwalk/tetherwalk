@@ -78,4 +78,8 @@ return {
     push_right = 0x07,
     exclaim = 0x56,
   },
+  turning = {
+    ["14:0"] = true,
+    ["29:9"] = true,
+  },
 }

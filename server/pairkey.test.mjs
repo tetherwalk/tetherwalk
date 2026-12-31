@@ -316,3 +316,57 @@ test('the portal relay refuses pairkey and meet, and forwards neither', { skip: 
   assert.equal((await a.ask({ t: 'ping' })).t, 'pong');
   assert.equal(b.got.length, 0);
 });
+
+const waiting = (c, k, more = {}) => c.ask({ t: 'waiting', have: sha(k), ...more }, 'waiting');
+
+test('waiting: only the holder of the pair key learns whether somebody is in the room, and nothing is made or joined', node, async (t) => {
+  const r = await relay(t);
+  const { a, b } = await pair(r);
+  const k = (await keys(a, b))[0]?.k;
+  assert.ok(k, 'the pair was given a key');
+  const c = r.dial();
+  assert.deepEqual(await waiting(c, k), { t: 'waiting', here: true });
+  assert.deepEqual(await waiting(c, KEY), { t: 'waiting', here: false });
+  assert.equal((await c.ask({ t: 'waiting', have: 'no' }, 'error')).code, 'bad_message');
+  assert.equal((await c.ask({ t: 'waiting', k }, 'error')).code, 'bad_message', 'the key itself is not what is asked with');
+  assert.equal((await a.ask({ t: 'waiting', have: sha(k) }, 'error')).code, 'already_in_room');
+  assert.equal(a.got.some((m) => m.t === 'peer_joined'), false, 'asking joins nothing');
+  a.say({ t: 'leave' });
+  b.say({ t: 'leave' });
+  await wait(100);
+  assert.deepEqual(await waiting(c, k), { t: 'waiting', here: false });
+});
+
+test('waiting: the asker\'s own seat, held by an old connection or another device, is not the partner', node, async (t) => {
+  const r = await relay(t);
+  const { a, b, h, g } = await pair(r);
+  const [{ k }] = await keys(a, b);
+  a.sock.destroy(); // the host is gone; the guest's connection is still held when its player asks
+  await b.next('peer_left');
+  const c = r.dial();
+  const here = async (more) => (await waiting(c, k, more)).here;
+  assert.equal(await here({ seat: 1, sk: g.vk }), false);
+  assert.equal(await here({ seat: 1 }), false, 'another device, that knows only its seat');
+  assert.equal(await here({ seat: 0, sk: g.vk }), false, 'the secret says which seat, whatever number was kept');
+  assert.equal(await here({ sk: g.vk }), false);
+  assert.equal(await here({ seat: 0, sk: h.vk }), true, 'the other one asks');
+  assert.equal(await here({ seat: 0, sk: 'ff'.repeat(12) }), true, 'a secret of a room since forgotten names no seat here');
+  assert.equal(await here(), true, 'a device that names no seat cannot be told apart');
+});
+
+test('waiting: the host left and its partner, moved to seat 0, is still seen', node, async (t) => {
+  const r = await relay(t);
+  const { a, b, h } = await pair(r);
+  const [{ k }] = await keys(a, b);
+  a.say({ t: 'leave' });
+  await b.next('promoted');
+  assert.equal((await waiting(r.dial(), k, { seat: 0, sk: h.vk })).here, true, 'the app keeps its old number and a secret that is gone');
+});
+
+test('waiting: a pair whose room the operator closed is told nobody is there, also with a new room of theirs', node, async (t) => {
+  const r = await relay(t);
+  r.closeRoom((await meet(r.dial(), KEY)).room);
+  const { a, b } = await pair(r);
+  assert.deepEqual((await keys(a, b, sha(KEY), sha(KEY)))[0], { t: 'pairkey', ok: true });
+  assert.equal((await waiting(r.dial(), KEY)).here, false);
+});

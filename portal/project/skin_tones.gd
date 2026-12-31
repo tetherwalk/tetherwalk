@@ -10,10 +10,23 @@ const SHADE := [27, 18, 13]
 const SIZE := 28
 
 ## The samples of "Clothes color" (own_clothes): the hues of lib/skin.lua M.CLOTHES, red, green and blue of 32.
-const CLOTHES := {"game": [32, 32, 32], "red": [32, 3, 2], "blue": [3, 12, 32], "green": [4, 32, 6], "yellow": [32, 27, 0], "purple": [22, 3, 32]}
+const CLOTHES := {"game": [32, 32, 32], "red": [32, 3, 2], "blue": [3, 12, 32], "green": [4, 32, 6], "yellow": [32, 27, 0], "purple": [22, 3, 32],
+	"orange": [32, 16, 0], "pink": [32, 8, 20], "teal": [2, 28, 25]}
+## The samples of "Hair color" (own_hair): the colours of lib/skin.lua M.HAIRS, red, green and blue 0 to 31; "game" is a brown of this app's own.
+const HAIRS := {"game": [17, 11, 7], "black": [8, 8, 10], "blond": [31, 26, 11], "red": [29, 11, 4], "blue": [9, 14, 30], "silver": [27, 28, 30]}
 
 static var _made := {}
 static var _dyed := {}
+static var _haired := {}
+
+
+## A round swatch of a hair colour.
+static func hair_swatch(id: String) -> Texture2D:
+	if not _haired.has(id):
+		var h: Array = HAIRS.get(id, HAIRS.game)
+		var lit := Color(h[0] / 31.0, h[1] / 31.0, h[2] / 31.0)
+		_haired[id] = _round(lit, lit.darkened(0.3))
+	return _haired[id]
 
 
 ## A round swatch of a clothes colour; "game" is a plain grey one.

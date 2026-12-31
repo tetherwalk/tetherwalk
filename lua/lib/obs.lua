@@ -32,6 +32,12 @@ local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
 
 local M = {}
+-- GAME_LANGUAGE of a build (pret constants/global.h LANGUAGE_*) by the last letter of its game code, and where a Pokemon keeps the
+-- language its name was written in (struct BoxPokemon)
+local LANGUAGES = { J = 1, E = 2, F = 3, I = 4, D = 5, S = 7 }
+M.LANGUAGE_AT = 18
+-- the rows of a snapshot whose name its own player chose; a side table, so the snapshot's JSON is the one it always was
+local CHOSEN = setmetatable({}, { __mode = "k" })
 M.SPECIES_NAMES = N("gSpeciesNames")      -- gSpeciesNames: 11 bytes per species
 -- 1.9.2 has no gSpeciesNames: the name is a field of gSpeciesInfo's row (the data's INFO_NAME_AT, INFO_NAME_LEN)
 -- A rebuilt game: rows of 12 letters and EOS (the data's SPECIES_NAME_BYTES)
@@ -315,6 +321,28 @@ function O:_species_name(sp)
   return n
 end
 
+--- The species' name as the game writes it into a Pokémon never renamed (not the lists' spelling), "" when unknown.
+---@param sp integer
+---@return string
+function O:species_text(sp)
+  if not (M.NAME_BASE and math.type(sp) == "integer" and sp > 0 and sp <= M.MAX_SPECIES) then return "" end
+  return clean(trade.untext(self.mem.readRange(M.NAME_BASE + sp * M.NAME_ROW, M.NAME_LEN)))
+end
+
+--- True when the Pokémon's name is one this player chose: its own trainer's, written by a game of this language, and not the species'
+--- name. Any other name (a species' on a Pokémon never renamed, a received or an event Pokémon's) may be the ROM's own words.
+---@param raw string the Pokémon's bytes
+---@return boolean
+function O:chosen_name(raw)
+  local rec = require("lib.romselect").current
+  local lang = rec and LANGUAGES[tostring(rec.gameCode):sub(4)]
+  if not lang or raw:byte(M.LANGUAGE_AT + 1) ~= lang or string.unpack("<I4", raw, 5) ~= pair.trainer_id(self.mem) then return false end
+  local nick = raw:sub(9, 18):match("^[^\255]*")
+  local species = mon_lib.species(raw)
+  return nick ~= "" and species >= 1 and species <= M.MAX_SPECIES and M.NAME_BASE ~= nil
+    and nick ~= self.mem.readRange(M.NAME_BASE + species * M.NAME_ROW, M.NAME_LEN):match("^[^\255]*")
+end
+
 -- A name read from the ROM as the lists show it (the game spells species and items in capitals; invite.title as the species names)
 function O:_text_name(key, id, addr, len)
   local t = self.names2 or {}
@@ -403,7 +431,7 @@ function O:read_mon(a, party)
   local pid = string.unpack("<I4", raw)
   return { species = species, egg = mon_lib.egg_at(mem, a), area = mon_lib.met_area(raw), met = mon_lib.origins(raw) & 0x7F,
     nick = trade.untext(raw:sub(9, 18)), marked = mon_lib.marked(raw), shiny = mon_lib.shiny(raw),
-    pid = pid, item = mon_lib.item(raw), gender = self:gender(species, pid) }
+    pid = pid, item = mon_lib.item(raw), gender = self:gender(species, pid), raw = raw }
 end
 
 --- The party: the list of mons with their battle numbers
@@ -473,6 +501,7 @@ function O:snapshot()
     if e.nt then snap.nn[tostring(e.nt)] = self:nature_name(e.nt) end
     if e.it and A.gItems then snap.im[tostring(e.it)] = self:item_name(e.it) end
     if p.egg then e.e = 1 elseif p.nick ~= "" then e.n = clean(p.nick) end
+    if e.n and self:chosen_name(p.raw) then CHOSEN[e] = true end
     snap.p[#snap.p + 1] = e
     name(p.species)
   end
@@ -487,12 +516,74 @@ function O:snapshot()
       name(mon.species); area(mon.area)
     end
     if fell and #snap.d < M.MAX_DEAD then
-      snap.d[#snap.d + 1] = { mon.species, mon.met, mon.area, clean(mon.nick), mon.pid, mon.gender or M.GENDER_UNKNOWN, mon.item }
+      local row = { mon.species, mon.met, mon.area, clean(mon.nick), mon.pid, mon.gender or M.GENDER_UNKNOWN, mon.item }
+      if self:chosen_name(mon.raw) then CHOSEN[row] = true end
+      snap.d[#snap.d + 1] = row
       name(mon.species); area(mon.area)
     end
   end
   for _, p in ipairs(party) do track(p, true) end
   for _, b in ipairs(self.boxes) do track(b, false) end
+  return snap
+end
+
+-- ---- two languages: numbers travel, each game reads its own names ------------------------------------------------------------
+
+local NAME_TABLES = { "nm", "am", "tn", "nn", "im" }
+
+-- A copy of the rows where a name nobody chose is replaced by `empty`
+local function nameless(rows, key, empty)
+  local out = {}
+  for i, row in ipairs(rows) do
+    if CHOSEN[row] then out[i] = row
+    else
+      local copy = {}
+      for k, v in pairs(row) do copy[k] = v end
+      copy[key] = empty
+      out[i] = copy
+    end
+  end
+  return out
+end
+
+--- The snapshot for a partner whose game is in another language: no name tables, no honor list (words this game holds, with no number
+--- the other side could read them by) and a Pokémon's name only when its player chose it. A copy: `snap` is kept.
+---@param snap table from `O:snapshot`
+---@return table
+function M.numbers_only(snap)
+  local out = {}
+  for k, v in pairs(snap) do out[k] = v end
+  for _, k in ipairs(NAME_TABLES) do out[k] = nil end
+  out.honor = nil
+  out.p, out.d = nameless(snap.p, "n", nil), nameless(snap.d, 4, "")
+  return out
+end
+
+--- Fills a validated snapshot from this game's ROM by the numbers in it: the name tables `snapshot` would make (whatever came in
+--- them is dropped), no honor list, and the species' name for each Pokémon that came without one.
+---@param snap table from `M.valid`
+---@param all? boolean replace the names that came too: they were told before this game knew of the other language
+---@return table snap
+function O:name_all(snap, all)
+  local nm, am, tn, nn, im = {}, {}, {}, {}, {}
+  local function name(sp) nm[tostring(sp)] = self:_species_name(sp) end
+  local function area(sec) if sec <= M.MAX_AREA then am[tostring(sec)] = self:area_name(sec) end end
+  local function own(sp) local t = self:species_text(sp); return t ~= "" and t or nil end
+  area(snap.a)
+  for _, e in ipairs(snap.p) do
+    name(e.s)
+    if e.e == 1 then e.n = nil
+    elseif all or (e.n or "") == "" then e.n = own(e.s) end
+    for _, t in ipairs(e.ty or {}) do tn[tostring(t)] = self:type_name(t) end
+    if e.nt then nn[tostring(e.nt)] = self:nature_name(e.nt) end
+    if e.it and A.gItems then im[tostring(e.it)] = self:item_name(e.it) end
+  end
+  for _, e in ipairs(snap.z) do area(e[1]); name(e[2]) end
+  for _, e in ipairs(snap.d) do
+    name(e[1]); area(e[3])
+    if all or e[4] == "" then e[4] = own(e[1]) or "" end
+  end
+  snap.nm, snap.am, snap.tn, snap.nn, snap.im, snap.honor = nm, am, tn, nn, im, nil
   return snap
 end
 

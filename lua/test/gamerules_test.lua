@@ -208,6 +208,24 @@ function T.national_dex_on_and_back()
   assert(on(), "a save past the Hall of Fame keeps it")
 end
 
+function T.randomizer_turns_national_dex_on()
+  local env, g, s = world()
+  local function on() return env.mem.read8(SB2 + 0x1A) == 0xDA and s:flag(gamerules.FLAG_NATIONAL) == 1 end
+  local f = 0
+  local function tick(t) f = f + 8; g:tick(rules.merge(t), true, f); return on() end
+  for _, t in ipairs({ { rnd_wild = "total" }, { rnd_starters = "total" }, { rnd_evos = "random" }, { rnd_trades = "given" },
+    { rnd_statics = "gifts" }, { starter_1 = 252 } }) do
+    local k = next(t)
+    assert(rules.merge(t)[k] == t[k], k .. ": not a legal value, the case tests nothing")
+    assert(tick(t), k .. " turns it on with the setting off")
+    assert(not tick({}), k .. " off: taken back")
+  end
+  assert(not tick({ rnd_trainers = "total", rnd_items = "total" }), "nothing for the player comes from outside: left as it is")
+  assert(tick({ rnd_wild = "total" }))
+  s:write_flag(GAME_CLEAR, 1)
+  assert(tick({}), "a save past the Hall of Fame keeps it")
+end
+
 function T.battle_style_set()
   local env, g = world()
   env.mem.write8(SB2 + 0x15, 0x01)
@@ -321,6 +339,30 @@ function T.the_rules_in_force_are_kept_until_something_changes()
   assert(c:_rules().free_mode == true, "alone in an alone slot")
 end
 
+-- The map scripts read "no National Pokedex" until the Hall of Fame, and past it until Bill's trip is over: Oak hands it over only to
+-- who has been on One Island, and nobody leaves the islands before the trip ends, so the untouched game never says yes in it
+function T.the_first_story_lasts_until_bills_trip_is_over()
+  local _, g, s = world()
+  local V, CELIO, TRIP = policy.VARS_START, 0x4076, 0x4071
+  local was = gamerules.STORY
+  local function first(clear, trip, celio)
+    s:write_flag(GAME_CLEAR, clear and 1 or 0); s:write_var(TRIP - V, trip); s:write_var(CELIO - V, celio)
+    return g:first_run()
+  end
+  local ok, err = pcall(function()
+    gamerules.STORY = nil
+    assert(first(false, 0, 0) == true and first(true, 0, 0) == false, "a game without the trip: the Hall of Fame alone")
+    gamerules.STORY = { celio = CELIO, trip = TRIP, delivered = {} }
+    assert(first(false, 4, 3) == true, "the League not beaten")
+    assert(first(true, 0, 0) and first(true, 1, 0) and first(true, 2, 0), "the League beaten, the trip not begun")
+    assert(first(true, 2, 1) and first(true, 2, 2), "the League beaten, in the middle of the trip")
+    assert(not first(true, 3, 3) and not first(true, 4, 3) and not first(true, 4, 7), "the trip over: the game's own answer")
+    assert(not first(true, 2, 5) and not first(true, 2, 7), "the quest done without the trip (an earlier version): not held back for ever")
+  end)
+  gamerules.STORY = was
+  assert(ok, err)
+end
+
 -- A save in which an earlier version beat a trainer along with his partner, so his own script never ran (lib/gamerules.lua
 -- _left_out): he counts as not beaten again, and as beaten once his flag is there
 function T.a_trainer_beaten_along_fights_again()
@@ -358,6 +400,32 @@ function T.a_trainer_beaten_along_fights_again()
     assert(s:flag(K.TRAINER_FLAGS_START + 544) == 0, "Radical Red, the warehouse")
   end)
   rs.current = was
+  assert(ok, err)
+end
+
+-- A save that talked to Celio during Bill's first trip (lib/gamerules.lua _celio): his variable goes back to "delivered" (2)
+function T.celio_asked_in_the_middle_of_bills_trip()
+  local env, g, s = world()
+  local V, CELIO, TRIP, DELIVERED = policy.VARS_START, 0x4076, 0x4071, { 0x02FB, 0x02FE }
+  local was = gamerules.STORY
+  gamerules.STORY = { celio = CELIO, trip = TRIP, delivered = DELIVERED }
+  local f = 0
+  local function after(celio, trip, delivered, clear)
+    s:write_var(CELIO - V, celio); s:write_var(TRIP - V, trip)
+    for _, id in ipairs(DELIVERED) do s:write_flag(id, id == delivered and 1 or 0) end
+    s:write_flag(GAME_CLEAR, clear and 1 or 0)
+    f = f + 8
+    g:tick(rules.merge({}), true, f)
+    return s:var(CELIO - V)
+  end
+  local ok, err = pcall(function()
+    assert(after(4, 2, DELIVERED[1]) == 2 and after(4, 2, DELIVERED[2]) == 2, "stuck: put back")
+    assert(after(4, 2) == 4, "the meteorite not delivered yet: the Game Corner sets 2 itself")
+    assert(after(4, 4, DELIVERED[1]) == 4, "the trip done: the quest is the player's")
+    assert(after(4, 2, DELIVERED[1], true) == 2, "past the Hall of Fame the trip needs him just the same: put back")
+    assert(after(5, 2, DELIVERED[1]) == 5, "the Ruby delivered: left alone")
+  end)
+  gamerules.STORY = was
   assert(ok, err)
 end
 

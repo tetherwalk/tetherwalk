@@ -3,10 +3,11 @@
 // Tests of the bench speed tools: harness/affected.mjs (which scenarios a change affects), harness/lib/benchlock.mjs (the lock with slots) and Duo.settle (the relay drained between chunks).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, utimesSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, utimesSync, readdirSync, chmodSync, copyFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const tmp = mkdtempSync(join(tmpdir(), 'benchlock-'));
 process.env.COOP_BENCH_LOCK = join(tmp, 'bench.lock');
@@ -46,6 +47,48 @@ test('benchlock: a legacy holder excludes every slot, and slots are all or nothi
   rel3();
   assert.ok(!existsSync(LOCK_DIR));
   await assert.rejects(acquireSlots(4), /3 slots/);
+});
+
+// what cannot become the lock is said at once; only a folder that is already there is waited on
+const LIB = new URL('../harness/lib/benchlock.mjs', import.meta.url);
+const takeOnce = (lib, env) => spawnSync(process.execPath, ['--input-type=module', '-e',
+  `const { acquireSlots } = await import(${JSON.stringify(lib)}); (await acquireSlots(1, { poll: 10 }))();`],
+  { env, timeout: 20000, encoding: 'utf8' });
+const refused = (dir, why) => {
+  const r = takeOnce(LIB.href, { ...process.env, COOP_BENCH_LOCK: dir });
+  assert.equal(r.signal, null, `${why}: it waited until it was stopped`);
+  assert.notEqual(r.status, 0, why);
+  assert.match(r.stderr, /bench lock: /, why);
+};
+
+test('benchlock: a lock that is a file, or has no parent folder, is refused and never waited on', () => {
+  writeFileSync(join(tmp, 'a-file'), '');
+  refused(join(tmp, 'a-file'), 'the lock is a file');
+  refused(join(tmp, 'a-file', 'bench.lock'), 'the parent is a file');
+  refused(join(tmp, 'typo', 'bench.lock'), 'a mistyped COOP_BENCH_LOCK');
+  assert.ok(!existsSync(join(tmp, 'typo')), 'nothing is made for a named lock');
+});
+
+test('benchlock: a read-only lock is refused and never waited on', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const lock = join(tmp, 'sealed', 'bench.lock');
+  mkdirSync(join(lock, 'slots'), { recursive: true });
+  for (const [dir, why] of [[join(lock, 'slots'), 'read-only slots'], [lock, 'a read-only lock folder']]) {
+    chmodSync(dir, 0o500);
+    try { refused(lock, why); } finally { chmodSync(dir, 0o700); }
+  }
+  rmSync(join(lock, 'slots'), { recursive: true });
+  chmodSync(join(tmp, 'sealed'), 0o500);
+  try { refused(join(tmp, 'sealed', 'other.lock'), 'a read-only parent'); } finally { chmodSync(join(tmp, 'sealed'), 0o700); }
+});
+
+test('benchlock: the default lock makes its missing parent (a plain export has no .claude)', () => {
+  const root = join(tmp, 'export');
+  mkdirSync(join(root, 'harness', 'lib'), { recursive: true });
+  copyFileSync(LIB, join(root, 'harness', 'lib', 'benchlock.mjs'));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'COOP_BENCH_LOCK' && !k.startsWith('GIT_')));
+  const r = takeOnce(pathToFileURL(join(root, 'harness', 'lib', 'benchlock.mjs')).href, { ...env, GIT_CEILING_DIRECTORIES: tmp });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(join(root, '.claude')));
 });
 
 const deadPid = () => { const r = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']); return Number(r.stdout.toString()); };

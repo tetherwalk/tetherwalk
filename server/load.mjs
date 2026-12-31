@@ -231,6 +231,17 @@ function quantiles(parts) {
   });
 }
 
+// Linux: datagrams the system threw away because a socket's receive buffer was full. `relay`: the voice socket alone; `all`: the whole
+// machine, so the players' sockets too (and anything else running).
+function udpDrops(voicePort) {
+  try {
+    const [head, row] = readFileSync('/proc/net/snmp', 'utf8').split('\n').filter((l) => l.startsWith('Udp:')).map((l) => l.split(' '));
+    const port = `:${voicePort.toString(16).toUpperCase().padStart(4, '0')}`;
+    const mine = readFileSync('/proc/net/udp', 'utf8').split('\n').map((l) => l.trim().split(/\s+/)).filter((c) => c[1]?.endsWith(port));
+    return { all: Number(row[head.indexOf('RcvbufErrors')]), relay: mine.reduce((n, c) => n + Number(c.at(-1)), 0) };
+  } catch { return { all: 0, relay: 0 }; }
+}
+
 function memoryUsed() {
   try {
     const t = readFileSync('/proc/meminfo', 'utf8');
@@ -264,6 +275,7 @@ async function measure(rooms) {
     if (stopped) return `memory of the machine past ${MEM_STOP} % while filling`;
     await wait(500);
     const idle = await ask('reset');
+    const drops0 = udpDrops(voicePort);
     const t0 = now();
     clients.forEach((c) => c.send('start'));
     while (now() - t0 < SECONDS * 1e6 && !stopped) {
@@ -276,6 +288,7 @@ async function measure(rooms) {
     clients.forEach((c) => c.send('stop'));
     const out = await replies;
     const end = await ask();
+    const drops1 = udpDrops(voicePort);
     const sum = (k) => out.reduce((a, o) => a + o.count[k], 0);
     const cpu = (busy.cpu.user + busy.cpu.system - idle.cpu.user - idle.cpu.system) / 1e4 / secs;
     const clientCpu = Math.max(...out.map((o) => (o.cpu.user + o.cpu.system) / 1e4 / secs));
@@ -292,6 +305,9 @@ async function measure(rooms) {
     if (SCENARIO === 'voice') {
       line += `\n       voice: packets sent ${sum('udpSent')} got ${sum('udpGot')}  delay ms p50 ${u50} p95 ${u95} p99 ${u99}  ` +
         `KB/s in ${Math.round(sum('udpSent') * 100 / 1024 / secs)} out ${Math.round(sum('udpGot') * 85 / 1024 / secs)} (payload, no IP headers)`;
+      const voice = (k) => end.voice[k] - idle.voice[k];
+      line += `\n       where voice was lost: the relay read ${voice('rx')} of ${sum('udpSent')} (its socket dropped ${drops1.relay - drops0.relay}, ` +
+        `its rate limit shed ${voice('dropRate')}), sent on ${voice('fwd')}; receive-buffer drops on the whole machine ${drops1.all - drops0.all}`;
     }
     if (SCENARIO === 'picture') line += `\n       pictures: published ${sum('frames')} delivered ${sum('framesGot')}  KB/s out ${Math.round(sum('framesGot') * 5.45 / secs)}  delay ms p50 ${u50} p95 ${u95} p99 ${u99}`;
     console.log(line);

@@ -407,12 +407,18 @@ func _open_create(n: int) -> void:
 	refresh()
 
 
+# The profiles a new game can start from. On a game with a randomizer of its own the new slot starts with the mod's off, so the
+# randomizer-only profiles would change nothing and are not listed (Settings, once the mod's is on, lists them)
+func _templates() -> Array[Dictionary]:
+	return Profiles.available(false, settings.lacks, settings.ours_offered())
+
+
 # The starting settings a new game begins with: [portal] default_profile (the assistant's last step), when this game offers it
 func _default_template() -> String:
 	var id := str(cfg.get_value("portal", "default_profile", "")) if cfg != null else ""
 	if id == "":
 		return ""
-	for p in Profiles.available(false, settings.lacks):
+	for p in _templates():
 		if str(p.id) == id:
 			return id
 	return ""
@@ -469,7 +475,7 @@ func _create_card(n: int) -> Control:
 	UI.fit_option(tpl)
 	tpl.add_item(Lang.t("The default settings"))
 	var ids: Array = [""]
-	for p in Profiles.available(false, settings.lacks):
+	for p in _templates():
 		tpl.add_item(Lang.t(str(p.name)))
 		ids.append(str(p.id))
 	tpl.selected = maxi(0, ids.find(pick_template))
@@ -513,7 +519,7 @@ func _create_card(n: int) -> Control:
 
 ## The name of the rules a new game starts with: the first-run profile ("Easy"), or "Original" for the default settings
 func rules_name() -> String:
-	for p in Profiles.available(false, settings.lacks):
+	for p in _templates():
 		if str(p.id) == pick_template:
 			return Lang.t(str(p.name))
 	return Lang.t("Original")

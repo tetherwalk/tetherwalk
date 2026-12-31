@@ -104,6 +104,7 @@ export default async function p61(t) {
   const d = await Duo.start(); // power-on, no state
   try {
     await d.A.lua(recLua); await d.B.lua(recLua);
+    await d.A.lua('coop.client:set_rule("siblings", "same")'); // this scenario covers the gender lock; the host's rule travels at connect
     await d.connect();
     const fromB = d.B.logs.length;
 

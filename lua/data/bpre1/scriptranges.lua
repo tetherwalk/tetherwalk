@@ -1,0 +1,5 @@
+return {
+  id = "bpre1", ref = "bpre",
+  { 0x08160487, 0x081604FF, 0x52971 },
+  { 0x081BB1B4, 0x081BB227, 0xA38D },
+}

@@ -125,6 +125,14 @@ function M.layout(const)
   ---@param mon string the Pokémon's bytes
   ---@return integer
   function L.exp(mon) return field(mon, "G", 4) & EXP end
+  --- The six individual values, 5 bits each in the order HP, Attack, Defense, Speed, Special Attack, Special Defense (bits 0-29).
+  ---@param mon string the Pokémon's bytes
+  ---@return integer
+  function L.ivs(mon) return field(mon, "M", 4) & 0x3FFFFFFF end
+  --- The six effort values, one byte each, in the order of `L.ivs`.
+  ---@param mon string the Pokémon's bytes
+  ---@return string
+  function L.evs(mon) return string.pack("<I4I2", field(mon, "E", 0), field(mon, "E", 4) & 0xFFFF) end
   --- The four PP values as one u32, one byte per move, with the layout's extra bits cleared.
   ---@param mon string the Pokémon's bytes
   ---@return integer
@@ -132,6 +140,15 @@ function M.layout(const)
     local v, out = field(mon, "A", 8), 0
     for i = 0, 3 do out = out | ((((v >> (8 * i)) & 0xFF) & PP) << (8 * i)) end
     return out
+  end
+  --- Sets the four PP values in decrypted substructures, keeping the layout's extra bits.
+  ---@param s table substructures from `L.subs`
+  ---@param v integer one byte per move, as `L.pp` gives them
+  ---@return table s the same table
+  function L.with_pp(s, v)
+    local all = PP * 0x01010101
+    s.A = s.A:sub(1, 8) .. string.pack("<I4", (string.unpack("<I4", s.A, 9) & ~all & 0xFFFFFFFF) | (v & all))
+    return s
   end
   --- The four move ids of a Pokémon.
   ---@param mon string the Pokémon's bytes
@@ -158,6 +175,15 @@ function M.layout(const)
   ---@param v integer species id
   ---@return table s the same table
   function L.with_species(s, v) s.G = set16(s.G, 0, SPECIES, v); return s end
+  --- Sets the experience in decrypted substructures, keeping the bits around it.
+  ---@param s table substructures from `L.subs`
+  ---@param v integer experience points
+  ---@return table s the same table
+  function L.with_exp(s, v)
+    local old = string.unpack("<I4", s.G, 5)
+    s.G = s.G:sub(1, 4) .. string.pack("<I4", (old & ~EXP & 0xFFFFFFFF) | (v & EXP)) .. s.G:sub(9)
+    return s
+  end
   --- Map section where the Pokémon was met.
   ---@param mon string the Pokémon's bytes
   ---@return integer
@@ -288,6 +314,11 @@ function M.flat_layout(const, L, MARK_MASK, MARK)
   ---@param mon string the Pokémon's bytes
   ---@return integer
   function L.pp(mon) return u32(mon, 52) end
+  --- Sets the four PP values in decrypted substructures.
+  ---@param s table substructures from `L.subs`
+  ---@param v integer one byte per move
+  ---@return table s the same table
+  function L.with_pp(s, v) s.raw = put32(s.raw, 52, v); return s end
   --- The four move ids of a Pokémon.
   ---@param mon string the Pokémon's bytes
   ---@return integer[] moves four ids

@@ -30,6 +30,7 @@
 #include <mgba/core/log.h>
 #include <mgba/core/scripting.h>
 #include <mgba/core/serialize.h>
+#include <mgba/internal/arm/arm.h>
 #include <mgba/script/context.h>
 #include <mgba-util/socket.h>
 #include <mgba-util/table.h>
@@ -38,6 +39,33 @@
 static struct mCore* core;
 static struct mScriptContext ctx;
 static int debug_logs;
+static const char* save_path;
+
+/* The first jump to an invalid address, before the game runs any garbage: <savefile>.crash holds the registers and the stack as
+ * text, <savefile>.crash.mem the 32 KiB of IWRAM and the 256 KiB of EWRAM. A state saved later is worth nothing: the processor
+ * runs through garbage until the game starts again and clears its memory. */
+static void crash_dump(void) {
+	char path[4096];
+	if (!core || !core->cpu || !save_path) return;
+	struct ARMCore* c = core->cpu;
+	snprintf(path, sizeof(path), "%s.crash", save_path);
+	FILE* f = fopen(path, "w");
+	if (f) {
+		fprintf(f, "frame %u cpsr %08x spsr %08x\n", core->frameCounter(core), (uint32_t) c->cpsr.packed, (uint32_t) c->spsr.packed);
+		for (int i = 0; i < 16; i++) fprintf(f, "r%d %08x\n", i, (uint32_t) c->gprs[i]);
+		uint32_t sp = (uint32_t) c->gprs[13] & ~3u;
+		fprintf(f, "stack");
+		if (sp >> 24 == 3) for (int i = 0; i < 256 && (sp & 0x7FFF) + 4 * i < 0x8000; i++) fprintf(f, " %08x", core->busRead32(core, sp + 4 * i));
+		fputc('\n', f);
+		fclose(f);
+	}
+	snprintf(path, sizeof(path), "%s.crash.mem", save_path);
+	if ((f = fopen(path, "wb"))) {
+		for (uint32_t a = 0x03000000u; a < 0x03008000u; a++) fputc(core->busRead8(core, a), f);
+		for (uint32_t a = 0x02000000u; a < 0x02040000u; a++) fputc(core->busRead8(core, a), f);
+		fclose(f);
+	}
+}
 
 static void host_log(struct mLogger* l, int category, enum mLogLevel level, const char* fmt, va_list args) {
 	(void) l;
@@ -49,8 +77,9 @@ static void host_log(struct mLogger* l, int category, enum mLogLevel level, cons
 	 * second in a link-battle scenario, which kept Node at 100% and the run from ending): the first one is printed, which is
 	 * what the bench reads (Emu.crashed), the repeats are not */
 	static int jumped;
-	if (!is_script && strncmp(fmt, "Jumped to invalid address", 25) == 0 && jumped++) {
-		return;
+	if (!is_script && strncmp(fmt, "Jumped to invalid address", 25) == 0) {
+		if (jumped++) return;
+		crash_dump();
 	}
 	/* the whole line, however long: a fixed 4096-byte buffer cut a Lua result of about 4080 characters (Elite
 	 * Redux's bag as hex) at a length that depended on the digits of the eval's number */
@@ -318,6 +347,7 @@ int main(int argc, char** argv) {
 	core->setVideoBuffer(core, video, w);
 	core->setAudioBufferSize(core, 1024);
 	if (rom_vf ? !core->loadROM(core, rom_vf) : !mCoreLoadFile(core, argv[1])) { reply_err("could not load the ROM"); return 1; }
+	save_path = argv[2];
 	struct VFile* sav = VFileOpen(argv[2], O_CREAT | O_RDWR);
 	if (!sav || !core->loadSave(core, sav)) { reply_err("could not open the .sav"); return 1; }
 

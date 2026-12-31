@@ -359,6 +359,32 @@ local function saved_on_one_side_only(op, sr)
   end
 end
 
+-- The "tr" that says yes to a trade is lost: the side that sent it does not know whether the trade was made. Nothing but its own
+-- question ("tz") can tell it, the other side committed nothing and says nothing of it by itself
+function T.a_trade_left_in_doubt_is_asked_about_and_settled()
+  for _, back in ipairs({ "same", "restart" }) do
+    local types = select(2, run("later_trade", "a", 1000, "b", "same")).types
+    local tr
+    for i, t in ipairs(types) do if t == "tr" then tr = i end end
+    local w = world(3, tr - 1)
+    talk(w, "a")
+    assert(until_(w, 900, function() return w.cut end), "the yes was not sent")
+    frames(w, 5)
+    drop_link(w.b)
+    until_(w, 2000, function() return not locked(w.a) and not locked(w.b) end)
+    assert(next(w.b.coop.trade.doubts) ~= nil, "in doubt")
+    w.cut, w.counting = false, false
+    assert(come_back(w, w.b, back), back .. ": met again")
+    frames(w, 300)
+    assert(next(w.b.coop.trade.doubts) == nil and next(w.a.coop.trade.doubts) == nil, back .. ": the doubt stays")
+    local before = ids(w.a) .. "|" .. ids(w.b)
+    talk(w, "a")
+    frames(w, 5)
+    assert(until_(w, 900, function() return free(w.a) and free(w.b) end), back .. ": the next trade ends")
+    assert(ids(w.a) .. "|" .. ids(w.b) ~= before, back .. ": and can be made")
+  end
+end
+
 function T.a_cut_during_a_first_trade() matrix("first_trade") end
 function T.a_cut_during_a_later_trade() matrix("later_trade") end
 function T.a_cut_during_a_joint_save() matrix("joint_save") end

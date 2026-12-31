@@ -15,6 +15,7 @@ import { writeScene, startScene, where, SCENE_AT, TEXT_AT } from './screen-sync-
 import { free, key } from './shared-scene-after-battle.mjs';
 import { travel, freeNow } from './leash-radius-stop.mjs';
 import { same } from './leash-doors.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const unlocked = true;
 export const title = 'a shared scene that warps: both players arrive on the same map, free, also with a short network cut';
@@ -123,7 +124,7 @@ async function oak(t, states, label, cut) {
       while (d.A.frame - from < cut) await d.step(6);
       d.net.up(d.B);
       t.check(`(${label}) B comes back`, (await back(d)) >= 0);
-      t.check(`(${label}) the scene was not taken back`, !d.A.logs.slice(la).some((l) => /back to before/.test(l)));
+      t.check(`(${label}) the scene was not taken back`, !d.A.logs.slice(la).some((l) => msgAny(['note.scene_back', 'note.scene_back_fail']).test(l)));
     }
     const inLab = async (e) => same(await pos(e), OAK.lab);
     const games = [d.A, d.B], quiet = [0, 0];

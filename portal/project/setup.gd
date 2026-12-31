@@ -348,10 +348,11 @@ func _ui_size_row() -> Control:
 	UI.scroll_popup(pick)
 	pick.name = "setup_ui_size"
 	pick.custom_minimum_size = Vector2(260, 56)
-	for i in Settings.UI_SIZES.size():
-		pick.add_item(Settings.ui_size_label(Settings.UI_SIZES[i][0]), i)
-	pick.select(Settings.UI_SIZES.find_custom(func(e): return e[0] == Settings.ui_size(cfg)))
-	pick.item_selected.connect(func(i: int): set_ui_size(Settings.UI_SIZES[i][0]))
+	var sizes := Settings.ui_sizes(cfg)
+	for i in sizes.size():
+		pick.add_item(Settings.ui_size_label(sizes[i][0]), i)
+	pick.select(sizes.find_custom(func(e): return e[0] == Settings.ui_size(cfg)))
+	pick.item_selected.connect(func(i: int): set_ui_size(sizes[i][0]))
 	return _labelled(Lang.t("UI size"), pick)
 
 

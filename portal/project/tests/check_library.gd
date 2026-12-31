@@ -81,7 +81,24 @@ func _filters() -> void:
 	PictureFilter.apply(t, "none", 60, true)
 	ok("smooth_kept", t.texture_filter == CanvasItem.TEXTURE_FILTER_LINEAR)
 	var listed: Array = VideoPrefs.entry("screen_filter").values.map(func(v): return v[0])
-	ok("every_choice_has_a_mode", listed.all(func(v): return v == "none" or PictureFilter.MODES.has(v)) and listed.size() == PictureFilter.MODES.size() + 1)
+	ok("every_choice_has_a_shader", listed.all(func(v): return v == "none" or PictureFilter.usable(PictureFilter.shader_for(v)))
+		and listed.size() == PictureFilter.MODES.size() + PictureFilter.REDRAWN.size() + 1)
+	for f in PictureFilter.REDRAWN:
+		PictureFilter.apply(t, f, 60, false)
+		var m := t.material as ShaderMaterial
+		ok("filter_" + f, m != null and m.shader == PictureFilter.REDRAWN[f] and is_equal_approx(m.get_shader_parameter("strength"), 0.6))
+	PictureFilter.apply(t, "none", 60, false)
+	ok("off_after_a_redrawn_one", t.material == null)
+	PictureFilter.apply(t, "soft", 60, false)
+	ok("soft_reads_between_the_pixels", t.texture_filter == CanvasItem.TEXTURE_FILTER_LINEAR)
+	# a device that refused the shader of "Softer pixels": the picture keeps the player's "Picture edges" choice
+	PictureFilter._refused[PictureFilter.SHADER] = true
+	PictureFilter.apply(t, "soft", 60, false)
+	ok("refused_soft_stays_sharp", t.material == null and t.texture_filter == CanvasItem.TEXTURE_FILTER_NEAREST, t.texture_filter)
+	PictureFilter.apply(t, "soft", 60, true)
+	ok("refused_soft_keeps_smooth", t.material == null and t.texture_filter == CanvasItem.TEXTURE_FILTER_LINEAR)
+	PictureFilter._refused.erase(PictureFilter.SHADER)
+	PictureFilter.apply(t, "none", 60, false)
 	t.free()
 	# saved pictures and clips are made from the core's frames: neither file reads the screen
 	for file in ["res://game_picture.gd", "res://game_clip.gd"]:

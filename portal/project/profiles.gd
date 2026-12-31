@@ -73,6 +73,11 @@ const LIST: Array[Dictionary] = [
 		"values": {"lives": 20, "first_encounter": true, "rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
 			"rnd_tms": "random", "rnd_evos": "random", "rnd_stats": "random", "hm_bag": true, "rnd_seed": 0},
 		"honor": ["The player with more lives left at the end wins", "Agreed duels between the two players score points"]},
+	{"id": "cagelocke", "name": "Cagelocke", "extends": "nuzlocke", "challenge": true, "credit": "Cagelocke by aDrive (2015), on the Nuzlocke by Nick Franco.",
+		"desc": "Nuzlocke for two players: after each gym badge, one Pokémon of each fights a cage match. The loser's is gone for good; the winner picks a reward.",
+		"values": {"cage_match": true},
+		"honor": ["The winner picks one: TMs, a held item, or one free revival (never of a Pokémon lost in a cage match)", "No TMs and no held items unless that Pokémon won them in a cage match",
+			"Never swap a Pokémon out of the party to take one from the box", "Play at the same pace; after you both beat the League, a 6 on 6 battle decides"]},
 	{"id": "ironmon_standard", "name": "IronMON Standard", "challenge": true, "credit": "IronMON was created by iateyourpie; rules kept by the IronMON community (ironmon.gg).",
 		"desc": "Total randomizer, one Pokémon per area (catch it or knock it out), permadeath. The rest of the rules are an honor checklist.",
 		"values": {"permadeath": true, "first_encounter": true, "rnd_wild": "total", "rnd_starters": "total", "rnd_trainers": "total", "rnd_abilities": "total", "rnd_types": "total", "rnd_moves": "total",
@@ -198,7 +203,8 @@ static func values_of(settings: Settings, id: String) -> Dictionary:
 	if p.get("all_defaults", false):
 		for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_MYGAME]:
 			for e in settings.live_entries(page):
-				out[e.id] = e.default
+				if _travels(e):
+					out[e.id] = e.default
 	if p.has("extends"):
 		out.merge(values_of(settings, p.extends))
 	out.merge(p.get("values", {}), true)
@@ -320,6 +326,11 @@ static func _same(e: Dictionary, a: Variant, b: Variant) -> bool:
 	return a == b
 
 
+# False for a switch that is this device's own: no settings code carries it, and no code or profile moves it
+static func _travels(e: Dictionary) -> bool:
+	return e.get("travels", true) == true
+
+
 # ---- export and import ---------------------------------------------------------------------------------------------------------
 
 ## The configuration as a dictionary: only what differs from the defaults, split in `common` (the Common and Convenience pages) and
@@ -330,7 +341,7 @@ static func export_config(settings: Settings, shown: Callable, label: String, ch
 	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_MYGAME, Settings.PAGE_CHEATS]:
 		for e in settings.live_entries(page):
 			var v: Variant = shown.call(e)
-			if _same(e, v, e.default):
+			if not _travels(e) or _same(e, v, e.default):
 				continue
 			if page == Settings.PAGE_CHEATS:
 				if cheats_on:
@@ -420,7 +431,7 @@ static func check(d: Dictionary) -> Dictionary:
 
 
 ## What importing a checked configuration would do. Replaces the Common and Convenience settings: a key it does not name goes to its
-## default. Returns plan's dictionary plus
+## default, except the switches that never travel (_travels), which stay as they are. Returns plan's dictionary plus
 ##   notices [text]   unknown keys and clamped numbers
 ##   cheats [id]      the cheat keys it holds (never applied by plan_import itself: the screen asks, and only with cheat mode on)
 ##   cheat_changes    plan of the cheats block (empty without cheat mode)
@@ -429,7 +440,7 @@ static func plan_import(settings: Settings, config: Dictionary, shown: Callable,
 	var wanted := {}
 	for page in [Settings.PAGE_COMMON, Settings.PAGE_CONVENIENCE, Settings.PAGE_MYGAME]:
 		for e in settings.live_entries(page):
-			if locked and is_fixed(e.id) and not common.has(e.id):
+			if not _travels(e) or (locked and is_fixed(e.id) and not common.has(e.id)):
 				continue # closed, and the file says nothing about it: not worth a line
 			wanted[e.id] = common.get(e.id, e.default)
 	var notices: Array = []

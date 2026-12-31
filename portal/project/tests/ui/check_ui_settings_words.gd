@@ -56,6 +56,7 @@ const WORDS := {
 	"tr": "zorluk|ses|ses düzeyi|tam ekran|oyun kolu|telefon|titreşim|mesafe|deneyim|para|düğmeler|sesli|ölüm|rastgele|hız|parlak|yazı|renk|hızlandırma|ten|koşma|başlangıç|çevrimiçi|kaybetmek|çiftli|takım|yakalama|evrim|hile|ifade|kaydetmek|ok|mağaza|beklemek|izlemek",
 	"id": "kesulitan|suara|volume|layar penuh|kontroler|ponsel|getaran|jarak|pengalaman|uang|tombol|suara|mati|acak|kecepatan|shiny|huruf|warna|percepat|kulit|lari|starter|online|kalah|ganda|tim|tangkap|evolusi|curang|emote|rekam|panah|toko|tunggu|tonton",
 	"ru": "сложность|звук|громкость|полный экран|геймпад|телефон|вибрация|расстояние|опыт|деньги|кнопки|голос|смерть|случайный|скорость|шайни|шрифт|цвет|ускорение|кожа|бег|стартовый|онлайн|проиграть|двойной|команда|поймать|эволюция|читы|эмоции|запись|стрелка|магазин|ждать|смотреть",
+	"ko": "난이도|소리|음량|전체 화면|컨트롤러|휴대폰|진동|거리|경험치|돈|버튼|음성|죽음|랜덤|속도|이로치|글꼴|색상|배속|스킨|달리기|스타팅|온라인|패배|더블|파티|포획|진화|치트|이모티콘|녹화|화살표|상점|대기|관전",
 }
 
 

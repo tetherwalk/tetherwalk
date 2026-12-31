@@ -11,7 +11,7 @@
 #      last built here from the current native sources (.local/gate-prep-extension.stamp: the hash of portal/src, CMakeLists.txt and
 #      build.sh, and the hash of the .so), so a .so copied from another checkout is rebuilt once. A build is kept in
 #      ~/.cache/coop-portal/by-source (the last 8), so a new worktree with the same native sources and compiler takes it from there.
-#   2. .local/bin/coophost: missing -> sh harness/build.sh (libraries cached in ~/.cache/coop-build).
+#   2. .local/bin/coophost: missing, or older than harness/host/coophost.c -> sh harness/build.sh (libraries cached in ~/.cache/coop-build).
 #   3. portal/project/.godot: missing, incomplete, or a `class_name X` in portal/project/**/*.gd (not under android/, the generated
 #      Gradle template) that is absent from
 #      .godot/global_script_class_cache.cfg (a content check, never a timestamp) -> dropped and imported again, under
@@ -136,7 +136,8 @@ gate_prep() {
   fi
 
   # 2. the bench host
-  if [ ! -f "$gp_root/.local/bin/coophost" ]; then
+  gp_host_src="$gp_root/harness/host/coophost.c"
+  if [ ! -f "$gp_root/.local/bin/coophost" ] || [ "$gp_host_src" -nt "$gp_root/.local/bin/coophost" ]; then
     gp_need_tools "apt install build-essential cmake ninja-build pkg-config, then sh harness/build.sh" gcc ar cmake ninja pkg-config curl sha256sum tar || return 1
     pkg-config --exists epoxy libpng zlib gl || { echo "FAIL: gate-prep: -dev packages missing (apt install libepoxy-dev libpng-dev zlib1g-dev libgl-dev, then sh harness/build.sh)"; return 1; }
     gp_run "building the bench host (.local/bin/coophost)" sh "$gp_root/harness/build.sh" || return 1

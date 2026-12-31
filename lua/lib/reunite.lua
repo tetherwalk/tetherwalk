@@ -49,8 +49,14 @@ local function story_bit(raw, id, old)
 end
 
 -- Radical Red's step on the bedroom stairs is each player's own since then; those versions hold it as shared story
-local ONCE_SHARED = K.RR_VAR_NO_SAVE_DONE and K.RR_VAR_NO_SAVE_DONE - policy.VARS_START
-local function story_var(i, old) return policy.base_var(i) or (old and i == ONCE_SHARED) end
+-- (and so are Emerald's cable car and FireRed's credits, shared up to 0.1.0-alpha.5)
+local ONCE_SHARED = {}
+if K.RR_VAR_NO_SAVE_DONE then ONCE_SHARED[K.RR_VAR_NO_SAVE_DONE - policy.VARS_START] = true end
+for _, id in ipairs(policy.once_shared) do ONCE_SHARED[id - policy.VARS_START] = true end
+local ONCE_FLAGS = {}
+for _, id in ipairs(policy.once_flags) do ONCE_FLAGS[id] = true end
+local function story_flag(id, old) return policy.base(id) == 1 or (old and ONCE_FLAGS[id] == true) end
+local function story_var(i, old) return policy.base_var(i) or (old and ONCE_SHARED[i] == true) end
 
 -- Takes out of the two blocks what is each player's own (lib/coop/continue_marks.lua sets it: M.plain)
 M.plain = nil
@@ -69,7 +75,7 @@ function M.digest(flags, vars, old)
   local h = 0x811C9DC5
   local function mix(b) h = ((h ~ b) * 0x01000193) & 0xFFFFFFFF end
   for id = 0, policy.FLAGS_COUNT - 1 do
-    if policy.base(id) == 1 then mix(story_bit(flags, id, old)) end
+    if story_flag(id, old) then mix(story_bit(flags, id, old)) end
   end
   for i = 0, policy.VARS_COUNT - 1 do
     if story_var(i, old) then local v = var(vars, i); mix(v & 0xFF); mix(v >> 8) end
@@ -87,7 +93,7 @@ end
 function M.copy(mine, theirs, old)
   local fch, vch = {}, {}
   for id = 0, policy.FLAGS_COUNT - 1 do
-    if policy.base(id) ~= 0 then
+    if policy.base(id) ~= 0 or story_flag(id, old) then
       local tb = story_bit(theirs.flags, id, old)
       if tb ~= bit(mine.flags, id) then fch[#fch + 1] = { id, tb } end
     end
@@ -98,6 +104,42 @@ function M.copy(mine, theirs, old)
       if tv ~= var(mine.vars, i) then vch[#vch + 1] = { i, tv } end
     end
   end
+  return fch, vch
+end
+
+--- What to write so `mine` goes on from the story of `theirs` and undoes nothing of its own ("Continue from my game"): the one-time flags
+--- only theirs has, the shared vars theirs holds further on, and theirs' toggles (who stands where), which are only right as a whole.
+--- So a game whose own scenes are not all in `theirs` is refused: its toggles and the other's cannot both be in one world.
+--- What the two games already keep in step live (`policy.flag` / `policy.var`) is left alone.
+---@param mine table { flags, vars } raw blocks of this game
+---@param theirs table { flags, vars } raw blocks of the story on offer
+---@return table[]? flags list of { id, value }; empty when theirs has nothing new; nil when each story has scenes the other lacks
+---@return table[] vars list of { index, value }
+function M.onward(mine, theirs)
+  local fch, vch, toggles = {}, {}, {}
+  for id = 0, policy.FLAGS_COUNT - 1 do
+    local p = policy.base(id)
+    if p ~= 0 and policy.flag(id) == 0 then
+      local tb = bit(theirs.flags, id)
+      if tb ~= bit(mine.flags, id) then
+        if p == 2 then toggles[#toggles + 1] = { id, tb }
+        elseif tb == 1 then fch[#fch + 1] = { id, 1 } end
+      end
+    end
+  end
+  local behind = false
+  for i = 0, policy.VARS_COUNT - 1 do
+    if policy.base_var(i) and not policy.var(i) then
+      local tv, mv = var(theirs.vars, i), var(mine.vars, i)
+      if tv > mv then vch[#vch + 1] = { i, tv } elseif tv < mv then behind = true end
+    end
+  end
+  if #fch == 0 and #vch == 0 then return {}, {} end
+  for _, id in ipairs(M.DONE) do
+    if policy.flag(id) == 0 and bit(mine.flags, id) == 1 and bit(theirs.flags, id) == 0 then behind = true end
+  end
+  if behind then return nil, {} end
+  for _, c in ipairs(toggles) do fch[#fch + 1] = c end
   return fch, vch
 end
 

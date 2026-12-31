@@ -29,7 +29,8 @@ local function say(key, ...) return string.format(strings.get(key), ...) end
 
 local SIGNAL_NOTE = { ["no partner"] = "note.signal_nobody", ["wait a moment"] = "note.signal_wait" } -- send_signal's reasons
 
--- Shared scenes: the one-time story scripts (kind 2 of the one-time table) and their "done" flag (0 = none). A scene whose
+-- Shared scenes: the one-time story scripts (kind 2 of the one-time table, and 4, a boat's scene until it only sails) and their
+-- "done" flag (0 = none). A scene whose
 -- flag is not synced (the legendaries: each player has their own) stays per player.
 local STORY = {}
 -- The roots of the exclusive picks in the field (FIELD_PICKS below: a pick's balls or fossils): both players run them at the
@@ -37,7 +38,7 @@ local STORY = {}
 -- roots: the other kind-3 scripts (Emerald's legendaries) keep the busy hold they always had.
 local OWN_SCRIPT = {}
 for _, e in ipairs(require("data.onetime")) do
-  if e[3] == 2 and (e[2] == 0 or policy.flag(e[2]) ~= 0) then STORY[e[1]] = e[2] end
+  if (e[3] == 2 or e[3] == 4) and (e[2] == 0 or policy.flag(e[2]) ~= 0) then STORY[e[1]] = e[2] end
 end
 -- pret names, measured in the literal pool of GetInteractedObjectEventScript: what a talk sets
 local SELECTED_OBJECT, LAST_TALKED, FACING = N("gSelectedObjectEvent"), N("gSpecialVar_LastTalked"), N("gSpecialVar_Facing")
@@ -54,6 +55,7 @@ M.HEARTBEAT_STALLED = 720 -- frames with no beat and no reason known: told. A sa
 M.HEARTBEAT_PAUSED = 20 -- frames with no beat after which this game counts as paused (Coop:_paused)
 M.AWAY_SAY = 30           -- a partner's "away" is said this much later: back before it, nothing is said
 M.AWAY_EVERY = 1800      -- at most one away / back pair of notices every 30 s
+M.PB_INVALID_RETRIES = 2   -- times "invalid request" is asked again: a duel's request can overtake the partner's own yes, no more
 M.PB_RETRY_EVERY = 60    -- the partner is busy: the pair battle is requested again every second...
 M.PB_RETRIES = 10        -- ...and after 10 refusals the battle is the original
 M.DUEL_GO_TIMEOUT = 600  -- frames an agreed Final Duel waits for both players to be free
@@ -144,7 +146,7 @@ local function random_pair() return string.format("%08x", math.random(0, 0x7FFFF
 ---@return boolean
 local function pos_changed(a, b)
   return not a or a.group ~= b.group or a.map ~= b.map or a.x ~= b.x or a.y ~= b.y or a.dir ~= b.dir or a.gender ~= b.gender
-    or a.v ~= b.v or a.f ~= b.f or a.k ~= b.k or a.c ~= b.c
+    or a.v ~= b.v or a.f ~= b.f or a.k ~= b.k or a.c ~= b.c or a.h ~= b.h
 end
 
 local FACE = { [1] = K.FACE_DOWN, [2] = K.FACE_UP, [3] = K.FACE_LEFT, [4] = K.FACE_RIGHT }

@@ -455,6 +455,100 @@ T.three_players_the_third_with_the_same_story_waits_and_is_merged = clean(functi
   end
 end)
 
+-- a player's name as the game keeps it ("hi" nm)
+local function call(w, i, name)
+  local p = w.env[i].mem.read32(A.gSaveBlock2Ptr)
+  for k = 1, 8 do w.env[i].mem.write8(p + k - 1, name:byte(k) or 0xFF) end
+end
+
+-- the host and game 2 are together, game 3 is away with its own story (or, with `one`, the same); 2 leaves as well, so whoever comes
+-- first gets seat 1. twins: 2 and 3 have one name. how: "open", the app of 3 stayed open; "closed", it was closed and opened (another life: only its name says who)
+local function both_away(how, one, twins)
+  local w = separate(3)
+  for i, name in ipairs({ "\xBB\xBB", "\xBC\xBC", (twins or how == "same name") and "\xBC\xBC" or "\xBD\xBD" }) do call(w, i, name) end
+  w.frames(20)
+  w.leave(3)
+  for i = 1, one and 3 or 2 do for j = 1, one and 3 or 2 do w.lib[i].F.set_flag(w.env[i], MINE[j]) end end
+  w.frames(60)
+  assert(w.rule(1, false)); w.frames(150)
+  assert(not w.mode[1] and not w.mode[2], "the two are not together")
+  w.leave(2); w.frames(60)
+  if how ~= "open" then w.restart(3) end
+  return w
+end
+
+-- "played apart" goes with the player, not with the seat
+T.three_players_the_third_comes_back_in_anothers_seat = clean(function()
+  for _, how in ipairs({ "open", "closed", "same name" }) do
+    local w = both_away(how)
+    local function uncrossed(what)
+      for _, e in ipairs({ { 1, 3 }, { 2, 3 }, { 3, 1 }, { 3, 2 } }) do
+        assert(w.flag(e[1], MINE[e[2]]) == 0, how .. ", " .. what .. ": game " .. e[1] .. " was given game " .. e[2] .. "'s story")
+      end
+    end
+    w.join(3); w.frames(200)
+    assert(w.c[3].seat == 1, "not in the other one's seat")
+    uncrossed("3 back")
+    local c = w.c[1]
+    assert(c:_rules().free_mode and c.refused and c.refused.code == "reunite_first", how .. ": nobody was asked")
+    w.join(2); w.frames(200)
+    assert(w.c[2].seat == 2)
+    uncrossed("2 back in the seat of 3")
+  end
+end)
+
+-- another player in its seat is not asked for it, and does not make the host forget it either
+T.three_players_another_one_in_the_thirds_seat = clean(function()
+  for _, how in ipairs({ "open", "closed", "same name" }) do
+    local w = both_away(how)
+    local send = w.c[2].send
+    w.c[2].send = function(self, m, ...) if m.t == "join" then m.seat = 2 end return send(self, m, ...) end
+    w.join(2); w.frames(200)
+    assert(w.c[2].seat == 2, "not in the seat of 3")
+    assert(not w.mode[1] and not w.mode[2] and not w.c[1].refused, how .. ": asked for a story that is one")
+    w.lib[2].F.set_flag(w.env[2], 0x503); w.frames(60)
+    assert(w.flag(1, 0x503) == 1, how .. ": not one story")
+    w.join(3); w.frames(200)
+    assert(w.c[3].seat == 1)
+    assert(w.flag(1, MINE[3]) == 0 and w.flag(2, MINE[3]) == 0 and w.flag(3, MINE[1]) == 0, how .. ": the stories were joined")
+    assert(w.c[1].refused and w.c[1].refused.code == "reunite_first", how .. ": nobody was asked")
+  end
+end)
+
+-- a name is no proof of who it is: whoever has the third one's name does not make the host forget what the third one's story is.
+-- "saved": 2 comes back from a save that still says it played apart; "another": it is somebody whose save never did
+T.three_players_a_name_of_two = clean(function()
+  for _, who in ipairs({ "saved", "another" }) do for _, how in ipairs({ "open", "closed" }) do
+    local what = who .. ", " .. how
+    local w = both_away(how, false, who == "saved")
+    if who == "saved" then solo.set_mode(w.c[2].save, 2) else call(w, 2, "\xBD\xBD") end
+    w.restart(2)
+    for i = 2, 3 do -- each one in its own seat
+      local send = w.c[i].send
+      w.c[i].send = function(self, m, ...) if m.t == "join" then m.seat = i - 1 end return send(self, m, ...) end
+    end
+    w.join(2); w.frames(200)
+    assert(not w.mode[1] and not w.mode[2] and not w.c[1].refused, what .. ": asked for a story that is one")
+    w.join(3); w.frames(200)
+    assert(w.c[2].seat == 1 and w.c[3].seat == 2)
+    for i = 1, 2 do assert(w.flag(i, MINE[3]) == 0 and w.flag(3, MINE[i]) == 0, what .. ": the stories were joined") end
+    assert(w.c[1].refused and w.c[1].refused.code == "reunite_first", what .. ": nobody was asked")
+  end end
+end)
+
+-- with one story nobody is asked in another's seat either
+T.three_players_the_same_story_in_anothers_seat = clean(function()
+  for _, how in ipairs({ "open", "closed", "same name" }) do
+    local w = both_away(how, true)
+    w.join(3); w.frames(200)
+    w.join(2); w.frames(200)
+    assert(w.c[3].seat == 1 and w.c[2].seat == 2)
+    assert(not w.c[1].refused, how .. ": asked")
+    w.lib[3].F.set_flag(w.env[3], 0x503); w.frames(60)
+    for i = 1, 3 do assert(not w.mode[i] and w.flag(i, 0x503) == 1, how .. ": game " .. i .. " plays apart") end
+  end
+end)
+
 -- a story never waits for ever
 T.three_players_what_ends_the_wait = clean(function()
   for _, how in ipairs({ "the host quits", "the seat leaves", "each their own" }) do

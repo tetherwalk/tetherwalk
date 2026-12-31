@@ -137,19 +137,125 @@ function Coop:_ending_starts(sid)
   self.env.mem.write16(A.gSaveAttemptStatus, 0) -- an earlier save's 1 is not this one's
 end
 
+--- Parks the script at the stand-in: `waitstate; goto the stand-in itself`, reached after the native wait the script is in.
+---@return integer stand the stand-in's address
+---@return integer back the command the script goes back to
+function Coop:_stand_in()
+  local m, stand = self.env.mem, mailbox.ADDR + mailbox.OFF.UI_SCRIPT
+  local back = m.read32(CTX + 8)
+  local b = string.pack("<BBI4", 0x27, 0x05, stand)
+  for k = 1, #b do m.write8(stand + k - 1, b:byte(k)) end
+  m.write32(CTX + 8, stand)
+  return stand, back
+end
+
+--- Lets the parked script go on at the command it was at.
+---@param st table { stand, back }
+function Coop:_stand_out(st)
+  local m = self.env.mem
+  -- the goto target is not 4-aligned (stand + 2): a write32 there is aligned down by the bus and would overwrite the opcodes
+  for k = 0, 3 do m.write8(st.stand + M.STAND_GOTO + k, (st.back >> (8 * k)) & 0xFF) end
+  m.write8(STATUS, 0) -- ScriptContext_Enable: the scene goes on
+end
+
+-- ---- the ending of a game that won alone -----------------------------------------------------------------------------------
+-- The partner's whole team fell in the last battle and this game's Hall of Fame plays with no partner (Coop:_put_back_tick). Its
+-- special saves the game, and that save under the old joint number would take the partner back to the joint save before the title as
+-- soon as this player goes on from it: alone, behind rooms whose scenes wait for two. So the save is a joint one: the script parks
+-- before the special, the partner is told of the title and asked to save like for any other joint save ("sv", "sr", "sg"), and both
+-- games carry the same number. A partner who cannot save now is asked again; after M.LONE_WAIT, or one who has gone, this game
+-- finishes on its own (Coop:_lone_number), and the way out of the row is for the partner then (Coop:_put_back_tick).
+M.LONE_WAIT = 3600 -- frames a partner who is here, but cannot save, is waited for (one minute)
+M.LONE_AGAIN = 120 -- frames between two asks
+
+--- Whether this game's own ending is parked and still to be saved with the partner.
+---@return boolean
+function Coop:_lone_parked() return self.lone_end ~= nil and self.lone_end.at ~= nil end
+
+--- The ending of this game saves with no partner: under the next number, one the partner's game does not have. Under the old one, the
+--- game that comes out of this save would pass for the older joint save, and the partner would go back to that. The number is not told
+--- in "hi" until this game is loaded again (Coop:_told_n): only then is it known that the save was made. The highest number made
+--- ("m") does tell it, and that is how the partner knows the save for an ending's (Coop:_ending_left).
+function Coop:_lone_number()
+  local told = self:_n()
+  if told == 0 or not self.seen then return end -- no joint save yet, or nobody to go back for it
+  local n, top = self:_next_n(), self:_top_n() or 0
+  self.end_n, self.end_told = n, { n = n, told = told, had = math.max(told, top) }
+  self:_set_n(n)
+  self.env.mem.write16(A.gSaveAttemptStatus, 0) -- an earlier save's 1 is not this one's
+end
+
+--- The parked ending goes on: with the joint save number n, or nil alone.
+---@param n integer?
+function Coop:_lone_go(n)
+  local e = self.lone_end
+  self.lone_end = nil
+  if self.at_map then self.at_map.ended = true end
+  if n then
+    self.end_n, self.end_alone = n, true
+    self:_set_n(n)
+    self.env.mem.write16(A.gSaveAttemptStatus, 0) -- an earlier save's 1 is not this one's
+  else
+    self:_lone_number()
+  end
+  self:_stand_out(e)
+  self.env.log("the ending won alone goes on" .. (n and ", saved together as " .. n or " with no joint save"))
+end
+
+--- The partner's game is told of the title before it saves: this game's flag is set by the special itself, too late for that save.
+--- Only told, never noted as this game's own: the write that follows tells it again.
+function Coop:_lone_title()
+  local clear = policy.named.FLAG_SYS_GAME_CLEAR
+  if clear and policy.flag(clear) ~= 0 then self:send({ t = "flags", f = { { clear, 1 } }, v = {} }, true) end
+end
+
+--- Every frame with no shared scene: parks the ending won alone before its special, and says when it may go on by itself. The save's
+--- own exchange is Coop:_save_tick's.
+function Coop:_lone_tick()
+  local e, m, here = self.lone_end, self.env.mem, self.at_map
+  if not e then
+    if not (here and here.alone) or here.ended or not self.save:overworld() then return end
+    local pos = self.save:position()
+    if not pos or not self:_won_alone(pos) or not self:_step_before() then return end
+    -- nobody to save with, or two who never saved together: no joint save takes anybody back, and the partner's save stays theirs
+    if not self:_partner_ok() or self:_next_n() <= 1 then
+      here.ended = true
+      return self:_lone_number() -- (a partner whose line is down may be back before this game is)
+    end
+    e = {}
+    e.stand, e.back = self:_stand_in()
+    self.lone_end = e
+    self.env.log(string.format("the ending won alone waits for the partner's save (back to 0x%08X)", e.back))
+    return
+  end
+  local at = m.read32(CTX + 8)
+  if not self.save:overworld() or at ~= e.stand and at ~= e.stand + 1 then -- the script was replaced: nothing is parked
+    self.lone_end = nil
+    return
+  end
+  if m.read8(STATUS) ~= 1 or at ~= e.stand + 1 then return end
+  if not e.at then
+    e.at, e.ask = self.frame, self.frame
+    local f, v = self.save:flags_raw(), self.save:vars_raw()
+    if f and v then self:_story_scan(f, v) end -- what this script wrote goes into the partner's save too
+    self:_lone_title()
+    self:notify(string.format(strings.get("story.wait_clear"), self:_partner_name()))
+  end
+  if self:_partner_ok() then e.lost = nil else e.lost = e.lost or self.frame end
+  if self.native_save then return end -- asked: its answer or its own time limit decides
+  -- must_reload: the partner's game was loaded again meanwhile, so no joint save is made until this one is loaded too
+  if self.must_reload or e.lost and self.frame - e.lost >= M.SCENE_GRACE or self.frame - e.at >= M.LONE_WAIT then self:_lone_go(nil) end
+end
+
 --- Every frame in a shared scene: parks this game at the stand-in when a per-player step opens and releases it once both are done.
 function Coop:_step_tick()
   local s, m = self.scene, self.env.mem
-  if not (s and s.state == "shared") then return end
+  if not (s and s.state == "shared") then return self:_lone_tick() end
   local st = s.step
   if not st then
     local kind = self:_step_kind() or (self.save:overworld() and self:_step_before())
     if not kind then return end
-    local stand = mailbox.ADDR + mailbox.OFF.UI_SCRIPT
-    local back = m.read32(CTX + 8) -- the command the screen goes back to (after the native wait the script is in)
-    local b = string.pack("<BBI4", 0x27, 0x05, stand) -- waitstate; goto the stand-in itself
-    for k = 1, #b do m.write8(stand + k - 1, b:byte(k)) end
-    m.write32(CTX + 8, stand)
+    local stand, back = self:_stand_in()
     s.steps = (s.steps or 0) + 1
     s.step = { n = s.steps, text = kind.text, back = back, stand = stand, special = kind.special }
     self.step_lost = nil -- the grace of an earlier wait
@@ -177,9 +283,7 @@ function Coop:_step_tick()
   end
   if self:_partner_ok() then self.step_lost = nil else self.step_lost = self.step_lost or self.frame end
   if self:_step_released(s.sid, st.n) then
-    -- the goto target is not 4-aligned (stand + 2): a write32 there is aligned down by the bus and would overwrite the opcodes
-    for k = 0, 3 do m.write8(st.stand + M.STAND_GOTO + k, (st.back >> (8 * k)) & 0xFF) end
-    m.write8(STATUS, 0) -- ScriptContext_Enable: the scene goes on
+    self:_stand_out(st)
     s.step = nil
     self:_step_done(s.sid, st.n)
     -- the special never comes back to the script (the ending saves, rolls the credits and resets): from here on the scene is each game's
@@ -797,6 +901,14 @@ function Coop:_field_pick()
   return other and 1 << other or 0, 0
 end
 
+--- A group's number in the step barrier as the partners know it. It is made from a script's address, so between two languages
+--- it is that script's position in the family's reference (lib/coop/langs.lua): the same number in every game.
+---@param k integer the group
+---@return integer
+function Coop:_pick_sid(k)
+  return self:_lang_ref(PICK_SID[k]) or PICK_SID[k]
+end
+
 --- The partner parked on a pick ("zu") that this game closed earlier, without them (they were not connected, or joined later):
 --- the "already picked" flag is each player's own, so only an answer releases them. `c` marks it: an answer is never answered.
 ---@param sid integer the group's id in the barrier
@@ -804,10 +916,39 @@ function Coop:_field_answer(sid)
   if not self.save:sb1() then return end
   for k, g in ipairs(FIELD_PICKS) do
     local pp = self:_pst(k).ppark
-    if PICK_SID[k] == sid and g.done_flag and (not pp or pp.done) and self.save:flag(g.done_flag) == 1 then
+    if self:_pick_sid(k) == sid and g.done_flag and (not pp or pp.done) and self.save:flag(g.done_flag) == 1 then
       self:send({ t = "zu", s = sid, n = 1, c = 1 })
     end
   end
+end
+
+-- A partner parked at a pick says so ("zu") and says it again every again.EVERY frames: heard longer ago than this, not waiting
+M.PARK_HEARD = again.EVERY + 120
+
+--- A partner's "zu" that is no answer: at a field pick this game has still to make, they are parked and wait for this player.
+---@param sid integer the group's id in the barrier, or a shared scene's number (ignored)
+---@param from integer? sending seat
+function Coop:_park_heard(sid, from)
+  for k, g in ipairs(FIELD_PICKS) do
+    if self:_pick_sid(k) == sid and not self:_pst(k).ppark
+      and not (g.done_flag and self.save:sb1() and self.save:flag(g.done_flag) == 1) then
+      self.park_heard = self.park_heard or {}
+      self.park_heard[self.trio and from or 0] = self.frame
+    end
+  end
+end
+
+--- True while the partner drawn on ghost `slot` is parked at a pick waiting for this player: they cannot step aside, and the tile
+--- they stand on may be the only way to what is left to choose.
+---@param slot integer 1 or 2
+---@return boolean
+function Coop:_waits_for_me(slot)
+  local heard = self.park_heard
+  if not heard then return false end
+  local seat = 0
+  if self.trio and self.seat then seat = peers.ghost_seat(self.seat, slot) end
+  local at = heard[seat]
+  return at ~= nil and self.frame - at <= M.PARK_HEARD
 end
 
 --- After the pick, both games wait for each other at the same point, before the script writes what closes the choice for both:
@@ -1005,7 +1146,7 @@ end
 function Coop:_field_park(k, g)
   local m = self.env.mem
   local st = self:_pst(k)
-  local sid = PICK_SID[k]
+  local sid = self:_pick_sid(k)
   local pp = st.ppark
   local tag = k == 1 and "" or " (group " .. k .. ")"
   if pp and not pp.done and m.read8(STATUS) == 2 then st.ppark, pp = nil, nil end -- its script is gone (a reset, a whiteout)
@@ -1029,7 +1170,7 @@ function Coop:_field_park(k, g)
     for i = 1, #b do m.write8(stand + i - 1, b:byte(i)) end
     m.write32(CTX + 8, stand)
     st.ppark = { back = back, stand = stand }
-    self.step_lost = nil
+    self.step_lost, self.park_heard = nil, nil -- this player has chosen: nobody waits for them any more
     self.env.log(string.format("field pick: parked before the choice closes (back to 0x%08X)%s", back, tag))
     return
   end
@@ -1081,6 +1222,13 @@ end
 ---@param msg table the "f" message
 function Coop:_flags_in(msg)
   if self:_scene_holds() then
+    -- what this game wrote since its last scan is newer than this one and goes out first: found by a scan after this one is held, it
+    -- would be sent, and this one put over it here at the scene's end (lib/flagsync.lua unwritten)
+    local f, v = self.save:flags_raw(), self.save:vars_raw()
+    if f and v and self.ingame and self.sync.fb and not self.story_apart then
+      self:_story_scan(f, v)
+      msg.f, msg.v = self.sync:unwritten(msg.f, msg.v)
+    end
     self.flags_held[#self.flags_held + 1] = { msg = msg, mark = flagsync.mark(msg.f, msg.v, self:_io()) }
   else
     self:_story_take(msg.f, msg.v)

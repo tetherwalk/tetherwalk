@@ -138,8 +138,387 @@ function T.the_view_names_the_watched_seat()
   assert(c:watch_view().who == string.format(strings.get("note.player"), 3), c:watch_view().who)
 end
 
+-- The partner's screen (`wv`, `wo`): two games wired to each other. `mine` fights (seat 0, the host), `theirs` watches it.
+local function pair_of(opts)
+  local F, A, tune = require("test.fake"), require("data.symbols").addr, require("lib.tune")
+  local Coop = {}
+  require("lib.coop_watch")(Coop, {})
+  local w = { t = 1000, sent = {}, wire = {} }
+  local function game(is_host, rule)
+    return setmetatable({ is_host = is_host, in_room = true, partner_present = true, frame = 0, view_key = is_host and "k0" or "k1",
+      bz_peer = {}, env = { time = function() return w.t end, mem = F.mem() }, _rules = function() return rule end,
+      _partner_name = function() return is_host and "Player 2" or "Player 1" end }, { __index = Coop })
+  end
+  w.rules = { own_watchable = true, own_screen = opts == nil or opts.screen ~= false }
+  w.mine, w.theirs = game(true, w.rules), game(false, { own_watchable = true, own_screen = false })
+  local function wire(from, to)
+    from.send = function(_, m)
+      local what = m.on
+      if what == nil then what = m.k end
+      w.sent[#w.sent + 1] = m.t .. " " .. tostring(what)
+      local function arrive() if m.t == "wv" then to:_on_wv(m) elseif m.t == "wo" then to:_on_wo(m) end end
+      if w.lag then w.wire[#w.wire + 1] = arrive else arrive() end
+    end
+  end
+  wire(w.mine, w.theirs); wire(w.theirs, w.mine)
+  function w.battle(on)
+    w.mine.env.mem.write8(A.gMain + tune.GMAIN_INBATTLE, on and tune.INBATTLE_BIT or 0)
+    w.mine.bz_sent = on and "battle" or "off"
+    w.theirs.bz_peer[0] = on and "battle" or nil
+  end
+  -- the watcher fights too, and lets its screen be seen
+  function w.both()
+    w.theirs.env.mem.write8(A.gMain + tune.GMAIN_INBATTLE, tune.INBATTLE_BIT)
+    w.theirs.bz_sent, w.mine.bz_peer[1] = "battle", "battle"
+    w.theirs._rules = function() return w.rules end
+  end
+  function w.frame(quiet)
+    local came = w.wire
+    w.wire = {}
+    for _, arrive in ipairs(came) do arrive() end
+    w.mine:_screen_tick()
+    if not quiet then w.theirs:_screen_tick() end
+  end
+  -- `n` seconds, sixty frames each; the watcher's messages stop when `quiet`
+  function w.run(n, quiet)
+    for _ = 1, n do
+      w.t = w.t + 1
+      for _ = 1, 60 do w.frame(quiet) end
+    end
+  end
+  function w.count(what)
+    local c = 0
+    for _, s in ipairs(w.sent) do if s == what then c = c + 1 end end
+    return c
+  end
+  w.battle(true)
+  return w
+end
+
+function T.no_request_no_picture()
+  local w = pair_of()
+  w.run(10)
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil and #w.sent == 0, "nobody watches: nothing is sent or published")
+end
+
+function T.the_picture_is_asked_for_and_given()
+  local w = pair_of()
+  w.theirs:_watch_open()
+  local before = w.theirs:watch_key()
+  w.run(10)
+  local pub, view = w.mine:screen_view(), w.theirs:screen_view()
+  assert(pub and pub.role == "pub" and pub.seat == 0 and pub.vk == "k0" and pub.who == "Player 2", "the fighter publishes its own seat")
+  assert(view and view.role == "view" and view.seat == 0 and view.vk == "k1", "the watcher views that seat with its own secret")
+  assert(w.theirs:watch_key() ~= before, "the status line moves")
+  assert(w.count("wv true") == 5 and w.count("wo on") == 1, "asked every 2 seconds, answered once: " .. table.concat(w.sent, ", "))
+  w.theirs:watch_stop()
+  w.run(1)
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil and w.count("wv false") == 1, "the panel closed")
+end
+
+function T.permission_off_answers_no()
+  local w = pair_of({ screen = false })
+  w.theirs:_watch_open()
+  w.run(10)
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil, "no picture")
+  assert(w.count("wv true") == 1 and w.count("wo no") == 1, "one question, one answer: " .. table.concat(w.sent, ", "))
+  w.rules.own_screen, w.rules.own_watchable = true, false -- watching refused altogether: the screen too
+  w.theirs:watch_stop(); w.run(1); w.theirs:_watch_open(); w.run(6)
+  assert(w.mine:screen_view() == nil, "`own_watchable` off keeps the screen off")
+end
+
+function T.six_seconds_without_a_request_stop_it()
+  local w = pair_of()
+  w.theirs:_watch_open()
+  w.run(4)
+  w.run(3, true)
+  assert(w.mine:screen_view(), "still there 5 seconds after the last request")
+  w.run(2, true)
+  assert(w.mine:screen_view() == nil, "6 seconds of silence end it")
+end
+
+-- frames, not the clock: a clock set back must not keep the picture going, and one that jumps must not end it
+function T.the_clock_has_no_say_in_it()
+  local w = pair_of()
+  w.theirs:_watch_open()
+  w.run(4)
+  w.t = w.t - 3600
+  w.run(8, true)
+  assert(w.mine:screen_view() == nil, "an hour back: the silence still ends it")
+  w.run(3)
+  w.t = w.t + 3600
+  w.frame()
+  assert(w.mine:screen_view(), "an hour on: nothing happened")
+end
+
+-- a fighter at 4x runs four frames for each of the watcher's: its patience is in seconds of play all the same
+function T.fast_forward_does_not_cut_it()
+  local w = pair_of()
+  w.mine.x = { ff = true, o = { ff = 4 } }
+  w.theirs:_watch_open()
+  for _ = 1, 1200 do
+    for _ = 1, 3 do w.mine:_screen_tick() end
+    w.frame()
+    assert(_ < 5 or w.mine:screen_view(), "cut at frame " .. _)
+  end
+  assert(w.count("wo on") == 1, "answered once")
+end
+
+function T.a_flood_of_requests_starts_one_publisher()
+  local w = pair_of()
+  local moved = 0
+  for _ = 1, 500 do w.mine:_on_wv({ t = "wv", on = true }) end
+  local rev = w.mine:watch_key()
+  w.mine:_screen_tick()
+  if w.mine:watch_key() ~= rev then moved = moved + 1 end
+  for _ = 1, 500 do w.mine:_on_wv({ t = "wv", on = true }); w.mine:_screen_tick() end
+  assert(w.count("wo on") == 1 and w.count("wo no") == 0 and moved == 1 and w.mine:screen_view().role == "pub")
+end
+
+function T.stop_holds_until_the_next_battle()
+  local w = pair_of()
+  w.theirs:_watch_open()
+  w.run(4)
+  w.mine:screen_stop()
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil, "at once, on both")
+  w.theirs:watch_stop(); w.run(1); w.theirs:_watch_open(); w.run(8) -- asking again changes nothing
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil)
+  w.mine.partner_present = false; w.run(1); w.mine.partner_present = true; w.run(4) -- nor does a partner who drops and comes back
+  assert(w.mine:screen_view() == nil, "still the same battle")
+  w.battle(false); w.run(2); w.battle(true); w.run(4)
+  assert(w.mine:screen_view() and w.theirs:screen_view(), "the next battle")
+end
+
+-- Stop holds whatever the watcher does around it: withdrawing the request first must not leave the press without effect
+function T.stop_cannot_be_dodged()
+  local w = pair_of()
+  w.mine:_on_wv({ on = true }); w.frame(true)
+  w.mine:_on_wv({ on = false })
+  w.mine:screen_stop() -- the notice was still there
+  w.mine:_on_wv({ on = true }); w.frame(true)
+  assert(w.mine:screen_view() == nil, "pressed while the request was withdrawn")
+  for i = 1, 300 do
+    w.mine:_on_wv({ on = i % 2 == 1 }); w.frame(true)
+    assert(w.mine:screen_view() == nil, "until the next battle")
+  end
+end
+
+-- `bz` says "battle" ten frames longer than the battle lasts: the picture does not, and Stop is not forgotten in between
+function T.nothing_goes_out_once_the_battle_is_over()
+  for _, stop in ipairs({ false, true }) do
+    local w = pair_of()
+    w.mine:_on_wv({ on = true }); w.frame(true)
+    assert(w.mine:screen_view())
+    if stop then w.mine:screen_stop() end
+    w.battle(false)
+    w.mine.bz_sent = "battle"
+    for _ = 1, 10 do
+      assert(w.mine:screen_view() == nil, "out of the battle, before the frame's own look")
+      w.frame(true); w.mine:_on_wv({ on = true })
+      assert(w.mine:screen_view() == nil, "out of the battle")
+    end
+    assert(stop == (w.mine.sv_stopped == true), "Stop lasts as long as the battle's bubble")
+    w.mine.bz_sent = "off"; w.frame(true)
+    assert(not w.mine.sv_stopped, "then the next battle starts afresh")
+  end
+end
+
+-- somebody else in the seat never asked: left and joined between two frames
+function T.a_new_partner_does_not_inherit_the_request()
+  local H = require("lib.coop")
+  for _, how in ipairs({ { "peer_left", "peer_joined" }, { "peer_joined" } }) do
+    local a = H.new(require("test.fake").rom_env())
+    local A, tune = require("data.symbols").addr, require("lib.tune")
+    a._rules = function() return setmetatable({ own_watchable = true, own_screen = true }, { __index = rules.defaults }) end
+    a.is_host, a.in_room, a.partner_present, a.bz_sent = true, true, true, "battle"
+    a.env.mem.write8(A.gMain + tune.GMAIN_INBATTLE, tune.INBATTLE_BIT)
+    a.send = function() return true end
+    a:_on_wv({ t = "wv", on = true })
+    a.watching, a.sv_asked, a.sv_answer = 1, 0, "on"
+    assert(a:screen_view() and a:screen_view().role == "pub")
+    for _, t in ipairs(how) do a:_handle({ t = t }) end
+    assert(a.partner_present and a:screen_view() == nil and not a.watching, table.concat(how, ", "))
+  end
+end
+
+-- both fight and both watch: one picture travels, never two that nobody sees
+function T.two_fighters_watching_each_other()
+  for _, order in ipairs({ "both", "mine", "theirs" }) do
+    local w = pair_of()
+    w.lag = true
+    w.both()
+    if order ~= "theirs" then w.mine:_watch_open() end
+    if order == "both" then w.theirs:_watch_open() end
+    w.run(1)
+    w.mine:_watch_open(); w.theirs:_watch_open()
+    local steady = 0
+    for _ = 1, 600 do
+      w.frame()
+      local a, b = w.mine:screen_view(), w.theirs:screen_view()
+      if a and b and a.role ~= b.role and a.seat == b.seat then steady = steady + 1 end
+    end
+    assert(steady > 590, order .. ": a publisher and its viewer, " .. steady .. " of 600 frames")
+    assert(#w.sent < 20, order .. ": no quarrel over it: " .. #w.sent)
+  end
+end
+
+function T.the_end_of_the_battle_and_a_permission_taken_back_stop_it()
+  local w = pair_of()
+  w.theirs:_watch_open()
+  w.run(4)
+  w.rules.own_screen = false
+  w.run(1)
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil and w.count("wo no") == 1, "the setting turned off mid-watch")
+  w = pair_of()
+  w.theirs:_watch_open()
+  w.run(4)
+  w.battle(false)
+  w.run(1)
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil and w.count("wv false") == 1, "the battle over")
+  w.run(6)
+  assert(w.count("wv true") <= 2 and w.count("wv false") == 1, "nothing more is asked")
+end
+
+function T.wrong_types_an_older_partner_and_three_players()
+  local w = pair_of()
+  for _, on in ipairs({ "yes", 1, {}, "true" }) do w.mine:_on_wv({ t = "wv", on = on }) end
+  w.mine:_on_wv({ t = "wv" })
+  w.mine:_screen_tick()
+  assert(w.mine:screen_view() == nil and #w.sent == 0, "not a request")
+  w.theirs:_watch_open()
+  w.theirs:_on_wo({ t = "wo", k = "on" }) -- an answer nobody asked for
+  assert(w.theirs:screen_view() == nil)
+  w.mine._on_wv = function() end -- an older partner: no answer ever
+  w.run(9)
+  assert(w.theirs:screen_view() == nil and w.count("wv true") >= 3, "the panel stays as it is")
+  for _, k in ipairs({ "yes", true, 1, {} }) do w.theirs:_on_wo({ t = "wo", k = k }) end
+  assert(w.theirs:screen_view() == nil)
+  w = pair_of()
+  w.mine.trio, w.theirs.trio = true, true
+  w.theirs.watching = 0
+  w.mine:_on_wv({ t = "wv", on = true })
+  w.run(4)
+  assert(w.mine:screen_view() == nil and w.theirs:screen_view() == nil and #w.sent == 0, "a room of three has no screen")
+end
+
+-- Two whole games in one room of the relay, walking about before anybody fights: nothing here is set by hand but the setting and the battle
+local function room_of_two()
+  local F, A, tune = require("test.fake"), require("data.symbols").addr, require("lib.tune")
+  local Coop = require("lib.coop")
+  local w = { relay = F.relay(), envs = { F.rom_env(), F.rom_env() }, games = {} }
+  local idle = { poll = function() end }
+  for i, env in ipairs(w.envs) do
+    F.game_boot(env, 0, 9, 6 + 4 * i, 10, i, i - 1)
+    env.socket = w.relay.socket
+    w.games[i] = Coop.new(env)
+  end
+  function w.frames(n)
+    for _ = 1, n do
+      w.relay.pump(w.games[1].sock or idle, w.games[2].sock or idle)
+      for i, g in ipairs(w.games) do g:on_frame(); F.stub_frame(w.envs[i]) end
+    end
+  end
+  function w.meet()
+    assert(w.games[1]:host("127.0.0.1")); w.frames(1)
+    assert(w.games[2]:join(w.games[1].room, "127.0.0.1")); w.frames(30)
+  end
+  function w.fight(i) w.envs[i].mem.write8(A.gMain + tune.GMAIN_INBATTLE, tune.INBATTLE_BIT); w.frames(30) end
+  -- somebody else's game (a new one, without the seat's secret) in the place of the guest
+  function w.another_guest()
+    local room = w.games[1].room
+    if w.games[2].sock then w.relay.drop(w.games[2].sock); w.frames(5) end
+    local env = F.rom_env()
+    F.game_boot(env, 0, 9, 14, 10, 7, 1)
+    env.socket = w.relay.socket
+    w.envs[2], w.games[2] = env, Coop.new(env)
+    assert(w.games[2]:join(room, "127.0.0.1")); w.frames(30)
+  end
+  return w
+end
+
+function T.two_games_that_walked_share_the_screen_with_the_seats_secrets()
+  local w = room_of_two()
+  w.meet()
+  local host, guest = w.games[1], w.games[2]
+  assert(host.view_rev > 0 and guest.view_rev > 0, "both walked: the hint line was worked out")
+  assert(guest:set_rule("own_screen", true))
+  w.fight(2)
+  host:_watch_open(); w.frames(10)
+  local pub, sees = guest:screen_view(), host:screen_view()
+  assert(pub and pub.role == "pub" and pub.seat == 1 and pub.vk == "k1", "the fighter publishes its own seat with its own secret: " .. tostring(pub and pub.vk))
+  assert(sees and sees.role == "view" and sees.seat == 1 and sees.vk == "k0", "the watcher asks for the other's with its own: " .. tostring(sees and sees.vk))
+  assert(pub.to and pub.to == guest.peer_id and pub.to:match("^%x+$"), "the sender names whom the picture is for: " .. tostring(pub.to))
+end
+
+function T.the_screen_is_shared_only_with_whom_it_was_switched_on_for()
+  local w = room_of_two()
+  w.meet()
+  local host = w.games[1]
+  assert(host:set_rule("own_screen", true)) -- with the partner here
+  w.frames(5)
+  local chosen = host:settings_view().screen_for
+  assert(host:_rules().own_screen == true and chosen and chosen:match("^%x+$"), "the first partner: " .. tostring(chosen))
+  w.relay.drop(w.games[2].sock); w.games[2]:disconnect("lost"); w.frames(30)
+  assert(not host.partner_present, "gone")
+  w.frames(900) -- a dropped connection: the same partner is back with the seat's secret
+  assert(host.partner_present and host:_rules().own_screen == true and host:settings_view().screen_for == chosen, "the same partner")
+  host.refused = nil
+  w.another_guest()
+  assert(host.partner_present and host:_rules().own_screen == false, "somebody else in the seat")
+  local r = host:settings_view().refused
+  assert(r and r.k == "own_screen" and r.v == false and r.code == "new_partner", "the portal is told why")
+  assert(host:settings_view().screen_for == nil)
+  assert(host:set_rule("own_screen", true)) -- on again, with this one here: for this one
+  assert(host:settings_view().screen_for ~= nil and host:settings_view().screen_for ~= chosen)
+end
+
+function T.switched_on_with_nobody_there_it_waits_for_nobody_new()
+  local w = room_of_two()
+  assert(w.games[1]:set_rule("own_screen", true)) -- before anybody came
+  w.meet()
+  local host = w.games[1]
+  assert(host.partner_present and host:_rules().own_screen == false, "not on for whoever walks in")
+  local r = host:settings_view().refused
+  assert(r and r.k == "own_screen" and r.code == "new_partner", "the player is asked to switch it on again")
+  assert(host:set_rule("own_screen", true) and host:_rules().own_screen == true, "with them here it holds")
+  -- switched on while the one who was here is away: theirs when they are back, nobody else's
+  for _, back in ipairs({ true, false }) do
+    w = room_of_two()
+    w.meet()
+    host = w.games[1]
+    w.relay.drop(w.games[2].sock); w.games[2]:disconnect("lost"); w.frames(30)
+    assert(not host.partner_present and host:set_rule("own_screen", true))
+    if back then w.frames(900) else w.another_guest() end
+    assert(host.partner_present and host:_rules().own_screen == back, back and "the one who was here" or "a stranger")
+  end
+end
+
+function T.the_portal_says_whom_the_screen_was_shared_with_last_time()
+  local H = require("lib.coop")
+  local function back(kept, pid, before)
+    local a = H.new(require("test.fake").rom_env())
+    a.is_host, a.in_room = true, true
+    assert(a.extras:set_rule("own_screen", true)) -- as the saved settings come in
+    if before then a:screen_for(kept) end
+    a:_handle({ t = "peer_joined", pid = pid })
+    if not before then a:screen_for(kept) end
+    return a:_rules().own_screen, a:settings_view().screen_for
+  end
+  assert(back("00ab", "00ab", true) == true, "the same partner, the game started again")
+  assert(back("00ab", "00cd", true) == false, "another one, or another room")
+  assert(back("00ab", nil, true) == false, "a partner nobody can tell apart")
+  assert(back("?", nil, true) == false, "nor is that one the same as the last")
+  local on, whom = back("", "00cd", true)
+  assert(on == false and whom == nil, "switched on with nobody there: not for whoever comes")
+  assert(back("00ab", "00cd", false) == false, "said after the partner came")
+end
+
 function T.wired()
   assert(peers.CLASSES.bs == "broadcast", "bs has a class")
+  assert(peers.CLASSES.wv == "broadcast" and peers.CLASSES.wo == "broadcast", "wv and wo have a class")
+  local from_peer = require("lib.coop.wire").FROM_PEER
+  assert(from_peer.wv and from_peer.wo, "they come from the partner: its build and ROM are looked at first, and they say it is there")
+  assert(rules.defaults.own_screen == false and not rules.is_shared("own_screen"), "a personal setting, off by default")
   assert(rules.defaults.own_watchable == true and not rules.is_shared("own_watchable"), "a personal setting, on by default")
   for _, k in ipairs({ "menu.watch", "bubble.watch_no" }) do assert(strings.get(k) ~= k, k) end
   assert(strings.get("bubble.watch_no"):find("%%s"))

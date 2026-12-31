@@ -108,6 +108,14 @@ const tweaks = {
     ['ChampionFirstSquirtle', 'ChampionFirstBulbasaur', 'ChampionFirstCharmander']],
   // FireRed's Pokedex has an unused byte (0xDA) before nationalMagic, so the magic is one byte later than Emerald's +0x1A
   dex: { magic: 0x1B },
+  // The National Pokedex during a first playthrough (lib/tweaks.lua, lib/gamerules.lua). `special`: the special the map scripts
+  // ask; `none`: a special that only answers FALSE, whose slot the first one borrows until the Hall of Fame. The rest is what
+  // puts back a save that talked to Celio during Bill's first trip: his variable, the trip's, and the marks of the meteorite delivered
+  dexStory: {
+    special: 'IsNationalPokedexEnabled', none: 'ReadTrainerTowerAndValidate',
+    celio: 'VAR_MAP_SCENE_ONE_ISLAND_POKEMON_CENTER_1F', trip: 'VAR_MAP_SCENE_CINNABAR_ISLAND',
+    delivered: ['FLAG_GOT_MOON_STONE_FROM_JOYFUL_GAME_CORNER', 'FLAG_NO_ROOM_FOR_JOYFUL_GAME_CORNER_MOON_STONE'],
+  },
   // lib/randomizer.lua: the tables' sizes and layouts on this ROM. Oak's lab has no sStarterMon: each ball's script holds the player's
   // species (+0x0a) and the rival's counter (+0x0f) as the u16 of a setvar; `slot` is the starter (Bulbasaur 1, Squirtle 2, Charmander 3)
   // the address stands for. `rival`: species 1-9 of a rival class trainer follow the starters (species -> slot; stage = (s - 1) % 3).
@@ -328,12 +336,17 @@ const swap = {
 const dropConsts = [
   ['BT_TWO_OPPONENTS', 'absent', 'F3', 'bit 15 is BATTLE_TYPE_GHOST in FireRed (see BT_GHOST)'],
   ['BT_TOWER_LINK_MULTI', 'absent', 'F3', 'Battle Frontier'],
+  ['GYM5_VAR', 'absent', 'F3', 'the counter of the Petalburg gym'],
+  ['GYM5_BEATEN', 'absent', 'F3', 'the counter of the Petalburg gym'],
+  ['GYM5_HIDE_GUIDE', 'absent', 'F3', 'the counter of the Petalburg gym'],
+  ['GYM5_MART', 'absent', 'F3', 'the counter of the Petalburg gym'],
   ['FACILITY_MULTI_OR_EREADER', 'absent', 'F3', 'Battle Frontier'],
   ['FRONTIER_PLAYER_WON_TEXT', 'absent', 'F3', 'Battle Frontier'],
 ];
 const dropKeys = new Set(dropConsts.map(([k]) => k));
 const keyOf = (e) => (typeof e === 'string' ? e : e[0]);
-const consts = bpee.consts.filter((e) => !dropKeys.has(keyOf(e))).map((e) => (swap[keyOf(e)] !== undefined ? [keyOf(e), swap[keyOf(e)]] : e));
+// GYM5_*: Emerald's fifth gym counts badges (lua/lib/gamerules.lua), no gym here does
+const consts = bpee.consts.filter((e) => !dropKeys.has(keyOf(e)) && !keyOf(e).startsWith('GYM5_')).map((e) => (swap[keyOf(e)] !== undefined ? [keyOf(e), swap[keyOf(e)]] : e));
 consts.push(['VAR_COOP_RIVAL', swap.VAR_COOP_RIVAL],
   ['BT_GHOST', 'BATTLE_TYPE_GHOST'], ['BT_TRAINER_TOWER', 'BATTLE_TYPE_TRAINER_TOWER'], // FireRed-only flags the port needs
   ['BT_IS_MASTER', 'BATTLE_TYPE_IS_MASTER'], ['BT_LINK_IN_BATTLE', 'BATTLE_TYPE_LINK_IN_BATTLE'], 'SPECIES_UNOWN', 'FADE_FROM_BLACK',
@@ -424,10 +437,19 @@ const vars = {
   shared: '^VAR_MAP_SCENE_',
   notShared: ['VAR_MAP_SCENE_TRAINER_TOWER', 'VAR_MAP_SCENE_FUCHSIA_CITY_SAFARI_ZONE_ENTRANCE',
     'VAR_MAP_SCENE_CINNABAR_ISLAND_POKEMON_LAB_EXPERIMENT_ROOM_REVIVE_STATE',
-    'VAR_MAP_SCENE_POKEMON_CENTER_TEALA'],
-  // the Cable Club's own tutorial on the first visit upstairs: each player's own, never held for the partner
-  ownScenes: ['VAR_MAP_SCENE_POKEMON_CENTER_TEALA'],
-  extraShared: ['VAR_VERMILION_CITY_TICKET_CHECK_TRIGGER'],
+    'VAR_MAP_SCENE_POKEMON_CENTER_TEALA', 'VAR_MAP_SCENE_INDIGO_PLATEAU_EXTERIOR',
+    'VAR_VERMILION_CITY_TICKET_CHECK_TRIGGER', 'VAR_MAP_SCENE_ROUTE16', 'VAR_MAP_SCENE_PEWTER_CITY_MUSEUM_1F'], // the last three: the side of a guard, a gate or a counter this player is on (tools/latch-scan.mjs)
+  // each player's own, never held for the partner: the Cable Club's own tutorial on the first visit upstairs, and the credits, which only
+  // the winner's own game sets, after its Hall of Fame (src/hall_of_fame.c SetWarpsToRollCredits)
+  ownScenes: ['VAR_MAP_SCENE_POKEMON_CENTER_TEALA', 'VAR_MAP_SCENE_INDIGO_PLATEAU_EXTERIOR'],
+  // story in the versions up to 0.1.0-alpha.5: a room with one still compares them
+  onceShared: ['VAR_MAP_SCENE_INDIGO_PLATEAU_EXTERIOR', 'VAR_VERMILION_CITY_TICKET_CHECK_TRIGGER', 'VAR_MAP_SCENE_ROUTE16',
+    'VAR_MAP_SCENE_PEWTER_CITY_MUSEUM_1F'],
+  // the S.S. Anne, as Emerald's boats (tools/games/bpee.mjs): its own state is the side of the pier's ticket guard this player stands on.
+  // With the partner aboard whoever lost there and woke up in the city shows the ticket alone; the boarding from the city is for both.
+  // `open`: once she has left (var 3), the same pier tiles only sail to the Sevii Islands, and each player goes their own way
+  ferries: [{ state: ['VAR_VERMILION_CITY_TICKET_CHECK_TRIGGER'], shores: ['^SSAnne_'], open: { VAR_MAP_SCENE_VERMILION_CITY: 3 } }],
+  extraShared: [],
   unused: '^VAR_UNUSED',  // none in FireRed: the VAR_COOP_* picks are verified by a scan of pret instead
 };
 
@@ -552,6 +574,8 @@ const config = {
   // named here as its root scripts in index order; the confirm, the park and the done flag are read from the script text.
   story: {
     ...bpee.story,
+    // the specials that carry this player over the sea: a script that only sails is each player's own (tools/gen-tables.mjs isSailing)
+    sailings: ['DoSeagallopFerryScene'],
     picks: {
       rival: 'third', gate_value: 2, rival_window: 0x10000, rival_sites: 30,
       groups: [

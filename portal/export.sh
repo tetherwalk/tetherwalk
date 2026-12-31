@@ -55,7 +55,7 @@ for f in mgba-0.10.5/LICENSE mgba-0.10.5.tar.gz lua-5.4.7/src/lua.h godot-cpp-go
 done
 
 # licences into $1/licenses and the notice into $1: mGBA (MPL 2.0, with its source) and the two libraries its build always compiles in, blip_buf (LGPL 2.1) and inih (BSD-3), Lua and godot-cpp (MIT), libopus (BSD-3), Monocypher (BSD-2 or CC0), WebRTC's AEC3 and NS (BSD-3, its patent grant and the FFTs inside it), Godot (MIT,
-# from the engine itself), Pixelify Sans (SIL OFL 1.1, the OBS view's pixel font), Atkinson Hyperlegible Next (SIL OFL 1.1, the UI font), Noto Sans (SIL OFL 1.1, its Cyrillic fallback)
+# from the engine itself), Pixelify Sans (SIL OFL 1.1, the OBS view's pixel font), Atkinson Hyperlegible Next (SIL OFL 1.1, the UI font), Noto Sans (SIL OFL 1.1, its Cyrillic fallback), Noto Sans CJK KR (SIL OFL 1.1, its Korean fallback)
 licences() {
   mkdir -p "$1/licenses"
   cp "$DEPS/mgba-0.10.5/LICENSE" "$1/licenses/mGBA-LICENSE-MPL-2.0.txt"
@@ -73,9 +73,12 @@ licences() {
   cp "$P/project/obs/pixelify-sans-OFL.txt" "$1/licenses/Pixelify-Sans-OFL.txt"
   cp "$P/licenses/OFL-AtkinsonHyperlegibleNext.txt" "$1/licenses/OFL-AtkinsonHyperlegibleNext.txt"
   cp "$P/licenses/OFL-NotoSans.txt" "$1/licenses/OFL-NotoSans.txt"
+  cp "$P/licenses/OFL-NotoSansCJK.txt" "$1/licenses/OFL-NotoSansCJK.txt"
   cp "$P/licenses/Apache-2.0.txt" "$1/licenses/Apache-2.0.txt"
+  cp "$P/licenses/SameBoy-LICENSE-Expat.txt" "$1/licenses/SameBoy-LICENSE-Expat.txt"
+  cp "$P/licenses/xBR-LICENSE-MIT.txt" "$1/licenses/xBR-LICENSE-MIT.txt"
   cp "$P/NOTICE.txt" "$1/NOTICE.txt"
-  for f in mGBA-LICENSE-MPL-2.0.txt blip_buf-LICENSE-LGPL-2.1.txt inih-LICENSE-BSD-3.txt Lua-LICENSE-MIT.txt godot-cpp-LICENSE-MIT.txt Opus-LICENSE-BSD-3.txt Monocypher-LICENCE-BSD-2-or-CC0.txt WebRTC-LICENSE-BSD-3.txt WebRTC-PATENTS.txt Ooura-FFT-LICENSE.txt Godot-LICENSE.txt Pixelify-Sans-OFL.txt OFL-AtkinsonHyperlegibleNext.txt OFL-NotoSans.txt Apache-2.0.txt; do
+  for f in mGBA-LICENSE-MPL-2.0.txt blip_buf-LICENSE-LGPL-2.1.txt inih-LICENSE-BSD-3.txt Lua-LICENSE-MIT.txt godot-cpp-LICENSE-MIT.txt Opus-LICENSE-BSD-3.txt Monocypher-LICENCE-BSD-2-or-CC0.txt WebRTC-LICENSE-BSD-3.txt WebRTC-PATENTS.txt Ooura-FFT-LICENSE.txt Godot-LICENSE.txt Pixelify-Sans-OFL.txt OFL-AtkinsonHyperlegibleNext.txt OFL-NotoSans.txt OFL-NotoSansCJK.txt Apache-2.0.txt SameBoy-LICENSE-Expat.txt xBR-LICENSE-MIT.txt; do
     [ -s "$1/licenses/$f" ] || { echo "empty licence file: $f" >&2; exit 1; }
   done
 }

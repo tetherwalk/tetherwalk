@@ -263,6 +263,85 @@ function T.two_players_go_back_one_after_the_other()
   end end end
 end
 
+-- Two players change the same thing before either has heard of the other's change: the write the relay passed on last stands in every game
+-- (with a shared scene under way in the later one too, where the other's write waits for its end)
+function T.two_writes_of_the_same_thing_that_cross()
+  local TURNS = 0x56 -- a shared flag that goes on and off
+  for _, n in ipairs({ 2, 3 }) do for first = 1, n do for second = 1, n do if first ~= second then
+    for _, scene in ipairs({ false, true }) do for _, gap in ipairs({ 1, 2, 4, 7, 12 }) do
+      local w = room(n)
+      F.set_flag(w.env[1], TURNS); w.frames(30)
+      local step = w.late(nil, function(now) return now + 6 end)
+      local told = 0
+      for i = 1, n do
+        local send = w.c[i].send
+        w.c[i].send = function(c, m, ...) if m.t == "state" then told = told + 1 end; return send(c, m, ...) end
+      end
+      local function write(i, var, ...)
+        F.set_var(w.env[i], VAR, var)
+        for _, on in ipairs({ ... }) do
+          if on == 1 then F.set_flag(w.env[i], TURNS) else F.clear_flag(w.env[i], TURNS) end
+          w.c[i]:_story_scan(w.c[i].save:flags_raw(), w.c[i].save:vars_raw())
+          step()
+        end
+      end
+      if scene then w.c[second].scene = { state = "shared" }; w.env[second].mem.write8(A.sGlobalScriptContextStatus, 0) end
+      write(first, 7, 0)
+      for _ = 2, gap do step() end
+      write(second, 8, 0, 1)
+      for _ = 1, 40 do step() end
+      w.env[second].mem.write8(A.sGlobalScriptContextStatus, 2)
+      for _ = 1, 40 do step() end
+      local what = string.format("%d players, %d then %d, %d frames apart%s", n, first, second, gap, scene and ", in a scene" or "")
+      for i = 1, n do
+        local got = F.var(w.env[i], VAR) .. F.flag(w.env[i], TURNS)
+        assert(got == "81", what .. ": game " .. i .. " has " .. got)
+      end
+      assert(told == 0, what .. ": settled without telling the stories again")
+    end end
+  end end end end
+end
+
+-- The same in a shared scene when the later write is still to be scanned as the other one comes in: it is as much a write on its way
+function T.a_write_not_scanned_yet_that_crosses_in_a_scene()
+  for _, n in ipairs({ 2, 3 }) do for phase = 0, Coop.SYNC_EVERY - 1, 3 do for _, gap in ipairs({ 5, 12, 17 }) do
+    local w = room(n)
+    local step = w.late(nil, function(now) return now + 4 end)
+    for _ = 1, phase do step() end
+    w.c[2].scene = { state = "shared" }; w.env[2].mem.write8(A.sGlobalScriptContextStatus, 0)
+    F.set_var(w.env[1], VAR, 7)
+    for _ = 1, gap do step() end
+    F.set_var(w.env[2], VAR, 8)
+    for _ = 1, 45 do step() end
+    w.env[2].mem.write8(A.sGlobalScriptContextStatus, 2)
+    for _ = 1, 45 do step() end
+    for i = 2, n do
+      local a, b = F.var(w.env[1], VAR), F.var(w.env[i], VAR)
+      assert(a == b, string.format("%d players, phase %d, %d frames apart: game 1 has %d, game %d has %d", n, phase, gap, a, i, b))
+    end
+  end end end
+end
+
+-- Only a write on its way hides the partner's: not one the relay passed on, one of another thing, or one no relay ever answered
+function T.a_partners_write_is_left_out_only_for_a_newer_one_on_its_way()
+  local s = flagsync.new()
+  s.now = 100
+  s:sent(nil, 1, { { FLAG, 0 }, { OTHER, 1 } }, { { VAR, 5 } })
+  s:sent(nil, 2, {}, { { VAR, 6 } })
+  local function left(f, v)
+    local a, b = s:unwritten(f, v)
+    return #a .. #b
+  end
+  assert(left({ { FLAG, 1 } }, { { VAR, 9 } }) == "00")
+  assert(left({ { FLAG, 0 }, { OTHER, 1 } }, { { VAR, 6 } }) == "21", "the same value goes on as it came")
+  assert(left({ { OWN, 1 } }, { { VAR + 1, 9 }, { VAR, 5 } }) == "11")
+  assert(left(nil, { "x", { "y", 1 }, {} }) == "03", "what is not valid is left to apply()")
+  s:passed(1)
+  assert(left({ { FLAG, 1 } }, { { VAR, 9 } }) == "10")
+  s.now = 100 + flagsync.RECENT + 1
+  assert(left({}, { { VAR, 9 } }) == "01")
+end
+
 -- What is on its way stays bounded while a line is dead, and nothing of it is lost
 function T.what_is_on_its_way_stays_bounded()
   local s = flagsync.new()

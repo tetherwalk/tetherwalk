@@ -196,12 +196,12 @@ end
 
 --- A command in flight was dropped unanswered (the map reloaded or a save was loaded): what waited for it may ask again
 function Extras:dropped()
-  self.renewing = nil
+  self.renewing, self.unholding = nil, nil
 end
 
 --- The game they were asked in is gone (a reset, a save was loaded): the commands still waiting are not for the loaded one
 function Extras:forget_orders()
-  self.q, self.renewing = {}, nil
+  self.q, self.renewing, self.unholding = {}, nil, nil
   self.heal_at = nil -- nor was the heal whose cooldown is running
 end
 
@@ -236,6 +236,8 @@ function Extras:done(c, result, frame)
     end
   elseif c.what == "give" then
     if result ~= 0 then return strings.get("note.bag_full") end
+  elseif c.done then -- the order says itself what its result means (lib/challenge.lua)
+    return c.done(result)
   elseif c.what == "heal" then
     if result == 0 then return strings.get("note.heal_done") end
   elseif c.what == "pc" then

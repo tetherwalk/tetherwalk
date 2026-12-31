@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from './server.mjs';
-import { STATE_URGENT_MS } from './restart.mjs';
+import { STATE_URGENT_MS, createStateWriter } from './restart.mjs';
 
 const INDEX = fileURLToPath(new URL('./index.mjs', import.meta.url));
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -192,6 +192,18 @@ test('the state file is written when something changed, soon for what must not b
   assert.ok(Date.now() - dropped >= 1500);
   assert.equal(JSON.parse(readFileSync(s.file, 'utf8')).rooms[0].q[1].length, 20);
   assert.ok(!existsSync(`${s.file}.new`));
+});
+
+test('a change that cannot wait is not held back by the pause a large file asks for', async (t) => {
+  const s = await setup(t);
+  const big = 'a'.repeat(8_000_000); // at 4 MB a second: 2 s of rest after each write
+  const writer = createStateWriter({ file: s.file, records: () => [{ big }], urgentMs: 10 });
+  const alive = setInterval(() => {}, 100); // the writer's own timer does not keep the process up
+  t.after(() => { writer.stop(); clearInterval(alive); });
+  await new Promise((ok) => { writer.after(ok); });
+  const from = Date.now();
+  await new Promise((ok) => { writer.after(ok, true); });
+  assert.ok(Date.now() - from < 1500, `${Date.now() - from} ms`);
 });
 
 // ---- deliveries named by their sender (`uid`) ----

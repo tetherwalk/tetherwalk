@@ -150,7 +150,7 @@ func host_page() -> void:
 
 func languages_fit() -> void:
 	nets = [nets[0], VPN]
-	for code in ["en", "es", "fr", "de", "it", "ru", "pt", "pl", "tr", "id"]:
+	for code in ["en", "es", "fr", "de", "it", "ru", "pt", "pl", "tr", "id", "ko"]:
 		Lang.set_code(code)
 		var bad := []
 		var off_top := [] # a side whose button fits on the first screen, opened with its title and Back scrolled out

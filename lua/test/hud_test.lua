@@ -461,6 +461,201 @@ function T.fast_forward_waits_for_a_partner_who_waits_for_the_battle()
   assert(w.a:x_view().ff == true, "they stopped asking")
 end
 
+-- ---- a shared scene runs faster while both ask for it ------------------------------------------------------------------------
+-- The scene is never cut: its script runs whole in each game. These are about who may run it faster, and when not.
+
+local function scripting(env) env.mem.write8(A.sGlobalScriptContextStatus, 1) end -- a script runs: the scene stays open
+
+-- a and b stand together, in the same shared scene, with these extras
+local function in_scene(a, b)
+  local w = setup()
+  w.a:set_extras(a)
+  w.b:set_extras(b)
+  for _, p in ipairs({ { w.a, w.envA }, { w.b, w.envB } }) do
+    F.set_flag(p[2], K.FLAG_SYS_POKEMON_GET)
+    scripting(p[2])
+    p[1].scene = { p = 1, sid = 1, state = "shared" }
+  end
+  w.frames(Coop.FF_CALM + 10)
+  return w
+end
+
+local function fast(c) local v = c:x_view(); return v ~= nil and v.ff == true end
+
+function T.a_shared_scene_stays_at_x1_unless_both_chose_to_speed_it_up()
+  for _, c in ipairs({
+    { { ff = 4 }, { ff = 4 }, "nobody chose it" },
+    { { ff = 4, fs = true }, { ff = 4 }, "the partner did not" },
+    { { ff = 4 }, { ff = 4, fs = true }, "this player did not" },
+    { { ff = 4, fs = true }, { ff = 1, fs = true }, "the partner has no fast-forward on" },
+  }) do
+    local w = in_scene(c[1], c[2])
+    assert(not fast(w.a), c[3])
+  end
+end
+
+function T.a_shared_scene_runs_at_the_slowest_wish_of_the_two()
+  local w = in_scene({ ff = 4, fs = true }, { ff = 2, fs = true })
+  assert(fast(w.a) and fast(w.b), "both faster: " .. tostring(fast(w.a)) .. " " .. tostring(fast(w.b)))
+  assert(fm(w.a) == 2 and fm(w.b) == nil, "the slowest wish wins: " .. tostring(fm(w.a)))
+  w.b:set_extras({ ff = 8, fs = true })
+  w.frames(5)
+  assert(fast(w.a) and fm(w.a) == nil and fm(w.b) == 4)
+  stand(w.envB, 25, 10) -- the other copy of a scene may take its player out of view
+  scripting(w.envB)
+  w.b:set_extras({ ff = 2, fs = true })
+  w.frames(Coop.FF_SIGHT_CALM + 5)
+  assert(fast(w.a) and fm(w.a) == 2, "out of view too: " .. tostring(fm(w.a)))
+end
+
+function T.with_the_scene_choice_off_the_fast_forward_message_is_the_old_one()
+  local w = setup()
+  local told = {}
+  local handle = w.relay.handle
+  w.relay.handle = function(s, msg)
+    if msg.t == "ff" then local keys = {}; for k in pairs(msg) do keys[#keys + 1] = k end; table.sort(keys); told[#told + 1] = table.concat(keys, " ") end
+    return handle(s, msg)
+  end
+  w.a:set_extras({ ff = 4 }); w.frames(10)
+  w.a:set_extras({ ff = 4, fs = false }); w.frames(10)
+  assert(#told == 1 and told[1] == "k pb t", "one message, no new field: " .. table.concat(told, " | "))
+  w.a:set_extras({ ff = 4, fs = true }); w.frames(10)
+  assert(#told == 2 and told[2] == "fs k pb t", "chosen: said at once: " .. table.concat(told, " | "))
+  w.a:set_extras({ ff = 4 }); w.frames(10)
+  assert(#told == 3 and told[3] == "k pb t", "taken back: said at once: " .. table.concat(told, " | "))
+end
+
+function T.a_shared_scene_drops_to_x1_the_moment_a_partner_stops()
+  local on = { ff = 4, fs = true }
+  local function case(what, stop, frames)
+    local w = in_scene(on, on)
+    assert(fast(w.a), what .. ": fast before")
+    stop(w)
+    w.frames(frames or 3)
+    assert(not fast(w.a), what .. ": x1 at once")
+  end
+  case("lets go", function(w) w.b:set_extras({ ff = 1, fs = true }) end)
+  case("takes the choice back", function(w) w.b:set_extras({ ff = 4 }) end)
+  case("leaves", function(w) w.b:leave() end)
+  case("loses the connection", function(w) w.relay.drop(w.b.sock); w.b:disconnect() end)
+  case("goes silent", function(w) w.b.on_frame = function() end end, Coop.FF_PAIR_QUIET * 4 + 3)
+end
+
+-- The silence counts in x1 time: the partner's keepalive comes every 30 frames of its own game, which are 240 of a game at x8.
+-- B is held at x1 by its own menu and makes one frame for every eight of A's.
+function T.a_partner_at_x1_does_not_make_the_speed_come_and_go()
+  for _, n in ipairs({ 8, 4, 2 }) do
+    local on = { ff = n, fs = true }
+    local w = in_scene(on, on)
+    w.envB.mem.write32(A.gMain + 4, A.CB2_ReturnToField | 1)
+    local slow = 0
+    for i = 1, 2400 do
+      w.relay.pump(w.a.sock, w.b.sock)
+      w.a:on_frame(); F.stub_frame(w.envA)
+      if i % n == 0 then w.b:on_frame(); F.stub_frame(w.envB) end
+      if not fast(w.a) then slow = slow + 1 end
+    end
+    assert(slow == 0, ("x%d: %d of 2400 frames at x1"):format(n, slow))
+  end
+end
+
+-- and a partner that stops still brings x1 back after the same time, whatever the speed: 2.5 s
+function T.a_silent_partner_brings_x1_back_after_the_same_time_at_every_speed()
+  for _, n in ipairs({ 2, 8 }) do
+    local w = in_scene({ ff = n, fs = true }, { ff = n, fs = true })
+    w.b.on_frame = function() end
+    w.frames(Coop.FF_PAIR_QUIET * n - 40)
+    assert(fast(w.a), ("x%d: still fast before it"):format(n))
+    w.frames(80)
+    assert(not fast(w.a), ("x%d: x1 after it"):format(n))
+    w.frames(Coop.FF_PAIR_QUIET * n)
+    assert(not fast(w.a), ("x%d: and it stays"):format(n))
+  end
+end
+
+function T.a_partner_on_an_older_build_leaves_the_scene_at_x1()
+  local w = setup()
+  local handle = w.relay.handle
+  w.relay.handle = function(s, msg)
+    if msg.t == "ff" and s == w.b.sock then msg.fs = nil end
+    return handle(s, msg)
+  end
+  w.a:set_extras({ ff = 4, fs = true })
+  w.b:set_extras({ ff = 4, fs = true }) -- as a build that never says it
+  F.set_flag(w.envA, K.FLAG_SYS_POKEMON_GET)
+  scripting(w.envA); scripting(w.envB)
+  w.a.scene, w.b.scene = { p = 1, sid = 1, state = "shared" }, { p = 1, sid = 1, state = "shared" }
+  w.frames(Coop.FF_CALM + 10)
+  assert(not fast(w.a))
+  w.a:_handle({ t = "ff", k = 4, pb = 1, something = "new" }) -- and what it does with a field it does not know: nothing
+  assert(w.a.x.peer_ff == 4)
+end
+
+-- What else holds fast-forward down still does, scene or not
+function T.what_holds_fast_forward_down_still_does_in_a_shared_scene()
+  local on = { ff = 4, fs = true }
+  local w = in_scene(on, on)
+  local a = w.a
+  local function held(what, field, value)
+    assert(not a:_ff_busy(), "open before " .. what)
+    local was = a[field]
+    a[field] = value
+    assert(a:_ff_busy(), what .. " holds x1")
+    a[field] = was
+  end
+  held("a partner's save that waits", "sv_held", { msg = { s = 1 } })
+  a.x.asked_at = a.frame
+  assert(a:_ff_busy(), "a partner told busy holds x1")
+  a.x.asked_at = nil
+  held("a pair battle asked for", "pb_request", { sid = 1 })
+  held("a save under way", "native_save", true)
+  held("a joint save", "cp_out", {})
+  held("a load", "cp_load_now", {})
+  held("a lock-step ask", "ls_out", {})
+  held("the partner's lock-step ask", "ls_in", {})
+  held("a story crossing", "wait", {})
+  held("following", "follow", {})
+  held("an invitation", "invite_in", {})
+  held("controls held", "holding", true)
+  held("going back to before a scene", "rbf", {})
+  held("a game that must reload", "must_reload", true)
+  held("a partner who says they are away", "partner_away", true)
+  held("sharing that ended with a drop", "split", true)
+  held("a command that is no ghost's", "pending", { cmd = require("lib.mailbox").CMD.GIFT })
+  local sc = a.scene
+  for what, field in pairs({ ["a player's own screen"] = "step", ["a partner whose copy is gone"] = "gone" }) do
+    sc[field] = {}
+    assert(a:_ff_busy(), what .. " holds x1")
+    sc[field] = nil
+  end
+  local screen = a.screen
+  local function screen_holds(what, set, clear)
+    set(); assert(a:_ff_busy(), what .. " holds x1"); clear()
+    assert(not a:_ff_busy(), "open again after " .. what)
+  end
+  screen_holds("waiting for the partner's press", function() screen.waiting = true end, function() screen.waiting = false end)
+  screen_holds("the partner waiting for this press", function() screen.last, screen.held = { key = "k" }, { key = "k" } end,
+    function() screen.last, screen.held = nil, nil end)
+  screen.last, screen.held = { key = "later" }, { key = "k" } -- a wait that is over
+  assert(not a:_ff_busy(), "an old wait holds nothing")
+  screen.last, screen.held = nil, nil
+  a.pair.busy = function() return true end
+  assert(a:_ff_busy(), "a pair battle's way in holds x1")
+  a.pair.busy = nil
+  battle(w.envA, true)
+  assert(a:_ff_busy(), "a battle of the scene holds x1")
+  battle(w.envA, false)
+  w.envA.mem.write32(A.gMain + 4, A.CB2_ReturnToField | 1)
+  assert(a:_ff_busy(), "another screen holds x1")
+  w.envA.mem.write32(A.gMain + 4, OVERWORLD)
+  -- what a scene itself brings does not: the state kept from before it, and the partner's sprite being moved
+  a.snap = { s = 1, p = 1 }
+  a.pending = { cmd = require("lib.mailbox").CMD.WALK }
+  assert(not a:_ff_busy(), "the scene's own kept state and a ghost's step do not")
+  a.scene = nil
+  assert(a:_ff_busy(), "outside a scene they still do")
+end
+
 function T.randomizer_lock_shows_in_the_settings_view()
   local w = setup()
   w.a.screen.where = "game"

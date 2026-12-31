@@ -242,17 +242,18 @@ func _language_row() -> Control:
 	return col.get_parent()
 
 
-# The "UI size" (on phones and tablets too): Small / Normal / Large multiply the scale of ui_scale.gd. Live:
+# The "UI size" (on phones and tablets too): Small / Normal / Large (and Extra large on a big PC screen) multiply the scale of ui_scale.gd. Live:
 # main.gd re-fits the window at once.
 func _ui_size_row() -> Control:
 	var pick := OptionButton.new()
 	UI.scroll_popup(pick)
 	pick.name = "UiSizePick"
 	pick.custom_minimum_size = Vector2(260, 56)
-	for i in Settings.UI_SIZES.size():
-		pick.add_item(Settings.ui_size_label(Settings.UI_SIZES[i][0]), i)
-	pick.select(Settings.UI_SIZES.find_custom(func(e): return e[0] == Settings.ui_size(scr.cfg)))
-	pick.item_selected.connect(func(i: int): scr.set_ui_size(Settings.UI_SIZES[i][0]))
+	var sizes := Settings.ui_sizes(scr.cfg)
+	for i in sizes.size():
+		pick.add_item(Settings.ui_size_label(sizes[i][0]), i)
+	pick.select(sizes.find_custom(func(e): return e[0] == Settings.ui_size(scr.cfg)))
+	pick.item_selected.connect(func(i: int): scr.set_ui_size(sizes[i][0]))
 	return _labelled(UI.label(Lang.t("UI size"), "DimLabel", false), pick).get_parent()
 
 
@@ -505,6 +506,8 @@ func _option(page: String, e: Dictionary, badged: bool) -> Control:
 			spec.icon_of = SkinTones.swatch
 		elif e.get("icons", "") == "clothes":
 			spec.icon_of = SkinTones.clothes_swatch
+		elif e.get("icons", "") == "hair":
+			spec.icon_of = SkinTones.hair_swatch
 	elif kind == "number":
 		spec.min = e.min
 		spec.max = e.max

@@ -78,7 +78,7 @@ func _fill_about(box: VBoxContainer) -> void:
 	version.name = "about_version"
 	version.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(version)
-	var privacy = scr._rows._note(Lang.t("Privacy: the room server sees the room code, your IP address and the game messages passing through it. It stores nothing on disk, and its log only says that a room was created, closed or expired. Messages wait in its memory until the room closes, or expires 24 hours after both players leave.") + " " + Lang.t("The app keeps your data on this device; reports are sent only when you press Send."))
+	var privacy = scr._rows._note(Lang.t("Privacy: the room server sees the room code, your IP address and the game messages passing through it. It stores nothing on disk, and its log only says that a room was created, closed or expired. Messages wait in its memory until the room closes, or expires 24 hours after both players leave.") + " " + Lang.t("The picture of your game goes through that server too when you share your screen and, with three players, while you are in a battle, so that the third player can watch it. It is not end-to-end encrypted, so whoever runs the server could see it.") + " " + Lang.t("The app keeps your data on this device; reports are sent only when you press Send."))
 	privacy.name = "about_privacy"
 	box.add_child(privacy) # what is stored, before the buttons that send or check something
 	box.add_child(row)

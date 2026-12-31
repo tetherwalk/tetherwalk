@@ -35,7 +35,10 @@ test('BPEE scan reproduces the section 2 inventory within 5 rows per side', { sk
   const sec = new Set();
   for (const l of doc) { const m = l.match(/^\| \d+ \| \S+ \| `([^`]+)`/); if (m) sec.add(m[1]); }
   const mine = new Set(rows.map((r) => r.label).filter(Boolean));
-  const missing = [...sec].filter((x) => !mine.has(x));
+  // in the inventory, no longer story: the museum's counter, where each player pays their own way in (tools/games/bpee.mjs notShared)
+  const own = /^SlateportCity_OceanicMuseum_1F_EventScript_PayEntranceFee(Left|Right)$/;
+  assert.ok(![...mine].some((x) => own.test(x)), 'the counter is nobody\'s scene');
+  const missing = [...sec].filter((x) => !mine.has(x) && !own.test(x));
   // extras outside the Battle Frontier (section 2 keeps the Frontier as a list of 20)
   const extra = [...mine].filter((x) => !sec.has(x) && !/^BattleFrontier_/.test(x));
   assert.ok(missing.length <= 5 && extra.length <= 5, `missing ${missing.join(',')} extra ${extra.join(',')}`);

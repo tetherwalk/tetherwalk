@@ -8,15 +8,15 @@
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { BM, givePokemon, warpVia, setFlag, posStr, pos, partyMon } from '../lib/game.mjs';
-import { sym, K, PLACE, REC, SPECIES } from '../lib/addr.mjs';
+import { sym, K, PLACE, REC, FAMILY, SPECIES } from '../lib/addr.mjs';
 import { loneFoeCheck, money } from './first-rival-battle.mjs';
 
 export const title = 'a one-Pokémon trainer fought alone against the pair: the empty opponent is not drawn';
 export const unlocked = true;
 
-// FireRed, LeafGreen and Radical Red have no PLACE.loose: Calvin (one Pokémon) on Route 3, whose pair is Greg; he faces left, so
+// FireRed, LeafGreen (every language) and Radical Red have no PLACE.loose: Calvin (one Pokémon) on Route 3, whose pair is Greg; he faces left, so
 // A is warped below his line of sight and steps up into it.
-const FRLG = ['bpre', 'bpge', 'rr41'].includes(REC.id);
+const FRLG = FAMILY === 'frlg' || REC.id === 'rr41';
 const CALVIN = { group: 3, map: 21, a: [27, 11], b: [26, 11], id: 90, partner: 106, step: 'UP' };
 
 export default async function (t, states) {

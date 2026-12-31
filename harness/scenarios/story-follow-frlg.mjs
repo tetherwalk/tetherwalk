@@ -28,7 +28,7 @@ const boxb = async (e, n) => Number(await e.lua(`return coop.client.box:u8("${n}
 const view = (e) => e.lua(`local i = (coop.client.view or {}).invite
   return i and ((i.out and "out" or "in") .. ":" .. tostring(i.text or i.zone)) or "-"`);
 
-function findRow() {
+export function findRow() {
   const g = loadGame(REC.id), res = scan(g);
   const row = res.rows.find((r) => r.src === 'trigger' && r.mapKey === `${SC.group}.${SC.map}` && r.tx === SC.tile[0] && r.ty === SC.tile[1]);
   if (!row) throw new Error(`no trigger row at ${SC.group}:${SC.map} (${SC.tile}) in the scan`);

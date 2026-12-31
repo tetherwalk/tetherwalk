@@ -2,10 +2,10 @@
 
 // bag-full-gifts: what the mod gives to a full bag pocket. (1) A partner's gift (a gym leader's TM) to a partner whose TM
 // pocket is full. (2) Cheat mode's "give item" with the items pocket full. Both are told and the bag stays as it was; the delivery
-// is dropped, so that nothing waits in the queue and holds the joint save. Radical Red's engine says yes on a full pocket and
+// is dropped, so that nothing waits in the queue and holds the joint save. (3) (4) A story giver's own thing, which is kept. Radical Red's engine says yes on a full pocket and
 // writes the item just before it, over the last slot of the pocket before, so there the mod asks first.
 // Invented memory setup (it does not exist in the game): the gift's own (shared-hm-tm-key-items), plus B's two pockets filled.
-import { A, bagAt, bagAll, bagCount, bagSlots, giveItem, runScript, pos, posStr } from '../lib/game.mjs';
+import { A, bagAt, bagAll, bagCount, bagSlots, faceNpc, flag, giveItem, runScript, pos, posStr } from '../lib/game.mjs';
 import { FAMILY, K, PLACE } from '../lib/addr.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { bothAt, giftSetup } from './shared-hm-tm-key-items.mjs';
@@ -37,6 +37,62 @@ const told = async (e, k) => Number(await e.lua(`local want, n = require("lib.st
   for _, x in ipairs(_notes) do
     if x == want or head and x:sub(1, #head) == head and x:sub(-#tail) == tail then n = n + 1 end
   end return tostring(n)`));
+
+// (3) and (4): a story giver both have in front, with no room in one of the bags. The flag that closes the giver is the player's own:
+// whoever had no room keeps it clear, so a giver who stays gives it later to that one alone, and a key item or an HM comes by itself
+// with its flag. Never two. In Radical Red "no room" is a stack of 999 of the thing itself: with no free slot its engine says yes.
+const STACK = FAMILY === 'frlg' && K.BAG_ITEMS_N > 100;
+async function full(e, g) {
+  if (STACK) return slot(e, g.pocket, 0, g.item, 999);
+  return fill(e, g.pocket, g.pocket === 'tms' ? TM01 : FILL);
+}
+const room = (e, g) => slot(e, g.pocket, 0, 0, 0);
+// how many the player got, whatever the stack that fills the pocket
+const own = async (e, g) => { const n = await bagCount(e, g.item); return STACK && n >= 999 ? n - 999 : n; };
+async function talk(d, who, other) {
+  const from = who.logs.length;
+  const npc = await faceNpc(d, who);
+  const n = await runScript(d, who, { also: other, max: 120 });
+  // the last press may have begun another talk in either game: B ends it, and never begins one
+  const busy = async (e) => (await e.r8(A.sGlobalScriptContextStatus)) !== 2 || (await e.r8(A.sLockFieldControls)) !== 0;
+  for (let i = 0, still = 0; i < 90 && still < 6; i++) {
+    still = (await busy(who)) || (await busy(other)) ? 0 : still + 1;
+    await who.keys(KEY.B); await other.keys(KEY.B); await d.step(4); await who.keys(0); await other.keys(0); await d.step(16);
+  }
+  await d.step(300);
+  return `${npc ? npc.dir : 'nobody beside'}, ${n} presses; ${who.logs.slice(from).filter((l) => /lock-step/.test(l)).slice(-2).join(' / ')}`;
+}
+async function storyGift(t, states, n, g, who) {
+  const d = await bothAt(states, g.group, g.map, g.a, g.b);
+  try {
+    const { A: a, B: b } = d, P = { A: a, B: b };
+    for (const x of who) await full(P[x], g);
+    await d.step(30);
+    const said = await talk(d, a, b);
+    await d.step(600);
+    const now = async () => [await own(a, g), await own(b, g), await flag(a, g.flag), await flag(b, g.flag)].map(Number);
+    const text = ([x, y, fx, fy]) => `A has ${x}, flag ${fx}; B has ${y}, flag ${fy}`;
+    const has = (x) => (who.includes(x) ? 0 : 1);
+    const want = [has('A'), has('B'), has('A'), has('B')];
+    const one = await now();
+    t.check(`(${n}) ${g.what}, no room in the bag of ${who.join(' and ')}: the flag goes in only where the thing did`, `${one}` === `${want}`, `${text(one)}; ${said}`);
+    for (const x of who) await room(P[x], g);
+    let again = '';
+    if (g.stays) {
+      for (const x of who) {
+        if ((await now())[x === 'A' ? 0 : 1] === 1) continue; // both had no room: one talk is enough for the two
+        again += `${x} talks: ${await talk(d, P[x], P[x === 'A' ? 'B' : 'A'])}; `;
+      }
+    } else await d.step(900);
+    const two = await now();
+    t.check(`(${n}) ${g.what}: with room ${g.stays ? 'the giver has it for whoever is missing it' : 'it comes by itself'}`, `${two}` === '1,1,1,1', `${text(two)}; ${again}`);
+    const last = who[who.length - 1];
+    if (g.stays) again = await talk(d, P[last], P[last === 'A' ? 'B' : 'A']);
+    await d.step(900);
+    const three = await now();
+    t.check(`(${n}) ${g.what}: ${g.stays ? 'asked again' : 'later'}, nobody gets a second one`, three[0] <= 1 && three[1] <= 1, `${text(three)}; ${again}`);
+  } finally { await d.close(); }
+}
 
 export default async function (t, states) {
   // the first gift sent as a delivery: after a talk, or after a leader's own defeat script (run as a scene, as the gift scenarios do)
@@ -87,4 +143,11 @@ export default async function (t, states) {
     t.check('(2) a slot is free: asked again, the three arrive', (await bagCount(b, POTION)) === 3 && (await told(b, 'note.bag_full')) === 1,
       `B has ${await bagCount(b, POTION)}; told ${await told(b, 'note.bag_full')}`);
   } finally { await d.close(); }
+  const s = PLACE.fullGifts;
+  if (!s) { t.note('(3) (4) a story giver and a full pocket: no place written down for this game'); return; }
+  const stays = { ...s.stays, stays: true };
+  await storyGift(t, states, '3a', stays, ['B']);
+  await storyGift(t, states, '3b', stays, ['A']);
+  await storyGift(t, states, '3c', stays, ['A', 'B']);
+  if (s.goes) await storyGift(t, states, '4', s.goes, ['B']);
 }

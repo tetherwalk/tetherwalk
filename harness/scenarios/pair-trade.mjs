@@ -17,6 +17,10 @@ export const unlocked = true;
 
 export const PARTY = sym('gPlayerParty'), PARTY_COUNT = sym('gPlayerPartyCount');
 // the PC: boxes of 30 BoxPokemon, 80 bytes each
+// an emulator that runs another language of the game carries its own addresses (e.syms, Duo.start romB)
+const partyOf = (e) => (e.syms ? e.syms.sym('gPlayerParty') : PARTY);
+export const countOf = (e) => (e.syms ? e.syms.sym('gPlayerPartyCount') : PARTY_COUNT);
+const at = (e) => e.syms?.A ?? A;
 export const BOXB = MON.flat ? 52 : 80, BOXES = K.PC_BOXES ?? 14;
 const STORAGE_PTR = sym('gPokemonStoragePtr'); // gPokemonStoragePtr (pret, reference only; bench only)
 const ORDER = ['GAEM', 'GAME', 'GEAM', 'GEMA', 'GMAE', 'GMEA', 'AGEM', 'AGME', 'AEGM', 'AEMG', 'AMGE', 'AMEG',
@@ -90,13 +94,13 @@ export function openMon(raw) {
   return { raw, pid, ot, plain, shiny, species: sub.G.readUInt16LE(0) & (K.MON_SPECIES_MASK ?? 0xffff),
     item: sub.G.readUInt16LE(2) & (K.MON_ITEM_MASK ?? 0xffff), friendship: sub.G[9] };
 }
-export const readMon = async (e, slot) => openMon(await e.rr(PARTY + slot * MON.bytes, MON.bytes));
+export const readMon = async (e, slot) => openMon(await e.rr(partyOf(e) + slot * MON.bytes, MON.bytes));
 export async function setParty(e, mons) {
   for (let s = 0; s < 6; s++) {
     const m = mons[s] ?? Buffer.alloc(MON.bytes);
-    for (let i = 0; i < MON.bytes; i += 4) await e.w32(PARTY + s * MON.bytes + i, m.readUInt32LE(i));
+    for (let i = 0; i < MON.bytes; i += 4) await e.w32(partyOf(e) + s * MON.bytes + i, m.readUInt32LE(i));
   }
-  await e.w8(PARTY_COUNT, mons.length);
+  await e.w8(countOf(e), mons.length);
 }
 // Same Pokémon, except what a trade changes natively (friendship 70; the mail slot is empty)
 export function sameMon(got, sent) {
@@ -122,7 +126,7 @@ export const hexOf = (m) => `pid ${m.pid.toString(16)} ot ${m.ot.toString(16)} s
 
 // Another trainer for B (id and first letter of the name): both start from the same save
 export async function otherTrainer(e) {
-  const sb2 = await e.r32(A.gSaveBlock2Ptr);
+  const sb2 = await e.r32(at(e).gSaveBlock2Ptr);
   for (const [i, v] of [0x1C, 0xD4, 0x67, 0x2B].entries()) await e.w8(sb2 + 0x0A + i, v); // id 0x2B67D41C (unaligned)
   await e.w8(sb2, 0xBD); // "C"
 }
@@ -200,7 +204,7 @@ export async function drive(d, plans, { max = 6000, each, stop } = {}) {
       }
     }
     if (!any) {
-      const free = async (e) => (await inOverworld(e)) && (await e.r8(A.sLockFieldControls)) === 0;
+      const free = async (e) => (await inOverworld(e)) && (await e.r8(at(e).sLockFieldControls)) === 0;
       calm = (await free(d.A)) && (await free(d.B)) ? calm + 1 : 0;
       if (calm >= 3) return f;
     } else calm = 0;

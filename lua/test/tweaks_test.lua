@@ -186,6 +186,24 @@ function T.the_stub_gets_exp_cap_and_shiny()
   assert(b:u8("XFLAGS") == 2 and b:u8("CAP") == 29 + 5, "3 badges: Flannery's 29 + 5")
 end
 
+-- XF_LENT (64): only in the master of a pair battle whose partner's build said "lm" in its "ps"
+function T.the_lent_rule_waits_for_a_partner_that_knows_it()
+  local env = rom()
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  local c = Coop.new(env)
+  c:install()
+  c.pair.busy = function() return true end
+  for _, w in ipairs({ { 0, { lm = 1 }, 64 }, { 0, {}, 0 }, { 0, nil, 0 }, { 1, { lm = 1 }, 0 } }) do
+    c.pair.o, c.pair.partner_sel = { id = w[1] }, w[2]
+    c:_challenge_tick()
+    assert(c.box:u8("XFLAGS") & 64 == w[3], "id " .. w[1] .. " -> " .. c.box:u8("XFLAGS"))
+  end
+  c.pair.busy = function() return false end
+  c.pair.o, c.pair.partner_sel = { id = 0 }, { lm = 1 }
+  c:_challenge_tick()
+  assert(c.box:u8("XFLAGS") & 64 == 0, "over: off")
+end
+
 -- never a wild pair battle at 0 %
 function T.wild_pairs_zero_closes_the_wild_hook()
   local relay = F.relay()
@@ -248,6 +266,37 @@ function T.level_of_reads_the_category_setting_for_custom()
   local r = { ai_cat_route = "easy", ai_cat_gym = "extreme" }
   assert(tweaks.level_of(r, "hard", 5) == "hard" and tweaks.level_of(r, "custom", 5) ~= nil)
   assert(tweaks.level_of({}, "custom", 5) == "original")
+end
+
+-- FireRed's National Pokedex question in a first playthrough (lib/tweaks.lua _story): its slot in gSpecials answers FALSE
+-- until the Hall of Fame, and only there. The slots are faked: Emerald's data have none.
+function T.the_national_dex_question_answers_no_until_the_hall_of_fame()
+  local env = rom()
+  local m = env.mem
+  local d = { slot = 0x081603AC, orig = 0x0806E25D, none = 0x0816041C }
+  local stub = 0x0815D835
+  m.write32(d.slot, d.orig); m.write32(d.none, stub)
+  F.game_boot(env, 0, 9, 10, 10, 1, 0)
+  local was = tweaks.STORY
+  tweaks.STORY = d
+  local ok, err = pcall(function()
+    local c = Coop.new(env)
+    c:install()
+    c:_tune()
+    assert(m.read32(d.slot) == stub, "no Hall of Fame yet: FALSE")
+    c.save:write_flag(require("lib.duel").FLAG_GAME_CLEAR, 1)
+    c:_tune()
+    assert(m.read32(d.slot) == d.orig, "past the Hall of Fame: the game's own answer")
+    c.save:write_flag(require("lib.duel").FLAG_GAME_CLEAR, 0)
+    c:_tune()
+    assert(m.read32(d.slot) == stub, "another save: FALSE again")
+    m.write32(d.slot, 0x08000001)
+    c.save:write_flag(require("lib.duel").FLAG_GAME_CLEAR, 1)
+    c:_tune()
+    assert(m.read32(d.slot) == 0x08000001, "an unknown ROM is left as it is")
+  end)
+  tweaks.STORY = was
+  assert(ok, err)
 end
 
 return T

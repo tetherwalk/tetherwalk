@@ -343,6 +343,224 @@ function T.item_use_in_menu()
   assert(slot(0) == healed and slot(3) == mine and p.items_recv == 3)
 end
 
+-- Two games of one pair battle, their messages kept in a list: the party of six in each, both in the battle, with `own` and `partner`
+-- (A's Pokémon in 0-2, B's in 3-5) on the field.
+local function two_games(party)
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local save = { money = function() return 0 end, bag_raw = function() return nil end }
+  local g = {}
+  for id = 0, 1 do
+    local env, sent = { mem = F.mem() }, {}
+    local p = pair.new(env, function(msg) sent[#sent + 1] = msg end, save)
+    p:begin({ id = id, role = 0, a = 1, b = 2, lone = false, keep_b = true, tids = { [0] = 1, [1] = 2 }, sid = 4 })
+    p.state = "battle"
+    local e = { p = p, sent = sent, m = env.mem }
+    function e.put(i, one) pair.write_party_at(e.m, A.gPlayerParty + i * 100, one) end
+    function e.at(i) return e.m.readRange(A.gPlayerParty + i * 100, 100) end
+    function e.hp(i) return (string.unpack("<I2", e.at(i), 87)) end
+    function e.bm(b, off) return e.m.read16(A.gBattleMons + b * pair.BM_BYTES + off) end
+    function e.main() e.m.write32(A.gMain + 4, A.BattleMainCB2 | 1); p:watch_items() end
+    function e.menu() e.m.write32(A.gMain + 4, 0x08195285); p:watch_items() end
+    for i = 1, 6 do e.put(i - 1, party[i]) end
+    e.m.write16(A.gBattlerPartyIndexes, 0); e.m.write16(A.gBattlerPartyIndexes + 4, 3)
+    e.main()
+    g[id == 0 and "a" or "b"] = e
+  end
+  return g.a, g.b, A
+end
+-- the same Pokémon with another HP, status and PP (max HP 200)
+local function hurt(one, hp, status, pp)
+  one = one:sub(1, 80) .. string.pack("<I4", status or 0) .. one:sub(85, 86) .. string.pack("<I2I2", hp, 200) .. one:sub(91)
+  local lib = require("lib.mon")
+  return pp and lib.pack(one, string.unpack("<I4", one), string.unpack("<I4", one, 5), lib.with_pp(lib.subs(one), pp)) or one
+end
+
+-- A Revive on the partner's Pokémon that fainted on the field: it was up only in the game of whoever used it, and lost if that was the guest
+function T.revive_on_the_partner_reaches_its_game()
+  local x, y = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 2, 283, 100, 25)
+  for _, who in ipairs({ "a", "b" }) do
+    local down, up = who == "a" and 3 or 0, who == "a" and 0 or 3
+    local party = { hurt(x, 100), EMPTY, EMPTY, hurt(y, 100), EMPTY, EMPTY }
+    party[down + 1] = hurt(party[down + 1], 0, 0)
+    local a, b, A = two_games(party)
+    local user, owner = who == "a" and a or b, who == "a" and b or a
+    local bit = who == "a" and 4 or 1
+    owner.m.write8(A.gAbsentBattlerFlags, bit)
+    owner.p.down_said = true
+    user.menu()
+    user.put(down, hurt(party[down + 1], 100))
+    user.main()
+    local msg = user.sent[#user.sent]
+    assert(msg and msg.t == "iu" and #msg.o == 1 and msg.o[1].i == down and msg.o[1].h == 100, "the partner's Pokemon goes in the message")
+    owner.p:on_iu(msg)
+    assert(owner.hp(down) == 100 and owner.hp(up) == 100, "up in its owner's game too")
+    assert(owner.bm(bit == 4 and 2 or 0, 0x28) == 100, "and in its battler")
+    assert(owner.m.read8(A.gAbsentBattlerFlags) == 0 and not owner.p.down_said, "it is on the field again")
+    -- the battle is drawn again, and no command of the cable goes in until the screen is whole
+    -- (from step 4 on: the ones before make the windows again and, with the battle's own still there, the game never gets past them)
+    local N = require("lib.names")
+    local step = N("gBattleScripting") + 0x21
+    assert(owner.m.read32(A.gMain + 4) == N("ResetSpriteData"), "the old sprites go first")
+    owner.p.frame = owner.p.frame + 2
+    owner.p:_draw_battle()
+    assert(owner.m.read32(A.gMain + 4) == N("CB2_ReshowBattleScreenAfterMenu"), "the game draws its screen again")
+    assert(owner.m.read8(step) == 4 and owner.m.read8(step + 1) == 0, "from the sprites on")
+    owner.p.inbox = { string.rep("\1", 16) }
+    owner.p:feed()
+    assert(#owner.p.inbox == 1, "the cable waits")
+    local n = #owner.sent
+    owner.p:watch_items()
+    owner.main()
+    owner.p:feed()
+    assert(#owner.p.inbox == 0 and #owner.sent == n, "and goes on; nothing is sent back")
+  end
+end
+
+-- An X Attack from the guest's bag while it commands the host's Pokémon: spent for nothing if the game running the battle is not told
+function T.x_item_on_the_partners_pokemon_reaches_the_battle()
+  local one = function(id, sp) return hurt(mon(id, id & 3, sp, 100, 25), 100) end
+  local a, b, A = two_games({ one(0x1111, 277), one(0x1112, 278), EMPTY, one(0x2221, 283), one(0x2222, 284), EMPTY })
+  local STAGE = (require("data.symbols").const.BM_STAGES or 0x18) + 1
+  for _, g in ipairs({ a, b }) do -- each one has the other's out
+    g.m.write16(A.gBattlerPartyIndexes, 4); g.m.write16(A.gBattlerPartyIndexes + 4, 1)
+    for id = 0, 2, 2 do g.m.write8(A.gBattleMons + id * pair.BM_BYTES + STAGE, 6) end
+    g.main()
+  end
+  b.menu()
+  b.m.write8(A.gBattleMons + 2 * pair.BM_BYTES + STAGE, 7)
+  b.main()
+  local msg = b.sent[#b.sent]
+  assert(msg and msg.t == "iu" and #msg.st == 1 and msg.st[1].b == 2, "the guest's X Attack is told")
+  a.p:on_iu(msg)
+  assert(a.m.read8(A.gBattleMons + 2 * pair.BM_BYTES + STAGE) == 7, "one stage up where the battle runs")
+  assert(a.m.read8(A.gBattleMons + STAGE) == 6, "and only there")
+end
+
+function T.medicine_on_the_partner_keeps_the_rest()
+  local x, y = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 2, 283, 100, 25)
+  local lib = require("lib.mon")
+  local a, b, A = two_games({ hurt(x, 100), EMPTY, EMPTY, hurt(y, 190, 8, 0x05050505), EMPTY, EMPTY })
+  a.put(3, hurt(mon(0x2222, 2, 283, 90, 25), 190, 8, 0x05050505)) -- A's copy has older experience
+  a.menu()
+  a.put(3, hurt(mon(0x2222, 2, 283, 90, 25), 200, 0, 0x0505050F))
+  a.main()
+  local msg = a.sent[#a.sent]
+  b.p:on_iu(msg)
+  assert(b.at(3) == hurt(y, 200, 0, 0x0505050F), "HP, status and PP; its experience stays")
+  assert(lib.valid(b.at(3)), "and its checksum is right")
+  assert(b.m.read32(A.gMain + 4) == A.BattleMainCB2 | 1, "it was standing: nothing to draw again")
+  -- what makes no sense does nothing
+  local was = b.at(3)
+  for _, o in ipairs({ { 1 }, { { i = 0, id = msg.o[1].id, h = 1, s = 0, pp = { 0, 0, 0, 0 } } }, { { i = 3, id = "00", h = 1, s = 0, pp = { 0, 0, 0, 0 } } },
+    { { i = 3, id = msg.o[1].id, h = -5, s = 0, pp = { 0, 0, 0, 0 } } }, { { i = 3, id = msg.o[1].id, h = 1, s = 0, pp = { 0 } } }, "x" }) do
+    msg.o = o
+    b.p:on_iu(msg)
+    assert(b.at(3) == was)
+  end
+end
+
+-- Both players use a medicine at once: what the partner did reaches this one with the menu open, and neither takes the other's back
+function T.medicines_that_cross_on_the_way()
+  local x, y = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 2, 283, 100, 25)
+  local a, b = two_games({ hurt(x, 100), EMPTY, EMPTY, hurt(y, 100), EMPTY, EMPTY })
+  a.menu(); b.menu()
+  a.put(3, hurt(y, 120)); b.put(3, hurt(y, 150)) -- A heals B's by 20, B heals its own by 50
+  a.main()
+  b.main()
+  local from_a, from_b = a.sent[#a.sent], b.sent[#b.sent]
+  a.p:on_iu(from_b); b.p:on_iu(from_a)
+  assert(a.hp(3) == 170 and b.hp(3) == 170, a.hp(3) .. " " .. b.hp(3))
+  -- it lands with this player's own menu open: not taken for this player's doing when it closes
+  b.menu()
+  a.menu(); a.put(3, hurt(y, 190)); a.main()
+  b.p:on_iu(a.sent[#a.sent])
+  local n = #b.sent
+  b.main()
+  assert(b.hp(3) == 190 and #b.sent == n, "the menu closes with nothing used")
+end
+
+-- The partner's own item arrives when this player's medicine has worked but its menu is still open (the text of the party screen, one or
+-- two seconds): the medicine is told only when the menu closes, and the partner's copy took it back before that, spent for nothing
+function T.partner_item_lands_before_the_menu_closes()
+  local x, y, z = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 2, 283, 100, 25), mon(0x3333, 2, 284, 100, 25)
+  for _, screen in ipairs({ "party", "back" }) do
+    local a, b, A = two_games({ hurt(x, 100), EMPTY, EMPTY, hurt(y, 0), hurt(z, 100), EMPTY })
+    a.menu(); b.menu()
+    a.put(3, hurt(y, 100)) -- A's Revive on B's first
+    b.put(4, hurt(z, 150)) -- B's Potion on its own second
+    b.main()
+    if screen == "back" then a.m.write32(A.gMain + 4, A.BattleMainCB2 | 1) end -- closed, and this frame's pump not run yet
+    a.p:on_iu(b.sent[#b.sent])
+    assert(a.hp(3) == 100 and a.hp(4) == 150, "both medicines in the user's game: " .. a.hp(3) .. " " .. a.hp(4))
+    a.main()
+    local msg = a.sent[#a.sent]
+    assert(msg and msg.o and #msg.o == 1 and msg.o[1].h == 100, "and only this player's is told")
+    b.p:on_iu(msg)
+    assert(b.hp(3) == 100 and b.hp(4) == 150, "both in the owner's: " .. b.hp(3) .. " " .. b.hp(4))
+  end
+end
+
+-- A transformed Pokemon (or one that used Mimic) has moves that are not its party's: their PP are the battle's and an item leaves them
+function T.item_leaves_the_pp_of_copied_moves()
+  local x, y = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 2, 132, 100, 25)
+  local lib = require("lib.mon")
+  local own = lib.moves(hurt(y, 100, 0, 0x0000000A))
+  for _, who in ipairs({ "partner's", "its owner's" }) do
+    local a, b, A = two_games({ hurt(x, 100), EMPTY, EMPTY, hurt(y, 100, 0, 0x0000000A), EMPTY, EMPTY })
+    local user, other = a, b
+    if who == "its owner's" then user, other = b, a end
+    local bm = A.gBattleMons + 2 * pair.BM_BYTES
+    for i = 0, 3 do other.m.write16(bm + 0x0C + 2 * i, own[i + 1] ~ 0x20); other.m.write8(bm + 0x24 + i, 5) end
+    user.menu(); user.put(3, hurt(y, 120, 0, 0x0000000A)); user.main()
+    other.p:on_iu(user.sent[#user.sent])
+    assert(other.hp(3) == 120 and other.bm(2, 0x28) == 120, "the HP")
+    for i = 0, 3 do assert(other.m.read8(bm + 0x24 + i) == 5, who .. " item: the copied moves keep their PP") end
+  end
+end
+
+-- Both use an Ether on the same move at once: together they pass what the move can have
+function T.ethers_that_cross_stop_at_the_most()
+  local x, y = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 2, 283, 100, 25)
+  local lib = require("lib.mon")
+  local s = lib.subs(y)
+  s.A = string.pack("<I2I2I2I2", 63, 63, 63, 63) .. s.A:sub(9)
+  y = lib.pack(y, 0x2222, 2, s)
+  local a, b = two_games({ hurt(x, 100), EMPTY, EMPTY, hurt(y, 100, 0, 0x05050500), EMPTY, EMPTY })
+  for _, e in ipairs({ a, b }) do e.m.write8(require("lib.names")("gBattleMoves") + 63 * 12 + 4, 5) end -- 5 PP, with no PP Up
+  a.menu(); b.menu()
+  a.put(3, hurt(y, 100, 0, 0x05050505)); b.put(3, hurt(y, 100, 0, 0x05050505))
+  a.main(); b.main()
+  local from_a, from_b = a.sent[#a.sent], b.sent[#b.sent]
+  a.p:on_iu(from_b); b.p:on_iu(from_a)
+  assert(lib.pp(a.at(3)) == 0x05050505 and lib.pp(b.at(3)) == 0x05050505, string.format("%08x %08x", lib.pp(a.at(3)), lib.pp(b.at(3))))
+end
+
+-- With the last Pokemon chosen for in turns (last_mon_turns) a player with none standing has the bag, and revives its own: the partner's
+-- game had it up in the party and absent from the field for the rest of the battle
+function T.own_revive_with_none_standing_reaches_the_partner()
+  local x, y = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 2, 283, 100, 25)
+  local a, b, A = two_games({ hurt(x, 100), EMPTY, EMPTY, hurt(y, 0), EMPTY, EMPTY })
+  b.menu(); b.put(3, hurt(y, 100)); b.main() -- (A's flags say nothing: the joined game does not keep them)
+  a.p:on_iu(b.sent[#b.sent])
+  assert(a.hp(3) == 100 and a.bm(2, 0x28) == 100)
+  assert(a.m.read32(A.gMain + 4) == require("lib.names")("ResetSpriteData"), "and drawn")
+  a.p.frame = a.p.frame + 1; a.p:_draw_battle()
+  assert(a.m.read32(A.gMain + 4) == require("lib.names")("ResetSpriteData"), "the message came before this frame's turn: not run yet")
+  a.p.frame = a.p.frame + 1; a.p:_draw_battle()
+  assert(a.m.read32(A.gMain + 4) == require("lib.names")("CB2_ReshowBattleScreenAfterMenu"), "drawn once the old sprites are gone")
+end
+
+-- No item is used in the Final Duel, where the six are this player's own: a message that says so writes nothing
+function T.no_item_message_in_a_duel()
+  local x, y = mon(0x1111, 1, 277, 100, 25), mon(0x2222, 1, 283, 100, 25)
+  local a, b = two_games({ hurt(x, 100), EMPTY, EMPTY, hurt(y, 100), EMPTY, EMPTY })
+  a.p.o.duel = 1
+  b.menu(); b.put(3, hurt(y, 1)); b.main()
+  a.p:on_iu(b.sent[#b.sent])
+  assert(a.hp(3) == 100)
+end
+
 -- Ninjask and its Shedinja, both the partner's: an item used in the menu reaches each in its own slot
 function T.item_use_in_menu_with_ninjask_and_its_shedinja()
   local F = require("test.fake")
@@ -582,6 +800,7 @@ function T.wild_flow()
   local box = p.box
   assert(p.state == "starting" and box:u8("PB_WILD") == 1 and box:u8("PB_ROLE") == 0)
   assert(sent[1].np == 1, "this build says it can leave the parade out")
+  assert(sent[1].lm == 1, "and that it can send out the partner's reserves")
   assert(box:u8("PB_NOSHOW") == 0, "a partner that says nothing (an earlier build) parades, so this game does too")
   assert(env.mem.read8(A.gWirelessCommType) == 0, "the battle opens the cable link, never the wireless one")
   assert(box:u8("RULES") == 19 and p.active_rules.free_mode == false, "adopts the master's rules; a value of another type does not count")
@@ -913,6 +1132,111 @@ local function after_battle(id, sel, mons)
   m.write8(A.sLockFieldControls, 0); m.write8(A.sGlobalScriptContextStatus, 2)
   return w
 end
+-- A Ball or a Poke Doll leaves the bag when it is chosen. What the partner's catch or escape left without a turn goes back, once.
+local function item_turn(id, items) -- a wild battle at the turn choice, `items` = { [battler] = item chosen }
+  local w = after_battle(id, { 1 }, { mon(1, 1, 277, 100) })
+  local p, m, A = w.p, w.m, w.A
+  p.state, p.r, p.unused, p.save.back = "battle", nil, nil, {}
+  function p.save:is_ball_in(i, was) assert(was == "bag"); return i <= 12 or i == 700 end
+  function p.save:put_back(i, was) assert(was == "bag"); self.back[#self.back + 1] = i; return true end
+  p.env.notify, p.said = nil, {}
+  p.send = function(msg) p.said[#p.said + 1] = msg end
+  function w.func(f) m.write32(A.gBattleMainFunc, f | 1); if p.watch_unused then p:watch_unused() end end
+  function w.choose(list)
+    w.func(A.HandleTurnActionSelectionState)
+    for b = 0, 2, 2 do
+      m.write8(A.gChosenActionByBattler + b, list[b] and 1 or 0)
+      local at = A.gBattleBufferB + b * 0x200
+      m.write8(at, list[b] and 35 or 33); m.write8(at + 1, (list[b] or 0) & 0xFF); m.write8(at + 2, (list[b] or 0) >> 8)
+      m.write8(A.gBattlerByTurnOrder + b // 2, b)
+    end
+    w.func(0x08010000)
+  end
+  function w.act(n, script) -- the n-th action of the turn: its function, then its script
+    m.write8(A.gCurrentTurnActionNumber, n)
+    m.write8(A.gCurrentActionFuncId, 1); w.func(0x08010000)
+    if script then m.write8(A.gCurrentActionFuncId, 10); w.func(0x08010000) end
+  end
+  function w.over(outcome, who, un)
+    m.write8(A.gCurrentTurnActionNumber, 4); m.write8(A.gCurrentActionFuncId, 12); w.func(0x08010000)
+    m.write8(A.gBattleOutcome, outcome); p.box:set_u8("CATCH_WHO", who)
+    p:end_battle()
+    p:on_pm({ s = 7, p = string.rep("0", 1200), un = un })
+    p:pump(true, true)
+    for _ = 1, 5 do if p.state then p:pump(true, true) end end
+    return table.concat(p.save.back, ",")
+  end
+  w.choose(items)
+  return w
+end
+local function said_un(w) for _, e in ipairs(w.p.said) do if e.t == "pm" then return e.un end end end
+
+-- Radical Red's battle switches (0x900 and up, a table in its engine) go out in the game that did not run the battle too
+function T.the_battle_switches_go_out_in_the_second_game()
+  local was = { K.CFRU_BATTLE_CLEAR, K.CFRU_BATTLE_CLEAR_N, K.CFRU_EXT_FLAGS }
+  local table_at, flags = 0x0203F000, 0x0203F100
+  local function after(id)
+    local w = item_turn(id, {})
+    K.CFRU_BATTLE_CLEAR, K.CFRU_BATTLE_CLEAR_N, K.CFRU_EXT_FLAGS = table_at, 2, flags
+    w.m.write16(table_at, 0x90E); w.m.write16(table_at + 2, 0x900)
+    w.m.write8(flags, 0x03); w.m.write8(flags + 1, 0xC0) -- 0x900, 0x901, 0x90E and 0x90F are on
+    w.over(4, 0)
+    return w.m.read8(flags), w.m.read8(flags + 1)
+  end
+  local a, b = after(1)
+  local c, d = after(0)
+  K.CFRU_BATTLE_CLEAR, K.CFRU_BATTLE_CLEAR_N, K.CFRU_EXT_FLAGS = table.unpack(was, 1, 3)
+  assert(a == 0x02 and b == 0x80, string.format("only the table's are put out: %02x %02x", a, b))
+  assert(c == 0x03 and d == 0xC0, "the game that runs the battle has its own engine for it")
+end
+function T.an_item_chosen_and_never_used_goes_back_once()
+  local CAUGHT, RAN = pair.OUTCOME.CAUGHT, 4
+  -- the host's catch: its own Ball is used, the partner's never was
+  local w = item_turn(0, { [0] = 1, [2] = 4 })
+  w.act(0, true); w.act(1) -- the outcome is set: the second one's function never becomes its script
+  assert(w.over(CAUGHT, 1) == "" and said_un(w) == 4, "the partner's Ball is named to them: " .. tostring(said_un(w)))
+  -- the partner ran (a run goes first): the host's own goes back, here
+  w = item_turn(0, { [0] = 1 })
+  assert(w.over(RAN, 0) == "1" and said_un(w) == 0)
+  w = item_turn(0, { [0] = 80 })
+  assert(w.over(RAN, 0) == "80", "a Poke Doll too")
+  -- both used: a miss, then a catch
+  w = item_turn(0, { [0] = 1, [2] = 4 })
+  w.act(0, true); w.act(1, true)
+  assert(w.over(CAUGHT, 2) == "" and said_un(w) == 0, "what was used stays spent")
+  -- used on a turn before; now both fight
+  w = item_turn(0, { [0] = 1, [2] = 4 })
+  w.act(0, true); w.act(1, true); w.choose({})
+  assert(w.over(RAN, 0) == "" and said_un(w) == 0)
+  -- a medicine or an X item works in the bag: spent, whatever comes after
+  w = item_turn(0, { [0] = 13, [2] = 75 })
+  assert(w.over(RAN, 0) == "")
+  -- a Ball of a game that numbers them past the first twelve
+  w = item_turn(0, { [0] = 700 })
+  assert(w.over(RAN, 0) == "700")
+end
+
+function T.the_joined_player_gets_their_unused_item_back()
+  local CAUGHT, RAN = pair.OUTCOME.CAUGHT, 4
+  assert(item_turn(1, { [2] = 4 }).over(RAN, 0, 4) == "4", "told by the host")
+  assert(item_turn(1, { [2] = 4 }).over(CAUGHT, 1, 4) == "4", "told and known: once")
+  assert(item_turn(1, { [2] = 4 }).over(CAUGHT, 1) == "4", "a host that does not say it: the host acts first, so its catch left no turn")
+  assert(item_turn(1, { [2] = 4 }).over(CAUGHT, 2) == "", "their own catch used it")
+  assert(item_turn(1, { [2] = 4 }).over(CAUGHT, 1, 0) == "", "the host says nothing was left: a Ball missed a turn before stays spent")
+  local gone = item_turn(1, { [2] = 4 })
+  gone.m.write8(gone.A.gAbsentBattlerFlags, 4)
+  assert(gone.over(CAUGHT, 1) == "", "nobody left standing: their last answer is of an earlier turn")
+  assert(item_turn(1, { [2] = 4 }).over(RAN, 0) == "", "not told how it ended: nothing is guessed")
+  assert(item_turn(1, {}).over(CAUGHT, 1) == "", "they fought")
+  assert(item_turn(1, { [2] = 75 }).over(CAUGHT, 1, 75) == "", "an X item was used, whoever says otherwise")
+  assert(item_turn(1, {}).over(RAN, 0, "x") == "", "not a number")
+  -- a cancelled battle gives the whole bag back by itself
+  local w = item_turn(1, { [2] = 4 })
+  w.p.state = "cancel"
+  w.p.aborting = "cut"
+  for _ = 1, 5 do if w.p.state then w.p:pump(true, true) end end
+  assert(#w.p.save.back == 0 and w.p.save.bags == 1, "restored once: " .. w.p.save.bags)
+end
 local function level(m, l) return m:sub(1, 84) .. string.char(l) .. m:sub(86) end
 local function hexed(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 local NONE3 = string.rep("\0", 300)
@@ -1167,6 +1491,37 @@ function T.a_catch_already_made_stands_when_the_partner_goes()
     local r = p:pump(true, false) or p.r -- a cancelled one is over at once; the catch is still to be handed over
     assert((p.catch ~= nil) == (case.keeps == true), "who keeps it: " .. tag)
     assert(r.outcome == (case.keeps and pair.OUTCOME.CAUGHT or 0) and (r.aborted == nil) == (case.keeps == true), "result: " .. tag)
+  end
+end
+
+-- The partner drops while the game walks from the battle back to the map: the trainer's mark is set already and the script gives the
+-- badge on the map. The battle is not cut there; while it is fought, or when the map never comes, it is.
+function T.a_partner_lost_on_the_way_back_to_the_map_cancels_nothing()
+  local F = require("test.fake")
+  local A = require("data.symbols").addr
+  local tune = require("lib.tune")
+  for _, case in ipairs({ "left", "fought", "no map", "not begun" }) do
+    local save = counting_save(1000)
+    local env = { mem = F.mem(), rom_write8 = function() end }
+    local p, m = pair.new(env, function() end, save), env.mem
+    p:begin({ id = 0, role = 1, a = 1, b = 2, lone = false, keep_b = true, tids = { [0] = 1, [1] = 2 }, sid = 1 })
+    p.state, p.sel, p.partner_sel = "battle", { 1 }, { sel = { 1 }, sp = {} }
+    p.active_rules = { money_loss = 50, prize_split = 50 }
+    local at = A.gMain + tune.GMAIN_INBATTLE
+    if case ~= "not begun" then m.write8(at, tune.INBATTLE_BIT); p:pump(false, false) end
+    if case ~= "fought" then m.write8(at, 0) end
+    m.write8(A.gBattleOutcome, pair.OUTCOME.WON)
+    p:pump(false, false)
+    if case == "no map" then for _ = 1, pair.FINISH_WAIT + 1 do p:pump(false, false) end end
+    local kept = case == "left"
+    assert(p:abort("the partner has disconnected") == not kept, "cancelled is said only when it is: " .. case)
+    p:pump(false, false)
+    assert(p.box:u8("PB_ABORT") == (kept and 0 or 1), "cut or not: " .. case)
+    if kept then
+      for _ = 1, 3 do p:pump(true, false) end
+      assert(p.r and p.r.outcome == pair.OUTCOME.WON and not p.r.aborted, "it ends as it was won")
+      assert(p.box:u8("PB_ABORT") == 0, "nothing is left asked")
+    end
   end
 end
 

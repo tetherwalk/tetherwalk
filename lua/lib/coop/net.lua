@@ -13,6 +13,7 @@ local say, M, Coop = C.say, C.M, C.Coop
 -- The notice for a failed install (loader.install's reason is for the log): a ROM the mod does not know, the game not on the map
 -- yet, or anything else (it tries again by itself)
 local selftest = require("lib.selftest")
+local puzzle = require("lib.coop.puzzle")
 
 local function patch_note(err)
   err = tostring(err)
@@ -76,14 +77,17 @@ function Coop:disconnect(kind, detail)
   self.outq = ""
   self.ping_at, self.pings, self.pongs = nil, 0, 0 -- the pings of this connection and their answers, which come in order
   self.in_room, self.partner_present, self.remote, self.room = false, false, nil, nil
+  self.sync:cut()
   self.npcs:partner_at()
   self.aways, self.partner_away, self.away_sent = nil, false, nil
   self:_pp_reset()
   self.peer_hi, self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil, nil
+  self.peer_said = nil
   self.pending_state = nil -- the partner's story still waiting: its game may be another one by the rejoin, where it tells it again
   if self.peer_rd then self.peer_rd.stale = true end -- it may have played on: not weighed before it tells its story again
   self.mine = {} -- the host drops a request whose asker goes: nothing of ours waits for an answer any more
   if self.trio then self:_trio_lost() end -- what each seat was is kept for the rejoin
+  self.pieces = nil -- told again with the story at the rejoin
   if self.link then
     if had or not self.reconnect_at then self.reconnect_at = self.frame + self:_retry_delay() end -- back by itself
   else
@@ -94,6 +98,7 @@ function Coop:disconnect(kind, detail)
     if self.joining and (had or not self.reconnect_at) then self.reconnect_at = self.frame + self:_retry_delay() end
   end
   if not (self.link or self.joining) then self.reconnect_at = nil end -- nothing to go back to
+  self:_lang_apply()
   self.framer = framing.new()
   if kind then self:dbg("disconnected (" .. kind .. "): " .. tostring(detail)) end
   if kind and was then
@@ -232,6 +237,7 @@ function Coop:_selftest_fail(why)
 end
 
 function Coop:_try_install()
+  puzzle.apply(self.env.mem) -- before the self-test counts the table's entries
   local test = self:_selftest()
   if test then
     if test.failed then return false, "the self-test of this modified game failed" end
@@ -426,6 +432,7 @@ end
 --- The pair is over (a "leave"): no pause, no return to a joint save
 function Coop:_unpair()
   self.seen, self.peer_hi, self.must_reload = nil, nil, false
+  self:_lang_forget()
   if self.peers then self:_trio_forget_peers() end
   self.peer_rd = nil -- a partner's story is only remembered while the pair lasts (kept over a dropped connection)
 end
@@ -573,7 +580,8 @@ function Coop:_send_pos(pos)
   if self:_ql_replaying() then self.last_sent = nil return end
   local a = self.geo:anchor(pos, self.save:sb1()) -- indoors or in a cave: the outdoor place it belongs to (the indicator)
   self:send({ t = "pos", g = pos.group, m = pos.map, x = pos.x, y = pos.y, d = pos.dir, e = pos.elev, s = pos.gender,
-    a = a and { a.group, a.map, a.x, a.y } or nil, v = pos.v, ma = pos.ma, f = pos.f, k = pos.k, c = pos.c })
+    a = a and { a.group, a.map, a.x, a.y } or nil, v = pos.v, ma = pos.ma, f = pos.f, k = pos.k, c = pos.c, h = pos.h,
+    ss = require("lib.story_side").current(self.env.mem, self.save) }) -- Emerald: the side this game's story is on
   self.last_sent = pos
   self.last_pos_frame = self.frame
 end

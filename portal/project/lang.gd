@@ -7,11 +7,11 @@
 ## Which language: the setting ([portal] language in the cfg: "auto" or a code), else the system's, else English.
 extends RefCounted
 
-const CODES: Array[String] = ["en", "es", "fr", "de", "it", "ru", "pt", "pl", "tr", "id"]
+const CODES: Array[String] = ["en", "es", "fr", "de", "it", "ru", "pt", "pl", "tr", "id", "ko"]
 const AUTO := "auto"
-const MACHINE: Array[String] = ["fr", "de", "it", "ru", "pt", "pl", "tr", "id"] # Machine translations no native speaker has read yet; Spanish is maintained by the project and is not marked
+const MACHINE: Array[String] = ["fr", "de", "it", "ru", "pt", "pl", "tr", "id", "ko"] # Machine translations no native speaker has read yet; Spanish is maintained by the project and is not marked
 const NAMES := {"en": "English", "es": "Español", "fr": "Français", "de": "Deutsch", "it": "Italiano", "ru": "Русский", "pt": "Português (Brasil)",
-	"pl": "Polski", "tr": "Türkçe", "id": "Bahasa Indonesia"}
+	"pl": "Polski", "tr": "Türkçe", "id": "Bahasa Indonesia", "ko": "한국어"}
 const DIR := "res://lang/"
 const Seats := preload("res://seats.gd")
 

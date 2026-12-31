@@ -239,7 +239,8 @@ func _set_speed_hold(on: bool) -> void:
 var _speed_ran := false # the chosen speed has run faster than x1 once
 var _speed_scene_told := false # said once per session
 
-# The first time the chosen speed drops to x1 by itself (a menu, a shared scene, a pair battle the partner does not speed up: x.ff false), one notice says so
+# The first time the chosen speed drops to x1 by itself (a menu, a shared scene, a pair battle the partner does not speed up: x.ff false), one notice
+# says so; with "Speed up shared scenes" on, a scene is one of the things that wait for the partner, not one that never runs faster
 func _tell_speed_scene(want: int, covered: bool) -> void:
 	var x: Variant = shell.status.get("x")
 	if _speed_scene_told or covered or want <= 1 or not x is Dictionary:
@@ -248,7 +249,9 @@ func _tell_speed_scene(want: int, covered: bool) -> void:
 		_speed_ran = true
 	elif x.get("ff") == false and _speed_ran:
 		_speed_scene_told = true
-		shell.panels_ctl._notice(Lang.t("Menus and shared scenes run at normal speed, and so do pair battles unless your partner fast-forwards too. Your chosen speed comes back afterwards"))
+		shell.panels_ctl._notice(Lang.t("Menus run at normal speed, and so do pair battles and shared scenes unless your partner speeds them up too. Your chosen speed comes back afterwards")
+			if shell.extras_prefs.value("fast_scenes")
+			else Lang.t("Menus and shared scenes run at normal speed, and so do pair battles unless your partner fast-forwards too. Your chosen speed comes back afterwards"))
 
 # The first time the slower player holds this one back, one notice says why the chosen speed does not run
 func _tell_speed_held(want: int, covered: bool) -> void:
@@ -642,6 +645,7 @@ func _on_status(st: Dictionary) -> void:
 	shell.obs_ctl.on_status(st)
 	if shell.battle_link != null:
 		var bsrv = Portal.parse_server(shell.server_text)
+		shell.battle_link.set_server(bsrv) # before any local bridge: the partner's screen travels slower when the server is away
 		if not bsrv.has("error"):
 			bsrv = shell.play_ctl.dial(bsrv)
 		shell.battle_link.on_status(st, str(bsrv.get("host", "")), int(bsrv.get("port", 0)))
@@ -712,6 +716,8 @@ func _on_status(st: Dictionary) -> void:
 			shell.game_settings.profile_grey.call() # the card's "In force" line follows what was put back
 		var said = Notices.refused_text(str(ref.get("code", "")), shell.settings.title(str(ref.k)))
 		shell.panels_ctl._notice(said if said != "" else str(ref.get("why", ""))) # a client that sends no code still gets its own sentence
+	if not shell.settings_view.is_empty() and shell.settings.note_screen_for(shell.settings_view.get("screen_for")):
+		shell.roms_ctl._save_cfg()
 	if shell.menu_badge != null:
 		shell.menu_ctl._update_badge()
 	if shell.game_settings != null:

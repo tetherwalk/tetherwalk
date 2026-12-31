@@ -8,6 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import zlib from 'node:zlib';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,9 +70,9 @@ async function trio(s) {
   return { a, b, c, code: j.room };
 }
 
-async function rawView(s, room, seat) {
+async function rawView(s, room, seat, more = {}) {
   const v = await connect(s);
-  v.send({ t: 'view', room, seat });
+  v.send({ t: 'view', room, seat, ...more });
   assert.equal((await v.next()).t, 'viewing');
   return v;
 }
@@ -170,6 +172,188 @@ test('the battle picture: a recorded battle through the relay to the reserve, wi
     console.log(`battle picture, ${RELAY} relay: ${published} frames published at 50/s, ${frames.length} delivered in ${span.toFixed(2)} s (${rate.toFixed(1)}/s), `
       + `frame ${Math.min(...raw.lens)}-${Math.max(...raw.lens)} B on the wire, encode max ${pub[4]} us, run ${Date.now() - t0} ms`);
   } finally {
+    await s.stop();
+  }
+});
+
+test('the partner\'s screen in a room of two: nothing before asking or after Stop, and only the viewer gets it', { skip: !HAVE_GODOT && 'no Godot (set GODOT)', timeout: 90_000 }, async () => {
+  const s = await start();
+  try {
+    const a = await connect(s);
+    a.send({ t: 'create', v: 4 });
+    const { room, vk: hostKey } = await a.next();
+    const b = await connect(s);
+    b.send({ t: 'join', room, v: 4 });
+    const { vk: mateKey } = await b.next();
+    await new Promise((r) => setTimeout(r, 300));
+    a.msgs.length = 0;
+    b.msgs.length = 0;
+    const raw = await rawView(s, room, 0, { private: true, k: mateKey });
+    const codeOnly = await rawView(s, room, 0); // somebody with the room code and no secret
+    const other = await rawView(s, room, 1, { private: true, k: hostKey }); // the other seat's channel: nothing of this screen belongs there
+    let viewerLive;
+    const live = new Promise((r) => { viewerLive = r; });
+    const viewer = godotRun(['sview', String(s.port), room, '0', '30000', mateKey], (l) => { if (l === 'SVIEW live') viewerLive(); });
+    await Promise.race([live, viewer.done.then((o) => { throw new Error(`the viewer never went live:\n${o}`); })]);
+    let quiet;
+    let stopped;
+    const fighter = godotRun(['spub', String(s.port), room, '0', hostKey], (l) => {
+      if (l === 'SPUB quiet') quiet = raw.msgs.length;
+      if (l === 'SPUB stopped') setTimeout(() => { stopped = raw.msgs.length; }, 250);
+    });
+    const pubOut = await fighter.done;
+    const pub = /SPUB before=(\d+) sent=(\d+) after_stop=(\d+)/.exec(pubOut);
+    assert.ok(pub, pubOut);
+    assert.equal(Number(pub[1]), 0, 'nothing is encoded before anybody asks');
+    assert.ok(Number(pub[2]) >= 5, `frames left once asked (${pub[2]})`);
+    assert.equal(Number(pub[3]), 0, 'nothing is encoded after Stop');
+    assert.equal(quiet, 0, 'nothing arrives before asking');
+    assert.equal(raw.msgs.length, stopped, 'nothing arrives after Stop');
+    assert.ok(raw.msgs.length >= 5 && raw.msgs.every((m) => m.t === 'fr' && m.from === 0 && m.w === 240 && m.h === 160 && m.z === 'p5d'));
+    assert.ok(Math.max(...raw.lens) < CAP);
+    const out = await viewer.done;
+    assert.match(out, /SVIEW shown=true gone=true size=240x160/, out);
+    assert.deepEqual([a, b, other, codeOnly].flatMap((x) => x.msgs.filter((m) => m.t === 'fr')), []);
+  } finally {
+    await s.stop();
+  }
+});
+
+// The publisher of a battle's picture is told how many watch its seat, so that with nobody it need send nothing
+const heard = async (c) => { await new Promise((r) => setTimeout(r, 150)); return c.msgs.splice(0).filter((m) => m.t !== 'pong'); };
+const count = (n) => ({ t: 'viewers', n });
+
+async function publisher(s, code, seat) {
+  const p = await connect(s);
+  p.send({ t: 'view', room: code, seat, pub: true });
+  const first = await p.next();
+  assert.equal(first.t, 'viewing');
+  return { p, first };
+}
+
+test('a publisher is told how many watch its seat, at first and at each change', async () => {
+  const s = await start();
+  try {
+    const { a, b, c, code } = await trio(s);
+    const { p, first } = await publisher(s, code, 0);
+    assert.equal(first.viewers, 0);
+    const one = await connect(s);
+    one.send({ t: 'view', room: code, seat: 0 });
+    assert.deepEqual(await one.next(), { t: 'viewing', room: code, seat: 0, pub: false }, 'a viewer is told no count');
+    assert.deepEqual(await heard(p), [count(1)]);
+    const elsewhere = await rawView(s, code, 1);
+    assert.deepEqual(await heard(p), [], 'the other seat\'s viewers are not this one\'s');
+    const two = await rawView(s, code, 0);
+    assert.deepEqual(await heard(p), [count(2)]);
+    one.send({ t: 'leave' });
+    assert.deepEqual(await heard(p), [count(1)]);
+    p.send({ t: 'fr', w: 240, h: 160, z: 'p5d', d: 'AAAA' });
+    assert.equal((await two.next()).d, 'AAAA', 'the one who stayed still sees');
+    two.sock.destroy();
+    assert.deepEqual(await heard(p), [count(0)], 'a viewer that drops');
+    elsewhere.send({ t: 'leave' });
+    // the publisher reconnects while somebody watches
+    const three = await rawView(s, code, 0);
+    assert.deepEqual(await heard(p), [count(1)]);
+    p.sock.destroy();
+    const again = await publisher(s, code, 0);
+    assert.equal(again.first.viewers, 1);
+    three.send({ t: 'leave' });
+    assert.deepEqual(await heard(again.p), [count(0)]);
+    assert.deepEqual([a, b, c].flatMap((x) => x.msgs), [], 'the game seats hear none of it');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('a viewer the relay cuts for saying nothing is no longer counted', async () => {
+  const s = await start({ idleMs: 1000 });
+  try {
+    const { code } = await trio(s);
+    const { p } = await publisher(s, code, 0);
+    const alive = setInterval(() => p.send({ t: 'ping' }), 200);
+    try {
+      await rawView(s, code, 0); // and then not a word
+      await new Promise((r) => setTimeout(r, 2000));
+    } finally {
+      clearInterval(alive);
+    }
+    assert.deepEqual(await heard(p), [count(1), count(0)]);
+  } finally {
+    await s.stop();
+  }
+});
+
+test('the fighter\'s app sends only while somebody watches, and at once to who arrives in the middle', { skip: !HAVE_GODOT && 'no Godot (set GODOT)', timeout: 90_000 }, async () => {
+  const s = await start();
+  try {
+    const { code } = await trio(s);
+    let up;
+    const alone = new Promise((r) => { up = r; });
+    const fighter = godotRun(['fpub', String(s.port), code, '0', '9000'], (l) => { if (l.startsWith('FPUB n=0')) up(); });
+    await Promise.race([alone, fighter.done.then((o) => { throw new Error(`the fighter was never told that nobody watches:\n${o}`); })]);
+    await new Promise((r) => setTimeout(r, 1500)); // a battle that nobody watches, on a still screen
+    const t0 = Date.now();
+    const v = await rawView(s, code, 0);
+    assert.equal((await v.next()).t, 'fr');
+    const waited = Date.now() - t0;
+    assert.ok(waited < 700, `a picture at once (${waited} ms)`);
+    v.send({ t: 'leave' });
+    const out = await fighter.done;
+    const told = [...out.matchAll(/FPUB n=(\d+) sent=(\d+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    const end = /FPUB end=(\d+)/.exec(out);
+    assert.ok(end, out);
+    assert.deepEqual(told.map((t) => t[0]), [0, 1, 0], out);
+    assert.equal(told[1][1], told[0][1], `nothing is encoded while nobody watches\n${out}`);
+    assert.ok(told[2][1] > told[1][1], `sent while somebody watched\n${out}`);
+    assert.equal(Number(end[1]), told[2][1], `nor after the last one left\n${out}`);
+  } finally {
+    await s.stop();
+  }
+});
+
+// Alpha 4's app as the publisher: the new word on its channel is one it does not know
+const OLD_APP = 'c4d132606';
+const oldView = spawnSync('git', ['-C', PROJECT, 'show', `${OLD_APP}:portal/project/battle_view.gd`], { encoding: 'utf8', windowsHide: true });
+const OLD_DRIVER = `extends SceneTree
+func _initialize() -> void:
+\tvar a := OS.get_cmdline_user_args()
+\tvar v = load(a[0]).new()
+\tv.start("127.0.0.1", int(a[1]), a[2], 0, true)
+\tvar t0 := Time.get_ticks_msec()
+\tvar last := t0
+\twhile Time.get_ticks_msec() - t0 < 6000:
+\t\tv.poll()
+\t\tif v.live and Time.get_ticks_msec() - last > 100:
+\t\t\tlast = Time.get_ticks_msec()
+\t\t\tv.publish({"w": 240, "h": 160, "z": "p5d", "d": "AAAA"})
+\t\tawait process_frame
+\tprint("OLD live=%s error=%s written=%d" % [v.live, v.error_code, v.frames_out])
+\tquit()
+`;
+
+test('an app of before, publishing, takes no notice of the count and goes on sending', { skip: (!HAVE_GODOT && 'no Godot (set GODOT)') || (oldView.status !== 0 && 'that release is not here'), timeout: 60_000 }, async () => {
+  const s = await start();
+  const dir = mkdtempSync(join(tmpdir(), 'old-app-'));
+  try {
+    writeFileSync(join(dir, 'old_view.gd'), oldView.stdout);
+    writeFileSync(join(dir, 'driver.gd'), OLD_DRIVER);
+    const { code } = await trio(s);
+    const first = await rawView(s, code, 0);
+    const app = spawn(GODOT, ['--headless', '--path', PROJECT, '--script', join(dir, 'driver.gd'), '--', join(dir, 'old_view.gd'), String(s.port), code], { windowsHide: true });
+    let out = '';
+    app.stdout.on('data', (d) => { out += d; });
+    app.stderr.on('data', (d) => { out += d; });
+    const done = new Promise((r) => app.on('exit', r));
+    assert.equal((await first.next()).t, 'fr');
+    first.send({ t: 'leave' }); // it is told 0, and sends on
+    const second = await rawView(s, code, 0); // and 1
+    assert.equal((await second.next()).t, 'fr');
+    await done;
+    assert.match(out, /OLD live=true error= written=[1-9]/, out);
+    assert.doesNotMatch(out, /SCRIPT ERROR/, out);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
     await s.stop();
   }
 });

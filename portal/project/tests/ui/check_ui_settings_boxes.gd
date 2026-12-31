@@ -49,7 +49,7 @@ func searched_in_basic() -> void:
 		await process_frame
 	OS.set_environment("COOP_PORTAL_LANG", "en")
 	Lang.set_code(lang_was)
-	ok("randomizer_is_searchable_from_basic", words.size() == 10 and lost.is_empty(), str(lost))
+	ok("randomizer_is_searchable_from_basic", words.size() == Lang.CODES.size() and lost.is_empty(), "%d languages %s" % [words.size(), lost])
 
 
 func run_at(size: Vector2) -> void:

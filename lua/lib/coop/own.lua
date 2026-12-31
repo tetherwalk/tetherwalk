@@ -14,6 +14,7 @@ local build = require("lib.build")
 local solo = require("lib.solo")
 local marks = require("lib.coop.continue_marks")
 local gamerules = require("lib.gamerules")
+local sibtext = require("lib.sibtext")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop = C.say, C.M, C.Coop
@@ -39,7 +40,7 @@ function Coop:stories_differ()
 end
 
 --- A game with no Pokémon would take "the starter was given" with another story and never get one, and one with no Pokédex the scene that
---- gives it.
+--- gives it (as Coop:_continue_plan).
 ---@param flags string? this game's raw flags
 ---@return boolean
 function Coop:_story_early(flags)
@@ -138,7 +139,7 @@ function Coop:_story_split()
   if not self.trio then return mark and says(self.peer_hi) ~= false end
   for s = 0, self.peers and peers.SEATS - 1 or -1 do
     local p = s ~= self.seat and self.peers[s]
-    if p and p.present and (mark or p.apart) and not peers.refused(p) and says(p.hi) ~= false then return true end
+    if p and p.present and (mark or p.who and p.who.apart) and not peers.refused(p) and says(p.hi) ~= false then return true end
   end
   return false
 end
@@ -164,7 +165,7 @@ function Coop:_story_held_tick()
   if self.trio then
     for _, s in ipairs(self:_trio_present()) do
       local p = self.peers[s]
-      if mark or p.apart then weigh(p.hi, p.rd) end
+      if mark or p.who and p.who.apart then weigh(p.hi, p.rd) end
     end
   else
     weigh(self.peer_hi, self.peer_rd)
@@ -233,14 +234,70 @@ function Coop:_story_unnamed(s, msg)
   return not (self.host_rules and self.host_rules.free_mode) and (host.present or host.marks ~= nil)
 end
 
---- The host's story is one with everybody's here: its mark goes. In a trio, a seat that is away and played apart is still to be weighed
---- when it comes back (for as long as this room is open here).
+-- Three players: whoever comes back may get another's seat, so what each one said of its story is kept by player and not by seat:
+-- story_players, a list of { l, nm, sp, apart, twin } (its life and its name, both from its "hi"; what it said of its save last; still to
+-- be weighed; another player here has its name). A seat's `who` is the entry of the player in it, or of the last one that was; `told`,
+-- that it said so on this line.
+local PLAYERS = 8 -- kept: those of the room, and a few whose game was loaded again
+
+--- Whether a player sits in a seat other than `f` now, and said so
+---@param e table its entry
+---@param f integer?
+---@return boolean
+function Coop:_story_here(e, f)
+  for s = 0, peers.SEATS - 1 do
+    local p = self.peers[s]
+    if s ~= f and p.present and p.hi and p.told and p.who == e then return true end
+  end
+  return false
+end
+
+--- The entry of the player that says hello from seat `f`: the same life; else a new one, with what the same name had to be weighed for
+--- (first of all with the same word on its save), or else the seat. A name is no proof: the entry it was found by stays as it was, for the
+--- life it had, and keeps the name too when it may be another player's: two here have it, or this one never played apart and that one did.
+---@param hi table
+---@param f integer
+---@param own boolean what it says of its save
+---@return table
+function Coop:_story_player(hi, f, own)
+  local list, seat = self.story_players or {}, self.peers[f].who
+  self.story_players = list
+  for _, e in ipairs(list) do if e.l == hi.l then return e end end
+  local best, top
+  for _, e in ipairs(sibtext.name_ok(hi.nm) and list or {}) do
+    if e.nm == hi.nm and not self:_story_here(e, f) then
+      local n = (e.sp == own and 4 or 0) + (own and e.apart and 2 or 0) + (e == seat and 1 or 0)
+      if not top or n > top then best, top = e, n end
+    end
+  end
+  local new = { twin = best and best.twin }
+  if best then
+    new.apart = best.apart
+    if not (best.twin or best.apart and not own) then best.nm = nil end
+  else
+    new.apart = seat and seat.apart and not self:_story_here(seat, f) or nil
+  end
+  list[#list + 1] = new
+  if #list > PLAYERS then -- the oldest with the least to lose
+    local out, least
+    for i = 1, #list - 1 do
+      local e, used = list[i], false
+      for s = 0, peers.SEATS - 1 do used = used or self.peers[s].who == e end
+      local n = ((e.apart or e.sp) and 2 or 0) + (e.nm and 1 or 0)
+      if not used and (not least or n < least) then out, least = i, n end
+    end
+    if out then table.remove(list, out) end
+  end
+  return new
+end
+
+--- The host's story is one with everybody's here: its mark goes. In a trio, a player that is away and played apart is still to be weighed
+--- when it comes back, in whatever seat (for as long as this room is open here).
 function Coop:_story_one()
   local mark = solo.mode(self.save) == 2
   if mark then solo.set_mode(self.save, 0) end
-  for s = 0, self.trio and self.peers and peers.SEATS - 1 or -1 do
-    local p = self.peers[s]
-    p.apart = not p.present and (p.apart or mark and p.sp) or nil
+  for _, e in ipairs(self.trio and self.peers and self.story_players or {}) do
+    e.apart = not self:_story_here(e) and (e.apart or mark and e.sp) or nil
   end
 end
 
@@ -259,17 +316,29 @@ function Coop:_story_said(hi, f)
   if not p then return end
   p.marks = hi.sp ~= nil
   local own = says(hi)
-  if own ~= nil then p.sp = own end
-  if own == false then p.apart = nil end
+  if not p.hi then p.told = nil end -- the first one on this line: somebody else may have sat here
+  if own == nil then return end
+  if not p.told then p.who, p.told = self:_story_player(hi, f, own), true end
+  local e = p.who
+  e.l, e.nm, e.sp = hi.l, hi.nm or e.nm, own
+  if own == false then e.apart = nil end
+  for s = 0, peers.SEATS - 1 do
+    local o = self.peers[s].who
+    if o and o ~= e and e.nm and o.nm == e.nm and self:_story_here(o, f) then o.twin, e.twin = true, true end
+  end
 end
 
---- Whether a story waits here whose teller has not said hello yet, with "together" held back
+--- Whether a story waits here whose teller has not said hello yet, with "together" held back or somebody away still to be weighed
 ---@return boolean
 function Coop:_story_unsaid()
-  if not (self.story_held and self.is_host) then return false end
-  if not self.trio then return self.peer_hi == nil end
+  if not self.is_host then return false end
+  if not self.trio then return self.story_held and self.peer_hi == nil or false end
+  local away = false
+  for _, e in ipairs(self.story_players or {}) do away = away or e.apart ~= nil end
+  if not (self.story_held or away) then return false end
   for s = 0, self.peers and peers.SEATS - 1 or -1 do
-    if self.peers[s].state and not self.peers[s].hi then return true end
+    local p = self.peers[s]
+    if p.state and (not p.hi or away and says(p.hi) == nil) then return true end
   end
   return false
 end

@@ -115,6 +115,21 @@ function T.rr41_the_start_menus_save_is_each_players_own()
   assert(own, "the step is a scene of each player's own")
 end
 
+-- What a script switches on for the engine and off again (the shiny form asked at the prize counter, the kind of an Egg, a trial battle)
+-- is of the player who talks: shared, the other game worked with it too, and lost its own when the first script ended
+function T.rr41_the_engines_own_switches_are_each_players()
+  local bits = load("flags").flags
+  local own = { 0x90F, 0x913, 0x917, 0x91B, 0x94F, 0x103E, 0x104A, 0x1042, 0x1048, 0x1065, 0x1066, 0x1073 }
+  for _, id in ipairs(own) do assert(bits:sub(id + 1, id + 1) == "0", ("flag %X is shared"):format(id)) end
+  -- the 28 the engine itself clears after every battle (its list at 0x91476B0)
+  for _, id in ipairs({ 0x905, 0x90A, 0x900, 0x901, 0x902, 0x903, 0x904, 0x90B, 0x90C, 0x913, 0x918, 0x919, 0x91A, 0x927, 0x90F, 0x928, 0x915,
+    0x90E, 0x1064, 0x908, 0x909, 0x1042, 0x10C0, 0x104B, 0x104E, 0x104F, 0x926, 0x1079 }) do
+    assert(bits:sub(id + 1, id + 1) == "0", ("flag %X is shared"):format(id))
+  end
+  -- what those scripts leave behind for good is story as before: the Eggs handed over (0x97E, 0x97F, 0x99E), the Vial (0x1047)
+  for _, id in ipairs({ 0x97E, 0x97F, 0x99E, 0x1047 }) do assert(bits:sub(id + 1, id + 1) == "1", ("flag %X is not shared"):format(id)) end
+end
+
 -- Up to 0.1.0-alpha.4 that step was shared story: with one of those versions in the room the fingerprint and the copy still hold it,
 -- or two equal stories would be told apart for ever (lib/reunite.lua). The number is what that version gives an empty story
 function T.rr41_an_older_version_still_finds_two_equal_stories_equal()
@@ -135,6 +150,75 @@ function T.rr41_an_older_version_still_finds_two_equal_stories_equal()
   end)
   for _, n in ipairs(names) do package.loaded[n] = kept[n] end
   assert(ok, err)
+end
+
+-- The eighth Gym of Radical Red is Clair's (trainer 74); row 350 is Giovanni's, which the Gym never fights
+function T.rr41_the_eighth_gym_leader_is_clair()
+  local K = load("symbols").const
+  local want = { 414, 415, 416, 417, 418, 420, 419, 74 }
+  for n = 1, 8 do assert(K["GYM_LEADER_" .. n] == want[n], "GYM_LEADER_" .. n .. " = " .. tostring(K["GYM_LEADER_" .. n])) end
+  local prs = load("pairs")
+  assert(prs[74][1] == 0 and prs[74][2] == 4, "alone with her full party, as the other seven: partner " .. prs[74][1] .. ", kind " .. prs[74][2])
+  -- her own one-Pokemon row (38) is the battle of a later event: nobody is paired with it
+  assert(prs[38][1] == 0 and prs[38][2] == 3, "38: partner " .. prs[38][1] .. ", kind " .. prs[38][2])
+  local cats = load("trainer_cats")
+  assert(cats.cat[74] == "leader" and tostring(cats.person[74]):find("^leader:"), "74 is a " .. tostring(cats.cat[74]))
+  assert(cats.cat[350] ~= "leader" and not cats.person[350], "Giovanni's unused row is no leader")
+  local boss = load("tweaks").boss
+  assert(boss[7] == 81 and boss[8] == 81, "the level cap before the eighth badge is her strongest: " .. boss[7] .. ", " .. boss[8])
+end
+
+-- A special person's own battle is never paired: met beside an ordinary trainer, its mark would be set and the battle of that
+-- person, a second team after the badge or a scene of their own, would be gone
+function T.rr41_a_special_persons_battle_is_never_paired()
+  local prs = load("pairs")
+  local solo = { 3, 4, 15, 28, 38, 48, 49, 51, 56, 60, 65, 75 }
+  local alone = {}
+  for _, id in ipairs(solo) do
+    alone[id] = true
+    assert(prs[id][1] == 0 and prs[id][2] == 3, id .. ": partner " .. prs[id][1] .. ", kind " .. prs[id][2])
+  end
+  for id, row in pairs(prs) do assert(not alone[row[1]], id .. " pulls in " .. row[1]) end
+end
+
+-- A pair battle marks both rows. Trainers one script fights are variants, turns or a sequence of its own battles, and the
+-- mark of the first pair win then answers for a battle the game offers again: they never share a row
+function T.rr41_no_row_holds_two_trainers_of_one_script()
+  local prs = load("pairs")
+  local scripts = { -- the ids each script fights, read from the image
+    { 8, 47 }, { 9, 10, 11, 12, 13, 27 }, { 16, 17 }, { 19, 20 }, { 25, 35 }, { 58, 59, 60 }, { 62, 63, 64 },
+    { 67, 68 }, { 86, 87 }, { 200, 210 }, { 527, 528, 529, 742 },
+  }
+  for _, ids in ipairs(scripts) do
+    local of = {}
+    for _, id in ipairs(ids) do of[id] = true end
+    for _, id in ipairs(ids) do
+      local partner = assert(prs[id], id .. " has no row")[1]
+      assert(not of[partner], id .. " is paired with " .. partner .. ", of the same script")
+    end
+  end
+end
+
+-- trainerbattle type 3 never looks at the trainer's mark: a script that does not look at it either offers the battle whatever
+-- the mark says, and the pair rule would skip it as beaten
+function T.rr41_an_offered_battle_is_never_skipped_as_beaten_with_a_pair()
+  local pair = require("lib.pair")
+  local K = load("symbols").const
+  local prs = load("pairs")
+  local marked = function() return true end
+  for _, id in ipairs({ 9, 10, 11, 12, 13, 20, 27, 35, 82, 85, 86, 87, 88, 113, 170, 174, 175, 210, 356 }) do
+    local _, why, how = pair.decide({ a = id, b = 0, flags = 0, mode = K.TB_SINGLE_NO_INTRO_TEXT }, marked, prs)
+    assert(how ~= "continue", id .. ": " .. tostring(why))
+  end
+end
+
+-- Lance's two rows are the room's two variants: Elite Four for the themes and the difficulty of that category
+function T.rr41_lance_is_of_the_elite_four()
+  local cats = load("trainer_cats")
+  for _, id in ipairs({ 86, 87 }) do
+    assert(cats.cat[id] == "elite", id .. " is " .. tostring(cats.cat[id] or "route"))
+    assert(cats.person[id] == cats.person[413], id .. " is not the same person as 413: " .. tostring(cats.person[id]))
+  end
 end
 
 return T

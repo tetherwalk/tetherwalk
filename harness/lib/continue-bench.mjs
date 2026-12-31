@@ -61,9 +61,10 @@ export function badgeFlagAt(name) {
 }
 
 // The shared part of the story (policy 1 and 2 flags set, shared vars) as one line, from the Lua client's save view (solo-play-and-rejoin's)
-const sharedLua = `local policy = require("lib.flagpolicy"); local s = coop.client.save; local t = {}
-  for id = 0, policy.FLAGS_COUNT - 1 do if policy.flag(id) ~= 0 and s:flag(id) == 1 then t[#t + 1] = string.format("%x", id) end end
-  for i = 0, policy.VARS_COUNT - 1 do if policy.var(i) and s:var(i) ~= 0 then t[#t + 1] = string.format("v%x=%d", i, s:var(i)) end end
+// What a floor puzzle's switches write is each player's own (lib/coop/puzzle.lua), so it is not counted
+export const sharedLua = `local policy = require("lib.flagpolicy"); local s = coop.client.save; local t = {}; local live = policy.live_flag or policy.flag
+  for id = 0, policy.FLAGS_COUNT - 1 do if live(id) ~= 0 and s:flag(id) == 1 then t[#t + 1] = string.format("%x", id) end end
+  for i = 0, policy.VARS_COUNT - 1 do if (policy.live_var or policy.var)(i) and s:var(i) ~= 0 then t[#t + 1] = string.format("v%x=%d", i, s:var(i)) end end
   return table.concat(t, ",")`;
 export const sharedStory = async (e) => (await e.lua(sharedLua)).split(',').filter(Boolean).join(',');
 export const diffList = (a, b) => { const x = new Set(a.split(',')), y = new Set(b.split(',')); return [...x].filter((k) => !y.has(k)).concat([...y].filter((k) => !x.has(k)).map((k) => `-${k}`)).join(' ') || 'none'; };
@@ -90,6 +91,22 @@ export const fingerDiff = (a, b) => sameFinger(a, b).map((k) => (k === 'story' ?
 
 // FireRed and LeafGreen play the Quest Log recap on CONTINUE and put the player back at its end: wait for it, nothing pressed
 export const recapOn = async (e) => (SYM.gQuestLogState ? (await e.r8(SYM.gQuestLogState)) !== 0 : false);
+// The recap's own scenes alone (states 2 and 3): 1 is the game recording what is played, on for most of a normal walk
+export const replaying = async (e) => (SYM.gQuestLogState ? [2, 3].includes(await e.r8(SYM.gQuestLogState)) : false);
+
+// The recap watched for a while, as people do, and then skipped with B, the game's own key for it. It replays idle time too: one after
+// the credits lasted over seven minutes. `on` and `press` say whether game k still plays it and press B there; returns the frames
+// used, or -1 when it goes on after `max`.
+export async function passRecap(step, on, press, { watch = 3600, every = 300, max = 7200 } = {}) {
+  for (let used = 0; used <= max; used += 60) {
+    const left = [];
+    for (const k of [0, 1]) if (await on(k)) left.push(k);
+    if (!left.length) return used;
+    if (used >= watch && (used - watch) % every === 0) for (const k of left) await press(k);
+    await step(60);
+  }
+  return -1;
+}
 
 // A fresh emulator that holds only a .sav: its title, CONTINUE, the recap over, the world settled. Returns the frames it took or -1.
 export async function continueAndSettle(d, e) {

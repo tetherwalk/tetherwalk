@@ -342,7 +342,8 @@ static void spread_lone_party(void)
  * switch command too), and the battle is lost only when all 6 fall (Cmd_checkteamslost already adds 6).
  * a player whose Pokemon on the field fainted and who has none of their own left
  * (battler 0: slots 0-2, battler 2: 3-5) gets no replacement: the slot stays empty, they watch and the partner fights on alone.
- * Without this rule they would send out and commanded one of the partner's. One of their own left: the party screen opens as before. */
+ * Without this rule they would send out and commanded one of the partner's. One of their own left: the party screen opens as before.
+ * Their last one left is on the partner's battler: the party screen opens with the partner's reserves (pool_mine). */
 #ifdef GAME_BM_BYTES /* the expansion's struct BattlePokemon and struct BattleStruct come from its game_syms.h */
 #define BATTLE_MON_SIZE        GAME_BM_BYTES
 #define BATTLE_MON_HP          GAME_BM_HP
@@ -412,7 +413,10 @@ static u8 pool_none(u8 battler)
  * nothing left (made absent just before, in the same command), the fetched one is its partner, whose own pass then re-reads its
  * pick from a buffer the data answer overwrote (CONTROLLER_DATATRANSFER, slot 29). So in that pass the partner's screen opens as
  * usual but its HITMARKER_FAINTED is cleared: LINK_MULTIPLE_2 finds nobody and ends the pass, and the partner's own pass takes the
- * pick it holds, as when the pass's battler was already absent. */
+ * pick it holds, as when the pass's battler was already absent.
+ * The same goes for the opponents, on either side of it: an opponent's pass with nothing left fetched battler 2 (its last Pokemon
+ * never came out and, with slot 29 on the field, pool_party_order left the party screen's native order, which repeats Pokemon),
+ * and battler 0's or an opponent's fetched the other opponent that fell with it (its side stayed empty until a later faint). So it clears every battler asked after the pass's own. */
 #define BS_OPENPARTYSCREEN         0x50
 #define BS_FAINTED_LINK_MULTIPLE_1 5
 #define HITMARKER_FAINTED(b)       (0x10000000u << (b))
@@ -421,12 +425,26 @@ static void pool_defer(u8 battler)
     volatile u8 *ip = *(volatile u8 *volatile *)ADDR_gBattlescriptCurrInstr;
     u8 pass = *(volatile u8 *)ADDR_gBattlerFainted;
 
-    if (ip[0] == BS_OPENPARTYSCREEN && ip[1] == BS_FAINTED_LINK_MULTIPLE_1 && pass == (battler ^ 2)
+    if (ip[0] == BS_OPENPARTYSCREEN && ip[1] == BS_FAINTED_LINK_MULTIPLE_1 && pass != battler
         && (*(volatile u8 *)ADDR_gAbsentBattlerFlags & (1 << pass)))
         *(volatile u32 *)GAME_CFRU_HIT_MARKER &= ~HITMARKER_FAINTED(battler);
 }
+
+/* An opponent that fainted: CFRU's own answer. In its own LINK_MULTIPLE_1 pass with nothing left it also leaves the switch-in queue
+ * (pool_none): that script never reaches the callasm that drops it, and it came back in as an empty Pokemon. */
+static u8 pool_foe(u8 battler, u8 none)
+{
+    volatile u8 *ip = *(volatile u8 *volatile *)ADDR_gBattlescriptCurrInstr;
+
+    if (!none)
+        pool_defer(battler);
+    else if (ip[0] == BS_OPENPARTYSCREEN && ip[1] == BS_FAINTED_LINK_MULTIPLE_1 && *(volatile u8 *)ADDR_gBattlerFainted == battler)
+        pool_none(battler);
+    return none;
+}
 #else
 #define pool_defer(battler)
+#define pool_foe(battler, none) (none)
 #endif
 
 /* ---- the trio pool rule ----
@@ -442,12 +460,27 @@ static u8 trio_pool(u8 b, u8 i)
     return ((MB8(MB_OFF_RESERVE_FOR) == b + 1 ? 0x24 : b ? 0x18 : 0x03) >> i) & 1; /* slots 2 and 5; 3-4; 0-1 */
 }
 
-/* the slots whose Pokemon battler b (0 or 2) may send out after a faint: its own half, or the trio's pool */
+/* the slots whose Pokemon battler b (0 or 2) may send out after a faint: its own half, or the trio's pool. A voluntary switch, Baton
+ * Pass or Roar may have put one of b's on the partner's battler: with nothing else of b's own standing, b's player still has a
+ * Pokemon in the fight and must not be left watching, so b gets the partner's half instead. The two never choose the same one: the
+ * partner's battler stands, so it is not being asked. Derived from the field alone, so the slave's party screen (own_order)
+ * reaches the same answer as the master's count. A partner on an older build lists only its own half there: asked, it could
+ * choose nobody and the battle would wait for ever, so the master asks battler 2 by this rule only with XF_LENT (pool_count). */
 static u8 pool_mine(u8 b, u8 i)
 {
+    volatile u16 *on_field = (volatile u16 *)ADDR_gBattlerPartyIndexes;
+    u8 lent = on_field[b ^ 2], first = b == 0 ? 0 : PARTY_SIZE / 2, j;
+
     if (TRIO_ON)
         return trio_pool(b, i);
-    return (i < PARTY_SIZE / 2) == (b == 0);
+    if ((u8)(lent - first) < PARTY_SIZE / 2 && pool_alive(lent)) {
+        for (j = first; j < first + PARTY_SIZE / 2; j++)
+            if (j != lent && j != on_field[b] && pool_alive(j))
+                break;
+        if (j == first + PARTY_SIZE / 2)
+            first ^= PARTY_SIZE / 2;
+    }
+    return (u8)(i - first) < PARTY_SIZE / 2;
 }
 
 /* Battler b's standing Pokemon that could come in: not on the field, not already chosen to, not those the caller passes */
@@ -456,9 +489,12 @@ static u8 pool_count(u8 battler, u8 id1, u8 id2)
     volatile u8 *mon_to = (volatile u8 *)(*(volatile u32 *)ADDR_gBattleStruct + BS_MON_TO_SWITCH_INTO);
     volatile u16 *on_field = (volatile u16 *)ADDR_gBattlerPartyIndexes;
     u8 i, n = 0;
-    /* a fainted battler's replacement counts only its own half; a switch of a standing one (Baton Pass, Roar) the pool of 6 */
+    /* a fainted battler's replacement counts only its own half (pool_mine); a switch of a standing one (Baton Pass, Roar) the pool of 6 */
     u8 fainted = on_field[battler] < PARTY_SIZE && !pool_alive(on_field[battler]);
 
+    /* the slave's older build: slot 3, the first of its half, tells whether pool_mine turned to the master's */
+    if (fainted && battler == 2 && !TRIO_ON && !(MB8(MB_OFF_XFLAGS) & XF_LENT) && !pool_mine(2, PARTY_SIZE / 2))
+        return 0;
     for (i = 0; i < PARTY_SIZE; i++)
         n += pool_alive(i) && (fainted ? pool_mine(battler, i) : trio_pool(battler, i)) && i != on_field[0] && i != on_field[2] && i != id1 && i != id2
              && i != mon_to[0] && i != mon_to[2];
@@ -470,8 +506,10 @@ u8 pool_has_no_mons(u8 battler, u8 id1, u8 id2)
 {
     u8 n;
 
-    if (!PAIR_ON || (battler & 1))
+    if (!PAIR_ON)
         return orig_has_no_mons(battler, id1, id2);
+    if (battler & 1)
+        return pool_foe(battler, orig_has_no_mons(battler, id1, id2));
     n = pool_count(battler, id1, id2);
     if (n == 0 && TRIO_ON && !MB8(MB_OFF_RESERVE_FOR) && battler_hp_zero(battler)) {
         MB8(MB_OFF_RESERVE_FOR) = battler + 1; /* the claim (Lua sets XF_TRIO only with a reserve's Pokemon lent) */

@@ -39,7 +39,15 @@ func _initialize() -> void:
 	var clothes: Dictionary = Settings.new().entry("own_clothes")
 	var hues: Array = clothes.get("values", []).map(func(q): return q[0])
 	_check("clothes_off_by_default_and_a_sample_each", clothes.get("default") == "game" and hues == SkinTones.CLOTHES.keys(), str(hues))
-	_check("the_game_takes_the_colours", rules.contains('own_clothes = { "game", "red", "blue", "green", "yellow", "purple" }'))
+	_check("the_game_takes_the_colours", rules.contains('own_clothes = { "game", "red", "blue", "green", "yellow", "purple", "orange", "pink", "teal" }'))
+	var hair: Dictionary = Settings.new().entry("own_hair")
+	var hairs: Array = hair.get("values", []).map(func(p): return p[0])
+	_check("hair_off_by_default_and_a_sample_each", hair.get("default") == "game" and hairs == SkinTones.HAIRS.keys(), str(hairs))
+	_check("the_game_takes_the_hair_colours", rules.contains('own_hair = { "game", "black", "blond", "red", "blue", "silver" }'))
+	for id in hairs:
+		if id != "game":
+			var n: Array = SkinTones.HAIRS[id]
+			_check("same_hair_numbers_as_the_game_" + id, lua.contains("%s = { %d, %d, %d, k = " % ([id] + n)), str(n))
 	var colours := {}
 	for id in hues:
 		colours[SkinTones.clothes_swatch(id).get_image().get_pixel(10, 10).to_html()] = id
@@ -70,6 +78,7 @@ func _initialize() -> void:
 	for h in Hacks.HACKS:
 		_check("not_offered_on_another_cast", h.get("lacks", []).has("own_skin"), str(h.get("name", "")))
 		_check("no_clothes_on_another_cast", h.get("lacks", []).has("own_clothes"), str(h.get("name", "")))
+		_check("no_hair_on_another_cast", h.get("lacks", []).has("own_hair"), str(h.get("name", "")))
 	print("SKT done checks=%d failed=%d" % [_n, _failed])
 	quit(1 if _failed > 0 else 0)
 

@@ -51,14 +51,7 @@ func record_of(fam: String) -> Dictionary:
 
 
 func lacks_of(g: Dictionary) -> Array:
-	var out: Array = g.rec.get("lacks", []).duplicate()
-	if g.hack:
-		for id in Settings.FRLG_ONLY:
-			if id == "siblings" and Settings.SIBLINGS_OK.has(str(g.rec.get("id", ""))):
-				continue
-			if not out.has(id):
-				out.append(id)
-	return out
+	return g.rec.get("lacks", []).duplicate()
 
 
 func fresh(g: Dictionary) -> Settings:
@@ -69,7 +62,7 @@ func fresh(g: Dictionary) -> Settings:
 	var hack_id: String = str(g.rec.id) if g.hack else ""
 	s.scopes = Settings.scope_of(str(g.rec.code), hack_id)
 	s.game_name = str(g.rec.name)
-	s.unavailable = s.with_slot_limits(Settings.unavailable_for(str(g.rec.code), g.hack, hack_id))
+	s.unavailable = s.with_slot_limits({})
 	s._set_pair_only()
 	return s
 

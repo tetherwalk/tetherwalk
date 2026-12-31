@@ -16,7 +16,7 @@ import { createServer } from '../../server/server.mjs';
 import { Emu, LUA_MAIN, KEY, SETTLE, TLS_ROOM } from './emu.mjs';
 import { tlsRoom } from './tlsroom.mjs';
 import { pos, holdFrames } from './game.mjs';
-import { sym, K } from './addr.mjs';
+import { sym, symsOf, K } from './addr.mjs';
 import { NetSim, netConfig } from './netsim.mjs';
 
 // With a simulated network it advances 2 at a time (33 ms): the chunk sets the resolution of the network clock.
@@ -59,7 +59,8 @@ export const BENCH_RELAY = { maxMsgPerSec: 0 };
 export class Duo {
   // savA / savB: the .sav each emulator keeps (a game saved on one run and continued on the next; default a blank flash)
   // checkpoints: joint checkpoints on in both (the portal's default; false = off; 'keep' = on, with the files an earlier run left in cp/, as the portal keeps them between sessions)
-  static async start({ stateA, stateB, scripts = [LUA_MAIN], savA, savB, checkpoints = true, net = NET, apart = process.env.COOP_BENCH_APART === '1' } = {}) {
+  // romB: another ROM of the same family for B (stateB must be a state of that ROM); B's addresses are then its own (B.syms)
+  static async start({ stateA, stateB, scripts = [LUA_MAIN], savA, savB, romB, checkpoints = true, net = NET, apart = process.env.COOP_BENCH_APART === '1' } = {}) {
     // net: the simulated network of this pair (a netConfig() object, or null for none); default the process's COOP_NET
     const d = new Duo(net);
     // COOP_SERVER=host:port uses that relay (e.g. a deployed one) instead of starting one in this process
@@ -74,7 +75,8 @@ export class Duo {
       d.serverHost = '127.0.0.1'; d.serverPort = d.srv.server.address().port;
       if (TLS_ROOM) { d.tls = await tlsRoom(d.srv.onConnection); d.serverPort = d.tls.port; }
     }
-    [d.A, d.B] = await Promise.all([Emu.start({ name: 'A', scripts, sav: savA }), Emu.start({ name: 'B', scripts, sav: savB })]);
+    [d.A, d.B] = await Promise.all([Emu.start({ name: 'A', scripts, sav: savA }), Emu.start({ name: 'B', scripts, sav: savB, ...(romB && { rom: romB }) })]);
+    if (romB) d.B.syms = symsOf(romB);
     // each emulator talks to the server through its own network leg (simulated or direct): d.portOf(emu)
     d.net = new NetSim(net, d.serverPort, d.serverHost);
     if (d.settles && !(d.A.netbytes && d.B.netbytes)) {
@@ -216,15 +218,18 @@ export class Duo {
 // State of both games on one line (for the detail of a failing check). A name the record lacks reads -1 (an expansion build has
 // no gActiveBattler in rebuilt games); its battler buffer A sits in the heap block gBattleResources points to, at the
 // record's BRES_BUFFER_A (the diagnosis must describe the state, not throw, on a build without gActiveBattler).
-const has = (n) => { try { sym(n); return true; } catch { return false; } };
-const r8 = (n, o = 0) => (has(n) ? `emu:read8(${sym(n) + o})` : '-1');
-const bufA2 = (o) => (K.BRES_BUFFER_A === undefined ? r8('gBattleBufferA', 0x400 + o)
-  : `(emu:read32(${sym('gBattleResources')}) ~= 0 and emu:read8(emu:read32(${sym('gBattleResources')}) + ${K.BRES_BUFFER_A + 0x400 + o}) or -1)`);
 Duo.prototype.diag = async function () {
-  const one = (e) => e.lua(`local c = coop.client; local b = c.box; local p = c.pair
+  const one = (e) => {
+    const at = e.syms?.sym ?? sym;
+    const has = (n) => { try { at(n); return true; } catch { return false; } };
+    const r8 = (n, o = 0) => (has(n) ? `emu:read8(${at(n) + o})` : '-1');
+    const bufA2 = (o) => (K.BRES_BUFFER_A === undefined ? r8('gBattleBufferA', 0x400 + o)
+      : `(emu:read32(${at('gBattleResources')}) ~= 0 and emu:read8(emu:read32(${at('gBattleResources')}) + ${K.BRES_BUFFER_A + 0x400 + o}) or -1)`);
+    return e.lua(`local c = coop.client; local b = c.box; local p = c.pair
     return string.format("%s: pair %s, cb2 %08x, main %08x, vl act %d sent %d recv %d ovfl %d in %d/%d out %d/%d, inbox %d, room %s/%s, block %d script %d, exec %08x comm %02x%02x%02x%02x, active %d funcs %08x %08x %08x %08x, bufA2 %02x%02x",
-      "${e.name}", tostring(p.state), emu:read32(${sym('gMain') + 4}), emu:read32(${sym('gBattleMainFunc')}), b:u8("VL_ACTIVE"), b:u32("VL_SENT"), b:u32("VL_RECV"),
+      "${e.name}", tostring(p.state), emu:read32(${at('gMain') + 4}), emu:read32(${at('gBattleMainFunc')}), b:u8("VL_ACTIVE"), b:u32("VL_SENT"), b:u32("VL_RECV"),
       b:u8("VL_OVERFLOW"), b:u8("VL_IN_HEAD"), b:u8("VL_IN_TAIL"), b:u8("VL_OUT_HEAD"), b:u8("VL_OUT_TAIL"), #p.inbox,
-      tostring(c.in_room), tostring(c.partner_present), emu:read8(${sym('sLockFieldControls')}), emu:read8(${sym('sGlobalScriptContextStatus')}), emu:read32(${sym('gBattleControllerExecFlags')}), emu:read8(${sym('gBattleCommunication')}), emu:read8(${sym('gBattleCommunication') + 1}), emu:read8(${sym('gBattleCommunication') + 2}), emu:read8(${sym('gBattleCommunication') + 3}), ${r8('gActiveBattler')}, emu:read32(${sym('gBattlerControllerFuncs')}), emu:read32(${sym('gBattlerControllerFuncs') + 4}), emu:read32(${sym('gBattlerControllerFuncs') + 8}), emu:read32(${sym('gBattlerControllerFuncs') + 12}), ${bufA2(0)}, ${bufA2(1)})`).catch((x) => `${e.name}: ${x.message}`);
+      tostring(c.in_room), tostring(c.partner_present), emu:read8(${at('sLockFieldControls')}), emu:read8(${at('sGlobalScriptContextStatus')}), emu:read32(${at('gBattleControllerExecFlags')}), emu:read8(${at('gBattleCommunication')}), emu:read8(${at('gBattleCommunication') + 1}), emu:read8(${at('gBattleCommunication') + 2}), emu:read8(${at('gBattleCommunication') + 3}), ${r8('gActiveBattler')}, emu:read32(${at('gBattlerControllerFuncs')}), emu:read32(${at('gBattlerControllerFuncs') + 4}), emu:read32(${at('gBattlerControllerFuncs') + 8}), emu:read32(${at('gBattlerControllerFuncs') + 12}), ${bufA2(0)}, ${bufA2(1)})`).catch((x) => `${e.name}: ${x.message}`);
+  };
   return `${await one(this.A)} | ${await one(this.B)}`;
 };

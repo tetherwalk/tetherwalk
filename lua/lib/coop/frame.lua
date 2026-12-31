@@ -13,8 +13,10 @@ local gifts = require("lib.gifts")
 local rules = require("lib.rules")
 local duel = require("lib.duel")
 local roamer = require("lib.roamer")
+local title = require("lib.title")
 local follow = require("lib.follow")
 local peers = require("lib.peers")
+local policy = require("lib.flagpolicy")
 local A, K = syms.addr, syms.const
 local SIGHT_LEFT = 30 -- frames on the map without a stop: the player is out of that trainer's sight
 local C = require("lib.coop.common")
@@ -34,6 +36,35 @@ function Coop:_coord_script(ptr)
   local base = m.read32(ev + 12)
   for i = 0, m.read8(ev + 2) - 1 do
     if m.read32(base + i * 16 + 12) == ptr then return true end
+  end
+  return false
+end
+
+--- Is the player half way through a step onto a trigger tile that is due (its var holds its value), or still on one a refusal is
+--- about to step them off? The engine runs a trigger only when the step ends: a battle that starts before it ends puts the player
+--- on the tile with the step gone, and they walk on past a scene that never ran.
+---@return boolean
+function Coop:_onto_trigger()
+  local m = self.env.mem
+  if self.back then return true end
+  -- standing: tileTransitionState 0 and runningState not 2 (moving). On the first frame of a step from a standstill the player is
+  -- already on the new tile with the transition still 0
+  if m.read8(A.gPlayerAvatar + 3) == 0 and m.read8(A.gPlayerAvatar + 2) ~= 2 then return false end
+  local pos = self.save:position()
+  return pos ~= nil and self:_due_trigger(pos.x, pos.y)
+end
+
+--- Is there a trigger on tile x, y of this map that is due (its var holds its value)?
+---@return boolean
+function Coop:_due_trigger(x, y)
+  local m = self.env.mem
+  local ev = m.read32(A.gMapHeader + 4)
+  if ev < 0x08000000 or ev >= 0x0A000000 then return false end
+  local base, var = m.read32(ev + 12), self:_var_reader()
+  for i = 0, m.read8(ev + 2) - 1 do
+    local e = base + i * 16
+    if m.read16(e) == x and m.read16(e + 2) == y and m.read32(e + 12) ~= 0
+      and follow.var_get(m.read16(e + 6), var) == m.read16(e + 8) then return true end
   end
   return false
 end
@@ -175,10 +206,23 @@ function Coop:_stub_resend_rb()
   return false
 end
 
+-- Frames the controls are held for a warp whose script ended first. A fade takes about 65; a load that never comes frees the player.
+local FADE_HOLD = 300
+
 --- Updates the story gate byte the stub reads and runs the scene and list watchers.
 ---@param pos table the player's position this frame
 function Coop:_stub_gate(pos)
   local box = self.box
+  -- A script that ends right after `warp`, without `waitstate` (Radical Red has some), gives the controls back while the
+  -- old map is still fading out: a story script started there asks the partner, and the new map loads under it. Held
+  -- until the load releases them (the engine's own, on every map); before anything here decides to start a scene.
+  local mem = self.env.mem
+  if mem.read32(A.gFieldCallback) == 0 then
+    self.fade_at = nil
+  elseif mem.read8(A.sGlobalScriptContextStatus) == 2 and mem.read8(A.sLockFieldControls) == 0 then
+    self.fade_at = self.fade_at or self.frame
+    if self.frame - self.fade_at < FADE_HOLD then mem.write8(A.sLockFieldControls, 1) end
+  end
   local tiles = self:_rules().together_tiles
   self.free = self:_free_effective()
   local gate = self.trio and self:_trio_gate(pos, tiles, self.free) -- a trio's split play: only those together
@@ -186,11 +230,12 @@ function Coop:_stub_gate(pos)
   self.real_gate = gate
   -- who was with us when the script now running began (lib/coop/starters.lua: a delivery goes to them). Held while it runs:
   -- they may walk off or drop while we are still reading, and the flags of what it gives are shared either way
-  local mem = self.env.mem
   if mem.read8(A.sGlobalScriptContextStatus) == 2 and mem.read8(A.sLockFieldControls) == 0 then
     self.with_me = not self.free and gate == 0 and self:_partner_ok()
   end
-  if self.free then gate = 0 end -- free mode: the story does not wait for the partner
+  local start = self.ls_again or self.pending
+  -- free mode: the story does not wait for the partner; nor does a boat on its way to them (Coop:_ls_ferry), until its script has started
+  if self.free or self:_won_alone(pos) or (start and start.ferry) then gate = 0 end
   if gate ~= self.last_gate then
     box:set_u8("GATE_CLOSED", gate)
     self.last_gate = gate
@@ -213,6 +258,124 @@ function Coop:_sight_tick(count)
   if self.sight_quiet >= SIGHT_LEFT then self.sight_told = nil end
 end
 
+-- ---- a map's own scene that waits for the partner ----
+-- The engine tries a map's ON_FRAME scene before it reads the player's keys, on every free frame. Stopped each time while the partner is
+-- away, it left the player unable to walk or to open the start menu (Rusturf Tunnel's, once the rock is gone). So after the first
+-- stop the map's scripts are taken out of the game's copy of the map header for as long as the scene waits, and put back whenever anything
+-- else needs them (a menu, a script, a battle, a warp: the controls are locked then). Such a scene moves the player from where it came
+-- due: that tile is kept, and the scene starts from it.
+M.HEADER_SCRIPTS = 8 -- struct MapHeader: mapScripts
+M.THEIRS_WAIT = 300 -- frames, with both together, a scene the partner's step made due waits for the partner's game to ask (a slow connection too)
+M.REFUSED_REST = 600 -- frames a scene of the map rests after the partner's Later or this player's B: without them it asked again at once, for ever
+local AFLOAT = 0x18 -- the avatar's flags for surfing and diving
+
+--- Is this player on the water (or under it)?
+local function afloat(pos) return (pos.v or 0) & AFLOAT end
+
+--- The stub stopped story script p with the partner away: if the map starts it by itself, it waits from here.
+---@param pos table the player's position this frame
+---@param p integer script address
+function Coop:_frame_stopped(pos, p)
+  local w = self.frame_wait
+  if w and w.p == p and w.g == pos.group and w.m == pos.map then return end
+  local mem = self.env.mem
+  local now, idx = follow.frame_entry(mem, follow.header(mem, pos.group, pos.map), self:_var_reader())
+  if now ~= p then return end
+  -- theirs: the partner's step made it due; kept here, a load forgets who told what
+  self.frame_wait = { theirs = self.sync.told[idx] == self.save:var(idx), p = p, g = pos.group, m = pos.map, x = pos.x, y = pos.y, d = pos.dir, v = afloat(pos), tries = 0 }
+end
+
+--- This player's request o for a scene ended with no scene: one the map starts by itself rests before it is tried again.
+---@param o table the request (self.ls_out)
+function Coop:_frame_refused(o)
+  local mem, w = self.env.mem, self.frame_wait
+  local now, idx = follow.frame_entry(mem, follow.header(mem, o.g, o.m), self:_var_reader())
+  if now ~= o.p then return end
+  if not (w and w.p == o.p) then
+    w = { theirs = self.sync.told[idx] == self.save:var(idx), p = o.p, g = o.g, m = o.m, x = o.x, y = o.y, d = o.d, v = (self.last_ow_pos and self.last_ow_pos.v or 0) & AFLOAT, tries = 0 }
+    self.frame_wait = w
+  end
+  w.rest = self.frame + M.REFUSED_REST
+end
+
+--- The partner asks for scene p: is it this game that must ask, from its own tile? Yes when it came due by this player's step and they are
+--- busy (it asks once they are free); free, one time only: both games may hold it for theirs (after a load), and neither would yield.
+---@param p integer script address
+---@return boolean
+function Coop:_frame_mine(p)
+  local mem, w = self.env.mem, self.frame_wait
+  if not (w and w.p == p) or w.theirs then return false end
+  local now, idx = follow.frame_entry(mem, follow.header(mem, w.g, w.m), self:_var_reader())
+  if now ~= p or not policy.live_var(idx) then return false end -- a temp var is each game's own: either tile is right
+  if not self:_free_for_pair(false, true) then return true end
+  local first = not w.yields
+  w.yields = true
+  return first
+end
+
+--- Steps between the player and the tile where the waiting scene came due
+local function steps_to(pos, w) return math.abs(w.x - pos.x) + math.abs(w.y - pos.y) end
+
+--- Must the waiting scene go on waiting?
+---@param pos table the player's position this frame
+---@param w table self.frame_wait
+---@return boolean
+function Coop:_frame_waits(pos, w)
+  if self.last_gate == 1 then w.met = nil return true end
+  if afloat(pos) ~= w.v then -- no walk leads from the water to a tile on land: it waits until they are ashore
+    if afloat(pos) ~= 0 then return true end
+    w.x, w.y, w.d, w.v = pos.x, pos.y, pos.dir, 0 -- ashore, and it came due on the water: from here
+  end
+  if self.ls_in and self.ls_in.p == w.p then return true end -- the partner asked for it: their request starts it
+  if not self:_lockstep() then -- nobody to wait for any more: it plays alone, from its tile when that can be reached
+    return w.tries < 2 and steps_to(pos, w) > 0 and steps_to(pos, w) <= M.PATH_MAX
+  end
+  if w.rest and self.frame < w.rest then return true end
+  w.met = w.met or self.frame
+  -- due by the partner's step (the rock they smashed): their game holds the tile and the temp vars it runs on, and asks
+  if w.theirs and self.frame - w.met < M.THEIRS_WAIT then return true end
+  return steps_to(pos, w) > M.PATH_MAX -- too far to be taken back to it
+end
+
+--- Every frame in the overworld: takes the map's scripts out while its scene waits, and puts them back.
+---@param pos table the player's position this frame
+function Coop:_frame_tick(pos)
+  local mem, w, at = self.env.mem, self.frame_wait, A.gMapHeader and A.gMapHeader + M.HEADER_SCRIPTS
+  if not at then return end
+  local out = false
+  if w then
+    local p
+    if w.g == pos.group and w.m == pos.map then
+      p = follow.frame_entry(mem, follow.header(mem, pos.group, pos.map), self:_var_reader())
+    end
+    if p ~= w.p then
+      self.frame_wait = nil
+    else
+      out = self:_frame_waits(pos, w) and mem.read8(A.sLockFieldControls) == 0 and mem.read8(A.sGlobalScriptContextStatus) == 2
+    end
+  end
+  local now = mem.read32(at)
+  if out then
+    if now ~= 0 then mem.write32(at, 0) end
+  elseif now == 0 then -- also what a state saved meanwhile brings back
+    local h = follow.header(mem, pos.group, pos.map)
+    local own = h and follow.u32(mem, h + M.HEADER_SCRIPTS) or 0
+    if own ~= 0 then mem.write32(at, own) end
+  end
+end
+
+--- The waiting scene plays alone now (free mode, or the room was left): the walk back to its tile first.
+---@param pos table the player's position this frame
+---@return table? command
+function Coop:_frame_back(pos)
+  local w = self.frame_wait
+  if not w or self.last_gate == 1 or self:_lockstep() or w.tries >= 2 or steps_to(pos, w) > M.PATH_MAX
+      or not self:_free_for_pair() then return nil end
+  if steps_to(pos, w) == 0 or afloat(pos) ~= w.v then return nil end
+  w.tries = w.tries + 1
+  return (self:_ls_move(pos, { x = w.x, y = w.y, d = w.d, own = true }))
+end
+
 --- Reacts to a story script or trigger the stub stopped (the stub's blocked counter changed).
 ---@param pos table the player's position this frame
 function Coop:_stub_blocked(pos)
@@ -222,11 +385,18 @@ function Coop:_stub_blocked(pos)
   if count ~= self.blocked_seen then
     self.blocked_seen = count
     local kind = box:u8("BLOCKED_KIND")
-    if kind == 4 then
+    local ferry = (kind == 2 or kind == 4) and self:_ls_ferry(pos, box:u32("BLOCKED_ARG")) -- a boat to the partner: alone
+    if ferry then
+      self.env.mem.write8(A.gPlayerAvatar + 2, 0)
+      -- the start is posted in this very frame, and the stub refuses even that one behind a closed gate (_stub_gate keeps it open)
+      box:set_u8("GATE_CLOSED", 0)
+      self.last_gate = 0
+    elseif kind == 4 then
       -- a story script this game may not start alone (lock-step): the player stands still, the partner is asked
       self.env.mem.write8(A.gPlayerAvatar + 2, 0)
       self:_ls_blocked(pos, box:u32("BLOCKED_ARG"))
     elseif kind == 2 then
+      self:_frame_stopped(pos, box:u32("BLOCKED_ARG"))
       -- a story trigger under the player's feet was stopped: the player stands still (runningState NOT_MOVING, or the field
       -- takes the stopped step again on every frame and the trigger fires again) and steps back the way they came
       local coord = self:_coord_script(box:u32("BLOCKED_ARG"))
@@ -239,8 +409,9 @@ function Coop:_stub_blocked(pos)
     -- a crossing both make (this game following, or waiting on the far side): the partner is on the way, nothing to tell
     local coming = kind == 2 and (self.follow or self.wait)
     -- a trainer's sight stops the game on every frame spent in it: said once per stay (_sight_tick)
+    -- (none while a script this player runs alone, a boat's, carries them past)
     local sight = kind == 1 and box:u32("BLOCKED_ARG") or nil
-    if kind ~= 4 and not coming and not (sight and sight == self.sight_told) and self.frame - self.last_notice >= M.NOTICE_EVERY then
+    if kind ~= 4 and not ferry and not coming and not (kind == 1 and self.ls_solo) and not (sight and sight == self.sight_told) and self.frame - self.last_notice >= M.NOTICE_EVERY then
       self.last_notice, self.sight_told = self.frame, sight
       if kind == 1 then self:notify(self:_apart_notice(pos, "note.trainer_together", "note.trainer_at"))
       else self:notify(self:_apart_notice(pos, "note.together_on", "note.together_at")) end
@@ -268,11 +439,29 @@ function Coop:_back_clear(pos, b)
   return true
 end
 
+--- After a going back (Coop:_rb_frame): the state is from the instant the scene's trigger was stopped, so the player stands on its tile
+--- and the way on is free. A trigger runs only as a step ends on it: walked on from there, the scene never came again. They step back
+--- the way they came, or to a side when someone stands there; never on, and never onto another tile of the same trigger.
+---@param pos table the player's position this frame
+function Coop:_rb_step_off(pos)
+  if not (loader.BACK[pos.dir] and self:_due_trigger(pos.x, pos.y)) then return end
+  local dir = pos.dir
+  for _, d in ipairs(pos.dir <= 2 and { pos.dir, 3, 4 } or { pos.dir, 1, 2 }) do
+    local w = WAY_BACK[d]
+    if self:_back_clear(pos, { dir = d }) and not self:_due_trigger(pos.x + w[1], pos.y + w[2]) then dir = d; break end
+  end
+  self.back = { dir = dir, x = pos.x, y = pos.y, g = pos.group, m = pos.map, ls = true, at = self.frame }
+end
+
 --- Sends the step back off a stopped trigger tile.
 ---@param pos table the player's position this frame
 ---@return boolean sent true when it was sent and the frame ends
 function Coop:_stub_step_back(pos)
   local box = self.box
+  if self.rb_off and not self.rb_msg and self.env.mem.read8(A.sGlobalScriptContextStatus) == SCRIPT_NONE then -- its message was read
+    self.rb_off = nil
+    self:_rb_step_off(pos)
+  end
   local b = self.back
   if b and (b.x ~= pos.x or b.y ~= pos.y or not loader.BACK[b.dir] or b.ls and (b.g ~= pos.group or b.m ~= pos.map)) then
     self.back = nil
@@ -399,9 +588,11 @@ function Coop:_stub_pair_requests()
   local go = self.duel_go
   if go and (r or self.frame > go.till) then
     self.duel_go = nil -- another battle came first, or the partner never got free: the invitation is over
-  elseif go and self:_free_for_pair() then
+  elseif go and self:_free_for_pair() and self:_settled_for_battle(go.f) then
     self.duel_go = nil
-    self:_ask_pair({ a = 0, b = 0, lone = false, keep_b = false, role = 0, tries = 0, duel = go.f })
+    if not go.cage or self:_cage_entry(go.cage) then
+      self:_ask_pair({ a = 0, b = 0, lone = false, keep_b = false, role = 0, tries = 0, duel = go.f, cage = go.cage })
+    end
   end
   r = self.pb_request
   if r and self.pb_retry_at and self.frame >= self.pb_retry_at then
@@ -464,7 +655,7 @@ function Coop:_stub_start_command(pos)
     self.pending = sf
     return true
   end
-  local ss = self:_ls_start(pos)
+  local ss = self:_ls_start(pos) or self:_frame_back(pos)
   if ss then
     box:send(ss)
     self.pending = ss
@@ -479,6 +670,39 @@ function Coop:_stub_start_command(pos)
     return true
   end
   return false
+end
+
+--- A game that has the title without its own ending gets what the ending's script writes for each player (lib/title.lua). Only
+--- while the player is free, out of any script and battle.
+function Coop:_title_tick()
+  local g = title.GAMES[K.SB1_FLAGS]
+  if not g or self.frame % 60 ~= 0 or (self.seen and not self.synced) or self.cp_expect or not self.save:sb1() then return end
+  local flag = self:_flag_reader()
+  if not title.due(g, policy.named.FLAG_SYS_GAME_CLEAR, flag, self:_var_reader()) or not self:_free_for_pair() then return end
+  local vars, cleared = title.writes(g, flag)
+  for idx, v in pairs(vars) do self.save:write_var(idx, v) end
+  for _, id in ipairs(cleared) do self.save:write_flag(id, 0) end
+  self.env.log("the title came without this game's own ending: what follows it is ready")
+end
+
+--- With the title won and every player out of the League, a League past its start is put back to it, as the game does
+--- (lib/title.lua). Each game writes its own; seen twice first, since a partner's own reset may be on its way.
+function Coop:_league_tick()
+  local l = title.LEAGUES[K.SB1_FLAGS]
+  if not l or self.frame % 60 ~= 0 then return end
+  local seen = self.league_left
+  self.league_left = nil
+  if not self:_lockstep() or not self:_synced() or self.cp_expect or not self.save:sb1() then return end
+  if self.save:flag(policy.named.FLAG_SYS_GAME_CLEAR) ~= 1 or (self.save:var(l.var) or 0) == 0 or not self:_free_for_pair() then return end
+  local pos = self.save:position()
+  if not pos or title.in_league(l, pos) then return end
+  for _, e in ipairs(self:_others()) do
+    if not e[2] or not e[2].group or title.in_league(l, e[2]) then return end
+  end
+  if not seen then self.league_left = true return end
+  self.save:write_var(l.var, 0)
+  for _, id in ipairs(l.flags) do self.save:write_flag(id, 0) end
+  self.env.log("nobody is in the League and its title is won: put back to its start")
 end
 
 --- A save that adopted the story past the roamer's release has none: the game's own `special InitRoamer` (lib/roamer.lua).
@@ -536,7 +760,7 @@ function Coop:_gift_done(res)
     self.env.log(string.format("partner delivery: type %d, %d -> %d", g.msg.k, g.msg.i, res))
     self:_once_got(g.msg, res)
     local text = gifts.describe(g.msg, res, self:_names())
-    if text then self:notify(text) end
+    if text and not (res == 1 and (g.msg.late or 0) > 1) then self:notify(text) end
   end
 end
 
@@ -551,6 +775,8 @@ function Coop:_stub_queued_command()
     self.pending = fx.c
     return true
   end
+  self:_title_tick()
+  self:_league_tick()
   if self:_stub_roamer_command() then return true end
   local g = self.gift_q[1]
   if g and g.c and (not self.seen or self.synced) and not self.cp_expect
@@ -618,12 +844,12 @@ function Coop:_stub_ghost_plan(pos, gh)
   r1, r2 = self:_as_siblings(pos, r1), self:_as_siblings(pos, r2)
   local l1, l2 = self:_trio_looks(r1, r2, v1 or viewer, v2 or viewer) -- a trio: the avatar states its sprites can show
   local shown1 = not hide and self:_shown_remote(pos, l1, 1) or nil
-  self:_ghost_pass(pos, obj, shown1, l1)
+  self:_ghost_pass(pos, obj, shown1, l1, self:_waits_for_me(1))
   local cmd = (extra or not self.replaying) and partner.plan(pos, shown1, obj, v1 or viewer, extra) or nil -- a replayed step goes on
   if cmd and cmd.cmd == mailbox.CMD.SPAWN then self:_ghost_style(cmd.gfx, shown1 and shown1.var, v1 or viewer, 1, shown1 and shown1.look) end
   if not cmd then
     local shown2 = not hide and self:_shown_remote(pos, l2, 2) or nil
-    self:_ghost_pass(pos, obj2, shown2, l2)
+    self:_ghost_pass(pos, obj2, shown2, l2, self:_waits_for_me(2))
     cmd = (extra2 or not self.replaying2) and partner.plan(pos, shown2, obj2, v2 or viewer, extra2) or nil
     if cmd and cmd.cmd == mailbox.CMD.SPAWN then
       cmd.lid = mailbox.GHOST2_LOCAL_ID
@@ -664,6 +890,7 @@ function Coop:_run_stub(pos)
   self:_skin_tick(pos)
   local gh = self:_stub_lookup_ghosts()
   self:_stub_replay_ghosts(pos, gh)
+  self:_ghost_lend(pos, gh.obj, gh.obj2, gh.obj3, gh.obj4) -- every frame: what it lends is taken back at once
   self:_stub_battle_bytes()
   if self.pair:busy() then return end -- the mailbox belongs to the pair battle
   if self:_stub_pair_requests() then return end

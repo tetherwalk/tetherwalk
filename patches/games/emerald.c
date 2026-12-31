@@ -228,8 +228,10 @@ __attribute__((naked)) static void orig_force_switch(void)
                  "ldr r3, =%c0\n\tbx r3\n\t.ltorg" : : "i"((ADDR_Cmd_forcerandomswitch + 8) | 1));
 }
 #elif COOP_PART == COOP_PART_INTRO
-#define EM_STRINGID_BATTLEEND               5 /* pret include/constants/battle_string_ids.h */
+#define EM_STRINGID_RETURNMON               2 /* pret include/constants/battle_string_ids.h */
+#define EM_STRINGID_BATTLEEND               5
 #define EM_STRINGID_PLAYERDEFEATEDTRAINER1  321
+#define EM_STRINGID_TRAINER1USEDITEM        343
 
 void show_intro_text(u16 id)
 {
@@ -241,6 +243,8 @@ void show_intro_text(u16 id)
     volatile u16 *idx = (volatile u16 *)ADDR_gBattlerPartyIndexes;
     u8 empty = 0;
     u16 kept = 0;
+    volatile u16 *opp_a = (volatile u16 *)ADDR_gTrainerBattleOpponent_A;
+    u16 saved_opp = *opp_a;
 
     if (PAIR_ON && MB8(MB_OFF_PB_LONE) && id == EM_STRINGID_BATTLEEND)
         id = EM_STRINGID_PLAYERDEFEATEDTRAINER1;
@@ -255,7 +259,13 @@ void show_intro_text(u16 id)
     }
     if (swap)
         swap_player_name(who);
+    /* "TRAINER withdrew X!" and "TRAINER used Y!" are the single trainer's lines (gTrainerBattleOpponent_A's), printed for the
+     * battler that acts: for opponent 1 (battler 3) the variable holds its own id while they are buffered */
+    if (PAIR_ON && *(volatile u8 *)ADDR_gActiveBattler == 3
+        && (id == EM_STRINGID_RETURNMON || id == EM_STRINGID_TRAINER1USEDITEM))
+        *opp_a = *(volatile u16 *)ADDR_gTrainerBattleOpponent_B;
     orig_buffer_string(id);
+    *opp_a = saved_opp;
     if (swap)
         swap_player_name(who);
     if (empty)

@@ -3,6 +3,8 @@
 -- What the coop client does with each message that arrives: Coop:_handle classifies the message by sender (a trio's seat, the
 -- partner's build and ROM, a checkpoint load under way) and hands it to the handler registered for its type in `H`. A handler returns
 -- false when the message is not its own (a trade's "ta", "sv"... with no pending ask), and the trade module then takes it.
+local puzzle = require("lib.coop.puzzle")
+local policy = require("lib.flagpolicy")
 local syms = require("data.symbols")
 local partner = require("lib.partner")
 local save = require("lib.save")
@@ -39,6 +41,8 @@ H.joined = function(self, msg)
   self:_trio_joined(msg) -- a trio room's seat and peers
   self:_pp_reset()
   self.view_key = msg.vk -- nil on a relay that gives none
+  self.peer_id = nil
+  if self.partner_present then self:_screen_meets(msg.pid) end
   if self.target then
     local seat = self.trio and self.seat or (self.is_host and 0 or 1)
     self.link = { addr = self.target[1], port = self.target[2], room = msg.room, seat = seat, k = msg.vk }
@@ -153,9 +157,10 @@ H.pos = function(self, msg)
   if g and m and x and y and d then
     self.npcs:partner_at(nil, g, m)
     local prev = self.remote
-    self.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) or 0,
+    self.remote = { group = g, map = m, x = x, y = y, dir = d, elev = int(msg.e) or 3, gender = int(msg.s) == 1 and 1 or 0,
       var = art.variant_of(int(msg.v) or 0), fol = int(msg.f), tone = int(msg.k),
-      clothes = int(msg.c) }  -- fol: the partner's follower graphics id, nil when none; tone and clothes: their look (lib/skin.lua)
+      clothes = int(msg.c), hair = int(msg.h),
+      side = (int(msg.ss) == 0 or int(msg.ss) == 1) and int(msg.ss) or nil }  -- side: their story's side (lib/story_side.lua); fol: the partner's follower graphics id, nil when none; the last three: their look (lib/skin.lua)
     self.remote.trail = partner.trail(prev, self.remote, self.geo_rel)
     self.steps = partner.take_step(self.steps, msg.ma, g, m) -- the partner's step, replayed by the ghost
     local a = type(msg.a) == "table" and msg.a
@@ -167,6 +172,8 @@ end
 
 H.flags = function(self, msg, from)
   if self:_peer_goes_back(from) then return end -- written in a game its player is sent back from: it never happened
+  -- both changed the same thing at once: asked now, before it waits below, while this game's write is still on its way
+  msg.f, msg.v = self.sync:unwritten(msg.f, msg.v)
   -- In a shared scene the partner's writes wait for this game's copy of the scene to end (Coop:_scene_watch). Both run the
   -- same script a few frames apart: a flag the partner's copy has just set would send this copy down the other way of a
   -- check it has not reached yet (Rustboro's rival: FLAG_MET_RIVAL_RUSTBORO; the flower shop's FLAG_MET_PRETTY_PETAL_SHOP_OWNER),
@@ -297,6 +304,15 @@ H.bs = function(self, msg, from)
   self:_on_bs(msg, from)
 end
 
+-- the partner asks to see this screen, and the answer (lib/coop_watch.lua; the picture itself never passes through scripts)
+H.wv = function(self, msg)
+  self:_on_wv(msg)
+end
+
+H.wo = function(self, msg)
+  self:_on_wo(msg)
+end
+
 H.ck = function(self, msg)
   if msg.on == true and type(msg.l) == "string" then self.ck_in = msg.l end -- applied in on_frame, once together
 end
@@ -316,7 +332,7 @@ end
 -- where the partner's game is: "pre" (before the game), "speech" (a new game's intro), "named" (the
 H.ts = function(self, msg, from)
   -- intro after its name's YES), "game"
-  if screen.where_ok(msg.s) then self.screen:on_ts(msg.s, not self.trio, self.trio and from or nil, msg.lm == true) end -- "named2": FireRed's second name (the rival's)
+  if screen.where_ok(msg.s) then self.screen:on_ts(msg.s, not self.trio, self.trio and from or nil, msg.lm == true, msg.sg == true) end -- "named2": FireRed's second name (the rival's)
 end
 
 -- Extreme+ failed in the pair battle just fought (lib/coop/ticks.lua)
@@ -357,10 +373,17 @@ end
 -- the partner went back to before the shared scene k: this game too, if it still keeps that state. Either way it tells its story
 -- again (once it is back), marked with the same k: the partner waits for it before taking this game's story in (Coop:_rb_waits)
 H.zb = function(self, msg)
-  if type(msg.k) ~= "string" or #msg.k > 40 then return end
-  if self.snap and self.snap.key == msg.k and not self.rbf then self:_rollback("the partner went back") end
+  local two, k = self.two_languages == true, msg.k
+  if two then k = msg.rk end -- the script's position as the reference names it (lib/coop/langs.lua)
+  if type(k) ~= "string" or #k > 40 then return end
+  local snap, mine = self.snap, nil
+  if snap then
+    if two then mine = self:_lang_key(snap.p, snap.s) else mine = snap.key end
+  end
+  if mine == k and not self.rbf then self:_rollback("the partner went back") end
   self.sync:forget() -- of the story that is undone
-  self.state_due, self.state_zb = true, msg.k
+  self.state_due = true
+  if two then self.state_rzb = k else self.state_zb = k end
 end
 
 -- the sender's copy of shared scene k ran to its end with its partners there: it will not go back to before it on its own
@@ -372,11 +395,14 @@ end
 H.iv = function(self, msg, from)
   local s = int(msg.s)
   if not s or self.free then return end
+  local p = msg.p
+  -- two languages: the moment comes by its name ("rp"); an unknown one matches no moment of this game
+  if self.two_languages or msg.rp ~= nil then p = self:_lang_own(msg.rp) or {} end
   local o = self.invite_out
-  if o and o.ask and msg.a == true and o.p == msg.p then -- both asked about the same moment: each asking is the other's Go
+  if o and o.ask and msg.a == true and o.p == p then -- both asked about the same moment: each asking is the other's Go
     return self:send({ t = "iy", s = s, to = from })
   end
-  local new, i = { s = s, p = msg.p, go = false, ask = msg.a == true, from = from }, self.invite_in
+  local new, i = { s = s, p = p, go = false, ask = msg.a == true, from = from }, self.invite_in
   if i and i.also and i.also.from == from then i.also = nil end -- their newer question counts
   if i and i.from ~= from and not i.go then -- a trio: the other two ask, and each waits for this player's answer
     if i.ask and new.ask and i.p == new.p then -- about the same moment: one answer for both
@@ -497,6 +523,11 @@ H.cl = function(self, msg, from)
   self.challenge:on_message(msg)
 end
 
+-- the partner owes a cage match, and how the last one ended in its game (lib/coop/cage.lua)
+H.cg = function(self, msg)
+  self:_cage_on_msg(msg)
+end
+
 -- the partner's Pokédex "seen" (rule seen "shared"): kept until the next sync tick adds it here
 H.dx = function(self, msg, from)
   if self:_peer_goes_back(from) then return end -- as H.flags: a species seen in a game that is thrown away was never seen
@@ -530,6 +561,8 @@ end
 H.pb_no = function(self, msg)
   local r = self.pb_request
   if not r or msg.s ~= r.sid then return end
+  local invalid = msg.why == "invalid request"
+  if invalid then r.invalid = (r.invalid or 0) + 1 end
   if msg.why == "crossed" then -- both found a wild Pokémon at once: the host decides (theirs wins); does not count
     self.pb_retry_at = self.frame + M.WB_RETRY_EVERY
   elseif r.pick then -- the second fighter is not ready yet (its game is still finishing something): a few tries, then cancel
@@ -540,7 +573,7 @@ H.pb_no = function(self, msg)
       self.pb_request = nil
       self:_bpk_clear("refused", false)
     end
-  elseif msg.why ~= "no_mons" and (r.role == 1 or r.duel) and r.tries < (r.wild and M.WB_RETRIES or M.PB_RETRIES) then
+  elseif msg.why ~= "no_mons" and not (invalid and r.invalid > M.PB_INVALID_RETRIES) and (r.role == 1 or r.duel) and r.tries < (r.wild and M.WB_RETRIES or M.PB_RETRIES) then
     r.tries = r.tries + 1
     self.pb_retry_at = self.frame + (r.wild and M.WB_RETRY_EVERY or M.PB_RETRY_EVERY)
     if r.tries == 2 and not r.wild then self:notify(say("note.wait_partner", self:_partner_name())) end -- up to ten seconds of a still screen: why
@@ -569,7 +602,7 @@ H.pm = function(self, msg)
 end
 
 H.iu = function(self, msg)
-  self.pair:on_iu(msg)
+  self.pair:in_order(self.pair.on_iu, msg)
 end
 
 H.lq = function(self, msg)
@@ -602,7 +635,7 @@ H.sy = function(self, msg)
 end
 
 H.fq = function(self, msg, from)
-  self.npcs:on_obstacle(msg, { frame = self.frame, from = from })
+  self.npcs:on_obstacle(msg, { frame = self.frame, from = from, apart = policy.individual })
 end
 
 H.tw = function(self, msg)
@@ -632,8 +665,12 @@ H.peer_joined = function(self, msg)
     self.partner_present = true
     if self.peer_rd then self.peer_rd.stale = true end -- it may have played on while away
     self.sync:met()
+    self.peer_said = nil -- the game that comes tells who it is
+    self:_lang_apply()
     self:_pp_reset()
     self:_away_drop(0)
+    self:_screen_drop() -- whoever comes has not asked to see this screen
+    self:_screen_meets(msg.pid)
     self.x.peer_ff = nil -- it tells its own again; an older build never does
     -- A seat taken back over a dead connection comes as peer_left and peer_joined at once, between two extras ticks: the tick
     -- never sees the partner gone, so this game would never tell its wish again while the partner, which was out of the room,
@@ -653,16 +690,21 @@ H.peer_left = function(self, msg)
     if s and self.peers and self.peers[s] and self.peers[s].present then self:_trio_left(s, msg.quit == true) end
   else
     self.partner_present, self.remote, self.peer_sc = false, nil, nil
+    self.sync:cut()
     self.npcs:partner_at()
     if msg.quit == true then self.host_rules = nil end -- a host that drops leaves the room's rules in force (a trio: _trio_left)
     self:_pp_reset()
     self:_away_drop(0)
     self:_bz_drop(self.is_host and 1 or peers.HOST_SEAT)
+    self:_screen_drop()
     self.peer_bad, self.peer_bn, self.peer_dg, self.peer_bbad = nil, nil, nil, nil -- the next partner tells its own build (and its run)
+    self.peer_said = nil
+    self:_lang_apply()
     self.reqs, self.mine, self.lock_batch = {}, {}, nil -- a request does not outlive the pair
     self.rules_rev = self.rules_rev + 1
     self.peer_hi = nil
     self.pending_state = nil -- its story still waiting (this game at the title, or in a battle): told again if it comes back
+    self:_pieces_drop()
     if self.cp_req then self.cp_req, self.cp_rev = nil, self.cp_rev + 1 end -- nobody left to answer (a trio: _trio_left)
     self.x.peer_ff = nil
     if msg.quit == true then self.x.with = nil end -- they left the room: nothing from now on happened with them (a drop keeps it)
@@ -822,6 +864,7 @@ function Coop:_handle(msg)
   if t ~= "away" and (FROM_PEER[t] or TRIO_SEAT[t]) then self:_away_back(from or 0) end
   if self.trio and not self.is_host and peers.OF_HOST[t] and from ~= peers.HOST_SEAT then return end
   if CP_TYPES[t] and self:_pp_refuses(t, msg, from) then return end -- a partner that has not shown to be of the pair
+  if t == "flags" or t == "state" then puzzle.note(self:_their_pieces(from or int(msg.from)), msg) end
   if t == "hi" and type(msg.l) == "string" then self:_story_said(msg, from) end
   if from and self:_trio_handle(t, msg, from) then return end
   if CP_TYPES[t] then return self:_cp_on_msg(t, msg) end

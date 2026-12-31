@@ -26,6 +26,19 @@ function T.share_classifies()
   assert(gifts.share(e(G.EGG, 360, 0, 0)).k == G.EGG, "Wynaut egg: both")
 end
 
+-- Radical Red gives its own TMs in four of the eight gyms (Lt. Surge, Koga, Sabrina, and Clair, who leads the eighth):
+-- each leader's TM, Sabrina's Hardcore one too, is for both
+function T.radical_red_leader_tms_are_for_both()
+  local syms, loaded = package.loaded["data.symbols"], package.loaded["lib.gifts"]
+  package.loaded["data.symbols"], package.loaded["lib.gifts"] = require("data.rr41.symbols"), nil
+  local rr = require("lib.gifts")
+  package.loaded["data.symbols"], package.loaded["lib.gifts"] = syms, loaded
+  for _, tm in ipairs({ 327, 291, 417, 307, 324, 441, 429, 326, 444 }) do
+    local m = rr.share(e(G.ADD, tm, 3))
+    assert(m and rr.leader_tm(m), "item " .. tm .. " is not delivered to the partner")
+  end
+end
+
 function T.command_builds_gift_order()
   local c = gifts.command({ t = "gf", k = G.ADD, i = K.ITEM_HM01, n = 1, u = true })
   assert(c.cmd == mailbox.CMD.GIFT and c.arg == G.ADD and c.x == K.ITEM_HM01 and c.obj == 1 and c.gfx == 1 and c.y == 0)

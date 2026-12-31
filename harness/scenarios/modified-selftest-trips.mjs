@@ -4,6 +4,7 @@
 // self-test stops co-op with its sentence: nothing installed, nothing written to the save, the game goes on alone.
 import { Duo } from '../lib/duo.mjs';
 import { BENCH_ROM_AS } from '../lib/emu.mjs';
+import { msgRe } from '../lib/msg.mjs';
 
 export const title = 'modified copy that writes in the mailbox: co-op stops, the game plays alone';
 export const skip = () => (BENCH_ROM_AS ? undefined : 'needs a modified copy (COOP_ROM and COOP_BENCH_ROM_AS)');
@@ -20,7 +21,7 @@ export default async function (t, states) {
     await d.step(120);
     const why = await d.A.lua('return tostring(coop.client.test and coop.client.test.failed)');
     t.check('the self-test failed on the mailbox', why === 'mailbox', why);
-    t.check('the player is told', d.A.hasLog(/This game behaves differently/));
+    t.check('the player is told', d.A.hasLog(msgRe('note.selftest_fail')));
     const state = await d.A.lua('local l = require("lib.loader"); return tostring(l.installed(coop.client.env))');
     t.check('the stub is not in', state === 'false', state);
     const home = await d.A.lua(HOME);

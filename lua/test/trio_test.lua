@@ -61,6 +61,7 @@ local function trio(n, opts)
     for i = 1, 3 do if not w.c[i]:_synced() then return false end end
     return true
   end
+  if opts.before then opts.before(w) end
   if opts.no_join then return w end
   assert(w.a:host("127.0.0.1", nil, 3))
   w.frames(1)
@@ -1596,8 +1597,53 @@ function T.a_joint_save_after_a_scene_is_not_taken_back_by_the_seat_that_returns
   assert(F.var(w.env[3], VAR) == 6, "and the one that returns has the story of the two")
 end
 
+-- A giver who had no room for this player's thing, with two partners: the one who has theirs refuses, the other lets go, and the
+-- scene plays in this game alone (lua/test/coop_test.lua has the pair's).
+function T.a_giver_who_had_no_room_gives_to_one_of_three_alone()
+  local GOT, at = 0x110, nil -- the Exp. Share
+  for p, f in pairs(require("lib.coop.common").STORY) do if f == GOT then at = p end end
+  for _, done in ipairs({ { 2 }, { 3 }, { 2, 3 } }) do
+    local w = trio()
+    for _, i in ipairs(done) do F.set_flag(w.env[i], GOT) end
+    w.frames(Coop.SYNC_EVERY + 60)
+    local told = "done in " .. table.concat(done, " and ")
+    assert(F.flag(w.env[1], GOT) == 0, told .. ": the giver still has this player's")
+    local sent = {}
+    for i = 1, 3 do
+      local send = w.c[i].box.send
+      sent[i] = {}
+      w.c[i].box.send = function(b, x) if x.cmd == mailbox.CMD.SCENE and x.go == at then table.insert(sent[i], x) end return send(b, x) end
+    end
+    F.field_start(w.env[1], at); w.frames(30)
+    assert(#sent[1] == 1 and sent[1][1].side == "alone" and not w.c[1].ls_out, told .. ": " .. #sent[1] .. " started")
+    for i = 2, 3 do assert(#sent[i] == 0 and not w.c[i].ls_in, string.format("%s: seat %d: %d started, asked %s", told, i - 1, #sent[i], w.c[i].ls_in and "still" or "no more")) end
+  end
+end
+
 -- The join merge against live writes, three players (lua/test/coop_test.lua has the pair's): a flag cleared by the one who was out,
 -- and one cleared by any of them while the snapshots are still on their way to the one who returns
+-- One of three loses in the League with a line down, whoever loses and whoever is away: the League starts over for the three
+function T.a_league_lost_with_a_line_down_starts_over_for_the_three()
+  local STATE, BEATEN = 0x9C, { 0x4FB, 0x4FC, 0x4FD, 0x4FE }
+  for loser = 1, 3 do
+    for away = 1, 3 do
+      local w = trio()
+      w.frames(30); F.set_var(w.env[1], STATE, 3); F.set_flag(w.env[1], BEATEN[1]); F.set_flag(w.env[1], BEATEN[2]); w.frames(30)
+      for i = 1, 3 do assert(F.var(w.env[i], STATE) == 3 and F.flag(w.env[i], BEATEN[2]) == 1, "before") end
+      w.drop(away); w.frames(3)
+      F.set_var(w.env[loser], STATE, 0); for _, id in ipairs(BEATEN) do F.clear_flag(w.env[loser], id) end
+      w.frames(Coop.RECONNECT_EVERY + 120)
+      assert(w.synced(), "back")
+      for i = 1, 3 do
+        local left = 0
+        for _, id in ipairs(BEATEN) do left = left + F.flag(w.env[i], id) end
+        assert(F.var(w.env[i], STATE) == 0 and left == 0, string.format("seat %d lost, %d away: seat %d has %d and %d flags",
+          loser - 1, away - 1, i - 1, F.var(w.env[i], STATE), left))
+      end
+    end
+  end
+end
+
 function T.a_rejoin_leaves_the_three_games_with_the_same_story()
   local FLAG, VAR = 0x500, 0x92
   local function same(w, what)
@@ -1760,6 +1806,66 @@ function T.an_hm_two_of_them_have_arrives_once_with_its_flag()
   assert(n[1] == 0 and n[2] == 0 and n[3] == 1, n[1] .. " " .. n[2] .. " " .. n[3])
 end
 
+function T.a_character_number_of_a_seat_is_cleaned()
+  local w = trio(0)
+  local handle, sent = w.relay.handle, 0
+  w.relay.handle = function(s, m) if m.t == "pos" then m.s = sent end return handle(s, m) end
+  for i, v in ipairs({ 1, 2, -1, 1 << 40, 0 }) do
+    sent = v
+    for n = 1, 3 do F.place_player(w.env[n], 0, 9, 8 + 2 * n + i, 10, 1) end
+    w.frames(20)
+    for _, seat in ipairs({ 1, 2 }) do assert(w.a.peers[seat].remote.gender == (v == 1 and 1 or 0), "s = " .. tostring(v)) end
+  end
+end
+
+function T.a_shared_scene_of_three_runs_faster_only_while_all_three_ask()
+  local w = trio()
+  local c = { w.a, w.b, w.cc }
+  local function choose(i, o) c[i]:set_extras(o) end
+  for i = 1, 3 do
+    choose(i, { ff = i == 3 and 2 or 4, fs = true })
+    w.env[i].mem.write8(A.sGlobalScriptContextStatus, 1)
+    c[i].scene = { p = 1, sid = 1, state = "shared" }
+  end
+  local function fast() local v = w.a:x_view(); return v ~= nil and v.ff == true, v and v.fm end
+  w.frames(Coop.FF_CALM + 10)
+  local ff, fm = fast()
+  assert(ff and fm == 2, "all three: the slowest wish: " .. tostring(ff) .. " " .. tostring(fm))
+  choose(3, { ff = 2 }) -- one seat takes the choice back
+  w.frames(3)
+  assert(not fast(), "x1 at once")
+  choose(3, { ff = 2, fs = true })
+  w.frames(Coop.FF_CALM + 10)
+  assert(fast())
+  w.cc:leave()
+  w.frames(Coop.FF_CALM + 10)
+  assert(not fast(), "one of the scene's players left: x1 to its end")
+end
+
+-- The same when the seat left while nobody was fast-forwarding yet: the scene knows who was in it anyway
+function T.a_seat_that_leaves_a_shared_scene_before_anybody_speeds_it_up_holds_x1_too()
+  local w = trio()
+  local c = { w.a, w.b, w.cc }
+  for i = 1, 3 do
+    F.set_flag(w.env[i], K.FLAG_SYS_POKEMON_GET)
+    c[i]:set_extras({ fs = true })
+    w.env[i].mem.write8(A.sGlobalScriptContextStatus, 1)
+    c[i].scene = { p = 1, sid = 1, state = "shared" }
+  end
+  w.frames(Coop.FF_CALM + 10)
+  w.cc:leave()
+  w.frames(10)
+  w.a:set_extras({ ff = 4, fs = true }); w.b:set_extras({ ff = 4, fs = true })
+  w.frames(Coop.FF_CALM + 10)
+  local v = w.a:x_view()
+  assert(v and v.ff == false, "one of the scene's players left: x1 to its end")
+  assert(w.a.scene, "the scene still runs")
+  w.a.scene, w.b.scene = nil, nil -- the next scene is the two's who are there
+  w.a.scene, w.b.scene = { p = 2, sid = 2, state = "shared" }, { p = 2, sid = 2, state = "shared" }
+  w.frames(Coop.FF_CALM + 10)
+  assert(w.a:x_view().ff == true, "the two of them may speed up the next one")
+end
+
 -- The speed asked for comes back within a second of the last one's scene ending, and not before: a seat still in it may go back to
 -- before it and take the others with it (lib/coop/lockstep.lua, "zo").
 local function fast_scene(n)
@@ -1841,6 +1947,133 @@ function T.a_seat_that_drops_right_after_a_scene_of_three_still_takes_all_back()
     for i = 1, 3 do assert(F.var(w.env[i], 0x92) == 5, say .. ": game " .. i .. " before the scene: " .. F.var(w.env[i], 0x92)) end
     assert(not ran_fast, say .. ": never faster while it could still go back")
   end
+end
+
+-- ---- a floor puzzle's pieces over a joint load ----------------------------------------------------------------------------
+
+-- A state is a copy of the RAM (as in lua/test/checkpoint_test.lua)
+local function states(w)
+  for i = 1, 3 do
+    local env, files = w.env[i], {}
+    local fs = { read = function(n) return type(files[n]) == "string" and files[n] or nil end,
+      write = function(n, d) files[n] = d; return true end, remove = function(n) files[n] = nil end,
+      rename = function(a, b) if files[a] == nil then return false end files[b], files[a] = files[a], nil; return true end,
+      exists = function(n) return files[n] ~= nil end }
+    env.state_save = function(path)
+      local snap = {}
+      for a, v in pairs(env.mem.bytes) do if a < 0x08000000 then snap[a] = v end end
+      files[path] = snap
+      return true
+    end
+    env.state_load = function(path)
+      local snap = files[path]
+      if type(snap) ~= "table" then return false end
+      for a in pairs(env.mem.bytes) do if a < 0x08000000 then env.mem.bytes[a] = nil end end
+      for a, v in pairs(snap) do env.mem.bytes[a] = v end
+      return true
+    end
+    w.c[i]:checkpoints("cp/", { fs = fs })
+  end
+end
+
+-- A puzzle of flag 0x63 and var 0x93 on map 0.9
+local function puzzled(fn)
+  local puzzle, loader = require("lib.coop.puzzle"), require("lib.loader")
+  local apply, puzzles = puzzle.apply, loader.puzzles
+  puzzle.apply = function() end
+  policy.puzzle_flags, policy.puzzle_vars = { [0x63] = true }, { [0x93] = true }
+  policy.puzzle_maps = { ["0.9"] = { flags = { [0x63] = true }, vars = { [0x93] = true } } }
+  local ok, err = pcall(fn)
+  puzzle.apply, loader.puzzles = apply, puzzles
+  policy.puzzle_flags, policy.puzzle_vars, policy.puzzle_maps = {}, {}, {}
+  policy.individual = false
+  assert(ok, err)
+end
+
+-- client `i` holds its load for some frames: the others' new games greet it and tell their story first
+local function load_late(c, frames)
+  local tick = c._cp_tick
+  c._cp_tick = function(self)
+    local now = self.cp_load_now
+    if now and frames > 0 then
+      frames, self.cp_load_now = frames - 1, nil
+      tick(self)
+      self.cp_load_now = now
+      return
+    end
+    return tick(self)
+  end
+end
+
+local function pieces_after_a_load(individual, late)
+  puzzled(function()
+    local w = trio(0, { before = states })
+    if individual then
+      w.a:set_rule("free_mode", true)
+      w.frames(60)
+      assert(policy.individual)
+    end
+    local function press(i, flag, var) w.c[i].save:write_flag(0x63, flag); w.c[i].save:write_var(0x93, var) end
+    w.frames(Coop.CP_RETRY + 5)
+    press(1, 0, 3); press(2, 1, 1); press(3, 1, 5)
+    w.frames(40)
+    assert(w.a:cp_save(1))
+    w.frames(30)
+    press(1, 1, 4); press(2, 0, 2); press(3, 0, 6) -- the games that are left
+    w.frames(40)
+    local slot = w.a.cp.idx.pairs[w.a.cp_pair].slots["1"].id
+    if late then load_late(w.c[late], 8) end
+    assert(w.a:cp_load(slot))
+    w.frames(90)
+    local saved = { { 0, 3 }, { 1, 1 }, { 1, 5 } }
+    for i = 1, 3 do
+      assert(w.c[i].cp_loaded_at and w.c[i].save:var(0x93) == saved[i][2], "loaded: " .. i)
+      for j = 1, 3 do
+        if i ~= j then
+          local p = w.c[i]:_their_pieces(j - 1)
+          assert(p.f[0x63] == saved[j][1] and p.v[0x93] == saved[j][2] and p.live,
+            i .. " holds of " .. j .. ": " .. tostring(p.f[0x63]) .. " " .. tostring(p.v[0x93]))
+        end
+      end
+    end
+  end)
+end
+
+function T.a_trio_keeps_the_loaded_games_pieces() pieces_after_a_load(false) end
+function T.a_trio_host_that_loads_last_keeps_the_guests_pieces() pieces_after_a_load(false, 1) end
+function T.a_trio_guest_that_loads_after_the_other_keeps_its_pieces() pieces_after_a_load(false, 3) end
+function T.in_individual_a_trio_keeps_the_loaded_games_pieces() pieces_after_a_load(true) end
+function T.in_individual_a_trio_host_that_loads_last_keeps_the_guests_pieces() pieces_after_a_load(true, 1) end
+function T.in_individual_a_trio_guest_that_loads_late_keeps_the_pieces() pieces_after_a_load(true, 3) end
+
+-- One seat on an older build, which sends no `pz`: its pieces are not known in "individual"; the other seat's are
+function T.a_trio_seat_without_pz_is_not_trusted_in_individual_the_other_is()
+  local puzzle = require("lib.coop.puzzle")
+  puzzled(function()
+    local w = trio(0, { before = function(w)
+      local send = w.cc.send
+      w.cc.send = function(self, m, ...)
+        if m.t == "state" then m.pz = nil end
+        return send(self, m, ...)
+      end
+    end })
+    local function press(i, flag, var) w.c[i].save:write_flag(0x63, flag); w.c[i].save:write_var(0x93, var) end
+    local function taken(seat) return puzzle.take(w.a:_their_pieces(seat), "0.9", w.a:_flag_reader(), w.a:_var_reader()) end
+    w.a:set_rule("free_mode", true)
+    w.frames(60)
+    assert(policy.individual)
+    press(2, 1, 1); press(3, 1, 5); w.frames(40)
+    local want = string.pack("<BI2BI2I2", 0x29, 0x63, 0x16, 0x4093, 1) -- setflag, setvar
+    assert(taken(1) == want, "seat 1's pieces")
+    assert(taken(2) == nil, "seat 2 is not known")
+    press(1, 0, 0); press(2, 0, 0); press(3, 0, 0)
+    w.frames(60)
+    w.a:set_rule("free_mode", false)
+    w.frames(60)
+    assert(not policy.individual)
+    press(3, 1, 2); w.frames(40)
+    assert(taken(1) and taken(2), "in together both are")
+  end)
 end
 
 return T

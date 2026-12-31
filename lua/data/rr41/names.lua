@@ -1,6 +1,7 @@
 return {
   ["CB2_ChooseStarter"] = false,
   ["CB2_Overworld"] = 0x080565B5,
+  ["CB2_ReshowBattleScreenAfterMenu"] = 0x080777E9,
   ["CB2_StartWallClock"] = false,
   ["CB2_StarterChoose"] = false,
   ["CB2_ViewWallClock"] = false,
@@ -52,6 +53,7 @@ return {
   ["PlayerNotOnBikeMoving+0x76"] = false,
   ["PokemonUseItemEffects+0x454"] = false,
   ["PokemonUseItemEffects+0x456"] = false,
+  ["ResetSpriteData"] = 0x08006B11,
   ["SafariZoneTakeStep+0x12"] = false,
   ["Task_HandleConfirmStarterInput"] = false,
   ["Task_HandleMultichoiceInput"] = 0x0809CC99,
@@ -62,6 +64,7 @@ return {
   ["WaitForAorBPress"] = 0x090C0EE9,
   ["gBackupMapLayout"] = 0x03005040,
   ["gBattleMoves"] = 0x08250C04,
+  ["gBattleScripting"] = 0x02023FC4,
   ["gDecorations"] = false,
   ["gEvolutionTable"] = 0x08259754,
   ["gFontNormalLatinGlyphWidths"] = 0x08207300,

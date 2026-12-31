@@ -30,8 +30,7 @@ func settings_model() -> void:
 	ok("rules_options_are_live_and_shared", made.all(func(id): return s.entry(id).live and s.entry(id).shared and s.live_entries(Settings.PAGE_COMMON).any(func(e): return e.id == id)))
 	ok("rules_options_numbers", s.value_text("together_tiles", 0) == "Same map" and s.value_text("together_tiles", 6) == "6 tiles"
 		and s.value_text("prize_split", 70) == "70%" and Settings.clamp_number(s.entry("prize_split"), 64.0) == 60 and Settings.clamp_number(s.entry("per_player"), 9.0) == 3)
-	ok("live_catalog_unchanged", s.live_entries(Settings.PAGE_COMMON).size() == 107 and s.live_entries(Settings.PAGE_MYGAME).size() == 9 and s.live_entries(Settings.PAGE_CONVENIENCE).size() == 5 and s.live_entries(Settings.PAGE_CHEATS).size() == 3, str([Settings.PAGE_COMMON, Settings.PAGE_MYGAME, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS].map(func(p): return s.live_entries(p).size())))
-	ok("siblings_unavailable_off_frlg", Settings.unavailable_for("BPRE", false).has("siblings") == false and Settings.unavailable_for("BPEE", false).has("siblings") and Settings.unavailable_for("BPRE", true).has("siblings") and Settings.unavailable_for("", false).is_empty())
+	ok("live_catalog_unchanged", s.live_entries(Settings.PAGE_COMMON).size() == 111 and s.live_entries(Settings.PAGE_MYGAME).size() == 12 and s.live_entries(Settings.PAGE_CONVENIENCE).size() == 5 and s.live_entries(Settings.PAGE_CHEATS).size() == 3, str([Settings.PAGE_COMMON, Settings.PAGE_MYGAME, Settings.PAGE_CONVENIENCE, Settings.PAGE_CHEATS].map(func(p): return s.live_entries(p).size())))
 	ok("sections_in_order_without_empty_ones", s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id) == ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"], str(s.sections_of(Settings.PAGE_COMMON).map(func(x): return x.id)))
 	add_test_options(s, 0)
 	ok("non_live_is_not_listed", not s.live_entries(Settings.PAGE_COMMON).any(func(e): return e.id == "t_dead")
@@ -334,7 +333,7 @@ func why_rows() -> void:
 			for id in s.unavailable:
 				if s.why(id) == "":
 					un_missing["%s/%d/%s" % [g[0], slot, id]] = true
-	ok("why_every_unavailable_has_a_reason", un_missing.is_empty() and Settings.unavailable_for("BPEE", false).has("siblings") and why_settings(games[0], 2).unavailable.has("soul_link"), str(un_missing))
+	ok("why_every_unavailable_has_a_reason", un_missing.is_empty() and why_settings(games[0], 2).unavailable.has("soul_link"), str(un_missing))
 	# every key of WHY names a real option (or a group, or the site a row needs) in a known scope
 	var strays: Array = []
 	var probe := Settings.new()
@@ -448,14 +447,17 @@ func why_screens(games: Array) -> void:
 	ok("why_limited_pick_opens_d45", not_opened.is_empty() and noisy.is_empty(), "opened nothing %s, opened on the default %s" % [not_opened, noisy])
 	ok("why_value_limits_open_the_popup", values_tested >= 1 and value_closed.is_empty(), "%d tried: %s" % [values_tested, value_closed])
 	ok("why_randomizer_stand_in_row", stand_in_bad.is_empty() and games.any(func(g): return g[2] == "rr41"), str(stand_in_bad))
-	# the tag's own popup, the Back button and a game with no limit: Emerald lists every option with no tag but siblings
-	var em := why_settings(games[0])
+	# a game with no limit (Emerald: siblings included) has no tag; then the tag's own popup and the Back button, on a row Radical Red limits
+	var plain: Node = await profile_screen(why_settings(games[0]), false, {})
+	ok("why_emerald_has_no_limit_tag", plain.find_child("why_siblings", true, false) == null and plain.find_child("why_both_bikes", true, false) == null)
+	plain.queue_free()
+	await process_frame
+	var em := why_settings(games.filter(func(x): return x[0] == "rr41")[0])
 	var ems: Node = await profile_screen(em, false, {})
-	ok("why_emerald_only_siblings_is_tagged", ems.find_child("why_siblings", true, false) != null and ems.find_child("why_both_bikes", true, false) == null)
-	ems.find_child("why_siblings", true, false).pressed.emit()
+	ems.find_child("why_safari_balls", true, false).pressed.emit()
 	await process_frame
 	var dl := dlg_named("D45")
-	ok("why_tag_opens_the_reason", dl != null and dlg_text(dl).contains(em.why("siblings")) and dlg_text(dl).contains("Check game"), dlg_text(dl))
+	ok("why_tag_opens_the_reason", dl != null and dlg_text(dl).contains(em.why("safari_balls")) and dlg_text(dl).contains("Check game"), dlg_text(dl))
 	ok("why_popup_back_closes_it", ChoiceDialog.back() and open_dialogs().is_empty())
 	clear_dialogs()
 	ems.queue_free()
@@ -1311,13 +1313,13 @@ func profiles_logic() -> void:
 	var s := Settings.new()
 	var shown := func(e): return s.values[e.id]
 	ok("profiles_listed", Profiles.available(false).map(func(p): return p.id) == ["original", "recommended", "relaxed", "challenge", "nuzlocke", "hardcore_nuzlocke", "soul_link", "soul_link_random", "soul_link_encounters", "randomlocke", "monolocke",
-		"super_nuzlocke", "ironmon_standard", "ironmon_ultimate", "ironmon_kaizo", "ironmon_survival", "rnd_classic", "rnd_chaos", "rnd_nuzlocke", "rnd_scaled", "easy", "hard"],
+		"super_nuzlocke", "cagelocke", "ironmon_standard", "ironmon_ultimate", "ironmon_kaizo", "ironmon_survival", "rnd_classic", "rnd_chaos", "rnd_nuzlocke", "rnd_scaled", "easy", "hard"],
 		str(Profiles.available(false).map(func(p): return p.id)))
-	ok("profiles_cheat_ones_only_with_cheat_mode", Profiles.available(true).size() == 24 and Profiles.available(true).filter(func(p): return p.get("cheats", false)).size() == 2)
+	ok("profiles_cheat_ones_only_with_cheat_mode", Profiles.available(true).size() == 25 and Profiles.available(true).filter(func(p): return p.get("cheats", false)).size() == 2)
 	for hid in ["rr41"]:
 		var hl: Array = preload("res://rom_hacks.gd").HACKS.filter(func(h): return h.id == hid)[0].get("lacks", [])
 		var ids := Profiles.available(false, hl, true).map(func(p): return p.id)
-		ok("profiles_randomizer_hidden_" + hid, not ids.has("randomlocke") and not ids.has("soul_link_random") and RND_PRESETS.all(func(id): return not ids.has(id)) and ids.has("nuzlocke") and ids.has("soul_link") and not ids.has("soul_link_encounters") and ids.size() == 15, str(ids))
+		ok("profiles_randomizer_hidden_" + hid, not ids.has("randomlocke") and not ids.has("soul_link_random") and RND_PRESETS.all(func(id): return not ids.has(id)) and ids.has("nuzlocke") and ids.has("soul_link") and not ids.has("soul_link_encounters") and ids.size() == 16, str(ids))
 		var hs := Settings.new()
 		hs.lacks = hl
 		hs.scopes = Settings.scope_of("BPRE", hid)
@@ -1382,7 +1384,7 @@ func profiles_logic() -> void:
 	var ironmon := ["permadeath", "first_encounter", "rnd_items"] + rnd_keys
 	var want_keys := {
 		"nuzlocke": nuz, "hardcore_nuzlocke": nuz + ["items", "battle_style", "level_cap", "level_cap_effect", "level_cap_margin"],
-		"randomlocke": nuz + rnd_keys + ["hm_bag"], "monolocke": nuz, "super_nuzlocke": ["lives", "first_encounter", "hm_bag"] + rnd_keys,
+		"randomlocke": nuz + rnd_keys + ["hm_bag"], "monolocke": nuz, "super_nuzlocke": ["lives", "first_encounter", "hm_bag"] + rnd_keys, "cagelocke": nuz + ["cage_match"],
 		"ironmon_standard": ironmon, "ironmon_ultimate": ironmon + ["battle_style"], "ironmon_kaizo": ironmon + ["battle_style"],
 		"ironmon_survival": ironmon + ["battle_style", "centers", "centers_max"]}
 	for id: String in want_keys:
@@ -1423,7 +1425,11 @@ func profiles_logic() -> void:
 	for c: Dictionary in rec.changes:
 		s.set_value(c.id, c.to, "t")
 	var back_plan := Profiles.plan(s, Profiles.values_of(s, "original"), shown, false, false)
-	ok("original_undoes_a_profile", back_plan.changes.size() == 6 and back_plan.skipped.is_empty() and Profiles.values_of(s, "original").size() == 121, str(back_plan.changes.size()))
+	ok("original_undoes_a_profile", back_plan.changes.size() == 6 and back_plan.skipped.is_empty() and Profiles.values_of(s, "original").size() == 127, "%d changes, %d settings" % [back_plan.changes.size(), Profiles.values_of(s, "original").size()])
+	var was_shared: Variant = s.values["own_screen"]
+	s.set_value("own_screen", true, "t")
+	ok("original_stops_sharing_the_screen", Profiles.plan(s, Profiles.values_of(s, "original"), shown, false, false).changes.any(func(c): return c.id == "own_screen" and c.to == false))
+	s.set_value("own_screen", was_shared, "t")
 
 	# export and import
 	s = Settings.new()
@@ -1477,11 +1483,11 @@ func profiles_screens() -> void:
 	var pick: OptionButton = sc.find_child("profile_pick", true, false)
 	ok("profiles_card_on_the_common_page", pick != null and sc.tabs.get_child(0).is_ancestor_of(pick) and sc.find_child("profile_apply", true, false) != null
 		and sc.find_child("config_export", true, false) != null and sc.find_child("config_import", true, false) != null)
-	ok("profile_pick_hides_cheat_profiles", pick.item_count == 22)
+	ok("profile_pick_hides_cheat_profiles", pick.item_count == 23)
 	var cheater := Settings.new()
 	cheater.cheats_activated = true
 	var csc = await profile_screen(cheater, false, {})
-	ok("profile_pick_shows_cheat_profiles_with_cheat_mode", csc.find_child("profile_pick", true, false).item_count == 24)
+	ok("profile_pick_shows_cheat_profiles_with_cheat_mode", csc.find_child("profile_pick", true, false).item_count == 25)
 	csc.queue_free()
 	# a host applies directly, after a confirmation that lists what changes
 	pick.select(1)

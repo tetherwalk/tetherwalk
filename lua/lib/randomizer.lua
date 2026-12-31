@@ -890,6 +890,17 @@ function M.picked(r) return choice(M.effective(r)) end
 ---@param r table rules
 ---@return boolean
 function M.plans(r) return M.any(r) or M.picked(r) ~= nil end
+-- The options that can hand the player a species from outside the region's own Pokedex (the trainers' ones never do)
+local OUTSIDE = { "rnd_wild", "rnd_starters", "rnd_evos", "rnd_trades", "rnd_statics" }
+--- True when the randomizer or a chosen starter can give the player a species from outside the region: lib/gamerules.lua then turns the
+--- National Pokedex on, with the player's own setting left as it is.
+---@param r table rules
+---@return boolean
+function M.outside(r)
+  local e = M.effective(r)
+  for _, k in ipairs(OUTSIDE) do if M.on(e, k) then return true end end
+  return M.picked(r) ~= nil
+end
 --- The seed in force: the explicit seed, else the room seed, else 0.
 ---@param r table rules
 ---@return integer

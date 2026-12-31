@@ -60,7 +60,7 @@ test('the room code alone, in the away host\'s seat, cannot end the pair by leav
   const back = p.dial();
   const again = await back.ask({ t: 'join', room: p.room, seat: 0, k: p.host.vk, v: 4 });
   assert.deepEqual([again?.t, again?.host, again?.vk], ['joined', true, p.host.vk]);
-  assert.deepEqual(await p.b.next(), { t: 'peer_joined' });
+  assert.equal((await p.b.next())?.t, 'peer_joined');
   back.say({ t: 'hi', q: 0 });
   assert.equal((await back.next('gf'))?.i, 7, 'what waited for the host still waits');
   // the host itself still ends it

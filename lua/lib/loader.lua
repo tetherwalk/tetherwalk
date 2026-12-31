@@ -55,17 +55,29 @@ for _, e in ipairs(onetime) do if M.own_script(e) then own[e[1]] = true end end
 ---@return boolean
 function M.is_own(p) return own[p] == true end
 
+--- A boat's scene that turns into a sailing (kind 4 of the one-time table: FireRed's pier tiles): a story script like any other
+--- until the var of its boat says it only sails (lib/flagpolicy.lua ferries `open`), then each player's own (lib/coop/lockstep.lua).
+--- The stub knows no such kind: its table carries it as a story script.
+M.boat_scenes = {}
+for _, e in ipairs(onetime) do if e[3] == 4 then M.boat_scenes[e[1]] = true end end
+
 --- A per-player service (kind 0 of the one-time table, written by tools/gen-tables.mjs for a script whose only shared writes are
 --- flavour flags and that heals or sells: the nurses, a shop): each player has their own, so it is never held (the gate), never
 --- in lock-step and never a shared scene. The stub's table does not carry it, and the runtime list leaves it out. A switch that is
 --- pressed as often as one likes (Pokemon Mansion's statues) is kind 0 too: whoever stands there presses it, alone; its flag is
---- one for both games (lib/flagsync.lua).
+--- one for both games (lib/flagsync.lua). And a ride (the cable car's attendants): it takes whoever asks, and writes nothing but
+--- that player's own travel state.
 ---@param e table
 ---@return boolean
 function M.is_service_entry(e) return e[3] == 0 end
 local service = {}
 local service_flag = {}
-for _, e in ipairs(onetime) do if M.is_service_entry(e) then service[e[1]], service_flag[e[2]] = true, true end end
+for _, e in ipairs(onetime) do
+  if M.is_service_entry(e) then
+    service[e[1]] = true
+    if e[2] ~= 0 then service_flag[e[2]] = true end -- a ride has no flag
+  end
+end
 ---@param p integer script address
 ---@return boolean
 function M.is_service(p) return service[p] == true end
@@ -80,6 +92,9 @@ function M.is_switch_flag(id) return service_flag[id] == true end
 local gift_done = {}
 for _, g in ipairs(syms.gift_once or {}) do gift_done[g[3]] = true end
 
+--- Scripts that only move their map's pieces (lib/coop/puzzle.lua fills it): left out, so the stub never holds them.
+M.puzzles = {}
+
 --- One-time script table: 8 bytes per entry { u32 address, u16 flag, u8 type, u8 0 }, sorted by address.
 ---@return string bytes
 function M.table_image()
@@ -87,8 +102,8 @@ function M.table_image()
   for i, e in ipairs(onetime) do
     assert(e[1] > last, "onetime.lua is not sorted by address at entry " .. i)
     last = e[1]
-    if not M.is_service_entry(e) then -- a service is no one-time script at all: the stub never holds it
-      local kind = e[3] == 2 and gift_done[e[2]] and 3 or e[3] -- kind 3 (a legendary, a gift): held by the gate like a story script, but never a shared scene for the story lock-step
+    if not M.is_service_entry(e) and not M.puzzles[e[1]] then -- a service is no one-time script at all: the stub never holds it
+      local kind = e[3] == 2 and gift_done[e[2]] and 3 or e[3] == 4 and 2 or e[3] -- kind 3 (a legendary, a gift): held by the gate like a story script, but never a shared scene for the story lock-step
       parts[#parts + 1] = string.pack("<I4I2BB", e[1], e[2], kind, 0)
     end
   end
@@ -365,6 +380,9 @@ local function prepare(env)
   if M.blocked then return nil, "the self-test of this modified game failed" end
   local ok, rec = M.verify_rom(env)
   if not ok then return nil, rec end
+  -- before anything builds the table: whoever patches first in a process (a state or a checkpoint being loaded, too) must write
+  -- the same one as every later install, or the region no longer matches
+  require("lib.coop.puzzle").apply(env.mem) -- required here: it requires this module
   local img = M.stub_image()
   local entry, hooks, game = stub_header(img)
   if not entry then return nil, "the stub binary is not valid (header)" end

@@ -7,10 +7,12 @@
 // (3) every table of the route changed, and both games hold the same ones; (4) off again: both games hold the route's own tables,
 // and every species met is one of theirs. The seeds are not compared one by one there: a sample starts from the state saved after the last
 // rule, another moment of the game than the control's, and the same seed meets another species there (12 of 24 differed on the code that
-// never touched the tables by the hour).
+// never touched the tables by the hour). (5) A game already begun with the hack's own randomizer keeps it: switching the mod's on
+// changes nothing.
 //   COOP_ROM=<FireRed English rev0> COOP_PATCH=<"Radical Red v4.1.ups"> COOP_BENCH_UNLOCK=rr41 COOP_LOCAL=.local-rr41 node harness/run.mjs rr41-randomizer-routes
 import { REC } from '../lib/addr.mjs';
 import { grassSpot, landTables, setRule } from './wild-tables-settings.mjs';
+import { setStarted } from './randomizer-scaled-wild.mjs';
 
 export const title = "Radical Red: the mod's randomizer changes the wild Pokemon of the tables the game reads by the hour";
 export const unlocked = true;
@@ -53,5 +55,26 @@ export default async function (t, states) {
     const restored = [species(await landTables(g.e)).join(';'), species(await landTables(g.d.B)).join(';')], back = await met();
     t.check('(4) off again: both games hold the route\'s own tables, and every species met is one of theirs', restored.every((x) => x === own.join(';')) && inOne(back, own),
       `host ${restored[0] === own.join(';')}, partner ${restored[1] === own.join(';')}; met ${[...new Set(back)].join(' ')}`);
+
+    // a game begun with the hack's own randomizer (invented setup: its species flag and FLAG_SYS_POKEMON_GET written in both games)
+    await g.e.load(g.state);
+    await setRule(g.e, 'rnd_ours', 'off');
+    await g.d.step(120);
+    for (const e of g.d.all) {
+      await e.lua('coop.client.save:write_flag(require("data.symbols").own_rnd.flags[1], 1); return "ok"');
+      await setStarted(e, 1);
+    }
+    await g.d.step(60);
+    const asked = await g.e.lua('return tostring((coop.client:set_rule("rnd_ours", "on", true)))');
+    // the app's own choice arriving for that game: the rules table it starts with says "ours, total"
+    await g.e.lua('local c = coop.client c.pair.rules = c.pair.rules or {} c.pair.rules.rnd_ours = "on" c.pair.rules.rnd_wild = "total" require("lib.rules").touch() return "ok"');
+    await g.d.step(240);
+    const flags = [], held = [];
+    for (const e of g.d.all) {
+      flags.push(await e.lua('return tostring(coop.client.save:flag(require("data.symbols").own_rnd.flags[1]))'));
+      held.push((species(await landTables(e)).join(';') === own.join(';')) + '/' + await e.lua('return require("lib.randomizer").read(coop.client.save).rnd_ours'));
+    }
+    t.check('(5) a game begun with the hack\'s own randomizer keeps it: the mod\'s is refused, the hack\'s switch stays on and no table is changed',
+      asked !== 'true' && flags.every((f) => f === '1') && held.every((k) => k === 'true/off'), `set_rule ${asked}; hack's flag ${flags}; tables own / save's rnd_ours ${held}`);
   } finally { await g.close(); }
 }

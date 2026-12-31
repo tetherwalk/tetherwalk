@@ -9,6 +9,20 @@ M.FLAGS_COUNT = data.flags_count
 M.VARS_COUNT = data.vars_count
 M.VARS_START = data.vars_start
 M.named = data.named
+M.once_shared = data.once_shared or {} -- var ids: each player's own now, story in a published version
+M.once_flags = data.once_flags or {} -- flag ids: the same
+
+-- Boats that are the one way between two shores (lua/data/flags.lua ferries): { own = the flags and vars that are the boat's own state,
+-- shore = the shore of each map, group << 8 | map; a map of no entry is on the last one }
+M.ferries = data.ferries or {}
+--- Is the sea of boat f between two maps?
+---@param f table one of M.ferries
+---@param a table { group, map }
+---@param b table { group, map }
+---@return boolean
+function M.apart(f, a, b)
+  return f.shore[a.group << 8 | a.map] ~= f.shore[b.group << 8 | b.map]
+end
 
 -- Unique legendaries: with the rule legendaries = "each" (default) their flags are not shared and each player
 -- can catch their own; with "thrower", legend_shared = true and they follow the table's policy (whoever catches it closes it for
@@ -76,5 +90,14 @@ function M.own_var(id) return OWN[id] == true end
 function M.var(idx)
   return not M.individual and M.base_var(idx)
 end
+
+-- A puzzle's pieces are each player's own, so what its switches write is not synced live (lib/coop/puzzle.lua fills these).
+-- The live sync asks here, and so does what counts as a story moment (lib/follow.lua); the story fingerprint and "continue from
+-- my game" see the policy as it is.
+M.puzzle_flags, M.puzzle_vars, M.puzzle_maps = {}, {}, {}
+--- M.flag for the live sync
+function M.live_flag(id) if M.puzzle_flags[id] then return 0 end return M.flag(id) end
+--- M.var for the live sync
+function M.live_var(idx) return not M.puzzle_vars[idx] and M.var(idx) end
 
 return M

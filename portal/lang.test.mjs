@@ -75,7 +75,7 @@ for (const code of CODES) {
 }
 
 // Font coverage: a character the pixel font lacks is reported (negative control), and every shipped table is fully drawable
-import { fontProblems, glyphShapeProblems, fontGlyphs, readingFontProblems, languageNames, ttfLine } from './lang.mjs';
+import { fontProblems, glyphShapeProblems, fontGlyphs, readingFontProblems, languageNames, ttfLine, ttfChars } from './lang.mjs';
 test('a character without a pixel glyph is reported', () => {
   const ps = fontProblems('xx', { a: 'café 中' });
   assert.deepEqual(ps.map((p) => p.key), ['中']);
@@ -118,6 +118,22 @@ test('English source strings use American spelling and no jargon', () => {
 // Godot gives a line the tallest of the font and its fallbacks: a taller fallback stretches every line in every language
 test('the Cyrillic fallback does not make the lines of the app taller', () => {
   for (const w of ['Regular', 'Bold']) assert.deepEqual(ttfLine(`NotoSansCyrillic-${w}.ttf`), ttfLine(`AtkinsonHyperlegibleNext-${w}.ttf`), w);
+});
+
+test('the Korean fallback stays inside the line of both faces, so no line gets taller', () => {
+  for (const w of ['Regular', 'Bold']) {
+    const [up, down] = ttfLine(`NotoSansHangul-${w}.otf`);
+    const [a, d] = ttfLine(`AtkinsonHyperlegibleNext-${w}.ttf`);
+    assert.ok(up <= a && down >= d, `${w}: ${up}/${down} against ${a}/${d}`);
+    assert.ok(up <= 875 && down >= -250, `${w}: ${up}/${down} against the pixel face's 875/-250`);
+  }
+});
+test('the Korean fallback has the everyday syllables and the jamo, in both weights', () => {
+  for (const w of ['Regular', 'Bold']) {
+    const have = ttfChars(`NotoSansHangul-${w}.otf`);
+    assert.ok([...have].filter((c) => c >= '가' && c <= '힣').length >= 2350, w);
+    for (const c of '한국어ㄱㅣ') assert.ok(have.has(c), `${w} ${c}`);
+  }
 });
 
 import fs from 'node:fs';

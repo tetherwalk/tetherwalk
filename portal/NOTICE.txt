@@ -75,6 +75,18 @@ Noto Sans (draws the Cyrillic text Atkinson Hyperlegible Next lacks: portal/proj
   Copyright 2015 Google LLC. Noto is a trademark of Google LLC. Licence: SIL Open Font License 1.1 (licenses/OFL-NotoSans.txt).
   Modified: cut down to Cyrillic, ASCII and punctuation with tools/subset-font.py.
 
+Noto Sans CJK KR (draws the Korean text: portal/project/fonts/NotoSansHangul-Regular.otf and -Bold.otf)
+  Copyright 2014-2021 Adobe. Noto is a trademark of Google LLC. Licence: SIL Open Font License 1.1 (licenses/OFL-NotoSansCJK.txt).
+  Modified: cut down to Hangul with tools/subset-hangul.py.
+
+OmniScale, from SameBoy (the "Smooth outlines" screen filter: portal/project/picture_filter_outlines.gdshader)
+  Copyright (c) 2015-2026 Lior Halphon. Licence: Expat (MIT) (licenses/SameBoy-LICENSE-Expat.txt). Ported to Godot's shading language from
+  https://github.com/LIJI32/SameBoy/blob/master/Shaders/OmniScale.fsh and changed to blend with the plain pixels by the chosen strength.
+
+xBR level 2, by Hyllian (the "Smooth curves" screen filter: portal/project/picture_filter_curves.gdshader)
+  Copyright (C) 2011-2016 Hyllian. Licence: MIT (licenses/xBR-LICENSE-MIT.txt). Ported to Godot's shading language from
+  https://github.com/libretro/glsl-shaders/blob/master/xbr/shaders/xbr-lv2.glsl; the width of its blend follows the size on screen.
+
 The portal's look (theme, emblem, animated background, touch keys) is this project's own work, drawn in code; apart from the fonts
 above it contains no third-party art, font or trademark. The only game imagery the portal ever shows is a picture it captures at run
 time from the player's own ROM, on their device.

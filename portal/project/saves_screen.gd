@@ -393,6 +393,8 @@ static func date_text(t: int) -> String:
 	var month := Lang.t(MONTHS[clampi(int(d.month) - 1, 0, 11)])
 	if Lang.code == "en": # the short form as English reads it: month first
 		return "%s %d %02d:%02d" % [month, d.day, d.hour, d.minute]
+	if Lang.code == "ko": # Korean reads the month before the day ("12월 27일")
+		return "%s %d일 %02d:%02d" % [month, d.day, d.hour, d.minute]
 	return "%d %s %02d:%02d" % [d.day, month, d.hour, d.minute]
 
 

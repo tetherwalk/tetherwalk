@@ -117,6 +117,10 @@ if command -v node >/dev/null 2>&1; then
   # (project.godot keeps the editor binary's pool at 2 workers; portal_tests reruns the files a full cap broke).
   portal_tests || { echo "FAIL: portal page tests (node --test portal/*.test.mjs: the OBS view's page script)"; fail=1; }
   # the tester bot is private: where it is not in the tree (the public export), there is nothing to run
+  # what a modified game keeps, and that the committed manifests are the generator's (needs the clean dumps; skips without them)
+  # by pattern: the folder is kept out of the public copy, where nothing matches and the step is skipped
+  mod_tests=$(ls */tools/mod-check/*.test.mjs 2>/dev/null)
+  [ -z "$mod_tests" ] || quiet node --test --test-concurrency=2 */tools/mod-check/*.test.mjs || { echo "FAIL: mod check tests (node --test */tools/mod-check/*.test.mjs)"; fail=1; }
   [ ! -d tools/tester-bot ] || quiet node --test "tools/tester-bot/**/*.test.mjs" || { echo "FAIL: tester bot tests (node --test \"tools/tester-bot/**/*.test.mjs\")"; fail=1; }
   # the mail watcher is private (python, no dependencies): where it is not in the tree (the public export), there is nothing to run.
   # The folder name is spelled in two pieces so the export's path scrub leaves this code line alone.

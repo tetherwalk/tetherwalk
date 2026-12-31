@@ -32,6 +32,21 @@ func _initialize() -> void:
 	ok("stored_normal_stays", Settings.ui_size(cfg) == "normal" and Settings.ui_size_factor(cfg) == 1.0)
 	cfg.set_value("portal", "ui_size", "nonsense")
 	ok("unknown_is_default", Settings.ui_size(cfg) == "small")
+	# "Extra large": offered only on a PC screen where it draws bigger than Large, and never a default
+	var was_fake: Dictionary = UIScale.fake
+	var offered := []
+	for screen in [[1366, 768, 96, 0], [1920, 1080, 96, 0], [2560, 1440, 96, 0], [3840, 2160, 96, 0], [3840, 2160, 192, 0], [2400, 1080, 420, 1]]:
+		UIScale.fake = {"w": float(screen[0]), "h": float(screen[1]), "dpi": float(screen[2]), "handheld": screen[3]}
+		offered.append(Settings.ui_sizes(ConfigFile.new()).size() == 4)
+	ok("xlarge_only_on_a_big_pc_screen", offered == [false, false, true, true, false, false], str(offered))
+	var big := ConfigFile.new()
+	Settings.set_ui_size(big, "xlarge")
+	UIScale.fake = {"w": 1366.0, "h": 768.0, "dpi": 96.0, "handheld": 0}
+	ok("xlarge_stored_stays_listed", Settings.ui_size(big) == "xlarge" and Settings.ui_sizes(big).size() == 4 and Settings.ui_size_factor(big) == 2.0)
+	var uhd := Vector2(3840, 2160)
+	ok("xlarge_is_bigger_on_4k_and_fits_a_laptop", UIScale.desktop_px_per_unit(uhd, 1.0, 2.0) == 2.0 and UIScale.desktop_px_per_unit(uhd, 1.0, 1.5) == 1.5
+		and UIScale.desktop_px_per_unit(Vector2(1366, 768), 1.0, 2.0) == UIScale.desktop_px_per_unit(Vector2(1366, 768), 1.0, 1.5))
+	UIScale.fake = was_fake
 	# three distinct factors on every phone class; Large is what it was (the 320-unit limit)
 	var bad := []
 	for dpi in [240, 280, 320, 360, 400, 420, 440, 480, 560]:

@@ -58,16 +58,9 @@ func record_of(sha: String) -> Dictionary:
 	return {}
 
 
-# main.gd _lacks_of: the record's lacks, plus FRLG_ONLY on a hack (but siblings where SIBLINGS_OK)
+# main.gd _lacks_of: the record's lacks
 static func lacks_of(g: Dictionary) -> Array:
-	var out: Array = g.rec.get("lacks", []).duplicate()
-	if g.hack:
-		for id in Settings.FRLG_ONLY:
-			if id == "siblings" and Settings.SIBLINGS_OK.has(str(g.rec.get("id", ""))):
-				continue
-			if not out.has(id):
-				out.append(id)
-	return out
+	return g.rec.get("lacks", []).duplicate()
 
 
 # A Settings for the game and a slot kind ("together" / "alone"), as main.gd sets it before the editor or a start (_lacks_of, _unavailable_of)
@@ -79,7 +72,7 @@ func fresh(g: Dictionary, kind: String) -> Settings:
 	var hack_id: String = str(g.rec.id) if g.hack else ""
 	s.scopes = Settings.scope_of(str(g.rec.code), hack_id)
 	s.game_name = str(g.rec.name)
-	s.unavailable = s.with_slot_limits(Settings.unavailable_for(str(g.rec.code), g.hack, hack_id))
+	s.unavailable = s.with_slot_limits({})
 	s._set_pair_only()
 	return s
 

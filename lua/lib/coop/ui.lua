@@ -105,7 +105,8 @@ function Coop:_invite_send(pos, p, ask)
     self.invite_next = nil
     self:send({ t = "iy", s = n.s, to = n.from })
   end
-  self:send({ t = "iv", s = self.invite_n, p = p, a = ask == true or nil, to = to })
+  local rp = self:_lang_ref(p) -- two languages: the moment by its name (lib/coop/langs.lua)
+  self:send({ t = "iv", s = self.invite_n, p = not self.two_languages and p or nil, rp = rp, a = ask == true or nil, to = to })
   self.env.log((ask and "story follow: asked " or "story invitation sent to ") .. (self.invite_out.who or self:_partner_name()))
 end
 
@@ -319,6 +320,7 @@ function Coop:set_rule(k, v, consented)
   end
   local before = self:_rules()[k]
   local ok, why = self.extras:set_rule(k, v)
+  if ok and k == "own_screen" and before ~= v then self:_screen_chosen() end
   if not ok and self:_portal() and before ~= nil then self:_refuse({ k = k, v = before, why = why }) end -- the portal puts it back too
   if ok and before ~= v and rules.is_locked(k) and not forced and self:_rnd_started() then self:_mark_modified() end
   return ok, why

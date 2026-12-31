@@ -37,7 +37,7 @@ played together, and challenges, harder difficulty levels, conveniences and chea
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Player 2's gender | `siblings` | Same | Same: Player 2 takes Player 1's gender. Mixed: each keeps the gender they choose. FireRed, LeafGreen and Radical Red only. |
+| Player 2's gender | `siblings` | Each their own | Each their own (`mixed`): every player is the boy or girl they chose in the intro. Same (`same`): Player 2 takes Player 1's gender. Player 1 decides. |
 | Story | `free_mode` | Together | Together: the story needs both players. Individual: it does not wait for your partner. Two. |
 | Text boxes of a shared scene | `dialogue` | Wait for both | Either player skips, or a box advances once both have pressed. Two. |
 | When your answers differ | `answer_conflict` | Must match | Both are asked again until the answers match, or the host's answer counts. Two. |
@@ -59,6 +59,7 @@ played together, and challenges, harder difficulty levels, conveniences and chea
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
 | Capture with two wild Pokémon | `capture` | Free | Free: throw at either one. 4th-generation rule: no throw while two are standing. Two. |
+| Second catch | `second_catch` | Off | When one player catches a wild Pokémon and the other one still stands, the other player meets it alone right after. With "One encounter per area" that is the other player's own encounter of the area, and with Soul Link the two are linked if both are caught (if the second one is not, the area fails for the pair). No effect with the 4th-generation capture rule. Both players need a version that has it. Two. |
 | Running from a wild pair battle | `pair_flee` | Either player | Either player running ends it for both, or both must choose Run. |
 | Wild encounters met together that become a 2v2 | `wild_pairs` | 100% | 0 to 100%. Two. |
 | Shiny odds of wild Pokémon | `shiny` | 1/8192 | 1/8192 (original), 1/4096 or 1/1365. |
@@ -104,6 +105,7 @@ played together, and challenges, harder difficulty levels, conveniences and chea
 | HM moves can be forgotten | `hm_forget` | Off | No Move Deleter needed. |
 | Use HMs from the bag | `hm_bag` | Off | No Pokémon has to learn them. |
 | Both bikes at once | `both_bikes` | Off | Emerald only: the other games have one bike. |
+| Leader TMs reach both | `leader_tm_late` | Off | A Gym Leader's TM also goes to a friend who was somewhere else or joined later. TMs missed before it was on are not given back. In Radical Red, only while both are connected. Both players need a version that has it. Two. |
 | Trades with the partner | `trades` | Pokémon and items | Both, items only, Pokémon only, or off. Two. |
 | Held items come back after a battle | `held_restore` | Off | Used or stolen held items return. |
 
@@ -112,7 +114,7 @@ played together, and challenges, harder difficulty levels, conveniences and chea
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
 | Pokédex "seen" | `seen` | Whoever sees it | Shared: what either player sees, both have. Two. |
-| National Pokédex from the start | `national_dex` | Off | |
+| National Pokédex from the start | `national_dex` | Off | The randomizer turns it on by itself when wild Pokémon, starters (random or chosen), evolutions, trades or gift Pokémon are random. |
 
 ### H. Difficulty
 
@@ -170,6 +172,8 @@ LeafGreen Easy differs from Original only for bosses; the Why? button gives the 
 | Unique primary type | `unique_type` | Off | No two Pokémon of the same first type. Locked. |
 | Lives | `lives` | 0 (off) | 0 to 50. Locked. |
 | Lives gained per badge | `lives_badge` | 0 | 0 to 5. Locked. |
+| No held items | `no_held_items` | Off | What a party Pokémon holds goes back to the bag (Mail stays; with a full bag it stays held and is tried again). Locked. |
+| Cage match | `cage_match` | Off | After each gym badge the two players fight one against one at level 50, when both say yes; the loser's Pokémon is dead (includes Permadeath). A cut or a draw kills nobody. Each Pokémon enters two at most. Not when playing alone or with three players, and with a partner on an older version no match is played and nothing dies by this rule. If one player goes back to an earlier save, that badge may give no second match. Locked. |
 
 A save from a version before this rule, where a failed encounter in the starter's area made both starters count as fallen, gets them back
 once, when both players are connected with Soul Link on: the mark is taken off and a notice says so. A starter in the box of the fallen
@@ -185,7 +189,11 @@ stays there until you take it out. If the starter had really fallen as well, it 
 
 ### L. Randomizer
 
-Offered on Emerald, FireRed and LeafGreen. Not on Radical Red, which has its own. All of them are **Start** options.
+Offered on Emerald, FireRed, LeafGreen and Radical Red. All of them are **Start** options. Radical Red has a randomizer of its own,
+and only one of the two acts at a time: there these options work only with **The mod's randomizer instead of the game's** (`rnd_ours`)
+on, which is off until you turn it on. Its own randomizer is then switched off. A game already started keeps the randomizer it began
+with. On Radical Red the app's randomizer leaves out moves and TMs, gift and static Pokémon, in-game trades, shops, trainers'
+evolution and the chosen starters.
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
@@ -211,7 +219,7 @@ Offered on Emerald, FireRed and LeafGreen. Not on Radical Red, which has its own
 | Random evolutions always change | `rnd_evo_change` | Off | |
 | Random items on the ground | `rnd_items` | Off | Item balls, or item balls and hidden items. |
 | Randomizer seed | `rnd_seed` | 0 | 0 to 999: the same seed gives the same game. |
-| The mod's randomizer instead of the game's | `rnd_ours` | Off | For a game with a randomizer of its own; no game offered now shows it. |
+| The mod's randomizer instead of the game's | `rnd_ours` | Off | Radical Red only: use the app's randomizer and switch the game's own off. Choose before the first Pokémon. |
 
 Trainers' Pokémon evolve: the level is the one the game gives the Pokémon, before "trainer level" and level scaling. A level
 evolution asks its own level; friendship counts as level 25, a stone as 32, a trade (with or without an item) as 37 and beauty as
@@ -259,6 +267,7 @@ top afterwards.
 | Relaxed | Recommended, and no friendly fire, more shinies, half the encounters, more EXP and money, no EVs, no money loss, easier trainers |
 | Challenge | Level cap, stronger and smarter trainers, no bag items against trainers, set battle style, both clauses, no Exp. Share |
 | Nuzlocke, Hardcore Nuzlocke, Randomlocke, Monolocke, Super Nuzlocke (lives) | The community challenges of those names |
+| Cagelocke | Nuzlocke plus the cage match; the winner's reward and the other rules of the challenge are an honor list |
 | Soul Link; Soul Link, randomized; Soul Link, random encounters | Linked Pokémon with the Nuzlocke rules; "random encounters" draws only the wild and the trainers' Pokémon |
 | IronMON Standard, Ultimate, Kaizo, Survival | The community rule sets of those names |
 | Classic randomizer, Chaos, Random Nuzlocke, Scaled randomizer | Randomizer mixes |
@@ -284,7 +293,7 @@ from your partner.
 
 | Setting | Key | When it shows | What it does |
 |---|---|---|---|
-| Game language | `own_game_language` | Only for an original game you have also added in another language (Emerald, FireRed and LeafGreen are three games; Japanese copies, ROM hacks and modified games never show it). | Copies the saved game of one save file into a free save file of your other copy and picks that copy. The original stays as it is. Checkpoints and autosaves stay behind; box names and Pokémon names do not change. To play together, both need the same language. English and Spanish Emerald and FireRed (first release) are the tested pairs; any other says it is untested. Off while a game or a room is open. |
+| Game language | `own_game_language` | Only for an original game you have also added in another language (Emerald, FireRed and LeafGreen are three games; Japanese copies, ROM hacks and modified games never show it). | Copies the saved game of one save file into a free save file of your other copy and picks that copy. The original stays as it is. Checkpoints and autosaves stay behind; box names and Pokémon names do not change. To play together, both need the same language, unless both turn on **Each player in their own language** (below). English and Spanish Emerald and FireRed (first release) are the tested pairs; any other says it is untested. Off while a game or a room is open. |
 
 **Text, battles and looks**
 
@@ -294,8 +303,11 @@ from your partner.
 | Automatic text advance | `own_text_auto` | 0 s | 0 (off) to 5 seconds. |
 | Battle animations | `own_battle_anim` | Options menu | The game's option, or off. |
 | Skin tone | `own_skin` | As in the game | The game's own, light, tan, brown or dark: only the skin colours of your character, on the map and in battle. Your partner sees it too when their version has this setting; an older one sees the game's own. Your partner keeps their own tone on your screen, except where a map needs that palette for another character. In a room for three the others are on your map with their tone and clothes colour while both chose the same, and otherwise in the game's own colours. The front picture changes in Emerald only; FireRed and LeafGreen's trainer card keeps the game's. Nothing changes in a game whose characters are not the original ones. |
-| Clothes color | `own_clothes` | As in the game | The game's own, red, blue, green, yellow or purple: only the colored clothes of your character (cap or hat, bag, top), on the map and in battle. What is said of the skin tone above goes for it too: who sees it, a room for three, the games where nothing changes. |
+| Clothes color | `own_clothes` | As in the game | The game's own, red, blue, green, yellow, purple, orange, pink or teal: only the colored clothes of your character (cap or hat, bag, top), on the map and in battle. What is said of the skin tone above goes for it too: who sees it, a room for three, the games where nothing changes. A partner on a version older than orange, pink and teal sees the game's own clothes for those three. |
+| Hair color | `own_hair` | As in the game | The game's own, black, blond, red, blue or silver: the hair of May (Emerald) and Leaf (FireRed and LeafGreen), on the map and in battle; a few outlines next to the hair take the color with it. Brendan's and Red's hair is drawn in the same colors as their outlines, so it stays. Your partner sees it on the map when their game draws you there as May or Leaf. An older version shows the game's own. |
 | Let my partner watch my battles | `own_watchable` | On | Two. |
+| Let my partner see my screen | `own_screen` | Off | Two. While you battle alone, your partner sees your game screen live if they choose to watch you, and can take a screenshot of it. The picture goes through the room server and is not end-to-end encrypted: whoever runs that server could see it. A sign tells you while you are seen, with a button to stop. Switch it on while your partner is in your game: it holds for that partner. Another one, somebody who comes in with the room code alone or another room finds it off again, and so does whoever comes in after you switched it on with nobody there. It needs "Let my partner watch my battles" on. |
+| Each player in their own language | `own_language` | Off | Experimental and on trial: no pair of languages has been played through in a real game yet. For FireRed or LeafGreen (not one of each) in two or three different languages, turned on on every device. Each game shows its own texts, each player turns their own pages and the game waits at the end of a message; watching a battle shows no battle text. A join by code, QR, Wi-Fi or invitation then uses this device's copy of the same game, and keeps its save files there. Emerald, hacks and modified copies need the same file as before. The switch is this device's own: no settings code carries it, and no code or profile turns it on or off. An older Tetherwalk needs the same language. Off: nothing changes. |
 
 **Moving around**
 
@@ -309,7 +321,8 @@ from your partner.
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Game speed (fast-forward) | `extras/fast_forward` | Off | x2, x3, x4 or x8. x8 needs a fast device: one that cannot keep up goes back to x4 by itself. The battles you fight alone run at that speed too. A pair battle runs faster only while your partner fast-forwards too (chosen or held), at the slower of your speeds; it drops to normal speed as soon as one of you stops or the connection stalls. It goes back to normal speed in full-screen menus and shared scenes, and when your partner waits for you; while you can see each other, both play at the same speed. |
+| Game speed (fast-forward) | `extras/fast_forward` | Off | x2, x3, x4 or x8. x8 needs a fast device: one that cannot keep up goes back to x4 by itself. The battles you fight alone run at that speed too. A pair battle runs faster only while your partner fast-forwards too (chosen or held), at the slower of your speeds; it drops to normal speed as soon as one of you stops or the connection stalls. It goes back to normal speed in full-screen menus, in shared scenes (unless "Speed up shared scenes" is on for every player) and when your partner waits for you; while you can see each other, both play at the same speed. |
+| Speed up shared scenes | `extras/fast_scenes` | Off | A story scene you share plays at your fast-forward speed while every player in it fast-forwards and has this on, at the slowest speed asked. Nothing is skipped. |
 
 **Achievements**
 
@@ -322,7 +335,7 @@ from your partner.
 
 | Setting | Key | Default | Values and effect |
 |---|---|---|---|
-| Language | `ui/language` | Automatic | Follows the system, or English. English, Spanish, French, German and Italian; from 0.1.0-alpha.2 on also Russian, Portuguese (Brazil), Polish, Turkish and Indonesian. All but English and Spanish are machine translations. In-game messages follow the game's own language. |
+| Language | `ui/language` | Automatic | Follows the system, or English. English, Spanish, French, German and Italian; from 0.1.0-alpha.2 on also Russian, Portuguese (Brazil), Polish, Turkish and Indonesian; then Korean, which no native speaker has read yet. All but English and Spanish are machine translations. In-game messages follow the game's own language. |
 | UI size | `ui/text_scale` | Small on a computer; Normal on a phone, a Steam Deck and other small screens; Large on a television in Steam's Big Picture | Small, Normal or Large. |
 | Theme | `ui/theme` | System | System, Dark theme or Light theme. |
 | Contrast | `ui/contrast` | Standard | Standard or High. |
@@ -391,8 +404,8 @@ experimental. A phone can also be used as a controller for a computer.
 | Mute the game while fast-forwarding | `audio/mute_fast` | Off | |
 | Picture size | `video/scale` | Sharp on a computer, Fit on a phone | As large as fits, or whole multiples with bars around. |
 | Picture edges | `video/filter` | Sharp pixels | Sharp or smooth. |
-| Screen filter | `video/screen_filter` | None | LCD grid, scanlines, softer pixels, GBA colors or warmer light. From 0.1.0-alpha.2 on. |
-| Screen filter strength | `video/filter_strength` | 60% | 20 to 100%. From 0.1.0-alpha.2 on. |
+| Screen filter | `video/screen_filter` | None | LCD grid, scanlines, softer pixels, GBA screen colors or warmer light. From 0.1.0-alpha.2 on. Two more redraw the pixels at your screen's resolution: smooth outlines (rounds the corners and slopes of the game's pixels) and smooth curves (rounder still, and needs a faster device). If your device cannot draw one, the picture is shown without it. With those two, "Picture edges" does nothing, and smooth outlines too costs several times as much to draw as a plain picture. |
+| Screen filter strength | `video/filter_strength` | 60% | 20 to 100%. From 0.1.0-alpha.2 on. With the two that redraw the pixels, less than 100% lets the original pixels show through, clearly so only in the lower half. |
 | Picture position on a tall screen | `video/position` | Top | At the top, or in the middle of the room above the keys. |
 | Keep the screen on while playing | `video/keep_screen_on` | On | |
 | Clips of the last moments | `video/clips` | 15 s on a computer, off on a phone | No clips, 15 or 30 seconds, without sound. From 0.1.0-alpha.2 on. |
@@ -555,11 +568,11 @@ The page also has the **Local game server** field.
 The app lists Emerald, FireRed, LeafGreen and Radical Red. FireRed and LeafGreen run the same code. What a game cannot honour
 keeps its row with a **Why?** button:
 
-- **Siblings** needs FireRed, LeafGreen or Radical Red.
 - **Both bikes at once** needs Emerald.
 - **Radical Red** does not take: wild level and scaling, evolutions by trade, forgettable HMs, reusable TMs, Exp. Share, EVs,
   friendly fire, one-hit KO clause, egg hatching speed, Safari steps and balls, auto-run, fast text, Rare Candies up to the
-  level cap, and the randomizer (it has its own).
+  level cap, and part of the randomizer (moves and TMs, gift and static Pokémon, in-game trades, shops, trainers' evolution,
+  chosen starters).
 - A game played alone has no options about a partner.
 - On Android there is no OBS view.
 

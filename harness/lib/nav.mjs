@@ -21,10 +21,14 @@ const BASE_RULES = {
   door: 0x69, counter: 0x80, grass: [0x02],
   stepWarps: [0x60, 0x61, 0x66, 0x67, 0x68, 0x6A, 0x6B],
 };
+const isDoor = (r, beh) => beh === r.door || r.doors?.includes(beh);
 export const RULES = {
+  // 0x6C: a door in the water (into Sootopolis's and the Seafloor Cavern's underwater passages)
   // 0x6D and 0x6E: two more south arrows, Emerald only (0x6E is the way from Route 104's north half into the woods)
-  emerald: { ...BASE_RULES, arrows: { ...BASE_RULES.arrows, 0x6D: 'DOWN', 0x6E: 'DOWN' }, attrAt: 16, attrBytes: 2, primaryMetatiles: 512 },
-  frlg: { ...BASE_RULES, attrAt: 20, attrBytes: 4, primaryMetatiles: 640, stairs: { 0x6C: 'RIGHT', 0x6D: 'LEFT', 0x6E: 'RIGHT', 0x6F: 'LEFT' } },
+  emerald: { ...BASE_RULES, doors: [0x8D], stepWarps: [...BASE_RULES.stepWarps, 0x0E, 0x29, 0x6C], arrows: { ...BASE_RULES.arrows, 0x6D: 'DOWN', 0x6E: 'DOWN' }, attrAt: 16, attrBytes: 2, primaryMetatiles: 512 },
+  // spin: the arrows of the Rocket Hideout and Viridian's gym carry the player until a stop tile or a wall
+  frlg: { ...BASE_RULES, attrAt: 20, attrBytes: 4, primaryMetatiles: 640, stairs: { 0x6C: 'RIGHT', 0x6D: 'LEFT', 0x6E: 'RIGHT', 0x6F: 'LEFT' },
+    water: [0x10, 0x11, 0x12, 0x15, 0x1A, 0x1B], spin: { 0x54: 'RIGHT', 0x55: 'LEFT', 0x56: 'UP', 0x57: 'DOWN' }, stop: 0x58 },
 };
 
 const inside = (m, x, y) => x >= 0 && y >= 0 && x < m.w && y < m.h;
@@ -52,14 +56,31 @@ function arrive(world, warp, from) {
   if (!warp || warp.dest === DYNAMIC) return null;
   const m = world.maps.get(warp.dest), to = m?.warps[warp.warpId];
   if (!to) return null;
-  const y = behavior(m, to.x, to.y) === world.rules.door ? to.y + 1 : to.y;
+  const y = isDoor(world.rules, behavior(m, to.x, to.y)) ? to.y + 1 : to.y;
   if (!inside(m, to.x, y)) return null;
   const e = m.elev[at(m, to.x, y)];
   return { map: m.key, x: to.x, y, z: e === 15 ? from.z : e };
 }
 
-// Every move from state s: [{ dir, to: { map, x, y, z } }]
-export function neighbors(world, s, { blocked } = {}) {
+// Where the spin tiles carry a player who stepped on one at `from`
+function slide(world, m, from, blocked) {
+  const r = world.rules;
+  let cur = from, dir = r.spin[behavior(m, from.x, from.y)];
+  for (let n = 0; n < 200; n++) {
+    const x = cur.x + DIRS[dir][0], y = cur.y + DIRS[dir][1], z = enter(world, m, x, y, cur.z, dir, blocked);
+    if (z === null) return cur;
+    cur = { map: m.key, x, y, z };
+    const beh = behavior(m, x, y);
+    if (beh === r.stop) return cur;
+    dir = r.spin[beh] ?? dir;
+  }
+  return cur;
+}
+
+// Every move from state s: [{ dir, to: { map, x, y, z }, surf? }]. With `surf` the water is taken too: `surf: true` marks the
+// move onto it from land, which the game asks about first (A, facing the water). `extra(world, s, moves)` may add moves of
+// its own (field moves: lib/walk-water.mjs)
+export function neighbors(world, s, { blocked, surf, extra } = {}) {
   const m = world.maps.get(s.map), r = world.rules, here = behavior(m, s.x, s.y), out = [];
   for (const [dir, [dx, dy]] of Object.entries(DIRS)) {
     // an arrow or a stair warp under the player's feet: pressing its direction takes it
@@ -82,13 +103,20 @@ export function neighbors(world, s, { blocked } = {}) {
       continue;
     }
     const beh = behavior(m, x, y), warp = warpAt(m, x, y);
+    if (surf && r.water) { // on from the shore (elevation 3) and back to it
+      const wet = r.water.includes(beh), swimming = r.water.includes(here);
+      if (wet !== swimming && m.col[at(m, x, y)] === 0 && !blocked?.(m.key, x, y)) {
+        if (wet && s.z === 3) { out.push({ dir, to: { map: m.key, x, y, z: m.elev[at(m, x, y)] }, surf: true }); continue; }
+        if (swimming && m.elev[at(m, x, y)] === 3) { out.push({ dir, to: { map: m.key, x, y, z: 3 } }); continue; }
+      }
+    }
     if (r.ledges[beh]) { // jumped in its own direction only, two tiles
       if (r.ledges[beh] !== dir) continue;
       const lx = x + dx, ly = y + dy;
       if (inside(m, lx, ly) && m.col[at(m, lx, ly)] === 0 && !blocked?.(m.key, lx, ly)) out.push({ dir, to: { map: m.key, x: lx, y: ly, z: m.elev[at(m, lx, ly)] } });
       continue;
     }
-    if (beh === r.door && warp) { // a door is solid: walking up into it takes its warp
+    if (isDoor(r, beh) && warp) { // a door is solid: walking up into it takes its warp
       const to = dir === 'UP' ? arrive(world, warp, s) : null;
       if (to) out.push({ dir, to });
       continue;
@@ -100,8 +128,9 @@ export function neighbors(world, s, { blocked } = {}) {
       if (to) out.push({ dir, to });
       continue;
     }
-    out.push({ dir, to: { map: m.key, x, y, z } });
+    out.push({ dir, to: r.spin?.[beh] ? slide(world, m, { map: m.key, x, y, z }, blocked) : { map: m.key, x, y, z } });
   }
+  extra?.(world, s, out);
   return out;
 }
 
@@ -110,7 +139,7 @@ const keyOf = (s) => `${s.map}|${s.x}|${s.y}|${s.z}`;
 // The cheapest way from `start` to the first state `goal(state)` accepts: the list of moves ([] when start is one), or null.
 // `blocked(mapKey, x, y)` marks tiles another object stands on. Every move costs 1 plus `cost(state)` of the tile moved to
 // (a whole number >= 0: a trainer's line of sight, grass), so without `cost` this is breadth first.
-export function findPath(world, start, goal, { blocked, cost, max = 400000 } = {}) {
+export function findPath(world, start, goal, { blocked, cost, surf, extra, max = 400000 } = {}) {
   if (!world.maps.has(start.map)) return null;
   if (goal(start)) return [];
   const best = new Map([[keyOf(start), 0]]), prev = new Map([[keyOf(start), null]]);
@@ -122,10 +151,10 @@ export function findPath(world, start, goal, { blocked, cost, max = 400000 } = {
       seen++;
       if (goal(s)) {
         const path = [];
-        for (let p = prev.get(keyOf(s)); p; p = prev.get(keyOf(p.from))) path.push({ dir: p.step.dir, from: p.from, to: p.step.to });
+        for (let p = prev.get(keyOf(s)); p; p = prev.get(keyOf(p.from))) path.push({ dir: p.step.dir, from: p.from, to: p.step.to, ...(p.step.surf && { surf: true }) });
         return path.reverse();
       }
-      for (const step of neighbors(world, s, { blocked })) {
+      for (const step of neighbors(world, s, { blocked, surf, extra })) {
         const k = keyOf(step.to), next = d + 1 + (cost?.(step.to) ?? 0);
         if (best.has(k) && best.get(k) <= next) continue;
         best.set(k, next); prev.set(k, { from: s, step });
@@ -178,21 +207,27 @@ export function readWorld(g, family) {
   const rules = RULES[family];
   if (!rules) throw new Error(`no route rules for the ${family} family`);
   const maps = new Map();
-  for (const src of g.maps) {
-    const layout = g.r32(src.header);
-    if (!g.ok(layout)) continue;
+  // a layout's size, collision, elevation and behaviors
+  const read = (layout) => {
+    if (!g.ok(layout)) return null;
     const w = g.r32(layout), h = g.r32(layout + 4), cells = g.r32(layout + 12);
-    if (!(w > 0 && h > 0 && w <= 1024 && h <= 1024) || !g.ok(cells)) continue;
+    if (!(w > 0 && h > 0 && w <= 1024 && h <= 1024) || !g.ok(cells)) return null;
     const attrs = [g.r32(layout + 16), g.r32(layout + 20)].map((t) => (g.ok(t) ? g.r32(t + rules.attrAt) : 0));
     const behaviorOf = (id) => {
       const second = id >= rules.primaryMetatiles, a = attrs[second ? 1 : 0] + (id - (second ? rules.primaryMetatiles : 0)) * rules.attrBytes;
       return rules.attrBytes === 4 ? g.r32(a) & 0x1ff : g.r16(a) & 0xff;
     };
-    const m = { key: src.key, name: src.name, w, h, col: new Uint8Array(w * h), elev: new Uint8Array(w * h), beh: new Uint16Array(w * h), warps: [], connections: [], objects: [] };
+    const m = { w, h, col: new Uint8Array(w * h), elev: new Uint8Array(w * h), beh: new Uint16Array(w * h), behaviorOf };
     for (let i = 0; i < w * h; i++) {
       const v = g.r16(cells + i * 2);
       m.col[i] = (v >> 10) & 3; m.elev[i] = v >> 12; m.beh[i] = behaviorOf(v & 0x3ff);
     }
+    return m;
+  };
+  for (const src of g.maps) {
+    const grid = read(g.r32(src.header));
+    if (!grid) continue;
+    const m = { key: src.key, name: src.name, ...grid, warps: [], connections: [], objects: [] };
     const ev = src.events;
     if (g.ok(ev)) {
       const nObj = g.r8(ev), nWarp = g.r8(ev + 1), pObj = g.r32(ev + 4), pWarp = g.r32(ev + 8);
@@ -216,5 +251,7 @@ export function readWorld(g, family) {
     }
     maps.set(m.key, m);
   }
-  return { maps, rules };
+  // a map whose own script puts another layout in place of the ROM's header: `table` is the game's table of layouts
+  const relayout = (key, table, id) => Object.assign(maps.get(key), read(g.r32(table + (id - 1) * 4)));
+  return { maps, rules, relayout };
 }

@@ -24,7 +24,7 @@ M.defaults = {
   dialogue = "both",         -- shared boxes: "either" player's press advances both; "both" must press
   answer_conflict = "agree", -- two different yes/no or multiple-choice answers: "agree" (answer again until they match) or "host" (the host's answer counts)
   story_follow = "auto",    -- together at a story moment: "auto" either player's crossing takes both; "ask" the partner accepts first
-  siblings = "same",        -- FireRed and LeafGreen only; "same": Player 2 takes Player 1's gender (the small art is made for it); "mixed": each keeps the gender they chose in the intro
+  siblings = "mixed",       -- "mixed": each keeps the boy or girl they chose in the intro; "same": Player 2 takes Player 1's gender
   free_mode = false,        -- story mode "individual": the story does not need both players; in a room the host decides
   -- The Final Duel: the host's rule counts in both games
   final_duel = true,        -- two champions in their home town (Littleroot Town, Pallet Town) can invite each other to a duel
@@ -109,6 +109,8 @@ M.defaults = {
   unique_type = false,      -- a wild Pokémon whose primary type a party Pokémon of either player has cannot be caught
   lives = 0,                -- starting lives (0: off); every fallen Pokémon costs one (includes permadeath)
   lives_badge = 0,          -- lives gained per badge
+  no_held_items = false,    -- no Pokemon holds an item: what one holds goes back to the bag (Mail stays)
+  cage_match = false,       -- after each badge one Pokemon of each player fights at level 50; the loser's is dead (includes permadeath)
   -- Settings, the randomizer (lib/randomizer.lua): every rnd_* option is "off"
   -- (listed there with its values). Fixed once a game has started: its save keeps them.
   rnd_seed = 0,             -- 0 = the room's seed (rnd_room); 1-999 a seed of the players' own
@@ -124,10 +126,12 @@ M.defaults = {
   own_text_auto = 0,        -- seconds after which a field text box waiting for A goes on by itself (0: off)
   own_battle_anim = "option", -- "option" (the Options menu); "off" battle animations off
   own_skin = "game",        -- this player's character's skin tone (lib/skin.lua): "game"; "light", "tan", "brown", "dark"
-  own_clothes = "game",     -- this player's character's clothes colour (lib/skin.lua): "game"; "red", "blue", "green", "yellow", "purple"
+  own_clothes = "game",     -- this player's character's clothes colour (lib/skin.lua): "game"; "red", "blue", "green", "yellow", "purple", "orange", "pink", "teal"
+  own_hair = "game",        -- this player's character's hair colour (lib/skin.lua; May and Leaf): "game"; "black", "blond", "red", "blue", "silver"
   own_autorun = false,      -- running without holding B (B walks), once the Running Shoes are had
   own_repel_renew = false,  -- a Repel about to run out is renewed from the bag (the same kind)
   own_watchable = true,     -- WB: the partner may watch this player's solo battles (a panel; off: the partner is told it is refused)
+  own_screen = false,       -- the panel also shows this player's screen, live (lib/coop_watch.lua; needs own_watchable)
   own_achievements = true,  -- Hidden until this player's achievements are recorded
   -- Convenience (never flags the save): each player's own game
   conv_heal = false,        -- heal the party anywhere (Coop:heal_party), with a cooldown
@@ -199,7 +203,8 @@ M.VALUES = {
   own_text_auto = { min = 0, max = 5, step = 1 },
   own_battle_anim = { "option", "off" },
   own_skin = { "game", "light", "tan", "brown", "dark" },
-  own_clothes = { "game", "red", "blue", "green", "yellow", "purple" },
+  own_clothes = { "game", "red", "blue", "green", "yellow", "purple", "orange", "pink", "teal" },
+  own_hair = { "game", "black", "blond", "red", "blue", "silver" },
   ai_level = { "very_easy", "easy", "original", "hard", "extreme", "custom" },
   ai_pair = { "level", "very_easy", "easy", "original", "hard", "extreme" },
 }
@@ -436,7 +441,7 @@ end
 -- change only with both players' consent, and an accepted change marks the save "modified". adds the difficulty keys
 -- lowering the level mid-game needs the partner's consent; a later rule may narrow what marks the save).
 M.LOCKED = { "permadeath", "first_encounter", "dupes_clause", "shiny_clause", "nickname", "wipe", "soul_link", "mono_p1", "mono_p2",
-  "species_clause", "centers", "centers_max", "gifts_count", "unique_type", "lives", "lives_badge",
+  "species_clause", "centers", "centers_max", "gifts_count", "unique_type", "lives", "lives_badge", "no_held_items", "cage_match",
   "ai_level", "ai_cat_route", "ai_cat_gym", "ai_cat_leader", "ai_cat_rival", "ai_cat_evil", "ai_cat_elite", "ai_cat_post", "ai_pair",
   "ai_plus",
   "hack_config" } -- turning "hack configuration" on or off mid-run moves every key it owns (ai_level among them)

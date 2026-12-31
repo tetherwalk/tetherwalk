@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- The skin tone each player gives their own character (personal setting own_skin): the character's own palettes with two or three
--- colours changed, in the in-memory ROM. No drawing is touched and nothing is written while nobody has chosen a tone.
+-- The look each player gives their own character (personal settings own_skin, own_clothes, own_hair): the character's own palettes
+-- with a few colours changed, in the in-memory ROM. No drawing is touched and nothing is written while nobody has chosen a tone.
 --
 -- Mine: the map palette the engine loads for my character (its entry in the table of map palettes, and its reflection's), my back
 -- picture's and, where the game has one, my front picture's.
@@ -13,6 +13,9 @@
 --
 -- The clothes colour (own_clothes) goes the same way: the palette places of the garments take another hue. A look is a tone, a
 -- clothes colour or both.
+--
+-- The hair colour (own_hair) too, only for the characters whose hair has palette places of its own (HAIR): May and Leaf. Brendan's
+-- hair is drawn in the outline's black and the outfit's navy, and Red's in the colour that outlines his cap and bag, so theirs stays.
 --
 -- A room for three has that one spare place for two partners (the other places of the map are its characters', their reflections',
 -- and the field effects'), so the map shows their look while both chose the same one, and otherwise draws them in the game's own
@@ -33,16 +36,26 @@ local BY_K = {}
 for _, tone in pairs(M.TONES) do BY_K[tone.k] = tone end
 
 -- The hue of a clothes colour: red, green and blue (of 32), the strongest at 32. The number travels to the partner (pos `c`).
-M.CLOTHES = { red = { 32, 3, 2, k = 1 }, blue = { 3, 12, 32, k = 2 }, green = { 4, 32, 6, k = 3 }, yellow = { 32, 27, 0, k = 4 }, purple = { 22, 3, 32, k = 5 } }
+-- 6 to 8 came after alpha 4, whose games draw their own colours for a number they do not know.
+M.CLOTHES = { red = { 32, 3, 2, k = 1 }, blue = { 3, 12, 32, k = 2 }, green = { 4, 32, 6, k = 3 }, yellow = { 32, 27, 0, k = 4 }, purple = { 22, 3, 32, k = 5 },
+  orange = { 32, 16, 0, k = 6 }, pink = { 32, 8, 20, k = 7 }, teal = { 2, 28, 25, k = 8 } }
 local HUE_BY_K = {}
 for _, hue in pairs(M.CLOTHES) do HUE_BY_K[hue.k] = hue end
-local LOOKS = {} -- a tone with a clothes colour, one table each, so two looks compare with ==
+
+-- A hair colour: red, green and blue (0 to 31) of the lightest hair colour; the others keep their share of it. The number travels
+-- to the partner (pos `h`).
+M.HAIRS = { black = { 8, 8, 10, k = 1 }, blond = { 31, 26, 11, k = 2 }, red = { 29, 11, 4, k = 3 }, blue = { 9, 14, 30, k = 4 }, silver = { 27, 28, 30, k = 5 } }
+local HAIR_BY_K = {}
+for _, hair in pairs(M.HAIRS) do HAIR_BY_K[hair.k] = hair end
+local LOOKS = {} -- a tone, clothes and hair together, one table each, so two looks compare with ==
 
 M.TAG, M.TAG_REFLECTION, M.PLACE_SPECIAL = 0x110B, 0x110C, 10
 -- A second partner with a look of their own takes the place of the special objects' reflection. The game fills it itself with the
 -- palette of TAG_REFLECTION each time it loads TAG (gReflectionEffectPaletteMap maps the place to itself), so that is what is
 -- repointed: no palette is written by the module. THIRD marks such a partner's look number.
-M.PLACE_THIRD, M.THIRD = 11, 4096
+M.PLACE_THIRD, M.THIRD = 11, 1 << 23
+M.CHAR = 1024 -- added to a look's number when it is worn by the other character (M.as); above every look's own number
+M.SPAN = 2048 -- above those: the second place's look is counted in steps of this
 local TAG_FIRST, TAG_LAST = 0x1100, 0x11FF
 local INFO = 0x24        -- struct ObjectEventGraphicsInfo
 local MAGIC = "TWSK"
@@ -62,6 +75,9 @@ M.GARMENT = {
   [8062785] = { 10, 11, 12, 13 }, [16208516] = { 10, 11, 12, 13 },
   [11620066] = { 11, 12 }, [7302309] = { 11, 12 },
 }
+-- The same checksum -> the palette places that are hair, for the characters that have them (May, Leaf); the darker ones also shade a
+-- few outlines next to it, which take the colour with it.
+M.HAIR = { [16208516] = { 4, 7, 8 }, [7302309] = { 1, 4, 8 } }
 
 --- A palette (16 colours, two bytes each) in a tone.
 ---@param pal string
@@ -103,16 +119,43 @@ function M.dyed(pal, hue, places)
   return string.pack("<" .. ("I2"):rep(#c), table.unpack(c))
 end
 
+--- A palette with the colours at `places` as hair of another colour: the lightest of them takes it whole, the others as much
+--- less as they were darker. A reflection's palette keeps what sets it apart from the map's.
+---@param pal string
+---@param hair table? one of M.HAIRS
+---@param places integer[]? nil: this character's hair stays
+---@param plain string? the map palette `pal` is the reflection of
+---@return string
+function M.haired(pal, hair, places, plain)
+  if not (hair and places) then return pal end
+  local c = { string.unpack("<" .. ("I2"):rep(#pal // 2), pal) }
+  c[#c] = nil
+  local function light(v) return math.max(v & 31, v >> 5 & 31, v >> 10 & 31) end
+  local function own(i) return plain and string.unpack("<I2", plain, 2 * i + 1) or c[i + 1] end
+  local top = 1
+  for _, i in ipairs(places) do top = math.max(top, light(own(i))) end
+  for _, i in ipairs(places) do
+    local was, seen, out = own(i), c[i + 1], 0
+    for n = 0, 2 do
+      local wash = (seen >> (5 * n) & 31) - (was >> (5 * n) & 31)
+      out = out | math.max(0, math.min(31, hair[n + 1] * light(was) // top + wash)) << (5 * n)
+    end
+    c[i + 1] = out
+  end
+  return string.pack("<" .. ("I2"):rep(#c), table.unpack(c))
+end
+
 --- A palette in a look: nil (the game's own), one of M.TONES, or what M.look makes.
 ---@param pal string
 ---@param look table?
----@param e table a character of Skin:game(): `skin` and `garment` places
+---@param e table a character of Skin:game(): `skin`, `garment` and `hair` places
+---@param plain string? for a reflection: the map palette it is made from
 ---@return string
-local function painted(pal, look, e)
+local function painted(pal, look, e, plain)
   if not look then return pal end
-  local tone, hue = look.tone, look.hue
+  local tone = look.tone
   if look[1] then tone = look end
-  return M.dyed(M.toned(pal, tone, e.skin), hue, e.garment)
+  return M.haired(M.dyed(M.toned(pal, tone, e.skin), look.hue, e.garment), look.hair, e.hair, plain)
 end
 
 --- True when an address is in this module's place.
@@ -198,7 +241,7 @@ function Skin:game()
     h = sum(mem.readRange(e.refl, 32), h)
     h = sum(lz(mem, c.back.pal), sum(mem.readRange(back.addr, back.size), h))
     if c.front then h = sum(lz(mem, c.front.pal), h) end
-    e.sum, e.skin, e.garment = h, M.KNOWN[h], M.GARMENT[h]
+    e.sum, e.skin, e.garment, e.hair = h, M.KNOWN[h], M.GARMENT[h], M.HAIR[h]
     out.chars[g] = e
   end
   out.special = { pal = original(tags[M.TAG]), refl = original(tags[M.TAG_REFLECTION]) }
@@ -275,12 +318,17 @@ function Skin:apply(gender, own, theirs, duo, map, third)
     at = at + #s
     return a
   end
-  local function walk(orig, from, look, e) return put(string.pack("<I4", orig) .. painted(mem.readRange(from, 32), look, e)) + 4 end
+  local function walk(orig, from, look, e, plain)
+    return put(string.pack("<I4", orig) .. painted(mem.readRange(from, 32), look, e, plain and mem.readRange(plain, 32))) + 4
+  end
   local function pic(pal, look, e) return put(art.lz77_literal(painted(lz(mem, pal), look, e))) end
   local function ptr(a, orig, now) want[a] = { orig = orig, now = now } end
   local me = g.chars[gender]
+  local function as(look) return look and look.char and g.chars[look.char] or nil end -- the other character (M.as)
+  -- a partner's look holds a hair colour only when they are drawn as the character with hair places (worn)
+  local other = { skin = me.skin, garment = me.garment, hair = g.chars[1].hair or g.chars[0].hair }
   if own then
-    local pal, refl = walk(me.pal, me.pal, own, me), walk(me.refl, me.refl, own, me)
+    local pal, refl = walk(me.pal, me.pal, own, me), walk(me.refl, me.refl, own, me, me.pal)
     for t, entry in pairs(g.tags) do -- the other character shares them on some games
       local first = t == me.tag or t == g.chars[1 - gender].tag and g.chars[1 - gender].pal == me.pal
       if first then ptr(entry, me.pal, pal); ptr(g.tags[t + 1], me.refl, refl) end
@@ -290,11 +338,14 @@ function Skin:apply(gender, own, theirs, duo, map, third)
     if c.front then ptr(sprites.FRONT_PALS + c.front.pic * 8, c.front.pal, pic(c.front.pal, own, me)) end
   end
   if duo and own ~= map then
-    ptr(g.tags[M.TAG], g.special.pal, walk(g.special.pal, me.pal, map, me))
+    local e = as(map)
+    local drawn = e or me
+    ptr(g.tags[M.TAG], g.special.pal, walk(g.special.pal, drawn.pal, map, e or other))
     if third == nil then
-      ptr(g.tags[M.TAG_REFLECTION], g.special.refl, walk(g.special.refl, me.refl, map, me))
+      ptr(g.tags[M.TAG_REFLECTION], g.special.refl, walk(g.special.refl, drawn.refl, map, e or other, drawn.pal))
     else
-      ptr(g.tags[M.TAG_REFLECTION], g.special.refl, walk(g.special.refl, me.pal, third or nil, me))
+      local t = as(third or nil)
+      ptr(g.tags[M.TAG_REFLECTION], g.special.refl, walk(g.special.refl, (t or me).pal, third or nil, t or other))
     end
   end
   if theirs and art.applied then
@@ -329,7 +380,7 @@ function Skin:look(busy, theirs)
   if busy or not self.key or theirs == self.own or not self.put[self.info.tags[M.TAG]] then return nil end
   local third = self.third
   if theirs == self.map then
-    return (self.map and self.map.k or 0) + (third == nil and 0 or 64 * ((third and third.k or 0) + 1))
+    return (self.map and self.map.k or 0) + (third == nil and 0 or M.SPAN * ((third and third.k or 0) + 1))
   end
   if third ~= nil and theirs == (third or nil) then return M.THIRD + (third and third.k or 0) end
   return nil
@@ -371,25 +422,65 @@ function M.tone(v) return M.TONES[v] or BY_K[v] end
 ---@return table?
 function M.hue(v) return M.CLOTHES[v] or HUE_BY_K[v] end
 
---- The look of a tone and a clothes colour (rule values or a partner's numbers); nil = the game's own. The same table for the same
---- pair, and `k` is its number.
+--- The same for a hair colour.
+---@param v any
+---@return table?
+function M.hair(v) return M.HAIRS[v] or HAIR_BY_K[v] end
+
+--- The look of a tone, a clothes colour and a hair colour (rule values or a partner's numbers); nil = the game's own. The same
+--- table for the same three, and `k` is its number.
 ---@param tone any
 ---@param clothes any
+---@param hair any
 ---@return table?
-function M.look(tone, clothes)
-  local t, h = M.tone(tone), M.hue(clothes)
-  if not h then return t end
-  local k = (t and t.k or 0) + 8 * h.k
-  LOOKS[k] = LOOKS[k] or { tone = t, hue = h, k = k }
+function M.look(tone, clothes, hair)
+  local t, h, r = M.tone(tone), M.hue(clothes), M.hair(hair)
+  if not (h or r) then return t end
+  local k = (t and t.k or 0) + 8 * (h and h.k or 0) + 128 * (r and r.k or 0)
+  LOOKS[k] = LOOKS[k] or { tone = t, hue = h, hair = r, k = k }
   return LOOKS[k]
 end
 
---- The palette places that are skin on this game, for the bench. nil when the setting does nothing here.
+--- A look (or the game's colours, nil) worn by the other character than mine: the partner in the palette place of their own,
+--- with that character's colours ("siblings" = mixed on Emerald, whose two characters differ in the one player palette). The
+--- same table for the same two, and `k` is its number.
+---@param look table?
+---@param char integer 0 or 1
+---@return table
+function M.as(look, char)
+  local k = (look and look.k or 0) + M.CHAR
+  local id = k + 4096 * (char + 1)
+  if not LOOKS[id] then
+    local tone = look and (look[1] and look or look.tone)
+    LOOKS[id] = { tone = tone, hue = look and look.hue, hair = look and look.hair, k = k, char = char }
+  end
+  return LOOKS[id]
+end
+
+--- A look as a character can wear it: without the hair colour where that character's hair stays. So two looks that only differ in a
+--- colour nothing shows are one, and a partner drawn as the character with hair, on the screen of one without, gets a place of their own.
+---@param tone any
+---@param clothes any
+---@param hair any
+---@param gender integer? the character it is drawn as
+---@return table?
+function Skin:worn(tone, clothes, hair, gender)
+  if M.hair(hair) then
+    local g = self:game()
+    if not (g and g.chars[gender == 1 and 1 or 0].hair) then hair = nil end
+  end
+  return M.look(tone, clothes, hair)
+end
+
+--- The palette places of a character on this game, for the bench: "skin" (default), "garment" or "hair"; gender 0 (default) or 1.
+--- nil when the setting does nothing here or this character has none.
 ---@param client table
+---@param what string?
+---@param gender integer?
 ---@return integer[]?
-function M.indices(client)
+function M.indices(client, what, gender)
   local g = client.skin and client.skin:game()
-  return g and g.chars[0].skin or nil
+  return g and g.chars[gender or 0][what or "skin"] or nil
 end
 
 return M

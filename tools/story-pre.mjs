@@ -199,13 +199,14 @@ export function preOf(res) {
 // The pre-state of one scan row for the dynamic sweep: { flags, vars, payload, how } where `how` says what the solver managed
 // ('solved' with the one-time done flag as the goal, 'solved-write' with the first shared write, 'start-only' when no write is
 // reachable and only the start constraints remain: the object's hide flag clear, the trigger / ON_FRAME var at its value).
-export function planRow(g, row) {
+// `opts.done` names another flag as the goal: the first talk of a scene whose one-time flag comes at a later one.
+export function planRow(g, row, opts = {}) {
   const common = {
     hideFlag: row.src === 'npc' && row.hide ? row.hide : null,
     startVar: row.src === 'trigger' || row.src === 'frame' ? row.var : null,
     startVal: row.val ?? null,
   };
-  const done = row.ot?.flag || null;
+  const done = opts.done ?? (row.ot?.flag || null);
   let res = done ? solvePre(g, row.addr, { ...common, doneFlag: done }) : null;
   let how = 'solved';
   if (!res) { res = solvePre(g, row.addr, common); how = 'solved-write'; }

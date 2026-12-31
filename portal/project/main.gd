@@ -63,6 +63,7 @@ const TrioRoom := preload("res://trio_room.gd")
 const TrioCard := preload("res://trio_card.gd")
 const TrioPick := preload("res://trio_pick.gd")
 const WatchState := preload("res://watch_state.gd")
+const ShareSign := preload("res://share_sign.gd")
 const WatchPanel := preload("res://watch_panel.gd")
 const PickCard := preload("res://pick_card.gd")
 const ReserveCmd := preload("res://reserve_cmd.gd") # the reserve's command card (state) and its card
@@ -134,6 +135,7 @@ var reserve_cmd := ReserveCmd.new() # the state of the reserve's command card, f
 var cmd_notice: Label # "<name> is choosing" / "<name> is disconnected: the battle waits" for the two others
 var _cmd_rev := -1
 var pick_overlay: Control # the pick card over the game while a pick is open
+var share_sign: ShareSign # the sign that this player's screen is being seen, and whether a picture of it may leave (share_sign.gd)
 var watch_overlay: Control # WB: the panel that follows the partner's solo battle (watch_panel.gd)
 var watch_state := WatchState.new()
 var trio_room := TrioRoom.new() # the per-seat state of a trio room (trio_room.gd), fed by the status line; inactive in a duo room
@@ -367,6 +369,7 @@ func _ready() -> void:
 	Lang.load_from(cfg)
 	SetupAssistant.migrate(cfg) # a player who saw the old tutorial or first-run dialog is set up already (rides along with the next save)
 	Settings.migrate_ui_size(cfg) # the UI size default depends on the device now; the marker rides along with the next save of the cfg
+	Settings.migrate_siblings(cfg) # once: the old default's stored "same" goes, before a slot adopts a section
 	if seat_no() > 1 and seat == 0: # the players tell their windows apart (seat 1 keeps the plain name; a hosted seat's title is the shell's)
 		get_window().title = Lang.t("Tetherwalk, window %d") % Seats.seat
 	env = OS.get_environment("COOP_PORTAL_ROMS") # the headless UI check uses a scratch library
@@ -825,6 +828,7 @@ func _process(delta: float) -> void:
 		_panel_told = covered
 		core.run_lua(Portal.panel_lua(covered))
 	var asked := covered or ChoiceDialog.current(self) != null # a question over the game takes the buttons too: walking through its answers never walks the player
+	menu_ctl._share_tick(Time.get_ticks_msec(), asked)
 	panels_ctl.watch_keys(gamepad.keyboard_mask(), asked or not screens.top().is_empty())
 	if pad != null:
 		pad.visible = not gamepad.hides_touch() # a controller is in use: the touch keys step aside until the screen is touched

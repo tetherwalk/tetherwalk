@@ -9,6 +9,7 @@ local save = require("lib.save")
 local loader = require("lib.loader")
 local art = require("lib.art")
 local skin = require("lib.skin")
+local rom = require("lib.rom")
 local follow = require("lib.follow")
 local peers = require("lib.peers")
 local bubble = require("lib.bubble")
@@ -22,6 +23,7 @@ local M, Coop = C.M, C.Coop
 
 -- an elevation no player ever stands on (the game never stores 15 for one): objects on it collide with nobody
 M.NO_COLLISION_ELEV = 0xF
+M.FLOOR_ELEV = 3 -- ordinary floor (the game's ELEVATION_DEFAULT)
 
 --- where a partner's follower stands: on the tile the partner walked off last (lib/partner.lua trail; kept behind their real tile
 --- when the ghost is drawn elsewhere), looking at them. nil: no follower out, no ghost to follow, or no step seen yet. The table
@@ -63,11 +65,55 @@ end
 ---@param r table? position the ghost shows
 ---@return table? r
 function Coop:_as_siblings(pos, r)
-  if not r or self.screen.mixed or not pos.gender or r.gender == pos.gender then return r end
+  if not r or not pos.gender or r.gender == pos.gender then return r end
+  -- mixed: they are drawn as themselves; on Emerald only with a palette place of their own (`look`, _skin_tick), else as mine
+  if self.screen.mixed and (not self:_two_palettes() or r.look) then return r end
   local out = {}
   for k, v in pairs(r) do out[k] = v end
   out.gender = pos.gender
   return out
+end
+
+--- Emerald: the two characters have different colours in one palette, so the other one needs a place of its own.
+---@return boolean
+function Coop:_two_palettes() return require("lib.story_side").ready() end
+
+--- The rival's character can be mine (story side = the partner's character). Their sheet uses the special palette place, which
+--- the partner of the other character needs: meanwhile the rival uses my own place, which holds the same colours. `apart`: such
+--- a partner is in the room. Returns the graphics ids of the rival that need no place of their own.
+---@param gender integer my character
+---@param apart boolean
+---@return table<integer, boolean>
+function Coop:_rival_places(gender, apart)
+  local mem, free = self.env.mem, {}
+  local story = require("lib.story_side")
+  local moved = self.rival_moved or {}
+  for char = 0, 1 do
+    local mine = apart and char == gender
+    for _, id in ipairs(story.RIVAL[char]) do
+      local info = mem.read32(sprites.GFX_INFO_PTRS + id * 4)
+      if (mine or moved[id]) and rom.has(info) then
+        local b = mem.read8(info + 0x0C)
+        local want = b & 0xF0 | (mine and 0 or skin.PLACE_SPECIAL)
+        if b ~= want then loader.write_rom(self.env, info + 0x0C, string.char(want)) end
+        moved[id] = mine or nil
+      end
+      -- the partner's character: the rival's colours are theirs, the two can share the place
+      free[id] = apart or nil
+    end
+  end
+  self.rival_moved = moved
+  if apart then -- the rivals already on the map, and the ones the game makes again
+    for i = 0, save.OBJ_COUNT - 1 do
+      local o = self.save:object(i)
+      if o and o.active and moved[o.gfx] and not mailbox.is_ghost(o.local_id) then
+        local at = A.gSprites + mem.read8(self.save:object_addr(i) + 4) * SPRITE_BYTES + 4
+        local attr = mem.read16(at)
+        if attr >> 12 == skin.PLACE_SPECIAL then mem.write16(at, attr & 0x0FFF) end
+      end
+    end
+  end
+  return free
 end
 
 --- The partner's avatar state on the ghost: the spare graphics id takes the graphics info of the variant (bike, surf,
@@ -91,14 +137,20 @@ function Coop:_ghost_style(gfx, var, viewer, slot, look)
   if info and self.env.mem.read32(addr) ~= info then loader.write_rom(self.env, addr, string.pack("<I4", info)) end
 end
 
---- The looks (lib/skin.lua: skin tone and clothes colour): this player's own settings and what the partners say of theirs, put in force
+--- The looks (lib/skin.lua: skin tone, clothes and hair colour): this player's own settings and what the partners say of theirs, put in force
 --- in this game, and how the partners' ghosts are to be drawn (`look` on their positions). The map has the special characters' palette
 --- place for one look besides ours and, when a room for three has three different ones, their reflection's place for the other.
 ---@param pos table this player's position
 function Coop:_skin_tick(pos)
   local rules = self:_rules()
-  local own = skin.look(rules.own_skin, rules.own_clothes)
-  local function look_of(r) return r and skin.look(r.tone, r.clothes) or nil end
+  local own = self.skin:worn(rules.own_skin, rules.own_clothes, rules.own_hair, pos.gender)
+  local two = self.screen and self.screen.mixed and self:_two_palettes()
+  local function look_of(r) -- as the character their ghost is drawn as (_as_siblings)
+    if not r then return end
+    local l = self.skin:worn(r.tone, r.clothes, r.hair, self.screen and self.screen.mixed and r.gender or pos.gender)
+    if two and r.gender ~= pos.gender then l = skin.as(l, r.gender) end
+    return l
+  end
   local others, theirs = {}, nil
   local here = {} -- the partners whose ghost can be on this map, by ghost slot
   if self.trio then
@@ -114,11 +166,14 @@ function Coop:_skin_tick(pos)
     others[1] = self.remote
     theirs = look_of(self.remote)
   end
+  local apart_chars = false
+  if two then for _, r in ipairs(others) do if r.gender ~= pos.gender then apart_chars = true end end end
+  local free = two and self:_rival_places(pos.gender, apart_chars) or {}
   if #others > 0 and self.frame % M.LOOK_RECHECK == 0 then
     local ids = {}
     for i = 0, save.OBJ_COUNT - 1 do
       local o = self.save:object(i)
-      if o and o.active and o.gfx and not mailbox.is_ghost(o.local_id) then ids[#ids + 1] = o.gfx end
+      if o and o.active and o.gfx and not free[o.gfx] and not mailbox.is_ghost(o.local_id) then ids[#ids + 1] = o.gfx end
     end
     self.skin_taken = self.skin:taken(ids)
     self.skin_taken_third = self.trio and self.skin:taken(ids, skin.PLACE_THIRD) or false
@@ -509,19 +564,24 @@ M.APART_RECHECK = 6 -- frames before a "no free tile" answer is asked again (a p
 
 local HELD_KEYS = 0x2C -- struct Main's heldKeys
 local DPAD = { [0x10] = { 1, 0 }, [0x20] = { -1, 0 }, [0x40] = { 0, -1 }, [0x80] = { 0, 1 } } -- right, left, up, down
+local WALKED = { 0x40, 0x80, 0x20, 0x10 } -- of the directions held, the game walks one: up, then down, left, right
 
 --- A sprite drawn aside (both on one real tile) stands where nobody is: held towards, it lets the player through, so it cannot
 --- shut a one-tile passage or keep them off a trigger tile. Solid otherwise: a talk finds it only at the player's elevation.
+--- So does the sprite of a partner parked at a pick who waits for this player (`waits`, Coop:_waits_for_me), wherever it stands: the
+--- tile may be the only way to what is left to choose, and they cannot step aside.
+--- For a player at elevation 0 this is not enough: Coop:_ghost_lend below.
 ---@param pos table this player's position
 ---@param obj table? the live ghost object
 ---@param shown table? where the sprite is meant to stand
 ---@param r table? the partner's real position
-function Coop:_ghost_pass(pos, obj, shown, r)
+---@param waits boolean?
+function Coop:_ghost_pass(pos, obj, shown, r, waits)
   if not obj then return end
   local m = self.env.mem
   local at = self.save:object_addr(obj.id) + 0x0B
   local b, pass = m.read8(at), false
-  if shown and r and r.x == pos.x and r.y == pos.y and (shown.x ~= r.x or shown.y ~= r.y) then
+  if waits or shown and r and r.x == pos.x and r.y == pos.y and (shown.x ~= r.x or shown.y ~= r.y) then
     local keys = m.read16(A.gMain + HELD_KEYS)
     for mask, d in pairs(DPAD) do
       if keys & mask ~= 0 and obj.x == pos.x + d[1] and obj.y == pos.y + d[2] then pass = true end
@@ -531,6 +591,50 @@ function Coop:_ghost_pass(pos, obj, shown, r)
     if b & 0xF ~= M.NO_COLLISION_ELEV then m.write8(at, b | M.NO_COLLISION_ELEV) end
   elseif b & 0xF == M.NO_COLLISION_ELEV and b >> 4 ~= M.NO_COLLISION_ELEV then
     m.write8(at, (b & 0xF0) | (b >> 4)) -- the other nibble still holds the elevation it had
+  end
+end
+
+--- The game takes elevation 0 as the same as every other, 15 included (AreElevationsCompatible), so a sprite of ours marked 15
+--- (drawn aside and held towards, or a follower) still stops a player who stands at 0: moving floors, stairs, doorways, some gyms,
+--- rocks and shores. While the game would walk such a player into one (the direction it reads, with the field controls free),
+--- they are lent an elevation: the sprite's tile's (3, ordinary floor, where that tile has none). Only the current elevation,
+--- which collisions read; drawing, talk and triggers read the other nibble. It is put back to 0 once released, or when a menu or
+--- a dialog locks the controls, so a save made there holds 0. A step writes the new tile's own, except on or off a tile of 15.
+---@param pos table this player's position
+---@param ... table? the live ghost and follower objects
+function Coop:_ghost_lend(pos, ...)
+  local m, lent = self.env.mem, self.elev_lent
+  local id = self.save:player_object_id()
+  local me = self.save:object(id)
+  if not me then return end
+  if lent and (lent.group ~= pos.group or lent.map ~= pos.map) then lent, self.elev_lent = nil, nil end
+  if me.elev ~= 0 and not lent then return end
+  local at = self.save:object_addr(id) + 0x0B
+  local b, want = m.read8(at), nil
+  local keys, step = m.read16(A.gMain + HELD_KEYS), nil
+  for _, mask in ipairs(WALKED) do
+    if keys & mask ~= 0 then step = DPAD[mask]; break end
+  end
+  if step and m.read8(A.sLockFieldControls) ~= 0 then step = nil end -- a menu, a dialog, a save: the D-pad walks nobody
+  for i = 1, step and select("#", ...) or 0 do
+    local o = select(i, ...)
+    if o and o.x == me.x + step[1] and o.y == me.y + step[2]
+      and m.read8(self.save:object_addr(o.id) + 0x0B) & 0xF == M.NO_COLLISION_ELEV then
+      local e = follow.elevation(m, o.x, o.y)
+      want = (e == 0 or e == M.NO_COLLISION_ELEV) and M.FLOOR_ELEV or e
+    end
+  end
+  if lent and (lent.x ~= me.x or lent.y ~= me.y) then -- stepped
+    local kept = follow.elevation(m, me.x, me.y) == M.NO_COLLISION_ELEV
+      or follow.elevation(m, lent.x, lent.y) == M.NO_COLLISION_ELEV
+    if kept and b & 0xF == lent.elev then m.write8(at, b & 0xF0) end
+    self.elev_lent = nil
+  elseif want then
+    if b & 0xF ~= want then m.write8(at, (b & 0xF0) | want) end
+    self.elev_lent = { group = pos.group, map = pos.map, x = me.x, y = me.y, elev = want }
+  elseif lent then
+    if b & 0xF == lent.elev then m.write8(at, b & 0xF0) end
+    self.elev_lent = nil
   end
 end
 

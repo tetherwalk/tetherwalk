@@ -89,4 +89,69 @@ function T.a_refused_entry_is_never_offered_and_closes_the_older_ones_of_another
   assert(#again:ids(p) == 2, "kept in the index")
 end
 
+local function rec(id)
+  for _, r in ipairs(require("data.roms")) do if r.id == id then return r end end
+  error("no record " .. id)
+end
+
+local function changed(file)
+  return function(path)
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local s = f:read("a")
+    f:close()
+    return path:sub(-#file) == file and s .. "-- another version\n" or s
+  end
+end
+
+function T.the_compatibility_key_is_one_for_every_language_of_a_game()
+  assert(build.family(rec("bpre")) == "BPR" and build.family(rec("bprs")) == "BPR" and build.family(rec("bpge")) == "BPG")
+  assert(build.family(rec("bpee")) == "BPE" and build.family(rec("rr41")) == nil and build.family(nil) == nil)
+  local sel = require("lib.romselect")
+  local was = sel.current
+  sel.current = nil -- no record given means the ROM being run, and a test before this one may have left its own
+  local none = build.compat_key(nil)
+  sel.current = was
+  assert(build.compat_key(rec("rr41")) == nil and none == nil, "a hack has one language")
+  local en = build.compat_key(rec("bpre"))
+  assert(en:match("^BPR%.%x+%.%x+%.%d+$") and #en == 3 + 1 + 16 + 1 + 8 + 1 + #tostring(build.SAVE_LAYOUT), en)
+  for _, id in ipairs({ "bprs", "bprf", "bprd", "bpri", "bpre1" }) do assert(build.compat_key(rec(id)) == en, id) end
+  assert(build.compat_key(rec("bpes")) == build.compat_key(rec("bpee")))
+  assert(build.compat_key(rec("bpge")) ~= en and build.compat_key(rec("bpee")) ~= en, "another game")
+  assert(build.compat_key(rec("bpee")) ~= build.compat_key(rec("bpge")))
+end
+
+-- another version of the app is another key, whichever file moved: shared code, the stub (patches/), data one language reads
+function T.the_compatibility_key_changes_with_any_file_of_the_family()
+  local en = build.compat_key(rec("bpre"))
+  for _, f in ipairs({ "lib/coop.lua", "data/bpre/stub.lua", "data/bprs/stub.lua", "data/bpri/onetime.lua",
+    "data/bprf/pairs.lua", "data/bprs/scriptranges.lua", "data/roms.lua" }) do
+    assert(build.compat_key(rec("bprs"), build.ROOT, changed(f)) ~= en, f)
+  end
+  assert(build.compat_key(rec("bprs"), build.ROOT, changed("data/bpgs/onetime.lua")) == en, "another game's data")
+  assert(build.compat_key(rec("bprs"), build.ROOT, changed("data/bpre/pinned.lua")) == en, "read by the tools alone")
+  assert(build.compat_key(rec("bprs"), build.ROOT, changed("data/text/es.lua")) == en, "texts never decide")
+end
+
+-- most per-ROM tables are asked for through pcall(require, "data.x"), and the key has to see them too
+function T.the_compatibility_key_counts_the_tables_asked_for_with_pcall()
+  local en = build.compat_key(rec("bpre"))
+  for _, f in ipairs({ "data/bprs/tweaks.lua", "data/bprs/statics.lua", "data/bprs/trainer_cats.lua", "data/bprs/scriptops.lua",
+    "data/bprs/sibs.lua", "data/bpre/startertexts.lua", "data/bprs/tune.lua" }) do
+    assert(build.compat_key(rec("bprs"), build.ROOT, changed(f)) ~= en, f)
+  end
+end
+
+function T.the_compatibility_key_leaves_the_mailbox_address_out()
+  local mailbox = require("lib.mailbox")
+  local en, addr = build.compat_key(rec("bpre")), mailbox.ADDR
+  mailbox.ADDR = (addr or 0) + 4
+  build.compat = nil
+  local moved = build.compat_key(rec("bpre"))
+  mailbox.ADDR = addr
+  build.compat = nil
+  assert(moved == en)
+  assert(en:find("." .. build.mailbox_hash() .. ".", 1, true))
+end
+
 return T

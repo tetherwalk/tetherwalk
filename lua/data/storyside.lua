@@ -1,0 +1,27 @@
+return {
+  code = 0x200000,
+  sites = {
+    { name = "ScrCmd_checkplayergender", at = 0x0809B892, hw = 0x7A00, before = 6, after = 10, hash = 0xEA474B21, nth = 1, count = 1 },
+    { name = "ExpandPlaceholder_RivalName", at = 0x08009082, hw = 0x7A00, before = 6, after = 10, hash = 0x4A6EDE69, nth = 2, count = 2 },
+    { name = "GetRivalSonDaughterString", at = 0x08138B4E, hw = 0x7A00, before = 6, after = 10, hash = 0x22788A1B, nth = 2, count = 2 },
+    { name = "GameClear", at = 0x08137796, hw = 0x7A00, before = 16, after = 10, hash = 0x6C8DD02B, nth = 1, count = 1 },
+    { name = "CB_ExitFlyMap", at = 0x08124E88, hw = 0x7A00, before = 16, after = 10, hash = 0xCE407E48, nth = 1, count = 1 },
+    { name = "PlayerPC_TurnOff", at = 0x0816B15A, hw = 0x7A00, before = 16, after = 10, hash = 0x0E9544DE, nth = 1, count = 1 },
+    { name = "CheckForPlayersHouseNews", at = 0x080F0052, hw = 0x7A00, before = 16, after = 10, hash = 0x1E27F00F, nth = 1, count = 1 },
+    { name = "GetMomOrDadStringForTVMessage", at = 0x080F00B6, hw = 0x7A00, before = 16, after = 10, hash = 0x4E543DAD, nth = 1, count = 1 },
+    { name = "MatchCall_GetEnabled_Rival", at = 0x081D169E, hw = 0x7A09, before = 10, after = 10, hash = 0xFCC7397D, nth = 1, count = 1 },
+  },
+  own_maps = {
+    [6672] = true,
+    [6673] = true,
+    [6677] = true,
+    [6680] = true,
+    [6689] = true,
+    [6686] = true,
+    [2308] = true,
+    [1283] = true,
+    [1538] = true,
+    [6428] = true,
+    [6666] = true,
+  },
+}

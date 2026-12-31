@@ -24,6 +24,9 @@ const ROWS = {
 // COOP_SHOTS=<dir> (the preview, never committed): these rows write one picture of each game mid-scene as <dir>/case-<name>-<tag>-<A|B>.png
 const SHOT_ROWS = { SlateportCity_Harbor_EventScript_CaptStern: 'slateport-harbor', MossdeepCity_SpaceCenter_2F_EventScript_Steven: 'mossdeep-space-center',
   SevenIsland_EventScript_SwordsDanceTutor: 'seven-island' };
+// the rows played only to their first talk, by the flag that talk sets: Steven's one-time flag comes after a later talk, whose
+// choice of three Pokemon and battle this scenario does not play (steven-second-talk does)
+const FIRST_TALK = { MossdeepCity_SpaceCenter_2F_EventScript_Steven: 0xCD };
 // the rows that must change map while the scene runs (a warp inside it)
 const WARPS = { OneIsland_Harbor_EventScript_PlayerEnterHarborFirstTime: 1, PetalburgCity_EventScript_WalkToWallyHouse: 1 };
 
@@ -91,7 +94,7 @@ export default async function (t, states) {
     if (netKey !== '0' && !NETS[netKey]) continue;
     const seen = {};
     const out = await runCase({
-      g, row, plan: planRow(g, row), order: ORDERS[0], netKey, states,
+      g, row, plan: planRow(g, row, { done: FIRST_TALK[label] }), order: ORDERS[0], netKey, states,
       setup: async (d) => {
         await d.A.lua(behindLua); await d.B.lua(behindLua); await d.A.lua(drawnLua); await d.B.lua(drawnLua);
         if (process.env.COOP_SHOTS && SHOT_ROWS[label] && netKey === '0') {

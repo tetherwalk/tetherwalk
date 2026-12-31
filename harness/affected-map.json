@@ -10,6 +10,7 @@
   "art",
   "bubble",
   "build",
+  "cage",
   "cfru",
   "cfru_unstall",
   "challenge",
@@ -63,13 +64,17 @@
   "runrec",
   "save",
   "screen",
+  "scriptpos",
   "selftest",
   "sha256",
   "sibtext",
   "skin",
   "solo",
+  "sound_guard",
   "story",
+  "story_side",
   "strings",
+  "title",
   "together",
   "trade",
   "tune",
@@ -98,7 +103,8 @@
     "pair",
     "partner",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "achievement-game-stats": {
@@ -109,7 +115,8 @@
    ],
    "lua": [
     "achieve",
-    "rom"
+    "rom",
+    "title"
    ]
   },
   "achievement-save-facts": {
@@ -135,7 +142,8 @@
     "pair",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "ai-baseline": {
@@ -152,6 +160,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -184,6 +193,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -203,6 +213,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -243,6 +254,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -262,6 +274,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -293,7 +306,8 @@
     "screen",
     "sha256",
     "story",
-    "strings"
+    "strings",
+    "title"
    ]
   },
   "balance-exp-vs-solo": {
@@ -355,6 +369,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -416,6 +431,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -480,6 +496,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -520,6 +537,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -559,8 +577,105 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
+   ]
+  },
+  "bought-again-pokemon": {
+   "files": [
+    "harness/lib/gift-once.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/bought-again-pokemon.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "coop",
+    "gifts",
+    "invite",
+    "names",
+    "pair",
+    "partner",
+    "rom",
+    "screen",
+    "sha256",
+    "story",
+    "title"
+   ]
+  },
+  "briney-boat-between-players": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/all-fainted-no-battle.mjs",
+    "harness/scenarios/briney-boat-between-players.mjs",
+    "harness/scenarios/pair-battle-levelup.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/pair-last-mon-choice.mjs",
+    "harness/scenarios/wild-exp-money-settings.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "tune",
+    "tweaks",
+    "watch"
    ]
   },
   "busy-icon": {
@@ -616,9 +731,120 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
+   ]
+  },
+  "cable-car-between-players": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/cable-car-between-players.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "cage-match": {
+   "files": [
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/cage-match.mjs",
+    "harness/scenarios/final-duel-link-battle.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "harness/scenarios/soul-link-pair-catch.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "harness/scenarios/wild-pair-catch-one-rule.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "cage",
+    "challenge",
+    "coop",
+    "duel",
+    "follow",
+    "gamerules",
+    "gifts",
+    "invite",
+    "json",
+    "loader",
+    "mailbox",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "tune"
    ]
   },
   "cfru-ai-lever": {
@@ -643,8 +869,69 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
+   ]
+  },
+  "champion-two-starters": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/champion-two-starters.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "tune",
+    "watch"
    ]
   },
   "cheat-mode-activation": {
@@ -681,6 +968,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -726,6 +1014,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -776,6 +1065,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -835,10 +1125,12 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
-    "tweaks"
+    "tweaks",
+    "watch"
    ]
   },
   "cinnabar-pair-doors": {
@@ -891,6 +1183,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -916,7 +1209,8 @@
     "pair",
     "partner",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "connection-awkward": {
@@ -987,6 +1281,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -1060,6 +1355,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -1117,6 +1413,72 @@
     "screen",
     "sha256",
     "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "continue-from-my-game": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/chain.mjs",
+    "harness/lib/continue-bench.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/fresh-states.mjs",
+    "harness/lib/gift-once.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/continue-from-my-game.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/reset-without-saving.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -1162,8 +1524,10 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "continue-solo-sav": {
@@ -1208,8 +1572,10 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "convenience-features": {
@@ -1251,6 +1617,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -1298,6 +1665,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -1335,6 +1703,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -1355,6 +1724,7 @@
     "rom",
     "save",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -1409,6 +1779,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -1453,6 +1824,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -1510,6 +1882,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -1570,6 +1943,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -1606,6 +1980,7 @@
     "rules",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -1639,6 +2014,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -1664,6 +2040,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -1691,6 +2068,7 @@
     "randomizer",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -1752,6 +2130,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -1780,6 +2159,7 @@
     "pair",
     "rom",
     "sha256",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -1809,6 +2189,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "watch"
    ]
@@ -1846,6 +2227,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -1883,6 +2265,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -1920,6 +2303,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -1964,6 +2348,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -2006,8 +2391,76 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
+   ]
+  },
+  "emerald-own-character": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/chain.mjs",
+    "harness/lib/continue-bench.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/fresh-states.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/sendout.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/emerald-own-character.mjs",
+    "harness/scenarios/first-rival-battle.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/reset-without-saving.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "harness/scenarios/starters-in-parallel.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "ending-joint-save": {
@@ -2066,6 +2519,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -2105,6 +2559,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -2170,6 +2625,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -2193,6 +2649,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -2216,6 +2673,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -2250,6 +2708,7 @@
     "rules",
     "solo",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -2283,6 +2742,7 @@
     "rules",
     "solo",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -2309,6 +2769,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -2344,6 +2805,7 @@
     "rules",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -2371,6 +2833,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -2408,6 +2871,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade"
    ]
@@ -2434,7 +2898,65 @@
     "names",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
+   ]
+  },
+  "field-cut-back": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/field-cut-back.mjs",
+    "harness/scenarios/npc-sync-walkers.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "field-cut-far": {
@@ -2462,7 +2984,8 @@
     "rom",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "field-move-partner-steps": {
@@ -2497,6 +3020,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -2523,7 +3047,9 @@
     "npcs",
     "pair",
     "rom",
-    "sha256"
+    "screen",
+    "sha256",
+    "title"
    ]
   },
   "field-pick-partner-reset": {
@@ -2563,6 +3089,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -2619,6 +3146,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -2679,6 +3207,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -2723,6 +3252,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -2752,7 +3282,8 @@
     "partner",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "final-duel-settings": {
@@ -2801,6 +3332,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -2837,6 +3369,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -2872,6 +3405,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -2909,6 +3443,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -2941,6 +3476,40 @@
     "screen",
     "sha256",
     "story",
+    "title",
+    "together"
+   ]
+  },
+  "frlg-fossil-behind-trainer": {
+   "files": [
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/frlg-dojo-pick.mjs",
+    "harness/scenarios/frlg-fossil-behind-trainer.mjs",
+    "harness/scenarios/frlg-starters-pick.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "coop",
+    "follow",
+    "invite",
+    "names",
+    "pair",
+    "partner",
+    "rivalline",
+    "rom",
+    "screen",
+    "sha256",
+    "story",
+    "title",
     "together"
    ]
   },
@@ -2973,6 +3542,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3003,6 +3573,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "tweaks"
    ]
   },
@@ -3036,6 +3607,7 @@
     "screen",
     "sha256",
     "strings",
+    "title",
     "trade"
    ]
   },
@@ -3070,6 +3642,7 @@
     "screen",
     "sha256",
     "strings",
+    "title",
     "trade"
    ]
   },
@@ -3101,7 +3674,27 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
+   ]
+  },
+  "frlg-national-dex-first-story": {
+   "files": [
+    "harness/lib/invariants.mjs",
+    "harness/lib/patch.mjs",
+    "harness/scenarios/frlg-national-dex-first-story.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "coop",
+    "gamerules",
+    "pair",
+    "rom",
+    "rules",
+    "save",
+    "story",
+    "title"
    ]
   },
   "frlg-pick-host-quits": {
@@ -3133,6 +3726,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3180,8 +3774,10 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "frlg-quest-log-recap-continue": {
@@ -3224,6 +3820,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -3267,6 +3864,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -3308,6 +3906,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -3340,6 +3939,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3373,6 +3973,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3406,7 +4007,44 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
+   ]
+  },
+  "frlg-two-languages": {
+   "files": [
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/frlg-starters-pick.mjs",
+    "harness/scenarios/frlg-story-after-starters.mjs",
+    "harness/scenarios/frlg-two-languages.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "coop",
+    "follow",
+    "invite",
+    "names",
+    "pair",
+    "partner",
+    "rivalline",
+    "rom",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "watch"
    ]
   },
   "game-slot-hack-config": {
@@ -3438,7 +4076,8 @@
     "runrec",
     "save",
     "sha256",
-    "solo"
+    "solo",
+    "title"
    ]
   },
   "ghost-across-map-connection": {
@@ -3470,6 +4109,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3503,6 +4143,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3537,6 +4178,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3561,7 +4203,8 @@
     "pair",
     "partner",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "ghost-mirrors-partner": {
@@ -3588,7 +4231,8 @@
     "partner",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "ghost-only-in-shown-game": {
@@ -3621,6 +4265,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -3674,6 +4319,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -3710,6 +4356,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -3739,7 +4386,8 @@
     "rom",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "guest-save-message": {
@@ -3775,8 +4423,56 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
+   ]
+  },
+  "gym-jump": {
+   "files": [
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/gym-jump.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/leash-doors.mjs",
+    "harness/scenarios/leash-map-change-no-warp.mjs",
+    "harness/scenarios/leash-radius-stop.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "challenge",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "follow",
+    "gifts",
+    "invite",
+    "leash",
+    "mailbox",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "rom",
+    "save",
+    "screen",
+    "sha256",
+    "solo",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "tune"
    ]
   },
   "hack-difficulty-follows-host": {
@@ -3801,7 +4497,8 @@
     "pair",
     "randomizer",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "hack-randomizer-trainer-id": {
@@ -3826,7 +4523,8 @@
     "pair",
     "randomizer",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "hang-replay-trace": {
@@ -3848,6 +4546,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -3872,7 +4571,8 @@
     "names",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "host-app-dies-mid-gift": {
@@ -3943,6 +4643,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -3972,7 +4673,8 @@
     "partner",
     "rom",
     "rules",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "individual-story-reunite": {
@@ -4011,6 +4713,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -4070,6 +4773,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -4100,6 +4804,7 @@
     "screen",
     "sha256",
     "strings",
+    "title",
     "trade"
    ]
   },
@@ -4134,6 +4839,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -4178,6 +4884,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -4214,6 +4921,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -4251,6 +4959,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -4280,6 +4989,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "watch"
    ]
   },
@@ -4317,6 +5027,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -4380,6 +5091,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -4407,7 +5119,8 @@
     "pair",
     "rom",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "later-rival-battle": {
@@ -4442,6 +5155,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4496,6 +5210,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -4503,6 +5218,7 @@
   },
   "leader-tm-every-gym": {
    "files": [
+    "harness/lib/msg.mjs",
     "harness/lib/patch.mjs",
     "harness/lib/record-bc.mjs",
     "harness/lib/tlsroom.mjs",
@@ -4529,7 +5245,8 @@
     "save",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "leader-tm-partner-left": {
@@ -4558,7 +5275,214 @@
     "rom",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
+   ]
+  },
+  "league-title-alone": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/all-fainted-no-battle.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/league-title-alone.mjs",
+    "harness/scenarios/pair-battle-levelup.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/pair-last-mon-choice.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "harness/scenarios/trio-save-cut-reset.mjs",
+    "harness/scenarios/wild-exp-money-settings.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "tune",
+    "tweaks",
+    "watch"
+   ]
+  },
+  "league-whiteout-cut": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/all-fainted-no-battle.mjs",
+    "harness/scenarios/league-whiteout-cut.mjs",
+    "harness/scenarios/pair-battle-levelup.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/pair-last-mon-choice.mjs",
+    "harness/scenarios/wild-exp-money-settings.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "tune",
+    "tweaks",
+    "watch"
+   ]
+  },
+  "league-whiteout-restart": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/all-fainted-no-battle.mjs",
+    "harness/scenarios/league-whiteout-restart.mjs",
+    "harness/scenarios/pair-battle-levelup.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/pair-last-mon-choice.mjs",
+    "harness/scenarios/wild-exp-money-settings.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "tune",
+    "tweaks",
+    "watch"
    ]
   },
   "leash-bicycle": {
@@ -4590,6 +5514,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4624,6 +5549,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4657,6 +5583,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4690,6 +5617,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4722,6 +5650,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4755,6 +5684,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4789,6 +5719,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4822,6 +5753,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4854,6 +5786,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4888,6 +5821,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -4923,6 +5857,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4956,6 +5891,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -4990,6 +5926,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -5023,6 +5960,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5056,6 +5994,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -5089,6 +6028,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5121,6 +6061,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5152,6 +6093,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5184,6 +6126,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5217,6 +6160,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5250,6 +6194,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5283,6 +6228,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -5320,6 +6266,7 @@
     "sha256",
     "story",
     "strings",
+    "title",
     "together",
     "trade"
    ]
@@ -5351,7 +6298,8 @@
     "rules",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "level-cap-exp-realistic": {
@@ -5389,6 +6337,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -5418,7 +6367,8 @@
     "pair",
     "partner",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "load-before-starter": {
@@ -5458,6 +6408,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -5516,9 +6467,71 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
+    "watch"
+   ]
+  },
+  "lost-scene-gifts": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/lost-scene-gifts.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/reset-without-saving.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
     "watch"
    ]
   },
@@ -5557,6 +6570,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -5611,9 +6625,44 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
+   ]
+  },
+  "mega-evolution-each-player-pair-battle": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/mega-evolution-each-player-pair-battle.mjs",
+    "harness/scenarios/mega-evolution-pair-battle.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "screen",
+    "sha256",
+    "title",
+    "together",
+    "tune"
    ]
   },
   "mega-evolution-pair-battle": {
@@ -5644,6 +6693,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -5680,6 +6730,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -5738,6 +6789,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -5794,6 +6846,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -5833,6 +6886,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -5883,6 +6937,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -5931,8 +6986,10 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "modified-selftest-passes": {
@@ -5955,11 +7012,13 @@
     "names",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "modified-selftest-trips": {
    "files": [
+    "harness/lib/msg.mjs",
     "harness/lib/patch.mjs",
     "harness/lib/record-bc.mjs",
     "harness/lib/tlsroom.mjs",
@@ -5982,7 +7041,8 @@
     "pair",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "museum-second-grunt-after-level-up": {
@@ -6042,6 +7102,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -6088,8 +7149,69 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
+   ]
+  },
+  "no-held-items": {
+   "files": [
+    "harness/lib/chain.mjs",
+    "harness/lib/continue-bench.mjs",
+    "harness/lib/fresh-states.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/no-held-items.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/reset-without-saving.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "harness/scenarios/soul-link-pair-catch.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "harness/scenarios/wild-pair-catch-one-rule.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-lib.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "challenge",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "json",
+    "mailbox",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "strings",
+    "title",
+    "together",
+    "trade",
+    "tune",
+    "watch"
    ]
   },
   "notices-longest": {
@@ -6139,7 +7261,8 @@
     "rom",
     "save",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "npc-each-reads-own": {
@@ -6193,9 +7316,38 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
+   ]
+  },
+  "npc-placed-walker-route": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/npc-placed-walker-route.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "checkpoint",
+    "coop",
+    "invite",
+    "mailbox",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "rom",
+    "sha256",
+    "title"
    ]
   },
   "npc-ring-commands": {
@@ -6223,7 +7375,8 @@
     "pair",
     "partner",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "npc-sync-busy-maps": {
@@ -6249,7 +7402,8 @@
     "npcs",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "npc-sync-gaps-measured": {
@@ -6279,7 +7433,8 @@
     "rom",
     "save",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "npc-sync-skips-followers": {
@@ -6306,7 +7461,8 @@
     "pair",
     "rom",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "npc-sync-talk": {
@@ -6333,7 +7489,8 @@
     "partner",
     "rom",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "npc-sync-walkers": {
@@ -6357,7 +7514,8 @@
     "npcs",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "nuzlocke-lesson": {
@@ -6396,6 +7554,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -6436,6 +7595,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -6465,7 +7625,8 @@
     "partner",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "old-checkpoint-hacks": {
@@ -6506,6 +7667,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -6547,6 +7709,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -6589,6 +7752,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -6636,6 +7800,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -6683,6 +7848,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -6745,6 +7911,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -6791,8 +7958,10 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "opposing-mega-pair-battle": {
@@ -6823,6 +7992,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -6864,6 +8034,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "trade",
     "tune",
@@ -6901,6 +8072,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -6942,8 +8114,42 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
+    "tune"
+   ]
+  },
+  "pair-battle-acting-trainer": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/pair-battle-acting-trainer.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "screen",
+    "sha256",
+    "title",
+    "together",
     "tune"
    ]
   },
@@ -6997,6 +8203,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7026,6 +8233,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together"
    ]
   },
@@ -7081,6 +8289,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7136,6 +8345,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7191,6 +8401,63 @@
     "screen",
     "sha256",
     "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "pair-battle-drop-way-back": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/pair-battle-drop-way-back.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7249,10 +8516,48 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
     "watch"
+   ]
+  },
+  "pair-battle-empty-side": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/pair-battle-empty-side.mjs",
+    "harness/scenarios/pair-battle-revive.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "save",
+    "screen",
+    "sha256",
+    "title",
+    "together",
+    "tune"
    ]
   },
   "pair-battle-entry": {
@@ -7288,6 +8593,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7323,6 +8629,40 @@
     "screen",
     "sha256",
     "solo",
+    "title",
+    "together",
+    "tune"
+   ]
+  },
+  "pair-battle-foe-out": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/pair-battle-foe-out.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "screen",
+    "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7377,6 +8717,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7414,6 +8755,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7450,6 +8792,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7476,7 +8819,41 @@
     "pair",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
+   ]
+  },
+  "pair-battle-last-falls": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/pair-battle-last-falls.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "screen",
+    "sha256",
+    "title",
+    "together",
+    "tune"
    ]
   },
   "pair-battle-leader-still-reading": {
@@ -7529,6 +8906,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7562,6 +8940,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7600,9 +8979,44 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
+   ]
+  },
+  "pair-battle-long-names": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/pair-battle-long-names.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "challenge",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "screen",
+    "sha256",
+    "title",
+    "together",
+    "tune"
    ]
   },
   "pair-battle-merged-trainers": {
@@ -7655,9 +9069,55 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
+   ]
+  },
+  "pair-battle-partner-lent": {
+   "files": [
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/all-fainted-no-battle.mjs",
+    "harness/scenarios/pair-battle-levelup.mjs",
+    "harness/scenarios/pair-battle-partner-lent.mjs",
+    "harness/scenarios/pair-battle-revive.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/pair-last-mon-choice.mjs",
+    "harness/scenarios/wild-exp-money-settings.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "gamerules",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "title",
+    "together",
+    "tune",
+    "tweaks"
    ]
   },
   "pair-battle-partner-notices": {
@@ -7692,6 +9152,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7746,6 +9207,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7779,6 +9241,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7836,6 +9299,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -7896,13 +9360,48 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
    ]
   },
+  "pair-battle-revive": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/pair-battle-revive.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "screen",
+    "sha256",
+    "title",
+    "together",
+    "tune"
+   ]
+  },
   "pair-battle-same-switch": {
    "files": [
+    "harness/lib/msg.mjs",
     "harness/lib/patch.mjs",
     "harness/lib/record-bc.mjs",
     "harness/lib/tlsroom.mjs",
@@ -7929,6 +9428,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7960,6 +9460,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -7992,6 +9493,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -8046,6 +9548,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -8102,6 +9605,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -8134,7 +9638,8 @@
     "save",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "pair-config-digest": {
@@ -8171,6 +9676,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "tune"
    ]
@@ -8220,6 +9726,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -8265,6 +9772,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -8297,6 +9805,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "trade"
    ]
   },
@@ -8328,6 +9837,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "trade"
    ]
   },
@@ -8365,6 +9875,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -8404,6 +9915,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -8441,6 +9953,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -8482,6 +9995,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -8513,6 +10027,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "trade"
    ]
   },
@@ -8546,6 +10061,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "trade"
    ]
   },
@@ -8579,6 +10095,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -8633,6 +10150,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -8676,6 +10194,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -8744,6 +10263,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -8784,6 +10304,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -8821,6 +10342,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -8846,7 +10368,8 @@
     "pair",
     "partner",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "partner-avatar-state": {
@@ -8872,7 +10395,8 @@
     "partner",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "partner-bubbles": {
@@ -8931,6 +10455,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -8961,7 +10486,8 @@
     "partner",
     "rom",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "partner-ghost-single-object": {
@@ -8988,6 +10514,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "watch"
    ]
@@ -9015,7 +10542,63 @@
     "partner",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
+   ]
+  },
+  "partner-new-looks": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/partner-new-looks.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "coop",
+    "invite",
+    "names",
+    "pair",
+    "partner",
+    "rom",
+    "save",
+    "screen",
+    "sha256",
+    "skin",
+    "title"
+   ]
+  },
+  "partner-one-way-out": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/partner-one-way-out.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "invite",
+    "names",
+    "pair",
+    "partner",
+    "rom",
+    "screen",
+    "sha256",
+    "title"
    ]
   },
   "partner-other-build": {
@@ -9056,6 +10639,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -9091,6 +10675,7 @@
     "screen",
     "sha256",
     "skin",
+    "title",
     "together",
     "tune"
    ]
@@ -9133,6 +10718,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -9197,6 +10783,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -9240,6 +10827,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -9281,6 +10869,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -9322,6 +10911,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -9363,8 +10953,121 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
+   ]
+  },
+  "petalburg-gym-counter": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/petalburg-gym-counter.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "petalburg-gym-rooms": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/petalburg-gym-rooms.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "play-alone-relay-unreachable": {
@@ -9390,7 +11093,8 @@
     "pair",
     "rom",
     "sha256",
-    "solo"
+    "solo",
+    "title"
    ]
   },
   "play-alone-seed-game": {
@@ -9427,6 +11131,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -9472,6 +11177,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -9542,6 +11248,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -9577,6 +11284,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "trade"
    ]
   },
@@ -9615,6 +11323,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -9655,6 +11364,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -9698,6 +11408,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -9736,6 +11447,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -9770,6 +11482,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "together",
     "tweaks"
    ]
@@ -9808,6 +11521,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "tweaks"
    ]
   },
@@ -9840,6 +11554,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -9871,6 +11586,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -9901,6 +11617,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -9933,6 +11650,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -9967,6 +11685,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "trade",
     "tweaks"
    ]
@@ -9999,6 +11718,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -10031,6 +11751,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -10090,6 +11811,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -10131,6 +11853,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -10164,6 +11887,7 @@
     "rules",
     "save",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -10207,6 +11931,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -10248,6 +11973,7 @@
     "solo",
     "story",
     "strings",
+    "title",
     "together",
     "trade"
    ]
@@ -10290,6 +12016,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -10328,6 +12055,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -10370,12 +12098,14 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
   },
   "reopen-at-once": {
    "files": [
+    "harness/lib/msg.mjs",
     "harness/lib/patch.mjs",
     "harness/lib/record-bc.mjs",
     "harness/lib/tlsroom.mjs",
@@ -10398,6 +12128,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together"
    ]
   },
@@ -10465,6 +12196,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -10530,6 +12262,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -10595,6 +12328,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -10660,6 +12394,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -10725,6 +12460,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -10764,6 +12500,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -10827,6 +12564,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -10865,6 +12603,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -10894,7 +12633,8 @@
     "save",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "roamer-pair": {
@@ -10922,7 +12662,8 @@
     "rom",
     "save",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "rock-smash-left-script": {
@@ -10980,6 +12721,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -10995,7 +12737,8 @@
    "lua": [
     "again",
     "coop",
-    "rom"
+    "rom",
+    "title"
    ]
   },
   "room-cut-trade": {
@@ -11029,6 +12772,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -11089,6 +12833,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -11151,6 +12896,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -11199,6 +12945,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -11250,6 +12997,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -11284,7 +13032,8 @@
     "rom",
     "romselect",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "rr41-boss-arena": {
@@ -11306,8 +13055,40 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
+   ]
+  },
+  "rr41-clair-pair": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/rr41-clair-pair.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "achieve",
+    "again",
+    "coop",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "rom",
+    "runrec",
+    "save",
+    "screen",
+    "sha256",
+    "title",
+    "together"
    ]
   },
   "rr41-difficulty-modes": {
@@ -11332,7 +13113,8 @@
     "names",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "rr41-exp-share": {
@@ -11359,7 +13141,8 @@
     "partner",
     "reserve",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "rr41-follower-per-player": {
@@ -11385,7 +13168,59 @@
     "rom",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
+   ]
+  },
+  "rr41-gym-second-team": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/rr41-gym-second-team.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "coop",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "rom",
+    "screen",
+    "sha256",
+    "title"
+   ]
+  },
+  "rr41-idle-trigger": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/rr41-idle-trigger.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "rom",
+    "screen",
+    "sha256",
+    "title"
    ]
   },
   "rr41-items-wild-only": {
@@ -11410,7 +13245,35 @@
     "pair",
     "rom",
     "rules",
-    "sha256"
+    "sha256",
+    "title"
+   ]
+  },
+  "rr41-lance-again": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/rr41-lance-again.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "coop",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "rom",
+    "screen",
+    "sha256",
+    "story",
+    "title"
    ]
   },
   "rr41-off-here": {
@@ -11438,6 +13301,7 @@
     "rom",
     "rules",
     "sha256",
+    "title",
     "tweaks"
    ]
   },
@@ -11476,6 +13340,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -11511,6 +13376,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -11521,6 +13387,7 @@
     "harness/lib/tlsroom.mjs",
     "harness/lib/way-out.mjs",
     "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/randomizer-scaled-wild.mjs",
     "harness/scenarios/rr41-randomizer-routes.mjs",
     "harness/scenarios/shared-hm-tm-key-items.mjs",
     "harness/scenarios/wild-pair-battle.mjs",
@@ -11536,6 +13403,7 @@
    "lua": [
     "again",
     "aiplus_hook",
+    "cfru",
     "coop",
     "follow",
     "gamerules",
@@ -11554,6 +13422,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -11587,6 +13456,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -11632,6 +13502,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -11660,7 +13531,8 @@
     "pair",
     "rom",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "rr41-starters-region-follows-host": {
@@ -11691,6 +13563,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -11716,7 +13589,8 @@
     "names",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "rr41-starters-same-rival": {
@@ -11751,6 +13625,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "watch"
    ]
@@ -11785,7 +13660,8 @@
     "rom",
     "romselect",
     "save",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "rr41-trio-followers": {
@@ -11813,6 +13689,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "trade"
    ]
@@ -11844,7 +13721,8 @@
     "rules",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "rules-change-battles": {
@@ -11883,6 +13761,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -11928,6 +13807,7 @@
     "screen",
     "sha256",
     "solo",
+    "title",
     "together",
     "tune"
    ]
@@ -11969,6 +13849,7 @@
     "screen",
     "sha256",
     "solo",
+    "title",
     "together",
     "tune"
    ]
@@ -11996,7 +13877,8 @@
     "rom",
     "save",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "save-after-load": {
@@ -12036,6 +13918,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -12072,6 +13955,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -12128,6 +14012,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tweaks",
@@ -12169,6 +14054,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -12196,7 +14082,8 @@
     "pair",
     "rom",
     "sha256",
-    "solo"
+    "solo",
+    "title"
    ]
   },
   "save-past-checkpoint-continue": {
@@ -12240,8 +14127,10 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "save-power-cut": {
@@ -12288,6 +14177,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -12331,6 +14221,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -12369,6 +14260,84 @@
     "sha256",
     "solo",
     "story",
+    "title",
+    "together",
+    "trade"
+   ]
+  },
+  "scene-fast-forward": {
+   "files": [
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/scene-fast-forward.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "checkpoint",
+    "coop",
+    "extras",
+    "flagpolicy",
+    "follow",
+    "invite",
+    "names",
+    "pair",
+    "rom",
+    "save",
+    "screen",
+    "sha256",
+    "solo",
+    "story",
+    "title"
+   ]
+  },
+  "scene-map-left": {
+   "files": [
+    "harness/lib/fresh-states.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/duel-reset.mjs",
+    "harness/scenarios/final-duel-link-battle.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/reset-without-saving.mjs",
+    "harness/scenarios/scene-map-left.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "challenge",
+    "coop",
+    "duel",
+    "follow",
+    "gifts",
+    "invite",
+    "loader",
+    "mailbox",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "rom",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
     "together",
     "trade"
    ]
@@ -12423,6 +14392,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -12453,6 +14423,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together"
    ]
   },
@@ -12506,6 +14477,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -12544,6 +14516,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -12595,6 +14568,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -12636,6 +14610,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -12669,7 +14644,8 @@
     "rom",
     "save",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "shared-gift-pokemon": {
@@ -12708,6 +14684,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -12736,7 +14713,8 @@
     "rom",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "shared-scene-after-battle": {
@@ -12772,6 +14750,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -12831,6 +14810,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -12889,6 +14869,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -12953,6 +14934,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -12988,7 +14970,8 @@
     "save",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "ship-door-shared": {
@@ -13041,6 +15024,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -13098,6 +15082,7 @@
     "sha256",
     "sibtext",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -13156,6 +15141,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -13225,6 +15211,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -13268,6 +15255,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -13308,6 +15296,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -13380,6 +15369,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -13446,9 +15436,66 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
+    "watch"
+   ]
+  },
+  "space-center-stairs": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/space-center-stairs.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
     "watch"
    ]
   },
@@ -13487,6 +15534,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -13530,6 +15578,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -13565,6 +15614,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -13598,6 +15648,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -13628,6 +15679,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -13666,6 +15718,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -13720,6 +15773,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -13756,7 +15810,8 @@
     "save",
     "screen",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "story-ask-leave": {
@@ -13799,8 +15854,103 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
+   ]
+  },
+  "story-battle-drop": {
+   "files": [
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/sendout.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/scenarios/first-rival-battle.mjs",
+    "harness/scenarios/shared-scene-after-battle.mjs",
+    "harness/scenarios/starters-in-parallel.mjs",
+    "harness/scenarios/story-battle-drop.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "coop",
+    "flagpolicy",
+    "follow",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "rom",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together"
+   ]
+  },
+  "story-cycling-gates": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/story-cycling-gates.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "story-end-hall-of-fame": {
@@ -13854,6 +16004,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -13917,6 +16068,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tweaks",
@@ -13975,6 +16127,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tweaks",
@@ -14004,7 +16157,8 @@
     "rom",
     "save",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "story-follow": {
@@ -14033,6 +16187,7 @@
     "rom",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -14087,6 +16242,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -14143,6 +16299,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -14175,6 +16332,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -14233,6 +16391,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -14288,6 +16447,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -14326,8 +16486,178 @@
     "sha256",
     "story",
     "strings",
+    "title",
     "together",
     "trade"
+   ]
+  },
+  "story-map-between-players": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/story-map-between-players.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "reunite",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "story-museum-counter": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/story-museum-counter.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "story-ship-ticket": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/story-ship-ticket.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "story-stopped-apart": {
@@ -14355,6 +16685,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -14381,7 +16712,8 @@
     "pair",
     "rom",
     "sha256",
-    "story"
+    "story",
+    "title"
    ]
   },
   "streamer-panel-data": {
@@ -14411,7 +16743,8 @@
     "pair",
     "partner",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "strength-dust": {
@@ -14437,7 +16770,8 @@
     "npcs",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "text-in-game-box": {
@@ -14476,6 +16810,7 @@
     "sha256",
     "story",
     "strings",
+    "title",
     "together",
     "trade"
    ]
@@ -14501,7 +16836,8 @@
     "pair",
     "rom",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "together-center-alone": {
@@ -14531,7 +16867,68 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
+   ]
+  },
+  "together-frame-scene-apart": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "harness/scenarios/together-frame-scene-apart.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "together-rule-talk": {
@@ -14559,6 +16956,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together"
    ]
   },
@@ -14588,6 +16986,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -14619,6 +17018,7 @@
     "rom",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -14641,6 +17041,7 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
    ]
@@ -14713,6 +17114,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -14760,8 +17162,10 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "trade-evo-setting": {
@@ -14828,6 +17232,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -14867,6 +17272,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -14905,6 +17311,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -14949,8 +17356,10 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
-    "trade"
+    "trade",
+    "watch"
    ]
   },
   "trade-undone-by-checkpoint-continue": {
@@ -15021,6 +17430,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -15050,7 +17460,8 @@
     "npcs",
     "pair",
     "rom",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "trainer-sequence-winstrates": {
@@ -15104,6 +17515,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -15137,7 +17549,124 @@
     "rom",
     "save",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
+   ]
+  },
+  "trainer-walker-approach": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/trainer-walker-approach.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "trick-house-rooms": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "harness/scenarios/trick-house-rooms.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "trio-battle-fast-forward": {
@@ -15178,6 +17707,7 @@
     "screen",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade",
     "tune"
@@ -15228,6 +17758,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -15270,6 +17801,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -15314,6 +17846,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -15346,6 +17879,7 @@
     "rom",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -15388,6 +17922,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -15431,6 +17966,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -15474,6 +18010,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -15523,6 +18060,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -15598,6 +18136,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -15645,6 +18184,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -15695,6 +18235,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -15725,7 +18266,8 @@
     "rom",
     "save",
     "screen",
-    "sha256"
+    "sha256",
+    "title"
    ]
   },
   "trio-invite-drop": {
@@ -15757,6 +18299,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -15793,6 +18336,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -15832,6 +18376,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -15871,6 +18416,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -15911,6 +18457,7 @@
     "sha256",
     "skin",
     "solo",
+    "title",
     "together",
     "trade",
     "watch"
@@ -15950,6 +18497,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade",
     "watch"
@@ -15989,6 +18537,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16026,6 +18575,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade"
    ]
@@ -16075,6 +18625,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16112,6 +18663,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade"
    ]
@@ -16149,6 +18701,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade"
    ]
@@ -16186,6 +18739,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade",
     "tune"
@@ -16223,6 +18777,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade"
    ]
@@ -16260,6 +18815,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade",
     "watch"
@@ -16298,6 +18854,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16362,6 +18919,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -16427,6 +18985,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -16469,6 +19028,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16498,6 +19058,7 @@
     "rom",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -16545,6 +19106,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16586,6 +19148,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16656,6 +19219,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune",
@@ -16704,6 +19268,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16748,6 +19313,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16785,6 +19351,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16825,6 +19392,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16862,6 +19430,7 @@
     "save",
     "sha256",
     "solo",
+    "title",
     "together",
     "trade"
    ]
@@ -16900,6 +19469,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -16934,6 +19504,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together"
    ]
   },
@@ -16972,6 +19543,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade"
    ]
@@ -17013,6 +19585,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune"
    ]
@@ -17061,6 +19634,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "trade",
     "tune"
@@ -17102,6 +19676,7 @@
     "sha256",
     "solo",
     "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -17134,6 +19709,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -17159,8 +19735,76 @@
     "partner",
     "rom",
     "story",
+    "title",
     "tune",
     "tweaks"
+   ]
+  },
+  "vermilion-ferry": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/chain.mjs",
+    "harness/lib/continue-bench.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/fresh-states.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/nav.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/side-act.mjs",
+    "harness/lib/side-drive.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/joint-save.mjs",
+    "harness/scenarios/pair-trade.mjs",
+    "harness/scenarios/reset-without-saving.mjs",
+    "harness/scenarios/shared-hm-tm-key-items.mjs",
+    "harness/scenarios/vermilion-ferry.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "gifts",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
    ]
   },
   "vermilion-trash-cans": {
@@ -17192,6 +19836,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together"
    ]
   },
@@ -17245,6 +19890,63 @@
     "screen",
     "sha256",
     "story",
+    "title",
+    "together",
+    "trade",
+    "watch"
+   ]
+  },
+  "warp-fade-no-scene": {
+   "files": [
+    "harness/lib/bot.mjs",
+    "harness/lib/chain-rules.mjs",
+    "harness/lib/drawn.mjs",
+    "harness/lib/flagwatch.mjs",
+    "harness/lib/invariants.mjs",
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/place-keys.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/story-answers.mjs",
+    "harness/lib/story-case.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/warpwatch.mjs",
+    "harness/scenarios/warp-fade-no-scene.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs",
+    "tools/story-classify.mjs",
+    "tools/story-lib.mjs",
+    "tools/story-scan.mjs"
+   ],
+   "lua": [
+    "again",
+    "art",
+    "checkpoint",
+    "coop",
+    "flagpolicy",
+    "flagsync",
+    "follow",
+    "gamerules",
+    "guide",
+    "invite",
+    "mailbox",
+    "mon",
+    "names",
+    "npcs",
+    "pair",
+    "partner",
+    "randomizer",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "story",
+    "title",
     "together",
     "trade",
     "watch"
@@ -17281,6 +19983,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17316,6 +20019,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17352,6 +20056,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17387,6 +20092,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17424,6 +20130,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune",
     "tweaks"
@@ -17459,6 +20166,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17502,6 +20210,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17541,6 +20250,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17581,6 +20291,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17618,6 +20329,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17658,6 +20370,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17697,6 +20410,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17733,6 +20447,49 @@
     "save",
     "screen",
     "sha256",
+    "title",
+    "together",
+    "tune"
+   ]
+  },
+  "wild-pair-second-ball": {
+   "files": [
+    "harness/lib/msg.mjs",
+    "harness/lib/patch.mjs",
+    "harness/lib/record-bc.mjs",
+    "harness/lib/tlsroom.mjs",
+    "harness/lib/way-out.mjs",
+    "harness/scenarios/pair-battle-revive.mjs",
+    "harness/scenarios/pair-battle-switches.mjs",
+    "harness/scenarios/wild-pair-battle.mjs",
+    "harness/scenarios/wild-pair-catch-free.mjs",
+    "harness/scenarios/wild-pair-catch-one-rule.mjs",
+    "harness/scenarios/wild-pair-second-ball.mjs",
+    "portal/loopback-tls.mjs",
+    "server/deliveries.mjs",
+    "server/pairkeys.mjs",
+    "server/restart.mjs",
+    "server/tls.mjs",
+    "tools/local-paths.mjs"
+   ],
+   "lua": [
+    "again",
+    "aiplus_hook",
+    "coop",
+    "follow",
+    "gamerules",
+    "invite",
+    "mon",
+    "names",
+    "pair",
+    "partner",
+    "reserve",
+    "rom",
+    "rules",
+    "save",
+    "screen",
+    "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17773,6 +20530,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17817,6 +20575,7 @@
     "save",
     "screen",
     "sha256",
+    "title",
     "together",
     "tune"
    ]
@@ -17859,6 +20618,7 @@
     "screen",
     "sha256",
     "story",
+    "title",
     "together",
     "tune",
     "tweaks"

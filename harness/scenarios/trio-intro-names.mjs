@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // trio-intro-names: three games powered on, one trio room (seats 0, 1, 2), a new game each. Emerald and FireRed/LeafGreen.
-// Two runs of the whole intro:
+// Three runs of the whole intro; (1) and (2) with the setting `siblings` = "same", (3) and (4) with its default, "mixed":
 //   (1) A presses up to the boy/girl menu. B (seat 1) picks the girl and C (seat 2) the boy, confirming on the same frame:
 //       the lowest seat's choice counts, the three end with one gender and it stops changing (300 frames watched).
 //   (2) Names: B answers YES first and waits; A answers YES and waits too, because C is still naming; C answers YES, every
 //       waiting page goes and the three reach the game.
 //   (3) Second run: B and A answer YES, C leaves the room while naming: both waits end and A and B reach the game.
+//   (4) Third run, "mixed": the same two picks, and each of the three keeps the boy or girl they chose up to the game.
 // Before the by-seat fix (screen.lua: genders, at, held_by per seat): (1) both guests yielded to each other and swapped for
 // ever; (2) a game listened to the last partner heard only, so it stopped waiting while another was still naming.
 // Addresses: the intro's own come from the client's data (coop.client.screen.I); none is pasted here.
@@ -17,7 +18,7 @@ import { pos, posStr, cb2, inOverworld } from '../lib/game.mjs';
 import { playerName } from '../lib/msg.mjs';
 import { sym, FAMILY, PLACE, introMenuAuto } from '../lib/addr.mjs';
 
-export const title = 'Three hosts from power-on: one gender from two picks at once, names waited for by every seat, a seat that leaves';
+export const title = 'Three hosts from power-on: one gender from two picks at once ("same"), each their own ("mixed"), names waited for by every seat, a seat that leaves';
 
 export function skip() {
   if (FAMILY !== 'emerald' && FAMILY !== 'frlg') return 'the intro of this game is not one of Emerald or FireRed/LeafGreen';
@@ -101,7 +102,7 @@ async function atList(d, e, max) {
 }
 
 // Three powered-on games in one trio room, A pressing up to the boy/girl menu
-async function start() {
+async function start(siblings) {
   const d = await Duo.start({ apart: true }); // power-on, no state
   try {
     d.C = await Emu.start({ name: 'C', scripts: [LUA_MAIN] });
@@ -109,6 +110,7 @@ async function start() {
     await checkpointsOn(d.C);
     const { A, B, C } = d;
     for (const e of d.all) await e.lua(spyLua);
+    await A.lua(`coop.client:set_rule("siblings", "${siblings}")`); // the host's rule travels at connect
     await A.lua(`coop.host("127.0.0.1", ${d.ports.get(A)}, 3)`);
     if ((await d.until(async () => (await lua(A, 'coop.client.room')) !== 'nil', { max: 300 })) < 0) throw new Error('A gets no trio room code');
     const code = await lua(A, 'coop.client.room');
@@ -160,7 +162,7 @@ async function pickGenders(t, d, check) {
     const g = await genders([B, C]);
     t.check('(1) B and C have the lowest seat\'s choice, the girl (without the fix they hold different ones)', g[0] === 1 && g[1] === 1, `B ${g[0]} C ${g[1]}`);
   }
-  const moved = await d.until(async () => (await A.r8(SMENU + 2)) === 1, { max: 900 });
+  const moved = await d.until(async () => (await A.r8(SMENU + 2)) === 1, { max: check ? 900 : 120 }); // "mixed": it never moves
   await d.step(20);
   await tap(d, [A], 'A', 4, 60);
   if (check) {
@@ -223,7 +225,7 @@ const where = async (es) => (await Promise.all(es.map(async (e) => `${e.name} ${
 
 export default async function trioIntroNames(t) {
   // ---- (1) + (2): two picks at once, then the names
-  let { d, I } = await start();
+  let { d, I } = await start('same');
   try {
     const { A, B, C } = d;
     await pickGenders(t, d, true);
@@ -248,7 +250,7 @@ export default async function trioIntroNames(t) {
   } finally { await d.close(); }
 
   // ---- (3) a guest leaves while it names
-  ({ d, I } = await start());
+  ({ d, I } = await start('mixed'));
   try {
     const { A, B, C } = d;
     await pickGenders(t, d, false);
@@ -266,5 +268,20 @@ export default async function trioIntroNames(t) {
       `${free} frames; ${await diag([A, B])}`);
     const f = await toTheGame(d, I, [A, B]);
     t.check('(3) A and B reach the game', f >= 0, `${f} frames; ${await where([A, B])}; ${await diag([A, B])}`);
+  } finally { await d.close(); }
+
+  // ---- (4) "mixed": a boy, a girl and a boy stay what they chose
+  ({ d, I } = await start('mixed'));
+  try {
+    await pickGenders(t, d, false);
+    const picked = await genders(d.all);
+    t.check('(4) "mixed": each of the three keeps what they chose (boy, girl, boy)', picked.join('/') === '0/1/0', `genders ${picked.join('/')}`);
+    await typeNames(d, I);
+    for (const e of d.all) await tap(d, [e], 'A', 4, 10);
+    const f = await toTheGame(d, I, d.all);
+    const end = await genders(d.all);
+    t.check('(4) the three reach the game, on the same map', f >= 0 && new Set(await Promise.all(d.all.map(async (e) => { const p = await pos(e); return `${p?.group}:${p?.map}`; }))).size === 1,
+      `${f} frames; ${await where(d.all)}; ${await diag(d.all)}`);
+    t.check('(4) and they are still who they chose', end.join('/') === '0/1/0', `genders ${end.join('/')}`);
   } finally { await d.close(); }
 }

@@ -52,7 +52,7 @@ M.TYPES = { tq = true, ta = true, tn = true, tp = true, tr = true, tc = true, tk
 local SAVE_MSG = { sv = true, sr = true, sg = true, sx = true }
 local LINK = { W = true, L = true, N = true } -- sessions about the link, not with the partner: no "tn", no silence check (N: a text
 -- of the mod in the game's box, lib/gamebox.lua)
-local KIND = { trade = true, mon = true, item = true, duel = true, reunite = true }
+local KIND = { trade = true, mon = true, item = true, duel = true, reunite = true, cage = true, continue = true }
 -- what the shared rule `trades` lets the menu offer and a request ask for
 M.ALLOWED = { both = { trade = true, mon = true, item = true }, items = { item = true }, pokemon = { trade = true, mon = true }, off = {} }
 local function formats() return { T("menu.single"), T("menu.double"), T("menu.cancel") } end
@@ -189,6 +189,7 @@ function M.new(env, send, peer)
   peer.duel_go = peer.duel_go or function() end
   peer.duel_allow = peer.duel_allow or function() end
   peer.reunite = peer.reunite or function() return nil end
+  peer.continue = peer.continue or { ok = function() return false end, undo = function() end }
   peer.other_build = peer.other_build or function() return false end
   peer.refused_build = peer.refused_build or function() end
   local mem = setmetatable({}, { __index = function(_, k) local f = env.mem[k]; return function(...) return main(f, ...) end end })
@@ -257,8 +258,10 @@ end
 
 -- the refusal texts: fail.<why>, or cancelled.<kind> (data/text/en.lua)
 local FAIL = { busy = true, off = true, full = true, doubt = true, noroom = true, duel_busy = true, duel_differ = true,
-  reunite_busy = true, reunite_differ = true, reunite_doubt = true, version = true }
-local CANCELLED = { duel = true, reunite = true }
+  cage_busy = true, reunite_busy = true, reunite_differ = true, reunite_doubt = true, version = true,
+  continue_busy = true, continue_trio = true, continue_copy = true, continue_same = true, continue_apart = true, continue_early = true,
+  continue_place = true, continue_full = true, continue_unsaved = true, continue_doubt = true }
+local CANCELLED = { duel = true, reunite = true, cage = true, continue = true }
 
 function Trade:_fail(why)
   local s = self.s
@@ -298,19 +301,22 @@ function Trade:_initiator(s)
   for i, k in ipairs({ "trade", "mon", "item" }) do
     if allowed[k] then menu[#menu + 1], kinds[#kinds + 1] = T(({ "menu.trade", "menu.give_mon", "menu.give_item" })[i]), k end
   end
-  if #kinds == 0 and not dl and not rv then
+  local cv = main(self.peer.continue.ok) -- and "Continue from my game"
+  if #kinds == 0 and not dl and not rv and not cv then
     s.result = "off"
     ui(TR.SAY, { text = M.fmt(T("trade.off")) })
     return ui(TR.END)
   end
   if dl then menu[#menu + 1], kinds[#kinds + 1] = T("menu.duel"), "duel" end
   if rv then menu[#menu + 1], kinds[#kinds + 1] = T("menu.reunite"), "reunite" end
+  if cv then menu[#menu + 1], kinds[#kinds + 1] = T("menu.continue"), "continue" end
   menu[#menu + 1] = T("menu.cancel")
   local a = ui(TR.MENU, { text = M.labels(menu), arg = #menu })
   local kind = a and kinds[a + 1]
   if not kind then s.result = "closed"; return ui(TR.END) end
   if kind == "duel" then return self:_duel_initiator(s, dl) end
   if kind == "reunite" then return self:_reunite_initiator(s, rv) end
+  if kind == "continue" then return self:_continue_initiator(s) end
   -- two versions of the app keep no checkpoint in common: an app that closes between the two saves of an exchange would leave one
   -- Pokémon in both games, or in none, with nothing that could take the two back together
   if main(self.peer.other_build) then return self:_fail("version") end
@@ -502,6 +508,76 @@ function Trade:_duel_partner(s, q)
   ui(TR.END)
 end
 
+-- ---- the cage match ----
+-- Rule cage_match (lib/coop/cage.lua): the host's game offers it by itself while both owe one. Its player is asked first, then the
+-- partner ("tq" k = "cage"); a yes of both ("ta", "tp") starts the battle. Only a partner that said it owes one is ever asked.
+
+--- Offers the cage match to this player and, on a yes, to the partner.
+---@return boolean started
+function Trade:cage()
+  if self.s or self:replaying() or not self.peer.ok() then return false end
+  self:_start("I", nil, Trade._cage_initiator)
+  return true
+end
+
+-- The question over the rule itself: what is lost, then who against whom. True on a yes
+local function ask_cage(key, name, v)
+  return ui(TR.ASK, { text = M.text(T("cage.rule")) .. PAGE .. M.fmt(T(key), name, v.nick) }) == 1
+end
+
+function Trade:_cage_initiator(s)
+  s.kind, s.t0 = "cage", self.frame
+  if not yield({ open = true }) then s.result = "busy" return end
+  local v = main(self.peer.cage)
+  if not v then s.result = "busy" return ui(TR.END) end
+  if not ask_cage("cage.offer", v.partner, v) then
+    s.result = "no"
+    main(self.peer.cage_no)
+    return ui(TR.END)
+  end
+  self.send({ t = "tq", s = s.sid, k = "cage", n = pair.hex(self:_my_name()) })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting")) })
+  local r, why = wait({ ta = true, tn = true }, { cancel = true })
+  if not r or r.t == "tn" then
+    if not r then self.send({ t = "tn", s = s.sid, why = why }) end
+    if r and r.why == "no" or why == "cancel" then main(self.peer.cage_no) end
+    return self:_fail(r and r.why or why)
+  end
+  self.send({ t = "tp", s = s.sid })
+  s.result = "done"
+  main(self.peer.cage_go, v.pid)
+  ui(TR.END)
+end
+
+-- P's side: the native yes/no
+function Trade:_cage_partner(s, q)
+  s.kind, s.t0 = "cage", self.frame
+  local v = yield({ open = true })
+  local opened = v
+  v = v and main(self.peer.cage)
+  if not v then
+    s.result = "busy"
+    self.send({ t = "tn", s = s.sid, why = "busy" })
+    if opened then ui(TR.END) end
+    return
+  end
+  if not ask_cage("cage.invite", q.name, v) then
+    self.send({ t = "tn", s = s.sid, why = "no" })
+    s.result = "no"
+    return ui(TR.END)
+  end
+  self.send({ t = "ta", s = s.sid })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting_name"), q.name) })
+  local r, why = wait({ tp = true, tn = true }, { cancel = true })
+  if not r or r.t == "tn" then
+    if not r then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  s.result = "done"
+  main(self.peer.cage_allow, v.pid)
+  ui(TR.END)
+end
+
 -- ---- the reunite ----
 -- In story mode "individual" with stories that differ. I picks a story and asks ("tq" k = "reunite", c); P sees I's pick and picks
 -- too ("ta" c). Different picks: nothing happens on either side. The same pick: the game whose story was chosen (the source)
@@ -606,6 +682,82 @@ function Trade:_reunite_partner(s, q)
   if self:_adopt(s, r.f, r.v, other) then return end
   self.send({ t = "tn", s = s.sid, why = "invalid" })
   self:_fail("invalid")
+end
+
+-- ---- "Continue from my game" ----
+-- I offers the story of its own game ("tq" k = "continue"); P is asked, with a "before" copy of its game already kept (Trade:_on_request).
+-- P's yes ("ta") brings I's story ("tp" f, v), and only P's game changes: the items that story assumes, then the story in one frame,
+-- then a joint save that P leads, so P never has to guess how its own save ended. Until that save has it,
+-- `self.cont` = { undo } holds the change: any other end of the session takes it back (Trade:_continue_end, and Trade:tick for a crash).
+
+function Trade:_continue_initiator(s)
+  local c = self.peer.continue
+  s.kind, s.t0 = "continue", self.frame
+  if self:_three() then return self:_fail("trio") end
+  if main(self.peer.other_build) then return self:_fail("version") end
+  if self:_settling() then return self:_fail("busy") end
+  if not main(c.here) then return self:_fail("place") end
+  ui(TR.SAY, { text = M.fmt(T("continue.offer_what")) })
+  if ui(TR.ASK, { text = M.fmt(T("continue.offer")) }) ~= 1 then s.result = "closed"; return ui(TR.END) end
+  self.send({ t = "tq", s = s.sid, k = "continue", n = pair.hex(self:_my_name()) })
+  ui(TR.SHOW, { text = M.fmt(T("trade.waiting")) })
+  local r, why = wait({ ta = true, tn = true }, { cancel = true })
+  if r and r.t == "ta" and main(self.peer.other_build) then r, why = nil, "version" end -- its version was not known yet when this asked
+  local st = r and r.t == "ta" and main(c.state) or nil
+  if r and r.t == "ta" and not st then r, why = nil, "busy" end
+  if not st then
+    if not r then self.send({ t = "tn", s = s.sid, why = why }) end
+    return self:_fail(r and r.why or why)
+  end
+  self.send({ t = "tp", s = s.sid, f = st.f, v = st.v })
+  ui(TR.SHOW, { text = M.fmt(T("continue.giving")) })
+  r, why = wait({ sv = true, tn = true }, { timeout = 2 * M.REPLY_TIMEOUT })
+  if not r or r.t == "tn" then return self:_fail(r and r.why or (why == "timeout" and "doubt" or why)) end
+  self:_follow_save(s, int(r.n) or 0)
+  if not s.saved then return self:_fail("doubt") end -- this game never changes; whether theirs saved is told on their screen
+  s.result = "given"
+  ui(TR.SAY, { text = M.fmt(T("continue.given")) })
+  ui(TR.END)
+end
+
+-- The end of P's side with nothing kept: every write is taken back, and with it the copy, which is this very game
+function Trade:_continue_end(s, copy, why, tell)
+  main(self.peer.continue.undo)
+  self.cont = nil
+  main(copy.undo)
+  if tell then self.send({ t = "tn", s = s.sid, why = why }) end
+  return self:_fail(why)
+end
+
+function Trade:_continue_partner(s, q)
+  local c, copy = self.peer.continue, q.copy
+  s.kind, s.t0 = "continue", self.frame
+  if not yield({ open = true }) then
+    s.result = "busy"
+    main(copy.undo)
+    return self.send({ t = "tn", s = s.sid, why = "busy" })
+  end
+  ui(TR.SAY, { text = M.fmt(T("continue.offered"), q.name) })
+  ui(TR.SAY, { text = M.fmt(T("continue.keeps")) })
+  if ui(TR.ASK, { text = M.fmt(T("continue.ask")) }) ~= 1 then return self:_continue_end(s, copy, "no", true) end
+  self.send({ t = "ta", s = s.sid })
+  ui(TR.SHOW, { text = M.fmt(T("continue.taking")) })
+  local r, why = wait({ tp = true, tn = true }, { timeout = M.REPLY_TIMEOUT })
+  if not r or r.t == "tn" then return self:_continue_end(s, copy, r and r.why or why, not r) end
+  local items
+  items, why = main(c.plan, r)
+  if not items then return self:_continue_end(s, copy, why, true) end
+  self.cont = true
+  for _, item in ipairs(items) do
+    if ui(TR.ADD_ITEM, { item = item }) ~= 1 then return self:_continue_end(s, copy, "full", true) end
+  end
+  if s.lost or not main(c.write) then return self:_continue_end(s, copy, s.lost and "lost" or "invalid", true) end
+  if not self:_lead_save(s) then return self:_continue_end(s, copy, "unsaved", false) end
+  main(c.saved)
+  main(copy.done)
+  s.result = "continued"
+  ui(TR.SAY, { text = M.fmt(T("continue.done"), q.name) })
+  ui(TR.END)
 end
 
 -- The partner asked ("tq", already checked): our script in this game, the native yes/no and, for a trade, the party
@@ -738,7 +890,10 @@ end
 function Trade:_save_here(s, n)
   main(self.peer.set_n, n)
   s.saved = ui(TR.SAVE) == 1
-  if s.saved then main(self.peer.saved, n) end
+  if s.saved then
+    self.cont = nil -- the save has it: whatever happens from here on, nothing is taken back
+    main(self.peer.saved, n)
+  end
   ui(TR.SAY, { text = s.saved and M.fmt(T("save.saved"), self:_my_name())
     or M.fmt(T("save.error")) })
   return s.saved
@@ -1271,6 +1426,10 @@ function Trade:tick()
   end
   local s = self.s
   if s and s.y then self:_drive(s, s.y) end
+  if self.cont and not self.s then -- its session ended by an error: no save has what it wrote
+    self.cont = nil
+    self.peer.continue.undo()
+  end
   if not self.s then
     for sid, d in pairs(self.doubts) do
       if d.state == "redo" then self:_start("R", sid, Trade._redo, d); break end
@@ -1429,7 +1588,7 @@ end
 function Trade:_on_request(msg, sid)
   local k = KIND[msg.k] and msg.k
   local item = int(msg.i)
-  local ok = k and name_hex(msg.n) and ((k == "duel" and int(msg.d)) or (k == "reunite" and (msg.c == 1 or msg.c == 2))
+  local ok = k and name_hex(msg.n) and (k == "cage" or (k == "duel" and int(msg.d)) or (k == "reunite" and (msg.c == 1 or msg.c == 2)) or k == "continue"
     or ((k == "trade" or k == "mon") and mon_hex(msg.m)) or (k == "item" and item and item > 0 and item <= M.MAX_ITEM))
   if not ok then return self.send({ t = "tn", s = sid, why = "invalid" }) end
   if k == "duel" then
@@ -1437,6 +1596,12 @@ function Trade:_on_request(msg, sid)
     local wins, crown = duel.counts(int(msg.d), msg.w, msg.c)
     return self:_start("P", sid, Trade._duel_partner, { played = int(msg.d), wins = wins, crown = crown,
         name = cut(pair.unhex(msg.n)) })
+  end
+  if k == "cage" then
+    if self.s or not self.peer.free() or not (self.peer.cage and self.peer.cage()) then
+      return self.send({ t = "tn", s = sid, why = "busy" })
+    end
+    return self:_start("P", sid, Trade._cage_partner, { name = cut(pair.unhex(msg.n)) })
   end
   if k == "reunite" then
     if self.s or not self.peer.free() or not self.peer.reunite(true) then return self.send({ t = "tn", s = sid, why = "busy" }) end
@@ -1451,7 +1616,14 @@ function Trade:_on_request(msg, sid)
   end
   local doubt = false
   for _, d in pairs(self.doubts) do if d.state ~= "hold" then doubt = true end end
+  if k == "continue" and self:_three() then return self.send({ t = "tn", s = sid, why = "trio" }) end
   if self.s or doubt or self:_settling() or not self.peer.free() then return self.send({ t = "tn", s = sid, why = "busy" }) end
+  if k == "continue" then
+    if not self.peer.continue.ok() then return self.send({ t = "tn", s = sid, why = "busy" }) end
+    local copy, why = self.peer.continue.keep()
+    if not copy then return self.send({ t = "tn", s = sid, why = why }) end
+    return self:_start("P", sid, Trade._continue_partner, { copy = copy, name = cut(pair.unhex(msg.n)) })
+  end
   if not (M.ALLOWED[self.peer.trades()] or M.ALLOWED.both)[k] then return self.send({ t = "tn", s = sid, why = "off" }) end
   self:_start("P", sid, Trade._partner, { kind = k, mon = k ~= "item" and pair.unhex(msg.m) or nil,
     item = k == "item" and item or nil, name = cut(pair.unhex(msg.n)) })

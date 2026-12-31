@@ -39,7 +39,7 @@ local function game(host, opts)
   function g.tick(over)
     g.frame = g.frame + 1
     local ctx = { frame = g.frame, host = g.host, pos = { group = g.group, map = g.map, x = 10, y = 10, dir = 1 }, mem = g.mem,
-      box = g.box, on = g.on, paused = g.paused, saving = g.saving, script = g.mem.read8(STATUS) ~= 2, ours = g.ours, asking = g.asking,
+      box = g.box, on = g.on, field = not g.battle, paused = g.paused, saving = g.saving, script = g.mem.read8(STATUS) ~= 2, ours = g.ours, asking = g.asking,
       free = function(from) return g.free_since and g.free_since[from or 0] end,
       per_player = function(f) return f == OWN_FLAG end,
       own_script = function(a) return a == OWN_SCRIPT end,
@@ -47,7 +47,7 @@ local function game(host, opts)
       refused = function() g.refused = g.refused + 1 end }
     for k, v in pairs(over or {}) do ctx[k] = v end
     for _, m in ipairs(g.s:tick(ctx)) do g.out[#g.out + 1] = json.decode(json.encode(m)) end
-    F.npc_frame(env)
+    if not g.battle then F.npc_frame(env) end -- in a battle the stub's overworld hook does not run
   end
   return g
 end
@@ -144,6 +144,24 @@ function T.templates_classify_and_leave_per_player_and_copy_alone()
   assert(not t[4].synced, "copy-player (O7)")
   assert(not t[5].synced, "hidden by a per-player flag (O7)")
   assert(npcs.class(WANDER) == "wander" and npcs.class(COPY) == "copy")
+end
+
+-- Mossdeep's Gym, whole run 25: the statues turned in the guest's game went back to where the host's stood, and shut its way out
+function T.people_the_floor_turns_stay_each_games_own()
+  local npcdata = require("data.npc")
+  local was = npcdata.turning
+  for _, older in ipairs({ false, true }) do -- older: the host is a build that still tells of them
+    npcdata.turning = { ["0:9"] = true }
+    local h, g = game(true), game(false)
+    run(h, g, 20)
+    F.npc_self_step(g.env, 7, 4)
+    if older then g.s:on_message("ns", { t = "ns", g = 0, m = 9, o = { { 7, 10, 11, 2 }, { 1, 5, 5, 1 } } }, false, g.frame) end
+    run(h, g, 200)
+    local mine, theirs = F.npc_obj(g.env, 7), F.npc_obj(h.env, 7)
+    npcdata.turning = was
+    assert(mine.x == 11 and mine.y == 11, "the guest's statue stays where its floor left it: " .. mine.x .. "," .. mine.y)
+    assert(theirs.x == 10 and theirs.y == 11, "the host's too: " .. theirs.x .. "," .. theirs.y)
+  end
 end
 
 function T.ring_push_waits_for_a_pending_flush()
@@ -501,6 +519,73 @@ function T.a_full_ring_does_not_lose_the_trainers_facing_type()
   assert(full == 0 and F.npc_obj(g.env, 7).type == K.MT_FACE_LEFT, "it keeps facing where the partner's stands: " .. F.npc_obj(g.env, 7).type)
 end
 
+-- A talk turns a trainer and he turns back: only a turn that is still there once the script is over is told
+function T.a_trainer_turned_by_a_talk_is_not_told()
+  local g, HERE = game(true), { here = true }
+  g.tick(HERE)
+  g.s.tpl[7] = { type = LOOK, flag = 0, synced = false, trainer = true }
+  g.tick(HERE); g.tick(HERE)
+  local o = F.npc_obj(g.env, 7)
+  local function told()
+    local n = {}
+    for _, m in ipairs(g.out) do if m.t == "tw" then n[#n + 1] = m end end
+    return n
+  end
+  local facing = g.mem.read8(A.gObjectEvents + o.slot * 0x24 + 0x18)
+  local function turn(d) g.mem.write8(A.gObjectEvents + o.slot * 0x24 + 0x18, (facing & 0xF0) | d) end
+  g.mem.write8(STATUS, 0) -- a script runs: the talk
+  turn(3)
+  for _ = 1, npcs.TW_STABLE * 3 do g.tick(HERE) end
+  assert(#told() == 0, "a turn during a script waits: " .. #told())
+  turn(facing & 0x0F); g.mem.write8(STATUS, 2) -- he turns back, the script is over
+  for _ = 1, npcs.TW_STABLE * 3 do g.tick(HERE) end
+  assert(#told() == 0, "nothing to tell of a talk: " .. #told())
+  g.mem.write8(STATUS, 0); turn(3)
+  for _ = 1, npcs.TW_STABLE * 3 do g.tick(HERE) end
+  g.mem.write8(STATUS, 2) -- a sighting from the next tile: he stays turned
+  for _ = 1, npcs.TW_STABLE * 3 do g.tick(HERE) end
+  assert(#told() == 1 and told()[1].d == 3, "a turn that stays is told after the script: " .. #told())
+end
+
+-- The partner's turn waits for this game's script, which walks that trainer away: replayed after, it walked him back (the
+-- stair guard again: an alpha 4 partner tells a talk's turn at once, and a slower reader's own words go on to move him)
+function T.a_turn_waiting_for_a_script_does_not_walk_back_a_trainer_that_script_moved()
+  local g, HERE = game(true), { here = true }
+  g.tick(HERE)
+  g.s.tpl[7] = { type = LOOK, flag = 0, synced = false, trainer = true }
+  g.tick(HERE); g.tick(HERE)
+  g.mem.write8(STATUS, 0) -- this player's words
+  g.s:on_trainer({ t = "tw", g = 0, m = 9, l = 7, x = 10, y = 11, d = 3 }, { frame = g.frame })
+  g.tick(HERE)
+  local o = F.npc_obj(g.env, 7)
+  g.mem.write16(A.gObjectEvents + o.slot * 0x24 + 0x10, 11 + K.MAP_OFFSET) -- they walk him aside
+  for _ = 1, 30 do g.tick(HERE) end
+  g.mem.write8(STATUS, 2)
+  for _ = 1, npcs.TW_STABLE * 6 do g.tick(HERE) end
+  local now = F.npc_obj(g.env, 7)
+  assert(now.x == 11 and now.y == 11, "he stays where this game's script left him: " .. now.x)
+  local told = {}
+  for _, m in ipairs(g.out) do if m.t == "tw" then told[#told + 1] = m end end
+  assert(#told >= 1 and told[#told].x == 11, "and the partner hears where that is: " .. #told)
+end
+
+-- A walking trainer that spots the guest is walked by its own game: the partner's steps are not replayed over that
+function T.a_trainer_is_not_driven_while_a_script_runs_here()
+  local h, g = game(true), game(false)
+  run(h, g, 20)
+  g.s.tpl[1].trainer = true
+  local ho = F.npc_obj(h.env, 1)
+  h.mem.write16(A.gObjectEvents + ho.slot * 0x24 + 0x12, ho.y + 1 + K.MAP_OFFSET)
+  g.mem.write8(STATUS, 0)
+  local was = F.npc_obj(g.env, 1)
+  run(h, g, 40)
+  local now = F.npc_obj(g.env, 1)
+  assert(now.x == was.x and now.y == was.y, "held for the script: " .. now.y)
+  g.mem.write8(STATUS, 2)
+  run(h, g, 60)
+  assert(F.npc_obj(g.env, 1).y == ho.y + 1, "driven again once it is over: " .. F.npc_obj(g.env, 1).y)
+end
+
 function T.busy_ends_on_map_change_partner_leaving_and_timeout()
   for _, how in ipairs({ "map", "leave", "timeout" }) do
     local h, g = game(true), game(false)
@@ -766,6 +851,321 @@ function T.a_loaded_game_shows_no_busy_notice_for_the_refusals_before_it()
   g.box:set_u8("NPC_REFUSED_N", 1)
   g.tick()
   assert(g.refused == 2, "a refusal of this game is still told")
+end
+
+-- ---- a boulder pushed while this game is busy ------------------------------------------------------------------------------
+
+local ROCK = 3 -- object 3 at (12, 5) as a Strength boulder
+local function push(g, x) g.s:on_obstacle({ t = "fq", g = 0, m = 9, l = ROCK, k = 3, d = 4, x = x, y = 5 }, { frame = g.frame }) end
+local function rock(g) local o = F.npc_obj(g.env, ROCK) return o.x .. "," .. o.y end
+local function ticks(g, n, over) for _ = 1, n do g.tick(over) end end
+
+function T.a_boulder_pushed_during_a_long_script_ends_on_the_last_tile()
+  local g = game(true)
+  ticks(g, 2)
+  g.mem.write8(STATUS, 0)
+  push(g, 13); ticks(g, 40); push(g, 14); ticks(g, npcs.FO_WAIT + 60)
+  assert(rock(g) == "12,5", "nothing under a script: " .. rock(g))
+  g.mem.write8(STATUS, 2)
+  ticks(g, 40)
+  assert(rock(g) == "14,5", "placed at the last tile pushed: " .. rock(g))
+end
+
+function T.a_boulder_pushed_during_a_battle_is_moved_after_it()
+  local g = game(true)
+  ticks(g, 2)
+  g.battle = true
+  push(g, 13); ticks(g, npcs.FO_WAIT * 3)
+  push(g, 14); ticks(g, npcs.FO_WAIT * 3)
+  g.battle = false
+  ticks(g, 40)
+  assert(rock(g) == "14,5", "placed after the battle: " .. rock(g))
+end
+
+function T.a_boulder_queued_just_before_a_battle_is_not_lost()
+  local g = game(true)
+  ticks(g, 2)
+  push(g, 13)
+  g.battle = true
+  g.tick({ field = true }) -- queued, and not yet applied when the battle starts
+  push(g, 14); ticks(g, npcs.FO_WAIT * 3)
+  g.battle = false
+  ticks(g, 80)
+  assert(rock(g) == "14,5", rock(g))
+end
+
+function T.a_boulder_is_never_put_on_a_player()
+  local g = game(true)
+  ticks(g, 2)
+  local there = true
+  local over = { stands = function(x, y) return there and x == 14 and y == 5 end }
+  push(g, 14); ticks(g, npcs.FO_WAIT * 3, over)
+  assert(rock(g) == "12,5", "a player stands where it goes: " .. rock(g))
+  there = false
+  ticks(g, 40, over)
+  assert(rock(g) == "14,5", rock(g))
+end
+
+function T.a_boulder_pushed_by_one_who_then_left_the_map_still_arrives()
+  local g = game(true)
+  ticks(g, 2)
+  g.mem.write8(STATUS, 0)
+  push(g, 13); ticks(g, 5)
+  g.on = false; ticks(g, npcs.FO_WAIT + 10)
+  g.mem.write8(STATUS, 2)
+  ticks(g, 40)
+  assert(rock(g) == "13,5", rock(g))
+end
+
+function T.a_waiting_boulder_is_forgotten_with_its_map()
+  local g = game(true)
+  ticks(g, 2)
+  g.mem.write8(STATUS, 0)
+  push(g, 13); ticks(g, 5)
+  g.map = 10; ticks(g, 3)
+  g.map = 9 -- back: the game loads the map again, the boulder where it was
+  g.mem.write8(STATUS, 2)
+  ticks(g, 60)
+  assert(rock(g) == "12,5", rock(g))
+end
+
+function T.a_push_made_here_drops_the_partners_waiting_one()
+  local g = game(true)
+  ticks(g, 2)
+  local over = { stands = function(x, y) return x == 14 and y == 5 end }
+  push(g, 14); ticks(g, 10, over)
+  local o = F.npc_obj(g.env, ROCK)
+  g.mem.write8(A.gObjectEvents + o.slot * npcs.OBJ_SIZE + 0x1C, require("data.npc").actions.push_down)
+  ticks(g, 2, over)
+  ticks(g, 40)
+  assert(rock(g) == "12,5", "the newer push is the one that counts: " .. rock(g))
+end
+
+-- ---- a cut tree for who comes later ----------------------------------------------------------------------------------------
+
+local TREE, TREE_FLAG, MAP = 3, 0x11, 9
+local CUT_ACT = require("data.npc").actions.cut_tree
+
+-- a game whose object 3 is a tree with a temporary flag: flags are its own, the removal is the game's (object gone, flag set)
+local function tree_game(flag)
+  flag = flag or TREE_FLAG
+  local tpl = {}
+  for i, t in ipairs(TPL) do tpl[i] = t[1] == TREE and { TREE, STATIC, flag } or t end
+  local g = game(true, { tpl = tpl })
+  g.flags = {}
+  local function drop()
+    local o = F.npc_obj(g.env, TREE)
+    if o then g.mem.write8(A.gObjectEvents + o.slot * npcs.OBJ_SIZE, 0) end
+  end
+  function g.step(over)
+    local ctx = { flag = function(f) return g.flags[f] == true end,
+      remove = function(lid) if lid == TREE and F.npc_obj(g.env, TREE) then drop(); g.flags[flag] = true end end }
+    for k, v in pairs(over or {}) do ctx[k] = v end
+    g.tick(ctx)
+  end
+  -- this player cuts it: the object goes on the action, then the script removes it
+  function g.cut()
+    local o = F.npc_obj(g.env, TREE)
+    g.mem.write8(A.gObjectEvents + o.slot * npcs.OBJ_SIZE + 0x1C, CUT_ACT)
+    for _ = 1, 4 do g.step({ script = true }) end
+    drop(); g.flags[flag] = true
+    g.step()
+  end
+  -- away to another map and back: the game loads the map again, its temporary flags clear and the tree stands
+  function g.away()
+    g.map = MAP + 1
+    g.step({ on = false })
+  end
+  function g.back()
+    g.map, g.flags = MAP, {}
+    drop()
+    F.npc_add(g.env, 4, TREE, 0, MAP, 12, 5, 1, STATIC)
+    g.step()
+  end
+  function g.stands() return F.npc_obj(g.env, TREE) ~= nil end
+  g.step()
+  return g
+end
+
+-- `from`'s messages reach every other game (a relay); `seat` names the sender in a trio, nil in a pair
+local function relay(from, seat, ...)
+  local out = from.out
+  from.out = {}
+  for _, to in ipairs({ ... }) do
+    for _, m in ipairs(out) do
+      if m.t == "fq" then to.s:on_obstacle(m, { frame = to.frame, from = seat }) end
+    end
+  end
+  return out
+end
+
+local function retold(msgs)
+  local n = 0
+  for _, m in ipairs(msgs) do if m.t == "fq" and m.w then n = n + 1 end end
+  return n
+end
+
+-- the partner's "fq" comes while this game cannot show it, and the partner then leaves the map
+local function cut_and_leave(hold, free)
+  local b = tree_game()
+  hold(b)
+  b.s:on_obstacle({ t = "fq", g = 0, m = MAP, l = TREE, k = 1, x = 12, y = 5 }, { frame = b.frame })
+  for _ = 1, 20 do b.step() end
+  b.on = false
+  b.s:partner_at(nil, 0, MAP + 1)
+  for _ = 1, npcs.FO_WAIT * 3 do b.step() end
+  free(b)
+  for _ = 1, 400 do b.step() end
+  assert(not b.stands(), "the tree stayed")
+end
+
+function T.a_tree_cut_while_this_game_is_in_a_menu_falls_when_it_closes()
+  cut_and_leave(function(b) b.battle = true end, function(b) b.battle = false end) -- a menu or a battle: not the overworld
+end
+
+function T.a_tree_cut_during_a_long_script_falls_after_it()
+  cut_and_leave(function(b) b.mem.write8(STATUS, 0) end, function(b) b.mem.write8(STATUS, 2) end)
+end
+
+function T.a_cut_tree_is_told_again_to_a_partner_who_comes_back()
+  local a, b = tree_game(), tree_game()
+  a.s:partner_at(nil, 0, MAP); b.s:partner_at(nil, 0, MAP)
+  a.step(); b.step()
+  a.cut(); relay(a, nil, b)
+  for _ = 1, 3 do b.step() end
+  for _ = 1, npcs.FO_ACT + 2 do b.step() end
+  assert(not b.stands() and b.flags[TREE_FLAG], "the cut happens for the partner there")
+  b.away(); a.s:partner_at(nil, 0, MAP + 1)
+  a.step({ on = false })
+  b.back(); assert(b.stands(), "a tree grows again for who comes back")
+  a.s:partner_at(nil, 0, MAP)
+  a.step()
+  assert(retold(relay(a, nil, b)) == 1, "told once")
+  b.step()
+  assert(not b.stands() and b.flags[TREE_FLAG], "gone for who comes back, with no action to wait for")
+  a.s:partner_at(nil, 0, MAP)
+  a.step()
+  assert(retold(a.out) == 0, "a partner that stays is told nothing more")
+end
+
+function T.a_tree_cut_alone_is_told_to_the_partner_who_arrives_later()
+  local a, b = tree_game(), tree_game()
+  a.s:partner_at(nil, 0, MAP + 1)
+  a.cut({ on = false })
+  a.out = {}
+  for _ = 1, 3 do a.step({ on = false }) end
+  a.s:partner_at(nil, 0, MAP)
+  a.step({ paused = true })
+  assert(retold(a.out) == 0, "nothing is said while a shared scene holds the objects")
+  a.step()
+  assert(retold(relay(a, nil, b)) == 1)
+  b.step({ script = true })
+  assert(b.stands(), "never removed under a script")
+  b.step()
+  assert(not b.stands())
+end
+
+function T.a_tree_that_grew_again_here_is_not_told()
+  local a = tree_game()
+  a.s:partner_at(nil, 0, MAP)
+  a.step()
+  a.cut()
+  a.out = {}
+  a.flags = {} -- a warp on the same map: the game loaded it again
+  F.npc_add(a.env, 4, TREE, 0, MAP, 12, 5, 1, STATIC)
+  a.step()
+  a.s:partner_at(nil, 0, MAP + 1); a.s:partner_at(nil, 0, MAP)
+  a.step()
+  assert(retold(a.out) == 0)
+  a.cut(); a.out = {}
+  a.away(); a.back()
+  a.s:partner_at(nil, 0, MAP + 1); a.s:partner_at(nil, 0, MAP)
+  a.step()
+  assert(retold(a.out) == 0, "nor what was cut before this game left the map")
+end
+
+function T.a_reset_partner_is_told_again_when_its_game_is_back()
+  local a = tree_game()
+  a.s:partner_at(nil, 0, MAP)
+  a.step()
+  a.cut()
+  a.out = {}
+  a.s:talker_gone(nil)
+  a.s:partner_at(nil, 0, MAP)
+  a.step()
+  assert(retold(a.out) == 1)
+end
+
+function T.three_players_the_one_who_stays_tells_what_the_one_who_left_cut()
+  local a, b, c = tree_game(), tree_game(), tree_game()
+  a.s:partner_at(1, 0, MAP); b.s:partner_at(0, 0, MAP)
+  a.step(); b.step()
+  a.cut(); relay(a, 0, b)
+  for _ = 1, npcs.FO_ACT + 4 do b.step() end
+  assert(not b.stands())
+  a.away(); b.s:partner_at(0, 0, MAP + 1); b.step()
+  b.out = {}
+  b.s:partner_at(2, 0, MAP)
+  b.step()
+  assert(retold(relay(b, 1, c)) == 1, "the one who stayed tells the third")
+  c.step()
+  assert(not c.stands())
+end
+
+-- Rusturf Tunnel's rocks: a permanent story flag, whose removal is the game's story ("Strength" is given for smashing one)
+local STORY_FLAG = 0x3A3
+
+function T.a_rock_with_a_story_flag_is_not_told_on_arrival()
+  local a, b = tree_game(STORY_FLAG), tree_game(STORY_FLAG)
+  a.s:partner_at(nil, 0, MAP + 1)
+  a.cut({ on = false })
+  a.out = {}
+  a.s:partner_at(nil, 0, MAP)
+  a.step()
+  assert(retold(a.out) == 0, "the flag travels with the story, or is each player's own: never a retell")
+  b.s:on_obstacle({ t = "fq", g = 0, m = MAP, l = TREE, k = 1, x = 12, y = 5, w = true }, { frame = b.frame })
+  for _ = 1, 3 do b.step() end
+  assert(b.stands() and not b.flags[STORY_FLAG], "nor taken from a partner")
+end
+
+-- what the partner smashes while this player is there: replayed in "together", each player's own story in "individual"
+function T.a_story_rock_is_not_taken_from_a_partner_in_individual()
+  for _, apart in ipairs({ false, true }) do
+    local b = tree_game(STORY_FLAG)
+    b.s:on_obstacle({ t = "fq", g = 0, m = MAP, l = TREE, k = 1, x = 12, y = 5 }, { frame = b.frame, apart = apart })
+    for _ = 1, npcs.FO_ACT + 4 do b.step() end
+    assert(b.stands() == apart and (b.flags[STORY_FLAG] == true) == not apart, "apart: " .. tostring(apart))
+  end
+  local b = tree_game() -- a tree's temporary flag is nobody's story: replayed in "individual" too
+  b.s:on_obstacle({ t = "fq", g = 0, m = MAP, l = TREE, k = 1, x = 12, y = 5 }, { frame = b.frame, apart = true })
+  for _ = 1, npcs.FO_ACT + 4 do b.step() end
+  assert(not b.stands())
+end
+
+-- three players, the newcomer too far to hold the tree: two tell it, the first of them leaves, the other still has it gone
+function T.three_players_the_note_stays_while_another_teller_is_here()
+  local a, c, b = tree_game(), tree_game(), tree_game()
+  F.npc_obj(b.env, TREE) -- (held: taken away below, as for a player at the far end of the map)
+  local o = F.npc_obj(b.env, TREE)
+  b.mem.write8(A.gObjectEvents + o.slot * npcs.OBJ_SIZE, 0)
+  b.s:partner_at(0, 0, MAP); b.s:partner_at(2, 0, MAP)
+  local msg = { t = "fq", g = 0, m = MAP, l = TREE, k = 1, x = 12, y = 5, w = true }
+  b.s:on_obstacle(msg, { frame = b.frame, from = 0 })
+  b.s:on_obstacle(msg, { frame = b.frame, from = 2 })
+  b.s:partner_at(0, 0, MAP + 1)
+  b.step()
+  F.npc_add(b.env, 4, TREE, 0, MAP, 12, 5, 1, STATIC)
+  b.step()
+  assert(not b.stands(), "seat 2 is here and has it gone")
+  -- and once nobody who has it gone is here, the note goes
+  b.away(); b.back()
+  b.mem.write8(A.gObjectEvents + F.npc_obj(b.env, TREE).slot * npcs.OBJ_SIZE, 0)
+  b.s:partner_at(0, 0, MAP); b.s:partner_at(2, 0, MAP)
+  b.s:on_obstacle(msg, { frame = b.frame, from = 0 })
+  b.s:partner_at(0, 0, MAP + 1); b.s:partner_at(2, 0, MAP + 1)
+  F.npc_add(b.env, 4, TREE, 0, MAP, 12, 5, 1, STATIC)
+  b.step()
+  assert(b.stands())
 end
 
 return T

@@ -18,6 +18,7 @@ const MAX_ROOMS := 64 # this relay serves the two or three players of one Local 
 const ROOM_TTL_MS := 24 * 3600000
 const FRAME_MS := 66 # the viewer channel: at most about 15 frames a second from one publisher
 const MAX_FRAME := 48 * 1024 # and 48 KB a frame (the encoded line)
+const MAX_SIDE := 512 # no game's picture is larger, on either side (battle_codec.gd)
 # Limits against another device of the network, or a partner with a changed game: far above what an honest player does, small enough
 # for a phone. This device's own game (loopback) is exempt from the per-address ones and from the rates. server/abuse.test.mjs.
 const MAX_CONNS := 128 # connections of other devices at once (64 KB of unfinished line each: 8 MB at most)
@@ -38,10 +39,11 @@ const MAX_REPLAYS := 5 # `hi` answered with over QUEUE_SHARE, in REPLAY_MS
 const REPLAY_MS := 10000
 const LATER_MAX := 4 # secrets one guest's seat keeps for who took it without its first holder's
 const MAX_VIEWS := 24 # viewer connections of one room
+const MAX_PRIVATE_VIEWS := 4 # of a private picture, apart from those: viewers of one room, and publishers
 const MAX_MISSES := 20 # joins and views of a Local game without its secret that one address may get refused in MISS_MS ...
 const MISS_MS := 60000 # ... and as long it is then told nothing about a code (as the beacon slows guesses: lan_beacon.gd)
 const REMOVED_GRACE_MS := 2000 # a removed player's connection stays this long after `error removed`
-const RELAY_ONLY := ["joined", "error", "promoted", "peer_joined", "peer_left", "trio", "voice_peer", "viewing", "pong", "removed", "ga", "looked"] # never forwarded
+const RELAY_ONLY := ["joined", "error", "promoted", "peer_joined", "peer_left", "trio", "voice_peer", "viewing", "viewers", "pong", "removed", "ga", "got", "looked"] # never forwarded
 const SEEN_MAX := 256 # delivery names (`gf` uid) remembered for each sending seat (server/deliveries.mjs)
 const ALPHABET := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # no 0/O or 1/I; 32 letters, so a random byte % 32 is unbiased
 
@@ -196,9 +198,7 @@ func poll() -> void:
 		_flush(c)
 		if c.view != null:
 			if c.view.pub and c.view.pending != "" and Time.get_ticks_msec() - c.view.last >= frame_ms:
-				var l: String = c.view.pending
-				c.view.pending = ""
-				_emit(c, l)
+				_emit(c, c.view.pending, c.view.number)
 		if c.closing:
 			# what was queued for it (the reason it is refused) still goes out, for a while
 			if c.closing_since == 0:
@@ -297,14 +297,16 @@ func _handle(c: Client, msg: Dictionary, text: String) -> void:
 		_send(c, {"t": "pong"})
 	elif t == "leave":
 		if c.view != null:
-			c.view = null
+			_stop_view(c)
 		else:
 			_leave_room(c, true)
 	elif t == "view":
 		_start_view(c, msg)
 	elif c.view != null:
 		if t == "fr" and c.view.pub:
-			_publish(c, msg, text)
+			_publish(c, msg)
+		elif t == "got" and c.view.own and not c.view.pub:
+			_got(c, msg)
 		else:
 			_fail(c, "view_only", "a viewer connection only watches")
 	elif t == "fr":
@@ -612,6 +614,11 @@ func _trio_news(r: Dictionary, why: String, who: int) -> void:
 
 # The viewer channel: view {room, seat, pub?} on a connection of its own, which takes no seat. It receives the fr frames of
 # seat's screen; with pub:true it is the connection that publishes them (its fr {w,h,z,d} goes out with from: seat).
+# private: true is the partner's screen in a room of two: only who sits in `seat` now publishes it and only who sits in the other seat now
+# receives it, each shown by their secret, which is always asked for. The answer says `private` too: an app shares no screen without it.
+# A publisher is for one partner, fixed as it opens: the one it names in `to` (their `pid`), else whoever sits there then.
+# A publisher that is not private is told how many plain viewers its seat has, viewers in its viewing and viewers {n} at each change: while
+# nobody watches it need not send. Frames it sends all the same are passed on as before.
 func _start_view(c: Client, msg: Dictionary) -> void:
 	if c.room != "" or c.view != null:
 		_fail(c, "already_in_room", "you are already in a room")
@@ -643,7 +650,10 @@ func _start_view(c: Client, msg: Dictionary) -> void:
 		_miss(c)
 		_fail(c, "view_denied", "this device is not a player of that room")
 		return
-	if _clients.filter(func(w: Client) -> bool: return w.view != null and w.view.code == code).size() >= MAX_VIEWS:
+	var closed: bool = msg.get("private") is bool and msg.get("private")
+	# the kinds are counted apart: plain viewers never take the place of the partner's
+	var alike := func(w: Client) -> bool: return w.view != null and w.view.code == code and w.view.own == closed and (not closed or w.view.pub == pub)
+	if _clients.filter(alike).size() >= (MAX_PRIVATE_VIEWS if closed else MAX_VIEWS):
 		_fail(c, "room_full", "too many viewers in that room")
 		return
 	# The seat's own secret to publish its screen, any seat's of the room to watch. A missing one is accepted here (the public relay can require it)
@@ -654,36 +664,134 @@ func _start_view(c: Client, msg: Dictionary) -> void:
 				_miss(c)
 			_fail(c, "view_denied", "this device is not a player of that room")
 			return
-	c.view = {"code": code, "key": k, "seat": seat, "pub": pub, "last": -1000000, "pending": "", "next": ""}
-	_send(c, {"t": "viewing", "room": code, "seat": seat, "pub": pub})
+	if closed: # one's own seat to publish, the other's to watch; a seat whose player dropped is still theirs
+		var r: Dictionary = rooms[code]
+		var from: int = seat if pub else 1 - seat
+		if r.n != 2 or k == "" or _seat_of(r, k) != from or (r.seats[from] != null and r.seats[from].key != k):
+			_fail(c, "view_denied", "this device is not a player of that room")
+			return
+	var whom := ""
+	if closed and pub:
+		whom = str(msg.to) if msg.get("to") is String else ""
+		var there = rooms[code].seats[1 - seat]
+		if whom == "" and there != null and there.key != "":
+			whom = _pid_of(there.key)
+	c.view = {"code": code, "key": k, "seat": seat, "pub": pub, "own": closed, "whom": whom, "last": -1000000, "pending": "", "number": 0, "next": "", "due": 0, "told": 0}
+	var m := {"t": "viewing", "room": code, "seat": seat, "pub": pub}
+	if closed:
+		m["private"] = true
+	elif pub:
+		m["viewers"] = _watching(code, seat)
+	_send(c, m)
+	if not closed and not pub:
+		_tell_watched(code, seat)
 
 
-func _publish(c: Client, msg: Dictionary, text: String) -> void:
+# The plain viewers of a seat, and the word of it to who publishes that seat's plain picture
+func _watching(code: String, seat: int) -> int:
+	return _clients.filter(func(w: Client) -> bool: return w.view != null and not w.view.own and not w.view.pub and w.view.code == code and w.view.seat == seat).size()
+
+
+func _tell_watched(code: String, seat: int) -> void:
+	var n := _watching(code, seat)
+	for p: Client in _clients:
+		if p.view != null and p.view.pub and not p.view.own and p.view.code == code and p.view.seat == seat:
+			_send(p, {"t": "viewers", "n": n})
+
+
+# A viewer connection stops watching or publishing. When a private publisher goes, what waits for its viewers is dropped: one that may still
+# have a picture on the way (one not confirmed, or bytes not sent) is cut off; its app connects again if it still wants one
+func _stop_view(c: Client) -> void:
+	var v = c.view
+	c.view = null
+	if v != null and not v.own and not v.pub:
+		_tell_watched(v.code, v.seat)
+	if v == null or not (v.own and v.pub):
+		return
+	for w: Client in _clients.duplicate():
+		if w.view != null and not w.view.pub and w.view.own and w.view.code == v.code and w.view.seat == v.seat \
+				and (w.view.due > 0 or w.view.next != "" or w.out.size() > 0):
+			w.view.next = ""
+			w.out = PackedByteArray()
+			_drop(w)
+
+
+# Who receives a private frame of `v`'s publisher: the secret of who sits in the other seat now, if that is whom it was opened for
+# ("" = nobody, somebody else, or the publisher sits there no more)
+func _private_to(v: Dictionary) -> String:
+	var r: Dictionary = rooms.get(v.code, {})
+	if r.get("n", 0) != 2 or r.seats[v.seat] == null or r.seats[1 - v.seat] == null or v.key == "" or r.seats[v.seat].key != v.key:
+		return ""
+	var key: String = r.seats[1 - v.seat].key
+	return key if key != "" and _pid_of(key) == v.whom else ""
+
+
+# What a frame may carry and nothing else. `i` (a private one, 1 and up): its number, for the viewer's `got`
+func _publish(c: Client, msg: Dictionary) -> void:
 	var v: Dictionary = c.view
-	var line := _with_from(text, msg, v.seat)
+	var w = _int(msg.get("w"))
+	var h = _int(msg.get("h"))
+	var i = _number(msg.get("i")) if msg.has("i") else 0
+	if w == null or w < 1 or w > MAX_SIDE or h == null or h < 1 or h > MAX_SIDE or not (msg.get("z") is String and msg.z.length() <= 16) \
+			or not (msg.get("d") is String) or i == null:
+		_fail(c, "bad_message", "fr needs w and h (1 to %d), z and d" % MAX_SIDE)
+		return
+	var out := {"t": "fr", "w": w, "h": h, "z": msg.z, "d": msg.d, "from": v.seat}
+	if v.own and i > 0:
+		out["i"] = i
+	var line := JSON.stringify(out)
 	if line.length() + 1 > MAX_FRAME:
 		_fail(c, "frame_too_big", "a frame is at most %d bytes" % MAX_FRAME)
 		return
-	if _int(msg.get("w")) == null or _int(msg.get("h")) == null or not (msg.get("d") is String):
-		_fail(c, "bad_message", "fr needs w, h and d")
-		return
 	if Time.get_ticks_msec() - v.last < frame_ms:
 		v.pending = line # too soon: only the newest frame is kept, and goes out when the cap allows (poll)
+		v.number = i
 		return
-	_emit(c, line)
+	_emit(c, line, i)
 
 
-func _emit(c: Client, line: String) -> void:
+# A frame's number: 1 and up; null when it is not one
+func _number(v) -> Variant:
+	var n = _int(v)
+	return n if n != null and n >= 1 and n <= 0x7fffffff else null
+
+
+# A private viewer has the frame `i`: its publisher is told, once, and only while the two still sit there. Of a frame it was not sent, nothing
+func _got(c: Client, msg: Dictionary) -> void:
+	var v: Dictionary = c.view
+	var i = _number(msg.get("i"))
+	if i == null or i <= v.told or i > v.due:
+		return
+	v.told = i # a slow line may owe two
+	if i == v.due:
+		v.due = 0
+	var r: Dictionary = rooms.get(v.code, {})
+	if r.is_empty() or r.seats[v.seat] == null or r.seats[v.seat].key == "" or r.seats[1 - v.seat] == null or r.seats[1 - v.seat].key != v.key:
+		return
+	for p: Client in _clients:
+		if p.view != null and p.view.pub and p.view.own and p.view.code == v.code and p.view.seat == v.seat and p.view.key == r.seats[v.seat].key:
+			_send(p, {"t": "got", "i": i})
+
+
+func _emit(c: Client, line: String, i := 0) -> void:
 	var v: Dictionary = c.view
 	v.last = Time.get_ticks_msec()
 	v.pending = "" # a newer frame went out first: the held older one must not follow it
+	var to := _private_to(v) if v.own else ""
+	var seen := false
 	for w: Client in _clients:
-		if w.view != null and not w.view.pub and w.view.code == v.code and w.view.seat == v.seat:
+		if w.view != null and not w.view.pub and w.view.code == v.code and w.view.seat == v.seat and w.view.own == v.own and (not v.own or (to != "" and w.view.key == to)):
+			if w.view.due == 0 or i <= w.view.due: # nothing was owed, or another publisher counts from the start
+				w.view.told = i - 1
+			w.view.due = i # it may confirm above `told`, up to this one
+			seen = true
 			if w.out.size() > 0:
 				w.view.next = line # a reader that is behind gets only the newest frame once it can take more
 			else:
 				w.out = (line + "\n").to_utf8_buffer()
 				_flush(w)
+	if v.own and i > 0 and not seen:
+		_send(c, {"t": "got", "i": i}) # nobody is there to say it: the publisher does not wait for them
 
 
 func _flush(w: Client) -> void:
@@ -930,9 +1038,22 @@ func _join(c: Client, code: String, r: Dictionary, seat: int, msg: Dictionary, s
 	if keyed:
 		m["vk"] = c.key
 	_say_ga(m, msg)
+	m.merge(_pid(c, other))
 	_send(c, m)
 	if other != null:
-		_send(other, {"t": "peer_joined"})
+		var news := {"t": "peer_joined"}
+		news.merge(_pid(other, c))
+		_send(other, news)
+
+
+# Who holds a seat, as told to the other one of a pair (server.mjs, `pid`): made from the seat's secret, which it does not give away, so it is the
+# same after a reconnection with that secret and another one for anybody else and in every other room. Only between two that have a secret.
+func _pid(to: Client, of: Client) -> Dictionary:
+	return {} if of == null or of.key == "" or to.key == "" else {"pid": _pid_of(of.key)}
+
+
+func _pid_of(key: String) -> String:
+	return ("pid " + key).sha256_text().left(16) # a seat's secret, named without giving it away
 
 
 # `ga: true` in the join: the client keeps and sends again what is not answered `ga`, so it is told that this relay answers
@@ -1033,6 +1154,7 @@ func _evict_silent(seats: Array) -> void:
 
 
 func _drop(c: Client) -> void:
+	_stop_view(c)
 	_leave_room(c, false)
 	c.peer.disconnect_from_host()
 	_clients.erase(c)
@@ -1246,7 +1368,7 @@ func _new_code() -> String:
 
 
 func _send(c: Client, msg: Dictionary) -> void:
-	_send_line(c, JSON.stringify(msg)) # the relay's own messages hold only strings and booleans
+	_send_line(c, JSON.stringify(msg)) # the relay's own messages hold only strings, booleans and whole numbers
 
 
 func _send_line(c: Client, line: String) -> void:
@@ -1274,12 +1396,10 @@ func _fail(c: Client, code: String, msg: String) -> void:
 
 func _voice_open(bind: String) -> void:
 	var u := PacketPeerUDP.new()
-	var addr := bind
-	if addr == "*":
-		addr = "0.0.0.0"
-	if u.bind(port(), addr) != OK: # the TCP port's number first: nothing else to open on a firewall
+	# bound like the TCP side: "*" hears IPv4 and IPv6 (a virtual network that has only IPv6)
+	if u.bind(port(), bind) != OK: # the TCP port's number first: nothing else to open on a firewall
 		u.close()
-		if u.bind(0, addr) != OK:
+		if u.bind(0, bind) != OK:
 			return # no voice on this relay
 	_udp = u
 	_voice_port = _udp.get_local_port()

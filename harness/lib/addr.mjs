@@ -6,7 +6,7 @@
 import { readFileSync, existsSync, openSync, readSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { ROM, ROOT, PATCH } from './emu.mjs';
+import { ROM, ROOT, PATCH, BENCH_ROM_AS } from './emu.mjs';
 import { gameImage } from './patch.mjs';
 
 const DATA_ROOT = join(ROOT, 'lua', 'data');
@@ -22,6 +22,9 @@ const roms = [...readFileSync(join(DATA_ROOT, 'roms.lua'), 'utf8')
 
 function identify(path) {
   if (!existsSync(path)) return roms[0]; // run.mjs refuses a missing ROM; importing must not fail before that
+  // a modified copy run as a record (COOP_BENCH_ROM_AS, emu.mjs): that record's addresses, whatever its header says
+  const as = !PATCH && BENCH_ROM_AS && roms.find((r) => r.id === BENCH_ROM_AS);
+  if (as) return as;
   if (PATCH) { // a ROM hack: its record is the one whose sha1 is the patched image's (several hacks share a game code)
     const sha1 = createHash('sha1').update(gameImage(path, PATCH)).digest('hex').toUpperCase();
     const rec = roms.find((r) => r.sha1 === sha1);
@@ -98,14 +101,14 @@ export function romSym(name, { soft = false } = {}) {
 }
 // the same, or null where the active ROM's data have no address for it yet (a closed build's name still false)
 export const romSymOr = (name) => romSym(name, { soft: true });
-function pin(name, bpee, soft = false) {
-  if (!REC.dir) return bpee;
+function pin(name, bpee, soft = false, rec = REC, map = pinnedMap) {
+  if (!rec.dir) return bpee;
   // a field of a variable ("gPaletteFade+0x7"): the variable relocated plus the same offset (pret's struct is shared)
   const it = names[bpee.toString(16).toUpperCase().padStart(8, '0')];
-  const v = it?.k === 'site' && names[it.c]?.k === 'data' && pinnedMap.has(parseInt(it.c, 16))
-    ? pinnedMap.get(parseInt(it.c, 16)) + it.o : pinnedMap.get(bpee);
+  const v = it?.k === 'site' && names[it.c]?.k === 'data' && map.has(parseInt(it.c, 16))
+    ? map.get(parseInt(it.c, 16)) + it.o : map.get(bpee);
   if (v === undefined && soft) return null;
-  if (v === undefined) throw new Error(`${name} (0x${bpee.toString(16)}) is not in lua/data/${REC.dir}/pinned.lua`);
+  if (v === undefined) throw new Error(`${name} (0x${bpee.toString(16)}) is not in lua/data/${rec.dir}/pinned.lua`);
   return v;
 }
 
@@ -122,6 +125,28 @@ export function sym(name) {
   return index.items[h]?.k === 'fn' ? v & ~1 : v;
 }
 export const fn = (name) => sym(name) | 1;
+
+// The addresses of a second ROM of the same family, for the other seat of a bench that runs two games (Duo.start `romB`; the
+// harness/lib/game.mjs helpers read them from the emulator's `syms`): its record, its symbols.lua `A` and its `sym`. Everything
+// else exported here (A, K, PLACE, TEXT...) stays the first ROM's; the family's `const` and map places are shared.
+export function symsOf(path) {
+  const rec = fileRec(path);
+  if (familyOf(rec) !== FAMILY) throw new Error(`${path}: ${rec.id} is not of the family of ${REC.id}`);
+  const dir = rec.dir ? join(DATA_ROOT, rec.dir) : DATA_ROOT;
+  const file = (f) => (existsSync(join(dir, f)) ? join(dir, f) : join(DATA_ROOT, f));
+  const A2 = Object.fromEntries([...readFileSync(file('symbols.lua'), 'utf8').matchAll(/^\s+(\w+) = (0x[0-9A-Fa-f]+),/gm)]
+    .map((m) => [m[1], Number(m[2])]));
+  const map = new Map(rec.dir ? [...readFileSync(file('pinned.lua'), 'utf8').matchAll(/\[0x([0-9A-F]{8})\] = 0x([0-9A-F]{8}),/g)]
+    .map((m) => [parseInt(m[1], 16), parseInt(m[2], 16)]) : []);
+  const sym2 = (name) => {
+    if (A2[name] !== undefined) return A2[name];
+    const h = index.names?.[name];
+    if (h === undefined) throw new Error(`${name} is not in tools/port-syms-index.json`);
+    const v = pin(name, parseInt(h, 16), false, rec, map);
+    return index.items[h]?.k === 'fn' ? v & ~1 : v;
+  };
+  return { rec, A: A2, sym: sym2 };
+}
 // The title screen's callback2 (the value gMain.callback2 holds while it waits for START), from the active ROM's generated
 // lua/data/<id>/intro.lua: the first callback of the stage 3 entry (Emerald's MainCB2 is not FireRed's title)
 const INTRO_LUA = readFileSync(dataFile('intro.lua'), 'utf8');
@@ -322,6 +347,12 @@ const EMERALD_PLACE = {
       // Dewford Town; the fisherman is at (12,14) and asks yes/no (yes)
       { what: 'Old Rod (key item) from the fisherman', group: 0, map: 11, a: [12, 15], b: [14, 15], item: 262, face: 'UP', scene: true },
     ],
+    // bag-full-gifts's story givers; `stays` has both players beside it and keeps the thing of a player with no room, `goes`
+    // gives a thing that comes by itself, its flag with it; flag = the giver's "received" flag
+    fullGifts: {
+      stays: { what: 'the Cleanse Tag from Mt. Pyre\'s old lady', group: 24, map: 15, a: [21, 3], b: [20, 2], item: 190, flag: 0x11A, pocket: 'items' },
+      // no `goes`: Emerald's givers of key items and HMs never ask whether there was room, they set their own flag
+    },
     // ground-items-per-player's own items: a ground item's Poke Ball (object `lid` at `at`, its hide flag; A at `a` faces it with `face`, then steps
     // `aside` for B, who starts at `b`) and a hidden item found facing down from `at`. repel: walk without wild battles
     items: {
@@ -419,6 +450,10 @@ const PLACES = {
       { what: 'TM39 from Brock', who: 'Brock', group: 6, map: 2, a: [6, 6], b: [6, 7], item: 327, face: 'UP', flag: 0x500 + 414 },
       { what: 'Old Rod (key item) from the Fishing Guru', group: 9, map: 0, a: [4, 6], b: [5, 6], item: 262, face: 'UP', scene: true },
     ],
+    fullGifts: {
+      stays: { what: 'the Potion from Route 1\'s clerk', group: 3, map: 19, a: [5, 28], b: [7, 28], item: 13, flag: 0x230, pocket: 'items' },
+      goes: { what: 'HM03 from the Secret House', group: 1, map: 71, a: [6, 6], b: [4, 7], item: 341, flag: 0x239, pocket: 'tms' },
+    },
     // ground-items-per-player in Viridian Forest (1:0): the Potion's Poke Ball (object 8 at (21,34), FLAG_HIDE_VIRIDIAN_FOREST_POTION 0x158) and the
     // hidden Potion at (3,22) (FLAG_HIDDEN_ITEM_VIRIDIAN_FOREST_POTION, 1000 + 0). The forest is tall grass: both with Repel
     items: {
@@ -554,6 +589,8 @@ PLACES.rr41 = { ...PLACES.bpre,
   // gives the Old Rod
   gifts: PLACES.bpre.gifts.map((g, i) => i === 1 ? { ...g, defeat: 'LEADER_DEFEAT', trainer: 'LEADER_DEFEAT_TRAINER' }
     : i === 2 ? { ...g, what: 'Good Rod (key item) from the Fishing Guru\'s brother', item: 263 } : g),
+  // bag-full-gifts: the key items and the HMs have a slot each here (75 and 128), so only a stack at its limit is ever refused
+  fullGifts: { stays: PLACES.bpre.fullGifts.stays },
   // ground-items-per-player: the map keeps its events but not its size: the ball is object 8 (hide flag 0x158) at (50,45) with the Potion in
   // its script (setvar 0x8004 13), the hidden Potion (bg event kind 7, hidden id 0, flag 0x3E8) at (3,22) as on FireRed
   items: { ...PLACES.bpre.items, ball: { ...PLACES.bpre.items.ball, a: [49, 45], b: [47, 44] } },

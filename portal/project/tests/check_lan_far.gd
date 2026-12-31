@@ -42,6 +42,7 @@ func _run() -> void:
 	await slow_line()
 	await code_alone()
 	await pasted_link()
+	await ipv6_join()
 	await continue_udp_blocked()
 	await continue_new_address()
 	await continue_slow_line()
@@ -70,8 +71,8 @@ func deaf_port() -> int:
 	return p
 
 
-func a_host() -> Lan.Host:
-	var host := Lan.Host.new()
+func a_host(at := "127.0.0.1") -> Lan.Host:
+	var host := Lan.Host.new("127.0.0.1", at)
 	await pump([host], func(): return host.game.room != "")
 	host.beacon.lookup = func(code: String) -> Dictionary:
 		return {"key": host.relay.room_key(code), "name": "Ana", "game": ""} if code == host.game.room else {}
@@ -393,6 +394,21 @@ func _continuer(host: Lan.Host, addr: String) -> LocalGame:
 	s.setup(func(): return "", func(_i): pass, "", null)
 	root.add_child(s)
 	return s
+
+
+# A virtual network that has only IPv6: the relay takes it, the UDP asks (IPv4) do not, and the question goes over TCP
+func ipv6_join() -> void:
+	var host: Lan.Host = await a_host("::1")
+	var addr := "[::1]:%d" % host.relay.port()
+	ok("ipv6_host_has_its_room", host.game.room != "")
+	var s := joiner(host, deaf_port())
+	await process_frame
+	s.room_edit.text = InviteLink.make_far(addr, host.game.room, "")
+	s._room_edited()
+	ok("ipv6_link_fills_both", s.room_edit.text == host.game.room and s.far_edit.text == addr, "%s / %s" % [s.room_edit.text, s.far_edit.text])
+	s._join_typed()
+	ok("ipv6_joins", await pump([host], func(): return s.host_ready), "%s | %s" % [s.wait_title.text, told(s)])
+	await drop(s, host)
 
 
 func continue_udp_blocked() -> void:

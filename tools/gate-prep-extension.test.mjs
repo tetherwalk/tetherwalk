@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, existsSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,4 +94,17 @@ test('a kept build that is damaged is not used', { skip }, (t) => {
   assert.equal(f.run().status, 0);
   assert.equal(f.builds(), 2);
   assert.match(readFileSync(join(f.root, SO), 'utf8'), /Echo built 2/);
+});
+
+test('a bench host older than its source is built again; a newer one is left alone', { skip }, (t) => {
+  const f = tree(t);
+  f.run();
+  const host = join(f.root, '.local/bin/coophost');
+  mkdirSync(join(f.root, 'harness/host'), { recursive: true });
+  writeFileSync(join(f.root, 'harness/host/coophost.c'), 'int main;');
+  writeFileSync(join(f.root, 'harness/build.sh'), `printf new > "${host}"\n`);
+  utimesSync(host, 1000, 1000);
+  assert.equal(f.run().status, 0);
+  assert.equal(readFileSync(host, 'utf8'), 'new');
+  assert.equal(f.run().out, '', 'nothing to do the second time');
 });

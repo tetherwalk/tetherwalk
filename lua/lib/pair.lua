@@ -11,10 +11,19 @@ local cheats = require("lib.cheats")
 local sprites = require("data.sprites")
 local art = require("lib.art")
 local mon = require("lib.mon")
+local tune = require("lib.tune")
 local mon_lib = mon
 local again = require("lib.again")
 local A, K = syms.addr, syms.const
 local PRINTER = require("lib.names")("sTextPrinters") -- printer 0: the message box
+local FADE_ACTIVE = 7 -- struct PaletteFadeControl: the byte whose bit 7 is `active`
+local STORAGE = require("lib.names")("gPokemonStoragePtr") -- the PC
+local N = require("lib.names")
+-- The game's own drawing of the battle on the way back from the bag, without its first steps: those make the windows again, and the
+-- bag had freed them. In a battle that is on screen they are not free: the heap runs out and the game stays in that step for good.
+local NO_SPRITES, RESHOW = N("ResetSpriteData"), N("CB2_ReshowBattleScreenAfterMenu")
+local RESHOW_STEP = N("gBattleScripting") + 0x21 -- reshowMainState; reshowHelperState goes next
+local RESHOW_FROM = 4 -- the sprites' palettes; from here on the steps are the same on every game
 
 local M = {}
 M.MON_BYTES = mon.BYTES            -- sizeof(struct Pokemon) of this game (100; 76 on a rebuilt game)
@@ -32,6 +41,7 @@ M.UNION_ROOM = { STATE = 0x14, LISTENING = 3, CLOSE = 4 }
 -- its battle start, gets the game's link error screen some 455 frames after the request: the cancel has to reach it before that.
 M.ROOM_WAIT = 300
 M.STUCK_FRAMES = 600               -- frames with the battle unable to continue: stuck
+M.REDRAW_FRAMES = 180              -- frames the cable waits, at most, for this game to draw the battle again (some 40 normally)
 M.OUTCOME = { WON = 1, LOST = 2, DREW = 3, RAN = 4, CAUGHT = 7 }
 M.MON_LEVEL = mon.LEVEL + 1        -- struct Pokemon: level at +84 (position 85 of the string), unencrypted; +60 on a rebuilt game
 M.STAT = { TOTAL_BATTLES = 7, WILD_BATTLES = 8, TRAINER_BATTLES = 9, POKEMON_CAPTURES = 11 } -- pret constants/game_stat.h
@@ -94,12 +104,42 @@ function M.decide(req, defeated, tbl)
   return { a = req.a, b = partner, lone = false, keep_b = true }
 end
 
+--- The battle of a scene under way: its script starts it without a word of the trainer's own and goes on after it.
+---@param mode integer the script's trainer battle mode
+---@return boolean
+function M.in_scene(mode) return (AS[mode] or mode) == K.TB_SINGLE_NO_INTRO_TEXT end
+
 --- The script of a Leader or of the rival gives more after the battle than the trainer's mark (the badge, the rest of the scene).
 ---@param id integer
 ---@return boolean
 function M.script_gives(id)
   local k = (pairs_table[id] or {})[2]
   return k == M.KIND.LEADER or k == M.KIND.LEADER_ALONE or k == M.KIND.RIVAL
+end
+
+--- The other ids of the same battle: a trainer whose party goes by the player's starter has a row for each, equal in every column (the
+--- same prize, party size and words).
+---@param id integer
+---@param tbl table? pairs table, defaults to data.pairs
+---@return integer[] ids in order; empty for a trainer with one row
+function M.other_rows(id, tbl)
+  tbl = tbl or pairs_table
+  local e, out = tbl[id], {}
+  if not e or e[5] == nil then return out end
+  for k, r in pairs(tbl) do
+    local same = k ~= id and #r == #e
+    for i = 1, same and #e or 0 do same = same and r[i] == e[i] end
+    if same then out[#out + 1] = k end
+  end
+  table.sort(out)
+  return out
+end
+
+--- A practice battle: its row gives no money (Radical Red's Coach, paid for each battle and fought as often as one pays).
+---@param id integer
+---@return boolean
+function M.practice(id)
+  return (pairs_table[id] or {})[3] == 0
 end
 
 --- A player's part of an amount split by the prize_split rule (the host's percent; the host is the battle's master, id 0),
@@ -297,7 +337,7 @@ Pair.__index = Pair
 ---@return table Pair
 function M.new(env, send, save)
   return setmetatable({ env = env, mem = env.mem, box = mailbox.new(env.mem), send = send, save = save,
-    state = nil, inbox = {}, results = {}, owed = {}, frame = 0, rules = nil,
+    state = nil, inbox = {}, gave = {}, took = 0, results = {}, owed = {}, frame = 0, rules = nil,
     host_rules = nil }, Pair) -- host_rules: the host's shared values (Coop sets it on a guest): they replace the shared keys of rules
 end
 
@@ -412,8 +452,10 @@ function Pair:begin(o)
   self.amulet, self.lamulet, self.partner_lamulet, self.last_stages, self.stage_snap = false, false, false, nil, nil
   self.lm_seq, self.lm_mon, self.lm_q, self.lm_sent = nil, nil, nil, 0
   self.cs_sent, self.catch, self.giving, self.evo, self.evolving, self.release_cmd = false, nil, false, {}, nil, nil
-  self.down_said = false
+  self.down_said, self.fought, self.left_at = false, false, nil
+  self.redraw, self.bare, self.other_snap, self.gave, self.took = nil, nil, nil, {}, 0
   self.partner_pd, self.pickup, self.active_rules = nil, false, nil
+  self.choosing, self.unused, self.partner_un = false, nil, nil
   self.backup = party_bytes(m)
   self.backup_count = m.read8(A.gPlayerPartyCount)
   self.pd_cfru, self.sent_close, self.seen_close = nil, nil, nil
@@ -449,6 +491,28 @@ function Pair:caught_mine()
   return self.state == "battle" and o ~= nil and o.wild == true and not o.duel and self.box:u8("CATCH_WHO") == o.id + 1
 end
 
+--- Whether the game has left the battle and is on its way to the map: the trainer's mark is set and the script waits for the map with
+--- the badge still to give. Cut there, the trainer stayed beaten with nothing given. M.FINISH_WAIT frames at most, as any other end.
+---@return boolean
+function Pair:left_battle()
+  return self.state == "battle" and self.left_at ~= nil and self.frame - self.left_at <= M.FINISH_WAIT
+end
+
+--- The game's own battle again, as the script asked for it (a pair battle that began left its own type and opponents).
+---@param mem table memory accessor
+---@param req table { a, b, flags } what the script had left (Coop:_on_trainer_battle)
+function M.as_asked(mem, req)
+  mem.write16(A.gTrainerBattleOpponent_A, req.a)
+  if A.gTrainerBattleOpponent_B then mem.write16(A.gTrainerBattleOpponent_B, req.b) end
+  mem.write32(A.gBattleTypeFlags, req.flags)
+  mem.write32(A.gMain + 8, A.CB2_EndTrainerBattle | 1)
+end
+
+--- The battle that is being cancelled is fought alone, from its beginning, by the player whose script asked for it: the script goes on.
+function Pair:then_alone()
+  if self.aborting and self.o.orig and self.o.role == 1 then self.release_cmd = mailbox.CMD.TRAINER_BATTLE end
+end
+
 --- The partner left or does not respond: nobody is left blocked. Before the battle the preparation is undone; during the
 --- battle the Thumb code cuts it (PB_ABORT) and returns to the overworld; in both cases the party, the bag and the money return to how they were
 --- before the battle and the trainer stays undefeated. If the battle had already ended in this game, its result stays (the
@@ -467,7 +531,7 @@ function Pair:abort(why)
     return false
   end
   self.aborting = why or "cancelled"
-  return not AFTER_BATTLE[self.state] and not self:caught_mine()
+  return not AFTER_BATTLE[self.state] and not self:caught_mine() and not self:left_battle()
 end
 
 -- The partner's gLinkPlayers entry (its version at +0): the other multiplayer id.
@@ -489,6 +553,7 @@ function Pair:_pump_abort(overworld, stub_free)
   elseif st == "starting" or st == "battle" then
     local ab = box:u8("PB_ABORT")
     if ab == 0 then
+      if self:left_battle() and not overworld then return nil end
       -- The code ends the battle by putting gPreBattleCallback1 back into callback1, and the game writes it only when the battle
       -- takes callback1 over (after the two games met). Cut before that, it holds nothing (zero after a boot): callback1 would stay
       -- empty and the game without the mod. What callback1 holds now is what it must get back.
@@ -547,7 +612,8 @@ function Pair:_pump_abort(overworld, stub_free)
     self.held = false
     if not self.locked and box:idle() then return self:close() end
     if stub_free then
-      if self.release_cmd then self:_write_mon("WILD_A", unhex(self.o.own_wa or self.o.wa)) end
+      if self.release_cmd == mailbox.CMD.WILD_BATTLE then self:_write_mon("WILD_A", unhex(self.o.own_wa or self.o.wa)) end
+      if self.release_cmd == mailbox.CMD.TRAINER_BATTLE then M.as_asked(m, self.o.orig) end
       box:send({ cmd = self.release_cmd or mailbox.CMD.PAIR_RELEASE })
       self.locked = false
     end
@@ -602,7 +668,7 @@ end
 --- queue empty).
 function Pair:feed()
   local box = self.box
-  while #self.inbox > 0 do
+  while #self.inbox > 0 and not self:_redrawing() do
     local h, space = self.inbox[1], box:vl_in_space()
     if type(h) == "table" and space == mailbox.VL_RING then
       table.remove(self.inbox, 1)
@@ -613,6 +679,27 @@ function Pair:feed()
       break
     end
   end
+end
+
+--- The frame after the sprites went (Pair:_give): the game draws its battle again, from the sprites on
+function Pair:_draw_battle()
+  if not self.bare or self.frame - self.bare < 2 then return end -- 2: the message can come before this frame's turn or after it
+  self.bare = nil
+  local m = self.mem
+  if m.read32(A.gMain + 4) ~= NO_SPRITES then return end
+  m.write8(RESHOW_STEP, RESHOW_FROM)
+  m.write8(RESHOW_STEP + 1, 0)
+  m.write32(A.gMain + 4, RESHOW)
+end
+
+--- Whether this game is drawing the battle again after a Pokémon came back (Pair:_give): no command of the cable reaches it until
+--- the screen is whole, or a message or an attack would be drawn on half a screen. The partner's game waits, as with a slow network.
+---@return boolean
+function Pair:_redrawing()
+  if not self.redraw then return false end
+  local whole = self.mem.read32(A.gMain + 4) == (A.BattleMainCB2 | 1) and self.mem.read8(A.gPaletteFade + FADE_ACTIVE) & 0x80 == 0
+  if whole or self.frame - self.redraw > M.REDRAW_FRAMES then self.redraw = nil end
+  return self.redraw ~= nil
 end
 
 --- "ps": the slots and species the partner chose
@@ -629,7 +716,48 @@ function Pair:on_pm(msg)
     self.partner_pm = unhex(h)
     self.partner_pd = math.tointeger(msg.pd)
     self.partner_lamulet = msg.am == true
+    self.partner_un = math.tointeger(msg.un)
   end
+end
+
+local ACTION_ITEM, ACTION_SCRIPT, CTRL_ITEM = 1, 10, 35 -- B_ACTION_USE_ITEM, B_ACTION_EXEC_SCRIPT; the answers' commands
+local RUN_ITEMS = { [80] = true, [81] = true } -- Poke Doll and Fluffy Tail: the same ids in every game
+
+--- The game that runs the battle: what each player chose this turn and has not used yet, by battler.
+function Pair:watch_unused()
+  if self.o.id ~= 0 or not (A.gBattleMainFunc and A.gChosenActionByBattler and A.gBattleBufferB) then return end
+  local m = self.mem
+  if m.read32(A.gBattleMainFunc) & ~1 == A.HandleTurnActionSelectionState & ~1 then
+    self.choosing, self.unused = true, nil
+    return
+  end
+  if self.choosing then -- the turn starts
+    self.choosing, self.unused = false, {}
+    for b = 0, 2, 2 do
+      if m.read8(A.gChosenActionByBattler + b) == ACTION_ITEM then
+        local at = A.gBattleBufferB + b * 0x200
+        self.unused[b] = m.read8(at + 1) | m.read8(at + 2) << 8
+      end
+    end
+  end
+  if self.unused and m.read8(A.gCurrentActionFuncId) == ACTION_SCRIPT then
+    local n = m.read8(A.gCurrentTurnActionNumber)
+    if n < 4 then self.unused[m.read8(A.gBattlerByTurnOrder + n)] = nil end -- its turn came
+  end
+end
+
+--- What this player chose and never used, back in the bag: once, and only an item that left this bag in this battle.
+function Pair:_put_back()
+  local m, o = self.mem, self.o
+  local id = self.partner_un
+  if o.id == 0 then id = self.unused and self.unused[0]
+  elseif not id and A.gBattleBufferB and self.r.outcome == M.OUTCOME.CAUGHT and self.r.catch_who == 1
+    and m.read8(A.gAbsentBattlerFlags) & 4 == 0 then -- (nobody left standing chose nothing that turn: the answer is an older one)
+    local at = A.gBattleBufferB + 2 * 0x200
+    if m.read8(at) == CTRL_ITEM then id = m.read8(at + 1) | m.read8(at + 2) << 8 end -- its last answer was the item
+  end
+  self.unused, self.partner_un = nil, nil
+  if id and id ~= 0 and (RUN_ITEMS[id] or self.save:is_ball_in(id, self.bag0)) and self.save:put_back(id, self.bag0) then self.r.put_back = id end
 end
 
 -- ---- items in battle ----
@@ -647,6 +775,7 @@ local SPRITE_BYTES, SPRITE_FLAGS, SPRITE_DATA0, SPRITE_INVISIBLE = 0x44, 0x3E, 0
 local MON_LEVEL = 84 -- struct Pokemon.level (unencrypted)
 local SPRITE_X, OFF_X = 0x20, 304 -- struct Sprite.x; right of the 240 px screen
 local BM_STAGES, BM_STATUS2 = K.BM_STAGES or 0x18, K.BM_STATUS2 or 0x50
+local BM_MOVES, STATUS2_TRANSFORMED = 0x0C, 1 << 21 -- pret's
 local BM_PP, BM_HP, BM_STATUS1 = K.BM_PP or 0x24, K.BM_HP or 0x28, K.BM_STATUS1 or 0x4C
 -- Where the engine applies a bag item in the battle script (1.9.2: BS_ItemRestoreHP and the others read
 -- gBattleStruct->itemPartyIndex[battler], which the party menu sets in the game of whoever used it), the slot goes in "iu" (ip)
@@ -675,9 +804,12 @@ local function item_slots(m, base, clear)
   end
   return out
 end
+-- The stages an item from this game's bag can change: those of the battlers with this player's Pokémon and of the one this player
+-- commands (0 for the host, 2 for the guest), which may be the partner's.
 local function stages_of(m, base)
-  local st = {}
-  for _, b in ipairs(my_battlers(m, base)) do
+  local st, own = {}, my_battlers(m, base)
+  own[#own + 1] = base == 0 and 0 or 2
+  for _, b in ipairs(own) do
     local bm = A.gBattleMons + b * M.BM_BYTES
     st[b] = { s = m.readRange(bm + BM_STAGES, 8), f = m.read32(bm + BM_STATUS2) & K.STATUS2_FOCUS_ENERGY }
   end
@@ -707,6 +839,137 @@ end
 
 M.mon_pp = mon.pp
 
+function M.gifts(was, now, base)
+  local out = {}
+  for k = 0, K.MULTI_PARTY_SIZE - 1 do
+    local x, y = was:sub(k * M.MON_BYTES + 1, (k + 1) * M.MON_BYTES), now:sub(k * M.MON_BYTES + 1, (k + 1) * M.MON_BYTES)
+    if x ~= y and mon.has(x) and mon.ident(x) == mon.ident(y) then
+      local h, p, q, pp, any = mon.hp(y) - mon.hp(x), mon.pp(x), mon.pp(y), {}, false
+      for i = 1, 4 do
+        pp[i] = math.max(0, (q >> 8 * (i - 1) & 0xFF) - (p >> 8 * (i - 1) & 0xFF))
+        any = any or pp[i] > 0
+      end
+      local cured = string.unpack("<I4", x, mon.STATUS + 1) ~= 0 and string.unpack("<I4", y, mon.STATUS + 1) == 0
+      if h > 0 or cured or any then
+        out[#out + 1] = { i = base + k, id = hex(mon.ident(y)), h = math.max(0, h), s = cured and 1 or 0, pp = pp }
+      end
+    end
+  end
+  return out
+end
+
+local function small(v, max) return math.type(v) == "integer" and v >= 0 and v <= max end
+local function good_gift(e, base)
+  if type(e) ~= "table" or not small(e.i, K.PARTY_SIZE - 1) or e.i < base or e.i >= base + K.MULTI_PARTY_SIZE then return false end
+  if type(e.id) ~= "string" or not small(e.h, 999) or not small(e.s, 1) or type(e.pp) ~= "table" then return false end
+  for i = 1, 4 do if not small(e.pp[i], 99) then return false end end
+  return true
+end
+
+--- The most PP each move of a Pokémon can have (its PP Ups counted); nil for one without data (no move, or a layout not known).
+local MOVE_ROW, MOVE_PP, PP_BONUSES = 12, 4, 8 -- struct BattleMove and its pp; ppBonuses in the growth substructure
+local function most_pp(m, one)
+  local out, table_at = {}, K.CFRU_MOVES or N("gBattleMoves")
+  if not table_at or (K.MON_FLAT or 0) ~= 0 then return out end
+  local ups = mon.subs(one).G:byte(PP_BONUSES + 1)
+  for i, id in ipairs(mon.moves(one)) do
+    local pp = id > 0 and m.read8(table_at + id * MOVE_ROW + MOVE_PP) or 0
+    if pp > 0 then out[i] = pp + pp * 20 * (ups >> 2 * (i - 1) & 3) // 100 end
+  end
+  return out
+end
+
+--- A Pokémon's bytes with what a medicine did to it.
+---@param one string the Pokémon's bytes
+---@param e table an `o` entry
+---@param most table? the most PP of each move: two Ethers can cross
+---@return string
+function M.with_gift(one, e, most)
+  local function u16(at) return (string.unpack("<I2", one, at + 1)) end
+  local function put(at, bytes) one = one:sub(1, at) .. bytes .. one:sub(at + #bytes + 1) end
+  put(mon.HP, string.pack("<I2", math.min(math.max(u16(mon.HP), u16(mon.HP + 2)), u16(mon.HP) + e.h))) -- maxHP follows hp
+  if e.s == 1 then put(mon.STATUS, string.pack("<I4", 0)) end
+  local pp, any = mon.pp(one), false
+  for i = 0, 3 do
+    any = any or e.pp[i + 1] > 0
+    local has = pp >> 8 * i & 0xFF
+    local v = math.max(has, math.min(mon.PP_MASK, most and most[i + 1] or mon.PP_MASK, has + e.pp[i + 1]))
+    pp = pp & ~(0xFF << 8 * i) | v << 8 * i
+  end
+  if any then
+    local pid, otid = string.unpack("<I4I4", one)
+    one = mon.pack(one, pid, otid, mon.with_pp(mon.subs(one), pp))
+  end
+  return one
+end
+
+-- Three Pokémon with a list of `o` entries done to those of them it names
+local function three_with(m, three, list, base)
+  local out = {}
+  for k = 0, K.MULTI_PARTY_SIZE - 1 do
+    local one = three:sub(k * M.MON_BYTES + 1, (k + 1) * M.MON_BYTES)
+    for _, e in ipairs(list) do
+      if e.i == base + k and mon.has(one) and hex(mon.ident(one)) == e.id then one = M.with_gift(one, e, most_pp(m, one)) end
+    end
+    out[k + 1] = one
+  end
+  return table.concat(out)
+end
+
+--- Copies HP, status and PP of a Pokémon to its battler. The PP of a move the battler does not have from its party (Transform, Mimic)
+--- are the battle's own and stay, as with the game's own Ether.
+local function to_battler(m, b, one)
+  local bm = A.gBattleMons + b * M.BM_BYTES
+  local pp = M.mon_pp(one) -- 4 bytes, one per move (byte by byte: 1.9.2's pp[] is at an odd offset)
+  local copied, moves = m.read32(bm + BM_STATUS2) & STATUS2_TRANSFORMED ~= 0, mon_lib.moves(one)
+  for i = 0, 3 do
+    local has = m.read16(bm + BM_MOVES + 2 * i) -- 0: the joined game does not keep them
+    if not copied and (has == 0 or has == moves[i + 1]) then m.write8(bm + BM_PP + i, (pp >> (8 * i)) & 0xff) end
+  end
+  m.write16(bm + BM_HP, (string.unpack("<I2", one, mon_lib.HP + 1))) -- the layout's HP and status (86/80; the flat 62/56)
+  m.write32(bm + BM_STATUS1, (string.unpack("<I4", one, mon_lib.STATUS + 1)))
+end
+
+--- A Pokémon that was down in its place on the field stands again: the game counts it as there from now on, and draws the battle again,
+--- or it would fight with neither picture nor box.
+---@param b integer its battler
+function Pair:_stands(b)
+  local m = self.mem
+  m.write8(A.gAbsentBattlerFlags, m.read8(A.gAbsentBattlerFlags) & ~(1 << b))
+  if m.read32(A.gMain + 4) == (A.BattleMainCB2 | 1) and NO_SPRITES and RESHOW then
+    m.write32(A.gMain + 4, NO_SPRITES) -- one frame of it; Pair:_draw_battle goes on
+    self.redraw, self.bare = self.frame, self.frame
+  end
+end
+
+--- The partner's medicine on this player's own Pokémon (`o`): done here too, to the Pokémon where it is now (a menu holds the party in
+--- battle order) and to its battler.
+---@param list table[] the message's `o`
+function Pair:_give(list)
+  local m, good = self.mem, {}
+  for k = 1, K.MULTI_PARTY_SIZE do if good_gift(list[k], self.base) then good[#good + 1] = list[k] end end
+  for _, e in ipairs(good) do
+    for j = 0, K.PARTY_SIZE - 1 do
+      local at = A.gPlayerParty + (e.i + j) % K.PARTY_SIZE * M.MON_BYTES -- its own place first
+      local one = m.readRange(at, M.MON_BYTES)
+      if mon.has(one) and hex(mon.ident(one)) == e.id then
+        local new = M.with_gift(one, e, most_pp(m, one))
+        write_party_at(m, at, new)
+        if mon.hp(one) == 0 and mon.hp(new) > 0 then self.down_said = false end
+        for b = 0, 2, 2 do
+          if m.read16(A.gBattlerPartyIndexes + 2 * b) == e.i then
+            to_battler(m, b, new)
+            if mon.hp(one) == 0 and mon.hp(new) > 0 then self:_stands(b) end
+          end
+        end
+        break
+      end
+    end
+  end
+  -- a menu open here: what the partner did is not this player's doing when it closes
+  if self.menu_snap then self.menu_snap = three_with(m, self.menu_snap, good, self.base) end
+end
+
 --- CFRU keeps the Pay Day uses per party index in its dynamic battle struct (freed with the battle): 5 x level x uses, as its
 --- givepaydaymoney sums them. Polled on the master while the battle runs, the last sum kept.
 function Pair:watch_payday()
@@ -723,9 +986,11 @@ end
 
 --- Polls the bag state and sends the party and stat changes of a used item to the partner ("iu").
 function Pair:watch_items()
+  if self:_redrawing() then return end -- not a menu
   local m = self.mem
   local in_main = m.read32(A.gMain + 4) == (A.BattleMainCB2 | 1)
-  local at = A.gPlayerParty + self.base * M.MON_BYTES
+  local at, other = A.gPlayerParty + self.base * M.MON_BYTES, K.MULTI_PARTY_SIZE - self.base
+  local other_at = A.gPlayerParty + other * M.MON_BYTES
   if in_main then self.main_seen = true end
   if not self.main_seen then return end
   if in_main then
@@ -741,17 +1006,21 @@ function Pair:watch_items()
   end
   if not in_main and not self.menu_snap then
     self.menu_snap = m.readRange(at, K.MULTI_PARTY_SIZE * M.MON_BYTES)
+    self.other_snap = m.readRange(other_at, K.MULTI_PARTY_SIZE * M.MON_BYTES)
     self.stage_snap = self.last_stages or stages_of(m, self.base)
     if BS_ITEM_PARTY then item_slots(m, self.base, true) end
   elseif in_main and self.menu_snap then
     local now, st = m.readRange(at, K.MULTI_PARTY_SIZE * M.MON_BYTES), M.stage_delta(self.stage_snap, stages_of(m, self.base))
     local ip = BS_ITEM_PARTY and item_slots(m, self.base) or {}
-    if now ~= self.menu_snap or #st > 0 or #ip > 0 then
+    local o = M.gifts(self.other_snap, m.readRange(other_at, K.MULTI_PARTY_SIZE * M.MON_BYTES), other)
+    if now ~= self.menu_snap or #st > 0 or #ip > 0 or #o > 0 then
       -- `it`: the item picked in the bag, so that the other screen can name it (nothing else changes these while it is open)
-      self:tell({ t = "iu", base = self.base, p = hex(now), st = st, ip = ip, it = A.gSpecialVar_ItemId and m.read16(A.gSpecialVar_ItemId) })
+      self:tell({ t = "iu", base = self.base, p = hex(now), st = st, ip = ip, o = #o > 0 and o or nil, n = self.took,
+        it = A.gSpecialVar_ItemId and m.read16(A.gSpecialVar_ItemId) })
+      if #o > 0 then self.gave[#self.gave + 1] = o end
       self.items_sent = self.items_sent + 1
     end
-    self.menu_snap = nil
+    self.menu_snap, self.other_snap = nil, nil
   end
   -- the stages from before opening the bag: those of the last frame in the battle (once opened it is no longer in BattleMainCB2)
   if in_main then self.last_stages = stages_of(m, self.base) end
@@ -761,9 +1030,32 @@ end
 ---@param msg table
 function Pair:on_iu(msg)
   local h, base = msg.p, msg.base
-  if self.state ~= "battle" or not self:mine(msg) or base ~= K.MULTI_PARTY_SIZE - self.base or type(h) ~= "string"
+  if self.state ~= "battle" or self.o.duel or not self:mine(msg) or base ~= K.MULTI_PARTY_SIZE - self.base or type(h) ~= "string"
     or #h ~= K.MULTI_PARTY_SIZE * M.MON_BYTES * 2 or h:find("[^%x]") then return end
-  local m, p = self.mem, unhex(h)
+  local m, p, down = self.mem, unhex(h), {}
+  for b = 0, 2, 2 do
+    down[b] = m.read16(A.gPlayerParty + m.read16(A.gBattlerPartyIndexes + 2 * b) % K.PARTY_SIZE * M.MON_BYTES + mon.HP) == 0
+  end
+  -- n: how many of this player's medicines on the partner's Pokémon had reached the partner's game when it sent its copy; the ones
+  -- that crossed with it on the way are done to the copy here, or it would take them back
+  if small(msg.n, #self.gave) then
+    for k = msg.n + 1, #self.gave do p = three_with(m, p, self.gave[k], base) end
+  end
+  if self.other_snap then
+    -- a menu open here, whose medicine may have worked already on one of these three (it is told when the menu closes): done to the
+    -- copy too, or it would be taken back and the item spent for nothing
+    local now, was = {}, self.other_snap
+    for k = 0, K.MULTI_PARTY_SIZE - 1 do
+      local one = was:sub(k * M.MON_BYTES + 1, (k + 1) * M.MON_BYTES)
+      for j = 0, K.PARTY_SIZE - 1 do
+        local at = A.gPlayerParty + (base + k + j) % K.PARTY_SIZE * M.MON_BYTES -- its own place first
+        if mon.has(one) and mon.ident_at(m, at) == mon.ident(one) then one = m.readRange(at, M.MON_BYTES); break end
+      end
+      now[k + 1] = one
+    end
+    self.other_snap = p
+    p = three_with(m, p, M.gifts(was, table.concat(now), base), base)
+  end
   if m.read32(A.gMain + 4) == (A.BattleMainCB2 | 1) then
     write_party_at(m, A.gPlayerParty + base * M.MON_BYTES, p)
   else
@@ -784,12 +1076,10 @@ function Pair:on_iu(msg)
   for b = 0, 3, 2 do -- battlers on the players' side
     local idx = m.read16(A.gBattlerPartyIndexes + 2 * b)
     if idx >= base and idx < base + K.MULTI_PARTY_SIZE then
-      local mon = p:sub((idx - base) * M.MON_BYTES + 1, (idx - base + 1) * M.MON_BYTES)
-      local bm = A.gBattleMons + b * M.BM_BYTES
-      local pp = M.mon_pp(mon) -- 4 bytes, one per move (byte by byte: 1.9.2's pp[] is at an odd offset)
-      for i = 0, 3 do m.write8(bm + BM_PP + i, (pp >> (8 * i)) & 0xff) end
-      m.write16(bm + BM_HP, (string.unpack("<I2", mon, mon_lib.HP + 1))) -- the layout's HP and status (86/80; the flat 62/56)
-      m.write32(bm + BM_STATUS1, (string.unpack("<I4", mon, mon_lib.STATUS + 1)))
+      local one = p:sub((idx - base) * M.MON_BYTES + 1, (idx - base + 1) * M.MON_BYTES)
+      to_battler(m, b, one)
+      -- revived by its own player, who had none standing (last_mon_turns gives it the bag)
+      if down[b] and mon.has(one) and mon.hp(one) > 0 then self:_stands(b) end
     end
   end
   for _, e in ipairs(type(msg.st) == "table" and msg.st or {}) do
@@ -808,6 +1098,10 @@ function Pair:on_iu(msg)
       local b, i = type(e) == "table" and e.b, type(e) == "table" and math.tointeger(e.i)
       if (b == 0 or b == 2) and i and i >= base and i < base + K.MULTI_PARTY_SIZE then m.write8(bs + BS_ITEM_PARTY + b, i) end
     end
+  end
+  if type(msg.o) == "table" then
+    self.took = self.took + 1
+    self:_give(msg.o)
   end
   self.items_recv = self.items_recv + 1
   local it = math.type(msg.it) == "integer" and self.env.notify and require("lib.guide").item_name(m, msg.it)
@@ -923,6 +1217,69 @@ end
 -- Box texts ("sent to the PC") of the thrower: as soon as the Thumb code leaves them (CATCH_READY = 1), to the other game ("ct").
 -- On the master they are already there: it can print as soon as they come out (CATCH_STR_IN).
 local STR_BYTES = { STR1 = 10, STR2 = 11, STR3 = 10 }
+-- Between two languages (`two_languages`, set by Coop:set_two_languages) no word of the game goes over: a box nobody renamed travels
+-- as its number (`b` for STR1, `f` for STR3), the name of a Pokémon nobody named as its species (`n`), and the other game writes its own words.
+local BOX_NUMBER = { STR1 = "b", STR3 = "f" }
+local PC_BOXES, BOX_NAME = K.PC_BOXES or 14, 9 -- sizeof(boxNames[0]): 8 letters and the end
+local PC_NAMES_AT = 4 + PC_BOXES * (K.PC_BOX_MONS or 30) * mon.BOX_BYTES -- struct PokemonStorage: currentBox, the boxes, boxNames
+local function until_end(s) return s:match("^[^\255]*") end
+
+-- The number of the box this name belongs to when it is one the game gave: the box's own number ends it, whatever the language the
+-- save was started in (a player's "ABC3" on box 3 passes for one too). nil: the player's own words
+function Pair:_box_number(name)
+  local digits = ""
+  for i = #name, 1, -1 do
+    local d = name:byte(i) - 0xA1
+    if d < 0 or d > 9 then break end
+    digits = d .. digits
+  end
+  local n = tonumber(digits)
+  local pc = STORAGE and self.mem.read32(STORAGE) or 0
+  if not n or n < 1 or n > PC_BOXES or pc >> 24 ~= 2 then return nil end
+  return until_end(self.mem.readRange(pc + PC_NAMES_AT + (n - 1) * BOX_NAME, BOX_NAME)) == name and n or nil
+end
+
+-- This game's own name of a species, as it writes it into a Pokémon nobody named
+function Pair:_species_name(sp)
+  local obs = require("lib.obs")
+  if not obs.NAME_BASE or sp < 1 or sp > obs.MAX_SPECIES then return "" end
+  return until_end(self.mem.readRange(obs.NAME_BASE + sp * obs.NAME_ROW, obs.NAME_LEN))
+end
+
+-- Whether the thrower typed this name for the caught one, of species `sp`: not the name it had (either game may have made it, in its
+-- own language)
+function Pair:_typed_name(name, sp)
+  for _, h in ipairs({ self.o.wa or "", self.o.wb or "", self.o.own_wa or "" }) do
+    local had = hex_of(h, M.MON_BYTES) and unhex(h)
+    if had and mon.species(had) == sp and until_end(had:sub(9, 18)) == name then return false end
+  end
+  return name ~= "" and name ~= self:_species_name(sp)
+end
+
+-- The "ct" of two languages: numbers in the place of the game's words
+function Pair:_ct_numbers(msg)
+  for k, field in pairs(BOX_NUMBER) do
+    local n = self:_box_number(until_end(unhex(msg[k:lower()])))
+    if n then msg[field], msg[k:lower()] = n, nil end
+  end
+  local sp = mon.species(self.mem.readRange(A.gEnemyParty, M.MON_BYTES)) -- the caught one: the Thumb code read STR2 off it
+  if not self:_typed_name(until_end(unhex(msg.str2)), sp) then msg.n, msg.str2 = sp, nil end
+end
+
+-- The other way: this game's own words where a number came. Whatever this game's flag: the master's battle waits for these texts
+function Pair:_ct_words(msg)
+  for k, field in pairs(BOX_NUMBER) do
+    local n = msg[field]
+    if msg[k:lower()] == nil and math.type(n) == "integer" and n >= 1 and n <= PC_BOXES then
+      local name = require("lib.trade").text(string.format(strings.get("pc.box"), n)):sub(1, BOX_NAME - 1)
+      msg[k:lower()] = hex(name .. string.rep("\xFF", STR_BYTES[k] - #name))
+    end
+  end
+  if msg.str2 == nil and math.type(msg.n) == "integer" then
+    local name = self:_species_name(msg.n):sub(1, STR_BYTES.STR2 - 1)
+    msg.str2 = hex(name .. string.rep("\xFF", STR_BYTES.STR2 - #name))
+  end
+end
 
 --- Wild battle: sends the text strings the catch needs ("ct").
 function Pair:watch_strings()
@@ -931,6 +1288,7 @@ function Pair:watch_strings()
   box:set_u8("CATCH_READY", 2)
   local msg = { t = "ct", c = box:u8("CATCH_STR_C") }
   for k, n in pairs(STR_BYTES) do msg[k:lower()] = hex(m.readRange(mailbox.ADDR + mailbox.OFF[k], n)) end
+  if self.two_languages then self:_ct_numbers(msg) end
   self:tell(msg)
   if self.o.id == 0 then box:set_u8("CATCH_STR_IN", 1) end
 end
@@ -939,6 +1297,7 @@ end
 ---@param msg table
 function Pair:on_ct(msg)
   if self.state ~= "battle" or not self.o.wild or not self:mine(msg) or math.type(msg.c) ~= "integer" then return end
+  self:_ct_words(msg)
   for k, n in pairs(STR_BYTES) do if not hex_of(msg[k:lower()], n) then return end end
   local m = self.mem
   for k in pairs(STR_BYTES) do
@@ -1026,6 +1385,11 @@ end
 function Pair:pump(overworld, stub_free)
   if not self.state then return nil end
   self.frame = self.frame + 1
+  self:_draw_battle()
+  if self.state == "battle" then -- gMain.inBattle, once it was seen: down again, the game left the battle
+    local on = self.mem.read8(A.gMain + tune.GMAIN_INBATTLE) & tune.INBATTLE_BIT ~= 0
+    if on then self.fought, self.left_at = true, nil elseif self.fought then self.left_at = self.left_at or self.frame end
+  end
   local fin = self.finishing
   if fin and self.state == "battle" and not self.aborting and self.frame - fin.from > M.FINISH_WAIT then
     self.aborting = fin.why -- it does not end: cut, as any other
@@ -1081,7 +1445,8 @@ function Pair:pump(overworld, stub_free)
     self:tell({ t = "ps", sel = self.sel, sp = species_of(self.backup, self.sel), n = self.backup_count,
       r = self.o.id == 0 and rules.over(self.rules, self.host_rules) or nil, lt = self.lent and 1 or nil,
       xs = K.RR_FLAG_EXP_SHARE and self.save:flag(K.RR_FLAG_EXP_SHARE) or nil,
-      np = 1 }) -- this build can leave the parade of both parties out (patches/games/emerald.c pre_init)
+      np = 1, -- this build can leave the parade of both parties out (patches/games/emerald.c pre_init)
+      lm = 1 }) -- and its party screen can offer the partner's reserves (patches/coop_pair_battle.h pool_mine)
     self.state = "ready"
   elseif self.state == "ready" and self.partner_sel then
     self.state = "queued"
@@ -1097,6 +1462,10 @@ function Pair:pump(overworld, stub_free)
     -- adapter) sends the battle's OpenLink to the wireless path, which never connects ("Communication error")
     if A.gWirelessCommType then m.write8(A.gWirelessCommType, 0) end
     for i = 0, 1 do m.write32(A.sSavedLinkPlayers + i * M.LINK_PLAYER_BYTES + 4, o.tids[i]) end
+    if o.cage then -- the cage match (lib/coop/cage.lua): this one alone; every ending puts the party of Pair:begin back
+      write_party(m, o.cage .. ("\0"):rep(#self.backup - #o.cage))
+      m.write8(A.gPlayerPartyCount, 1)
+    end
     self.active_rules = o.id == 0 and rules.over(self.rules, self.host_rules) or rules.merge(self.partner_sel.r)
     if not cheats.on(self.save) then self.active_rules.cheat_flee = false end -- the cheat counts only in a flagged save
     -- items "wild_only": against trainers the link's own mask stays, so the bag says the game's "Items can't be used now"
@@ -1151,6 +1520,7 @@ function Pair:pump(overworld, stub_free)
     art.partner_version(self.mem, self:_partner_link(), true) -- the partner's back picture (lib/art.lua)
     self:watch_items()
     self:watch_payday()
+    self:watch_unused()
     self:watch_catch()
     self:watch_strings()
     self:watch_levelup()
@@ -1306,9 +1676,13 @@ function Pair:_partner_tick()
 end
 
 --- Said once: every Pokemon of this player's half is down and the partner fights on, so no menu comes back to this screen.
---- Read from the party alone, as above: in the joined game gBattleMons says nothing.
+--- Not while the partner's one this player sent out stands: it is commanded here every turn. With a reserve's Pokemon in the battle
+--- that one is the reserve's to command, so there the half alone decides.
+--- Read from the party alone, as above: in the joined game gBattleMons says nothing. Only on the battle's own screen: the party menu
+--- holds the party in battle order, where a player's half has other Pokemon in it.
 function Pair:_down_tick()
   if not self.env.notify or self.state ~= "battle" or self.aborting or self.o.duel or self.down_said then return end
+  if self.mem.read32(A.gMain + 4) ~= (A.BattleMainCB2 | 1) then return end
   -- one Pokemon at a time, this player's half first: the first one standing ends it, which is nearly every frame of a battle
   local function at(i) return self.mem.readRange(A.gPlayerParty + i * M.MON_BYTES, M.MON_BYTES) end
   local own, theirs = false, false
@@ -1328,6 +1702,10 @@ function Pair:_down_tick()
     end
   end
   if not theirs then return end
+  if A.gBattlerPartyIndexes and not self:trio3() then
+    local slot = self.mem.read16(A.gBattlerPartyIndexes + 4 * self.o.id) -- battler 0 or 2
+    if slot < K.PARTY_SIZE and mon.hp(at(slot)) > 0 then return end
+  end
   self.down_said = true
   self.env.notify(string.format(strings.get("note.all_down"), self:_who()))
 end
@@ -1500,15 +1878,28 @@ function Pair:_pump_evolve(overworld, stub_free)
   end
 end
 
+-- CFRU's engine puts out its battle switches (inverse battle, no items, ...) when a battle ends, from a table of its own. Only the game
+-- that runs the battle gets there: in the other one a switch its script had set stayed on, and that player's next battle had it too.
+local function switches_off(m)
+  for i = 0, (K.CFRU_BATTLE_CLEAR_N or 0) - 1 do
+    local d = m.read16(K.CFRU_BATTLE_CLEAR + 2 * i) - 0x900 -- all of CFRU's own flags
+    local at = K.CFRU_EXT_FLAGS + d // 8
+    local was, bit = m.read8(at), 1 << (d % 8)
+    if was & bit ~= 0 then m.write8(at, was & ~bit) end
+  end
+end
+
 --- Back in the overworld: own party rebuilt with its copy, money, ROM as it was and cable off.
 function Pair:end_battle()
   local m, box, o = self.mem, self.box, self.o
+  if o.id ~= 0 then switches_off(m) end
   self.battle = party_bytes(m)
   write_party(m, M.restore(self.backup, self.battle, self.sel, self.base))
   m.write8(A.gPlayerPartyCount, self.backup_count)
   self.pd = m.read16(A.gPaydayMoney) -- Pay Day: collected by the game that runs the battle (the master)
   if self.pd_cfru then self.pd = math.max(self.pd, self.pd_cfru) end
-  self:tell({ t = "pm", p = hex(self.battle), pd = o.id == 0 and self.pd or nil, am = self.lamulet or nil })
+  self:tell({ t = "pm", p = hex(self.battle), pd = o.id == 0 and self.pd or nil, am = self.lamulet or nil,
+    un = o.id == 0 and (self.unused and self.unused[2] or 0) or nil }) -- 0: nothing to give back, so nothing is guessed
   local r = { outcome = m.read8(A.gBattleOutcome), sent = box:u32("VL_SENT"), recv = box:u32("VL_RECV"),
     overflow = box:u8("VL_OVERFLOW"), sel = self.sel, partner_sel = self.partner_sel.sp, money0 = self.money0,
     literals = self.literals_ok, items_sent = self.items_sent, items_recv = self.items_recv }
@@ -1656,6 +2047,7 @@ function Pair:merge()
     self.evo = self:collect(self.evo) -- with those owed from the battles before; not won, they stay owed until this session is over
   end
   if self:trio3() and self.o.id == 0 then self:_lend_back() end
+  self:_put_back()
   if self.party_back then self.party_back() end -- the rules look at who fell before the heal
   self.state = self.r.lost and "heal" or "give"
 end

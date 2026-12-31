@@ -27,6 +27,7 @@
 --                        records (fallen areas and owned species) and the Pokedex "seen"
 --   ff                   the sender's chosen fast-forward factor (k, and kx for one above 4)
 --   bb bi ov bz bs rm    battle presence, the reserve's own view (ov), bubbles (bz) and the summary of a watched solo battle (bs)
+--   wv wo                the watcher asks to see the fighter's screen, and the answer (lib/coop_watch.lua)
 --   rf bc bk bw          the trio reserve's commands (lib/reserve.lua)
 --   joined peer_joined peer_left promoted pong error trio    the relay's own messages
 -- Short keys inside a message (for example `h`, `p`, `k`, `l`, `sid`) are defined next to the code that reads them. Type letters and
@@ -42,7 +43,8 @@ local FROM_PEER = { pos = true, flags = true, state = true, pb = true, pb_ok = t
   zu = true, zo = true, sk = true, dx = true, cl = true, xw = true, px = true, qs = true, ac = true,
   ff = true,
   nm = true, ns = true, nt = true, ne = true, sy = true, fq = true, bb = true, rm = true,
-  rf = true, bc = true, bk = true, bw = true, bi = true, ov = true, bz = true, bs = true,
+  rf = true, bc = true, bk = true, bw = true, bi = true, ov = true, bz = true, bs = true, wv = true, wo = true,
+  cg = true, -- the cage match (lib/coop/cage.lua)
   away = true } -- the reserve's commands (lib/coop_reserve.lua)
 for t in pairs(trade.TYPES) do FROM_PEER[t] = true end
 -- joint checkpoints (Coop:_cp_on_msg)

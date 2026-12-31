@@ -602,7 +602,7 @@ func _broken_words(s: LocalGame) -> String:
 # The two networks on an upright phone: in no language may a caption push the page past the screen's edge
 func host_choice_on_a_phone() -> void:
 	var look := UITheme.build()
-	for code in ["en", "es", "pt", "de", "fr", "it", "ru", "pl", "id", "tr"]:
+	for code in ["en", "es", "pt", "de", "fr", "it", "ru", "pl", "id", "tr", "ko"]:
 		DirAccess.remove_absolute("user://check_local_net.cfg")
 		Lang.set_code(code)
 		var vp := SubViewport.new()

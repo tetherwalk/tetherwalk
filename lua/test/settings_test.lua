@@ -364,11 +364,11 @@ function T.the_mark_ignores_an_old_saves_leftovers()
   assert(challenge.modified(lone.save) == 0)
 end
 
-function T.the_siblings_default_is_same_gender_and_mixed_is_a_valid_shared_value()
-  assert(rules.defaults.siblings == "same" and rules.merge({}).siblings == "same")
+function T.the_siblings_default_is_mixed_and_same_is_a_valid_shared_value()
+  assert(rules.defaults.siblings == "mixed" and rules.merge({}).siblings == "mixed")
   assert(rules.valid("siblings", "same") and rules.valid("siblings", "mixed") and not rules.valid("siblings", "other"))
   assert(rules.is_shared("siblings"), "the host decides")
-  assert(rules.merge({ siblings = "mixed" }).siblings == "mixed" and rules.merge({ siblings = "x" }).siblings == "same")
+  assert(rules.merge({ siblings = "same" }).siblings == "same" and rules.merge({ siblings = "x" }).siblings == "mixed")
 end
 
 -- The partner resets and starts a new game again: the boy/girl they confirmed in the intro they threw away no longer holds

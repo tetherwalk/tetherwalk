@@ -597,19 +597,13 @@ local function classify(g, flags)
   return may, guard
 end
 
--- The shops and gifts of the map with header h: { marts = { { item ids } }, gifts = { { k, id, q, guard, may, hide } } }. The gifts of
--- one kind, id and quantity (or level) merge across the map's people: may only when every give site is conditional, guard = the first
--- received flag found, hide = 0 when one of the people who give it is always there, else the first one's hide flag.
-function G:_shops_gifts(h)
-  local out = { marts = {}, decos = {}, points = {}, gifts = {} }
-  if not has_s then return out end
-  local m = self.mem
-  local r8, r16, r32 = reader(m)
+-- The scripts of the map with header h a player can start: { script, the hide flag of its person or 0 }
+local function roots_of(r8, r16, r32, h)
+  local roots = {}
   local ev = r32(h + 4)
-  if not rom(ev) then return out end
+  if not rom(ev) then return roots end
   local nobj, ncoord, nbg = r8(ev), r8(ev + 2), r8(ev + 3)
   local pobj, pcoord, pbg = r32(ev + 4), r32(ev + 12), r32(ev + 16)
-  local roots = {} -- { script, hide flag }
   if rom(pobj) then
     for i = 0, math.min(nobj, M.ROOT_MAX) - 1 do
       local o = pobj + i * 24
@@ -630,6 +624,131 @@ function G:_shops_gifts(h)
       if rom(s) then roots[#roots + 1] = { s, 0 } end
     end
   end
+  return roots
+end
+
+-- The commands that end a path, those that take the player's money, coins or items, and the vars a save keeps (the first 16 are a
+-- map's temporaries, as the first 0x20 flags are)
+local function opset(...)
+  local t = {}
+  for _, n in ipairs({ ... }) do
+    local o = has_s and S.op[n]
+    if o then t[o] = true end
+  end
+  return t
+end
+local ENDS = opset("end", "return", "endram", "returnram", "gotostd", "gotopostbattlescript", "gotobeatenscript")
+local PAYS = opset("removeitem", "removemoney", "removecoins")
+local WRITES = opset("setvar", "setorcopyvar", "copyvar", "addvar", "subvar")
+local KEPT_FLAG, KEPT_VAR, FLAGS_END, VARS_END = 0x20, 0x4010, 0x4000, 0x8000
+
+-- Every command a script can reach: the Pokemon it gives ({ species, level }; species >= 0x4000 = read from a var) and whether it
+-- sells them: it takes a payment and leaves no flag, var or removed object to say it was run (a flag the script also clears is one
+-- of its own screen's, not a mark: Radical Red's counters). What cannot be read is not sold.
+local function deal(r8, r16, r32, root)
+  local gives, paid, kept, set, cleared = {}, false, false, {}, {}
+  local seen, stack, n = {}, { root }, 0
+  while #stack > 0 do
+    local a = table.remove(stack)
+    while rom(a) and not seen[a] do
+      seen[a], n = true, n + 1
+      if n > M.WALK_STATES then return gives, false end
+      local op = r8(a)
+      local name, len = OPN[op], S.len[op + 1]
+      if ENDS[op] then break end
+      if name == "goto" then
+        a = r32(a + 1)
+        goto continue
+      elseif name == "trainerbattle" then
+        local t = S.tb[r8(a + 1)]
+        if not t then kept = true break end
+        len = 6 + 4 * t[1]
+        if t[2] >= 0 then stack[#stack + 1] = r32(a + 6 + 4 * t[2]) end
+      elseif len == 0 then
+        kept = true
+        break
+      elseif name == "call" then
+        stack[#stack + 1] = r32(a + 1)
+      elseif name == "goto_if" or name == "call_if" then
+        stack[#stack + 1] = r32(a + 2)
+      elseif name == "givemon" then
+        gives[#gives + 1] = { r16(a + 1), r8(a + 3) }
+      elseif name == "setflag" then
+        set[r16(a + 1)] = true
+      elseif name == "clearflag" then
+        cleared[r16(a + 1)] = true
+      elseif name == "removeobject" then
+        kept = true -- the engine sets the object's own flag
+      elseif WRITES[op] then
+        local v = r16(a + 1)
+        kept = kept or v >= KEPT_VAR and v < VARS_END
+      elseif PAYS[op] or name == "special" and BPSP[r16(a + 1)] then
+        paid = true
+      end
+      a = a + len
+      ::continue::
+    end
+  end
+  for f in pairs(set) do
+    kept = kept or f >= KEPT_FLAG and f < FLAGS_END and not cleared[f]
+  end
+  return gives, paid and not kept
+end
+
+--- Every place the scripts of map (g, mp) give a Pokemon, one per script and give command: { species (>= 0x4000: read from a
+--- var), level, sold = that script sells it (deal) }.
+---@param mem table memory reader
+---@param g integer map group
+---@param mp integer map number
+---@return table[]
+function M.givers(mem, g, mp)
+  local out = {}
+  local h = has_s and S.op.removecoins and G._header({ mem = mem }, g, mp)
+  if not h then return out end
+  local r8, r16, r32 = reader(mem)
+  local done = {}
+  for _, r in ipairs(roots_of(r8, r16, r32, h)) do
+    if not done[r[1]] then
+      done[r[1]] = true
+      local gives, sold = deal(r8, r16, r32, r[1])
+      for _, gv in ipairs(gives) do out[#out + 1] = { species = gv[1], level = gv[2], sold = sold } end
+    end
+  end
+  return out
+end
+
+--- Whether the Pokemon a script of map (g, mp) has just given (`species` at `level`) is one sold as often as the player pays for it
+--- (a prize counter's), so it is the buyer's alone. Read from the map's own scripts: every one that can give it takes a payment and
+--- marks nothing (those that name the species; with none, those that give it from a var). false when none of them is found to give it
+--- (a map script, another engine's give command): it is shared as ever.
+---@param mem table memory reader
+---@param g integer map group
+---@param mp integer map number
+---@param species integer
+---@param level integer
+---@return boolean
+function M.sold_again(mem, g, mp, species, level)
+  local named, unnamed = {}, {}
+  for _, gv in ipairs(M.givers(mem, g, mp)) do
+    local list = gv.level == level and (gv.species == species and named or gv.species >= FLAGS_END and unnamed)
+    if list then list[#list + 1] = gv.sold end
+  end
+  local found = #named > 0 and named or unnamed
+  for _, sold in ipairs(found) do
+    if not sold then return false end
+  end
+  return #found > 0
+end
+
+-- The shops and gifts of the map with header h: { marts = { { item ids } }, gifts = { { k, id, q, guard, may, hide } } }. The gifts of
+-- one kind, id and quantity (or level) merge across the map's people: may only when every give site is conditional, guard = the first
+-- received flag found, hide = 0 when one of the people who give it is always there, else the first one's hide flag.
+function G:_shops_gifts(h)
+  local out = { marts = {}, decos = {}, points = {}, gifts = {} }
+  if not has_s then return out end
+  local m = self.mem
+  local r8, r16, r32 = reader(m)
+  local roots = roots_of(r8, r16, r32, h)
   local seen_mart, seen_point, by_key = {}, {}, {}
   local function list_of(list)
     local items = {}

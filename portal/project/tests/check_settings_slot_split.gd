@@ -130,8 +130,8 @@ func owner_field() -> void:
 		if (o == Settings.OWNER_PORTAL) != e.id.begins_with("own_"):
 			bad.append(e.id + ":owner")
 	ok("owner_every_entry", bad.is_empty(), str(bad))
-	ok("owner_counts", portal_n == 10 and slot_n == s.catalog.size() - 10, "%d/%d/%d" % [slot_n, portal_n, s.catalog.size()])
-	ok("owner_ids_partition", s.slot_ids().size() == s.catalog.size() - 10 and s.portal_ids().size() == 10 and s.owner_of("own_text_speed") == "portal" and s.owner_of("exp") == "slot")
+	ok("owner_counts", portal_n == 13 and slot_n == s.catalog.size() - 13, "%d/%d/%d" % [slot_n, portal_n, s.catalog.size()])
+	ok("owner_ids_partition", s.slot_ids().size() == s.catalog.size() - 13 and s.portal_ids().size() == 13 and s.owner_of("own_text_speed") == "portal" and s.owner_of("exp") == "slot")
 	ok("owner_conveniences_cheats_are_slot", s.owner_of("repel") == "slot" and s.entry("money").get("group") == "cheats" and s.owner_of("money") == "slot")
 	ok("owner_text_speed_is_portal", s.is_portal_owned("own_text_speed"))
 	ok("owner_unknown_and_added_entries_are_slot", s.owner_of("no_such_id") == "slot")

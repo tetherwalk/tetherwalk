@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
--- Reunite (M.adopt) and the merge on joining: what to do with each flag that says "this player was given
+-- "Continue from my game" (lib/coop/continue.lua) and Reunite (M.adopt): what to do with each flag that says "this player was given
 -- something". The rule: such a mark never enters a game without its thing. Three kinds, read off the giver's script in each game:
 --   left   the giver stands there in any later story: the mark stays out, and the player collects it as always. In-game trades and move
 --          tutors too: what they give goes to one Pokémon, which nobody receives here.
 --   give   the story takes the giver away, or the item was a scene's: the mark goes in and the item with it.
 --   the HMs and key items a story assumes are lib/reunite.lua's (M.gifts), and every other flag is story and travels as it is.
--- Flag and var numbers of the games' own scripts (pret flags.h / vars.h, reference only). A game with no table copies every mark as it is.
+-- Flag and var numbers of the games' own scripts (pret flags.h / vars.h, reference only). A game with no table is not offered the entry.
 local policy = require("lib.flagpolicy")
 local reunite = require("lib.reunite")
 local K = require("data.symbols").const
@@ -26,8 +26,18 @@ M.FLAG, M.ITEM = 1, 2
 -- spent: { item, flag }, handed over in that story: it leaves the bag. left_vars: { index }, vars that go with a mark that is left.
 -- moved: { flag, var, value }, a hide flag set from the start that the story clears when the var gets there, and taking the thing sets
 --   again: whose var is there keeps their own; a giver who is there passes it clear, so the receiver finds the thing.
+-- bag: those of `left` whose giver hands over a thing of the bag nobody else is given: with a full pocket the giver keeps it (M.live).
+-- things: { [mark] = item }, those of `left` whose item is delivered to the partner too (a key item, an HM): the mark goes in with it.
+-- live: as `give`, for M.live alone.
 M.EMERALD = {
   dex = 0x861,
+  bag = {
+    0x5C, 0x79, 0x84, 0x85, 0x8C, 0xC0, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xD5, 0xDF, 0xE7, 0xE8, 0xEA, 0xEB, 0xF6, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC,
+    0xFE, 0x105, 0x106, 0x108, 0x109, 0x110, 0x113, 0x114, 0x115, 0x116, 0x117, 0x118, 0x11A, 0x11B, 0x121, 0x126, 0x129, 0x12B, 0x1D2,
+    0x3B8, 0x3B9, 0x3BA, 0x3BB, 0x3BC, 0x3BD, 0x3BE, 0x3BF,
+  },
+  things = { [0x151] = 372 }, -- the Powder Jar
+  live = { { 0x90, 3, n = 1 } }, -- the Great Ball of Petalburg Woods
   left = {
     0x79, 0x83, 0x84, 0x85, 0x8C, 0x96, 0xC0, 0xC8, 0xC9, 0xCA, 0xCB, 0xCC, 0xD5, 0xDF, 0xE1, 0xE2, 0xE7, 0xE8, 0xEA, 0xEB, 0xEC, 0xED, 0xEE,
     0xF5, 0xF6, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFE, 0x105, 0x106, 0x108, 0x109, 0x10B, 0x110, 0x113, 0x114, 0x115, 0x116, 0x117, 0x118,
@@ -38,6 +48,7 @@ M.EMERALD = {
     0x1E4, 0x1E5, 0x1E6, 0x1E7, 0x1E8, 0x1E9, 0x1EA, 0x1EB, 0x1EC, 0x1ED, 0x1EE, 0x1EF, 0x1F0, 0x1F1, 0x1F2, 0x1F3, -- Mystery Gift
     0x86, 0x10E, -- the egg at that player's Day Care, and their Contest painting
     0x2DF, 0x2E0, 0x2F6, 0x2F7, 0x2F9, 0x2FA, 0x310, 0x311, 0x331, 0x332, -- Littleroot's two houses, laid out by the player's gender
+    0x21, 0x22, -- the story's side of this player's game (lib/story_side.lua)
   },
   moved = { { 0x36A, 0xCB, 2 } },
   left_vars = { 0xB7, 0xBE, 0xC5 }, -- the scarves, the Soot Sack and the glass being made, the fossil being revived
@@ -53,6 +64,8 @@ M.EMERALD = {
 }
 M.FRLG = {
   dex = 0x829,
+  bag = { 0x230, 0x236, 0x245, 0x247, 0x250, 0x256, 0x25B, 0x294, 0x295, 0x296, 0x29C, 0x2D7, 0x2D9, 0x2E2, 0x2FA, 0x2FD },
+  things = { [0x241] = 352, [0x25E] = 354, [0x2A6] = 369, [0x2BB] = 372 }, -- the Bike Voucher, the Old Amber, the Tea, the Powder Jar
   left = {
     0x230, 0x236, 0x2D7, 0x245, 0x247, 0x250, 0x256, 0x25B, 0x25E, 0x26E, 0x26F, 0x270, 0x294, 0x295, 0x296, 0x29C, 0x2A6, 0x2BB, 0x2D9,
     0x2E2, 0x2EC, 0x2ED, 0x2EE, 0x2FA, 0x2FD,
@@ -77,12 +90,18 @@ M.FRLG = {
 }
 
 -- A closed build's table, generated from its image (lua/data/<dir>/giftmarks.lua): only the marks proved there, every other one is copied.
--- No scene, fossil or spent mark is read, nothing writes its National Pokedex, and "Continue my game" is not offered (M.continues).
+-- No fossil or spent mark is read, nothing writes its National Pokedex, and "Continue my game" is not offered (M.continues).
+local CLOSED_BAG = { -- read off the image with a private generator; three more marks give one of several key items and stay as they were
+  0x203, 0x230, 0x236, 0x245, 0x250, 0x25B, 0x2C1, 0x2C3, 0x2D7, 0x2D9, 0x2E2, 0x94B, 0x962, 0x966, 0x967, 0x968, 0x96B, 0x98B, 0x996, 0x997,
+  0x999, 0x1005, 0x1006, 0x1010, 0x102D, 0x1067,
+}
+local CLOSED_THINGS = { [0x241] = 352, [0x935] = 343, [0x938] = 261 } -- the Bike Voucher, HM05, the Itemfinder
+local CLOSED_SCENES = { { 0x79, 2, 593, hide = { 0x7A }, clear = { 0x75 } }, { 0x59, 1, 224 } }
 local CLOSED = (function()
   local ok, d = pcall(require, "data.giftmarks")
   if not ok or type(d) ~= "table" then return nil end
-  return { dex = d.dex, left = d.left, left_until = d.left_until, give = d.give, over = d.over, far = d.far, national = false,
-    continues = false, scenes = {}, left_vars = {}, fossils = {}, spent = {} }
+  return { bag = CLOSED_BAG, things = CLOSED_THINGS, dex = d.dex, left = d.left, left_until = d.left_until, give = d.give, over = d.over, far = d.far, national = false,
+    continues = false, scenes = CLOSED_SCENES, left_vars = {}, fossils = {}, spent = {} }
 end)()
 
 --- The table of this game, or nil: none of its marks has been read, so all of them are copied.
@@ -392,6 +411,55 @@ function M.met(mine, u, fch, vch, old, all)
     if wait[c[1]] or c[2] == bit(mine.flags, c[1]) then table.remove(fch, j) end
   end
   return gives
+end
+
+-- ---- a live write --------------------------------------------------------------------------------------------------------------
+
+--- What a mark the partner has just set is to this game, where it is clear: this player's bag had no room when the scene gave to both, or
+--- they were not there. As in a game played alone, the giver who is still here keeps the thing; one who goes away has it go in with the mark.
+---@param id integer flag
+---@param v fun(idx: integer): integer? this game's vars
+---@return boolean own the mark stays out: this player collects theirs from the giver
+---@return table? thing { item, n?, ends? } the mark goes in with it
+function M.live(id, v)
+  local t = M.of()
+  if not t or policy.base(id) ~= 1 then return false end
+  local item = t.things and t.things[id]
+  if M.keeps(id) and not item then return true end
+  local g = item and { id, item, ends = (t.left_until or {})[id] }
+  for _, one in ipairs(t.one_of or {}) do if one == id then return false end end -- each player chose their own
+  for _, list in ipairs({ t.give, t.live or {} }) do
+    for _, e in ipairs(list) do if e[M.FLAG] == id then g = e end end
+  end
+  if not g or spent_by(t, g[M.ITEM], function(i) return v(i) or 0 end) then return false end
+  return false, { item = g[M.ITEM], n = g.n, ends = g.ends }
+end
+
+--- Whether the giver behind a mark keeps each player's own thing for them: one who has the mark clear may play the scene alone.
+---@param id integer flag
+---@return boolean
+function M.keeps(id)
+  local t = M.of()
+  if not t or policy.base(id) ~= 1 then return false end
+  for _, b in ipairs(t.bag or {}) do if b == id then return true end end
+  return t.things ~= nil and t.things[id] ~= nil
+end
+
+--- The gifts whose only mark is a scene's var, among the var changes the partner has just written.
+---@param vch table[] { index, value }
+---@param v fun(idx: integer): integer?
+---@return table[] { item, n?, var, value } the scene is over there and not here
+function M.scenes_over(vch, v)
+  local t, out = M.of(), {}
+  for _, s in ipairs(t and t.scenes or {}) do
+    for _, c in ipairs(vch) do
+      if c[1] == s[1] and math.type(c[2]) == "integer" and c[2] >= s[2] and (v(s[1]) or 0) < s[2] then
+        out[#out + 1] = { item = s[3], n = s.n, var = s[1], value = s[2] }
+        break
+      end
+    end
+  end
+  return out
 end
 
 --- The givers who still stand here though this game has what they give, as the flags that hide them: a merge leaves each game's or takes the

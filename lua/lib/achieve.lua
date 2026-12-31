@@ -39,7 +39,7 @@ M.EVERY = 60    -- frames between two full looks (Coop:_x_tick calls on its own 
 -- owns the ids; lua/test/achieve_test.lua checks that every `challenge: true` preset there is in this list.
 -- lib/runrec.lua writes the index at creation (runrec.preset_index); profiles.gd needs no change, the test is the one check.
 M.PRESETS = { "nuzlocke", "hardcore_nuzlocke", "soul_link", "soul_link_random", "randomlocke", "monolocke", "super_nuzlocke",
-  "ironmon_standard", "ironmon_ultimate", "ironmon_kaizo", "ironmon_survival" }
+  "ironmon_standard", "ironmon_ultimate", "ironmon_kaizo", "ironmon_survival", "cagelocke" }
 
 -- ---- the run ledger (read only) ----------------------------------------------------------------------------------
 
@@ -420,8 +420,10 @@ function M.catalogue(fam)
     local n, l = 0, f.ledger and f.ledger.leaders or 0
     for i = 0, 7 do
       local id = K["GYM_LEADER_" .. (i + 1)]
-      -- a leader with no pairing (Radical Red's Giovanni) is only ever fought alone: beaten is enough
-      if (l >> i) & 1 == 1 or (id and not prs[id] and trainer_flag(f, id)) then n = n + 1 end
+      -- Radical Red saves written while the mod took Giovanni for the eighth leader: the pair beat Clair beside her other row,
+      -- which left no eighth bit but marked both rows, and she cannot be fought again
+      local old = i == 7 and K.LEADER_8_OLD_MATE and trainer_flag(f, id) and trainer_flag(f, K.LEADER_8_OLD_MATE)
+      if (l >> i) & 1 == 1 or old then n = n + 1 end
     end
     return n
   end)
@@ -450,6 +452,7 @@ function M.catalogue(fam)
     chal("chal_randomlocke", "randomlocke", { rnd = true })
     chal("chal_soul_link_random", "soul_link_random", { rnd = true, room = true, duo = true })
     add("story_national_dex", "St", "hidden", S_, function(f)
+      if not f:flag(CLEAR) then return false end -- before it only a setting or the randomizer turns the Pokedex on
       if not (K.NAT_FLAG and K.NAT_VAR and K.NAT_MAGIC and K.NAT_VALUE and K.SB2_DEX_MAGIC) then return false end
       local sb2 = f.mem.read32(A.gSaveBlock2Ptr)
       return ewram(sb2) and f.mem.read8(sb2 + K.SB2_DEX_MAGIC) == K.NAT_MAGIC

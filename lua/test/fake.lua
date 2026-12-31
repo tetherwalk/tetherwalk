@@ -293,6 +293,7 @@ for d = 1, 4 do
   ACTION[({ K.WALK_DOWN, K.WALK_UP, K.WALK_LEFT, K.WALK_RIGHT })[d]] = { d, 8 }
   ACTION[({ K.RUN_DOWN, K.RUN_UP, K.RUN_LEFT, K.RUN_RIGHT })[d]] = { d, 4 }
 end
+for d, n in ipairs({ "push_down", "push_up", "push_left", "push_right" }) do ACTION[require("data.npc").actions[n]] = { d, 16 } end
 F.NPC_FACE_MT = FACE_MT
 F.NPC_EVENTS, F.NPC_TEMPLATES = 0x08F30000, 0x08F30100
 
@@ -553,6 +554,33 @@ function F.world(env, esc)
   end
 end
 
+-- A League behind the fake world (F.world first): 1:1 is its first room (a way out to 0:9 and a door on), 1:2 a corridor, 1:3 the
+-- second room, 1:4 a room of the end with no scene. The walk-in scenes of 1:1 and 1:3 wait for story var idx at 1 and at 2, so
+-- idx at 1 is the League nobody has entered. In the live grid the first room's way out is open, or shut behind the player.
+function F.league(env, idx, shut)
+  local m = env.mem
+  local rooms = { { 1, { 0, 9 }, { 1, 2 } }, { false, { 1, 1 }, { 1, 3 } }, { 2, { 1, 2 }, { 1, 4 } }, { false, { 1, 3 } } }
+  for map, r in ipairs(rooms) do
+    local h = 0x08F18000 + map * 0x100
+    local lay, ev, warps, ms, tab = h + 0x20, h + 0x40, h + 0x50, h + 0x90, h + 0xA0
+    m.write32(m.read32(require("lib.invite").MAP_GROUPS + 4) + map * 4, h)
+    m.write32(h, lay); m.write32(lay, 11); m.write32(lay + 4, 9); m.write32(lay + 0x10, 0x08F18800)
+    m.write32(h + 4, ev); m.write8(ev, 0); m.write8(ev + 1, #r - 1); m.write8(ev + 2, 0); m.write32(ev + 8, warps)
+    for i = 2, #r do -- the way back at (5,8), the way on at (5,0)
+      local a = warps + (i - 2) * 8
+      m.write16(a, 5); m.write16(a + 2, i == 2 and 8 or 0); m.write8(a + 5, 0); m.write8(a + 6, r[i][2]); m.write8(a + 7, r[i][1])
+    end
+    m.write32(h + 8, ms); m.write8(ms, r[1] and 2 or 0)
+    for i = 0, 3 do m.write8(ms + 1 + i, (tab >> (8 * i)) & 0xFF) end
+    m.write8(ms + 5, 0)
+    m.write16(tab, 0x4000 + idx); m.write16(tab + 2, r[1] or 0); m.write32(tab + 4, 0x08F18900 + map * 0x10); m.write16(tab + 8, 0)
+  end
+  local follow, grid = require("lib.follow"), 0x02030000
+  m.write32(0x08F18800 + 0x10, 0x08F18840); m.write16(0x08F18840 + 2, 0x65) -- metatile 1: an arrow warp to the south
+  m.write32(follow.BACKUP_LAYOUT, 26); m.write32(follow.BACKUP_LAYOUT + 4, 23); m.write32(follow.BACKUP_LAYOUT + 8, grid)
+  m.write16(grid + ((8 + 7) * 26 + 5 + 7) * 2, shut and 0 or 1)
+end
+
 -- Deliveries named by their sender (docs/protocol.md), shared by both relays. relay.ga = false: an older relay, which never
 -- says `ga` and forwards `uid` unread. For a `gf`: relay.cut: it never arrives (cut on its way up); relay.full: no room for it;
 -- relay.mute_ga: taken, its `ga` lost. Returns false when the `gf` is not to be forwarded.
@@ -648,12 +676,22 @@ function F.relay(opts)
     s.greeted = true
   end
 
+  -- who holds each seat, as the real server names them to the other one (`pid`): the same with the seat's `vk`, somebody else without it
+  local holders, named = {}, 0
+  local function sit(s, back)
+    local h = holders[s.room] or {}
+    holders[s.room] = h
+    if not (back and h[s.seat]) then named = named + 1; h[s.seat] = string.format("%016x", named) end
+  end
+  local function pid(s) return s.ga and relay.pid ~= false and holders[s.room][1 - s.seat] or nil end
+
   function relay.handle(s, msg)
     if msg.t == "create" then
       n = n + 1
       local code = string.format("R%03d", n)
       rooms[code] = { s }
       s.room, s.seat, s.ga = code, 0, msg.ga and relay.ga ~= false
+      sit(s)
       deliver(s, { t = "joined", room = code, host = true, peer = false, ga = s.ga or nil, vk = s.ga and "k0" or nil })
     elseif msg.t == "join" then
       local r = rooms[msg.room]
@@ -664,8 +702,10 @@ function F.relay(opts)
       if msg.k == nil then host = not (r[1] and r[1].seat == 0) and not (r[2] and r[2].seat == 0) end
       r[#r + 1] = s
       s.room, s.seat, s.ga = msg.room, host and 0 or 1, msg.ga and relay.ga ~= false
-      deliver(s, { t = "joined", room = msg.room, host = host, peer = #r > 1, ga = s.ga or nil, vk = s.ga and ("k" .. s.seat) or nil })
-      if #r > 1 then deliver(r[1], { t = "peer_joined" }) end
+      sit(s, msg.k ~= nil)
+      deliver(s, { t = "joined", room = msg.room, host = host, peer = #r > 1, ga = s.ga or nil, vk = s.ga and ("k" .. s.seat) or nil,
+        pid = #r > 1 and pid(s) or nil })
+      if #r > 1 then deliver(r[1], { t = "peer_joined", pid = pid(r[1]) }) end
     elseif msg.t == "ping" then
       deliver(s, { t = "pong" }) -- the real server always answers: a test on a slow machine is not a server gone silent
     elseif msg.t == "leave" then

@@ -206,7 +206,7 @@ func panel_fits() -> void:
 	panel.visible = true
 	var bad := []
 	var scales := []
-	for c in ["en", "es", "fr", "de", "it", "pt", "ru", "pl", "tr", "id"]:
+	for c in ["en", "es", "fr", "de", "it", "pt", "ru", "pl", "tr", "id", "ko"]:
 		Lang.set_code(c)
 		shell._rebuild_panel()
 		shell._status.text = Lang.t("Player %d: connect a controller or phone") % 2 + " " + Lang.t("Player %d: connect a controller or phone") % 1

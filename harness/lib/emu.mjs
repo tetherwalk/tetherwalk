@@ -154,7 +154,19 @@ export class Emu {
 
   _reply() { return new Promise((resolve, reject) => { if (this.dead) reject(new Error('emulator ended')); else this.waiters.push({ resolve, reject }); }); }
 
+  // A run by keys alone (harness/walkthrough.mjs without WALK_HELP, harness/lib/keys-only.mjs): from `seal` on, every way the
+  // harness has to write into the game is refused out loud. Memory writes are the host's w8/w16/w32, a state loaded replaces
+  // the memory, and Lua runs in the game's interpreter, so only the reads named in `reads` (strings or patterns) are run.
+  seal(reads) { this.reads = reads; }
+
+  _refuse(what) {
+    console.log(`KEYS ONLY: ${this.name}: refused ${what}`);
+    process.exitCode = 1;
+    throw new Error(`KEYS ONLY: ${this.name}: the walk tried to write into the game: ${what}`);
+  }
+
   async cmd(line) {
+    if (this.reads && (/^(w8|w16|w32|load)\b/.test(line) || (/^luaf\b/.test(line) && !this.reading))) this._refuse(line.slice(0, 80));
     if (/^(luaf|load|reset)\b/.test(line)) this.dirty = true; // Lua ran: the game may have written to its sockets (Duo.flush)
     const p = this._reply();
     this.proc.stdin.write(line + '\n');
@@ -207,11 +219,15 @@ export class Emu {
   // Runs Lua in the same interpreter as the game's scripts (emu, console, coop...). `code` is a function body:
   // if it does `return v`, tostring(v) is returned. A Lua error throws an exception.
   async lua(code) {
+    if (this.reads && !this.reads.some((r) => (typeof r === 'string' ? r === code : r.test(code)))) this._refuse(`Lua ${code.slice(0, 80)}`);
     const id = ++this.evalSeq;
     const path = join(this.dir, `eval-${id % 4}.lua`);
     writeFileSync(path, `local ok, res = pcall(function()\n${code}\nend)\nconsole:log("__EVAL__ ${id} " .. (ok and "ok " or "err ") .. tostring(res))\n`);
     const from = this.logs.length;
-    await this.cmd(`luaf ${path}`);
+    this.reading = true; // cmd checks the flag before its first await
+    const ran = this.cmd(`luaf ${path}`);
+    this.reading = false;
+    await ran;
     const line = this.logs.slice(from).find((l) => l.startsWith(`__EVAL__ ${id} `));
     if (!line) throw new Error(`${this.name}: Lua returned no result`);
     const [, , status, ...rest] = line.split(' ');

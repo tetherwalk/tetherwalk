@@ -7,7 +7,8 @@
 ## Never in a link: a seat secret, a pair key, a player's name. The text is read as hostile (parse).
 ## A query before "#" (an app that passes the link on may add one) is dropped unread (plain).
 ## A game on a virtual network has its own link, `v=1&r=CODE&a=host:port[&g=<game>]` (make_far / parse_far): the host's address there
-## and the room code, which only that network's members can use.
+## and the room code, which only that network's members can use. An IPv6 host goes as `a=<address>&p=<port>`: brackets are not link
+## characters, and a chat app may cut a link at one.
 extends RefCounted
 
 const Portal := preload("res://portal.gd")
@@ -36,12 +37,17 @@ static func make(info: Dictionary) -> String:
 		if srv.has("error") or not srv.tls:
 			return ""
 		out += "&s=%s" % srv.host if srv.port == 443 else "&s=%s:%d" % [srv.host, srv.port]
+	if info.get("own", false) == true: # Each player in their own language; an older app leaves the field unread
+		out += "&l=1"
 	return "" if parse(out).has("error") else out
 
 
 ## The link of a Local game on a virtual network, "" when the address or the code cannot be named
 static func make_far(addr: String, room: String, game: String) -> String:
-	var out := "%sv=%d&r=%s&a=%s" % [WEB_PREFIX, VERSION, room, addr]
+	var a := addr
+	if addr.begins_with("["):
+		a = addr.get_slice("]", 0).substr(1) + "&p=" + addr.get_slice("]", 1).trim_prefix(":")
+	var out := "%sv=%d&r=%s&a=%s" % [WEB_PREFIX, VERSION, room, a]
 	if _whole("[a-z0-9][a-z0-9._-]{0,63}", game) and out.length() + game.length() + 3 <= MAX_LEN:
 		out += "&g=%s" % game
 	return "" if parse_far(out).is_empty() else out
@@ -55,7 +61,11 @@ static func parse_far(text: String) -> Dictionary:
 	var f := _fields(found.get_string().rstrip(".,;:!?)]>\"'»”"))
 	var room := str(f.get("r", ""))
 	var addr := str(f.get("a", ""))
-	if str(f.get("v", "")) != str(VERSION) or not _whole("[A-Z0-9]{1,8}", room) or not _whole("[A-Za-z0-9.-]+(:[0-9]{1,5})?", addr) or Portal.parse_server(addr).has("error"):
+	var named := _whole("[A-Za-z0-9.-]+(:[0-9]{1,5})?", addr)
+	if not named and _whole("[0-9A-Fa-f:]+", addr) and _whole("[0-9]{1,5}", str(f.get("p", ""))):
+		addr = "[%s]:%s" % [addr, f.p]
+		named = true
+	if str(f.get("v", "")) != str(VERSION) or not _whole("[A-Z0-9]{1,8}", room) or not named or Portal.parse_server(addr).has("error"):
 		return {}
 	return {"addr": addr, "room": room}
 
@@ -120,7 +130,10 @@ static func parse(text: String) -> Dictionary:
 		if not _whole("[A-Za-z0-9.-]+(:[0-9]{1,5})?", s) or Portal.parse_server("tls://" + s).has("error"):
 			return junk
 		relay = "tls://" + s
-	return {"room": room, "game": game, "players": int(players), "relay": relay}
+	var out := {"room": room, "game": game, "players": int(players), "relay": relay}
+	if str(f.get("l", "")) == "1":
+		out["own"] = true
+	return out
 
 
 ## The first argument of a command line that claims to be an invitation, "" when none does

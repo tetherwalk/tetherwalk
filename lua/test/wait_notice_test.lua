@@ -315,6 +315,7 @@ function T.a_team_all_down_is_told_once_while_the_partner_stands()
   local env = w.envA
   local pair = w.a.pair
   pair.state, pair.o, pair.base = "battle", { id = 0, sid = 1 }, 0
+  env.mem.write32(A.gMain + 4, A.BattleMainCB2 | 1)
   local text = note("note.all_down", "Player 2")
   put(env, A.gPlayerParty, a_mon(31, 20, 8000, 0))
   put(env, A.gPlayerParty + K.MULTI_PARTY_SIZE * mon.BYTES, a_mon(31, 20, 8000, 30))
@@ -326,14 +327,54 @@ function T.a_team_all_down_is_told_once_while_the_partner_stands()
   assert(count(env, text) == 1, "not when both are down: the battle is over")
 end
 
+-- The partner's Pokémon this player sent out keeps it playing with its own three down: it commands that battler every turn (issue 32)
+function T.who_commands_the_partners_pokemon_is_not_told_all_down()
+  for id = 0, 1 do
+    local w = duo()
+    local env = w.envA
+    local pair = w.a.pair
+    local half, b = id * K.MULTI_PARTY_SIZE, 2 * id
+    local theirs = K.MULTI_PARTY_SIZE - half
+    pair.state, pair.o, pair.base = "battle", { id = id, sid = 1 }, half
+    env.mem.write32(A.gMain + 4, A.BattleMainCB2 | 1)
+    local text = note("note.all_down", "Player 2")
+    put(env, A.gPlayerParty + half * mon.BYTES, a_mon(31, 20, 8000, 0))
+    put(env, A.gPlayerParty + theirs * mon.BYTES, a_mon(31, 20, 8000, 30))
+    put(env, A.gPlayerParty + (theirs + 1) * mon.BYTES, a_mon(31, 20, 8000, 30))
+    env.mem.write16(A.gBattlerPartyIndexes + 2 * (2 - b), theirs)
+    env.mem.write16(A.gBattlerPartyIndexes + 2 * b, theirs + 1)
+    pair:_down_tick()
+    assert(count(env, text) == 0, "seat " .. id .. " is told the partner fights on while it commands a Pokemon")
+    put(env, A.gPlayerParty + (theirs + 1) * mon.BYTES, a_mon(31, 20, 8000, 0))
+    pair:_down_tick(); pair:_down_tick()
+    assert(count(env, text) == 1, "seat " .. id .. " told " .. count(env, text) .. " times once that one is down too")
+  end
+end
+
+-- The party menu holds the party in battle order: a player's half then has other Pokémon in it, the partner's among them
+function T.nobody_is_told_all_down_from_inside_the_party_menu()
+  local w = duo()
+  local env = w.envA
+  local pair = w.a.pair
+  pair.state, pair.o, pair.base = "battle", { id = 1, sid = 1 }, K.MULTI_PARTY_SIZE
+  -- slots 0-5 in the menu: the partner's reserve just picked, B's own last one, the partner's lead; then B's fainted lead
+  for i, hp in ipairs({ 30, 30, 30, 0 }) do put(env, A.gPlayerParty + (i - 1) * mon.BYTES, a_mon(31, 20, 8000, hp)) end
+  env.mem.write16(A.gBattlerPartyIndexes + 4, 3)
+  env.mem.write32(A.gMain + 4, A.BattleMainCB2 + 0x101) -- any screen but the battle
+  pair:_down_tick()
+  assert(count(env, note("note.all_down", "Player 2")) == 0 and not pair.down_said, "told while choosing")
+end
+
 -- The joined game: gBattleMons still holds an earlier battle's HP and never changes, the party does
 function T.the_guest_is_told_all_down_whatever_its_gbattlemons_says()
   local w = duo()
   local env = w.envA
   local pair = w.a.pair
   pair.state, pair.o, pair.base = "battle", { id = 1, sid = 1 }, K.MULTI_PARTY_SIZE
+  env.mem.write32(A.gMain + 4, A.BattleMainCB2 | 1)
   put(env, A.gPlayerParty, a_mon(31, 20, 8000, 30))
   put(env, A.gPlayerParty + K.MULTI_PARTY_SIZE * mon.BYTES, a_mon(31, 20, 8000, 12))
+  env.mem.write16(A.gBattlerPartyIndexes + 4, K.MULTI_PARTY_SIZE) -- both games number the battlers' slots alike
   env.mem.write16(A.gBattleMons + 2 * require("lib.pair").BM_BYTES + (K.BM_HP or 0x28), 25)
   local text = note("note.all_down", "Player 2")
   pair:_down_tick()
@@ -349,6 +390,7 @@ function T.the_guest_is_not_told_all_down_before_the_parties_are_traded()
   local env = w.envA
   local pair = w.a.pair
   pair.state, pair.o, pair.base = "battle", { id = 1, sid = 1 }, K.MULTI_PARTY_SIZE
+  env.mem.write32(A.gMain + 4, A.BattleMainCB2 | 1)
   put(env, A.gPlayerParty, a_mon(31, 20, 8000, 30))
   env.mem.write16(A.gBattleMons + 2 * require("lib.pair").BM_BYTES + (K.BM_HP or 0x28), 0)
   pair:_down_tick()

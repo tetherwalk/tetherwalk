@@ -163,6 +163,8 @@ static func _date(t: int) -> String:
 	if UiPrefs.date_format() == "iso":
 		return "%04d-%02d-%02d" % [d.year, d.month, d.day]
 	var month := Lang.t(SavesScreen.MONTHS[clampi(int(d.month) - 1, 0, 11)])
+	if Lang.code == "ko": # year, month, day
+		return "%d년 %s %d일" % [d.year, month, d.day]
 	return "%s %d, %d" % [month, d.day, d.year] if Lang.code == "en" else "%d %s %d" % [d.day, month, d.year]
 
 

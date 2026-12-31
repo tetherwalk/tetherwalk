@@ -23,14 +23,15 @@ M.CLASSES = {
   tw = "broadcast",
   tx = "broadcast",
   ts = "broadcast", th = "broadcast", tm = "broadcast", ig = "broadcast", te = "broadcast", td = "broadcast",
-  ru = "broadcast", ro = "broadcast", rt = "broadcast", rd = "broadcast", ck = "broadcast", cl = "broadcast", sc = "broadcast",
+  ru = "broadcast", ro = "broadcast", rt = "broadcast", rd = "broadcast", ck = "broadcast", cl = "broadcast", cg = "broadcast", sc = "broadcast",
   sk = "broadcast", iv = "broadcast", ix = "broadcast", iy = "broadcast", sf = "broadcast", sf_no = "broadcast", sb = "broadcast", sb_a = "broadcast", lf = "broadcast", pk = "broadcast",
   bb = "broadcast",
   away = "broadcast", -- this seat's app went to the background (on) or came back
   ov = "broadcast", -- this seat needs its own view (reason) or not (docs/protocol.md)
   bz = "broadcast", -- partner bubbles: what this seat is busy with (lib/bubble.lua), or nothing
   bs = "broadcast", -- watching the partner's battle: the summary of this seat's solo battle (lib/watch.lua)
-  bw = "broadcast", -- who the battle waits for ("choosing", "away")
+  wv = "broadcast", wo = "broadcast", -- the partner asks to see this screen, and the answer (two players; lib/coop_watch.lua)
+  bw = "broadcast",-- who the battle waits for ("choosing", "away")
   -- the trainer pick (docs/protocol.md): sent with `echo`, so every seat takes the same order
   bq = "broadcast", bj = "broadcast", bl = "broadcast", bg = "broadcast", bx = "broadcast", br = "broadcast",
   -- addressed: the battle family, trades, deliveries, settings requests (to the host) and their answers (to the asker)
@@ -83,12 +84,15 @@ function M.peer()
     dg = nil,        -- its run digest ({ value, late })
     bad = nil,       -- what its build and ROM are to this one (nil, "build", "rom", "cfg")
     bbad = nil,      -- "build" when only the build differs
+    said = nil,      -- the identity it told last ({ b, r, rc, lg }, lib/coop/langs.lua)
     state = nil,     -- its "state" waiting for the join merge
     ff = nil,        -- its chosen fast-forward factor (1-4), nil while it never told one
     pc = nil,        -- its clean/assisted bit for the achievements (0/1, nil unknown)
     bb = nil,        -- Its "in a battle" ({ with = the partner seat of its double, or nil }), nil when not in one
     rd = nil,        -- Its story digest ("rd" { h, p }) for Reunite, pair by pair
     marks = nil,     -- its build says whether its save played its own story ("hi" sp); nil until its first hello
+    who = nil,       -- the player in this seat, or the last one that was (Coop.story_players, lib/coop/own.lua)
+    told = nil,      -- that player said who it is on the line it has now
     clear = nil,     -- the life of its game the host named: its story may be merged here (lib/coop/own.lua, "ru" cl)
     last = 0,        -- the frame of its last message
   }

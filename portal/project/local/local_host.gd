@@ -260,7 +260,7 @@ func _present() -> void:
 	var password: String = _hot[1] if hot else ""
 	var servers: PackedStringArray = []
 	for a in addrs:
-		servers.append("%s:%d" % [a, Portal.own_port])
+		servers.append(Portal.join_address(a, Portal.own_port))
 	var server: String = servers[0] if servers.size() else "?"
 	scr.set_status("")
 	scr.on_local.call({"ssid": ssid, "password": password, "server": server})
@@ -322,7 +322,7 @@ func _add_choice(nets: Array) -> void:
 				UI.keep_words_whole(b)
 				b.custom_minimum_size.x += UITheme.tick(true).get_width() + b.get_theme_constant("h_separation"))
 		if name == _net and name != "":
-			address = "%s:%d" % [n.addresses[0], Portal.own_port]
+			address = Portal.join_address(n.addresses[0], Portal.own_port)
 	_choice = VBoxContainer.new()
 	_choice.name = "host_choice"
 	_choice.add_theme_constant_override("separation", 12)
@@ -400,8 +400,11 @@ func _stay_line(box: Control) -> Control:
 
 # The text the join QR holds for this host: Wi-Fi when there is one, the relay, the room, the game and the host's name (qr.gd join_text).
 func join_info(ssid: String, password: String, server: String) -> Dictionary:
-	return {"ssid": ssid, "password": password, "server": server, "room": scr.room_code, "key": str(scr.room_key_of.call(scr.room_code)) if scr.room_key_of.is_valid() else "", "pair": str(scr.host_info.get("pair", "")), "game": str(scr.host_info.get("game", "")),
+	var info := {"ssid": ssid, "password": password, "server": server, "room": scr.room_code, "key": str(scr.room_key_of.call(scr.room_code)) if scr.room_key_of.is_valid() else "", "pair": str(scr.host_info.get("pair", "")), "game": str(scr.host_info.get("game", "")),
 		"name": str(scr.host_info.get("name", "")), "gname": str(scr.host_info.get("gname", "")), "find": str(scr.host_info.get("find", ""))}
+	if scr.own_of.is_valid() and scr.own_of.call():
+		info["own"] = true
+	return info
 
 
 # New game's host screen: the room is made first (so the code on screen is real), then the big QR, the code under it and the wait.

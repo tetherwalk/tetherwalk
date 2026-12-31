@@ -6,15 +6,174 @@ commit does not carry. The reasoning behind the main technical choices is in [de
 
 ## [Unreleased]
 
-### Fixed
+## [0.1.0-alpha.6] - 2026-12-31
 
+New options and many corrections. Update both apps: several corrections need it on both sides, and trades and gifts between alpha 5 and
+alpha 6 are refused until then. What is experimental or marked "off by default" changes nothing until you turn it on.
+
+- **Everyone keeps their own character**: each player is now the boy or girl they chose in the intro, in every game. If you want Player 2 to
+  take Player 1's gender as before, set "Player 2's gender" to "Same".
+- **Continue my game**, new in the menu you get by talking to your partner: offer the story of your saved game. If they accept, they go on
+  from there with their own team, boxes, money and Pokédex; their story items change to match, and single battles you already won (like a
+  Snorlax on the road) do not come with it. A copy of their game is kept first. Separate stories only; you must both be in a Pokémon Center.
+  Not in Radical Red.
+- **The randomizer turns the National Pokédex on by itself** in Emerald, FireRed and LeafGreen, so Pokémon from other regions show in it from
+  the start. The "Wider world" achievement now waits for the Hall of Fame.
+- **FireRed and LeafGreen with the National Pokédex from the start**: the guard at Indigo Plateau no longer shuts the Elite Four's door before
+  your first League, and Celio no longer opens his Ruby quest in the middle of Bill's trip. A game already stuck there is put right.
+- **The app's randomizer in Radical Red**: you can use it instead of the game's own. It is off by default and Experimental; choose it before
+  your first Pokémon. Moves, TMs, gifts, trades and shops are not shuffled there.
+- **Mossdeep Gym and the Trick House's turning floor** (Emerald): the people and statues your switches turn stay where you turned them. With your
+  partner in the same room they went back to your partner's arrangement and could shut the way you had opened.
+- **Trainers with long names** are named in full in every message of a pair battle (FireRed, LeafGreen and Radical Red cut them after 7
+  letters).
+- **Pair battles**: when the second trainer switches a Pokémon out or uses an item, the message now names that trainer.
+- **Radical Red, a rare freeze**: in long games the picture and the music could stop for good, with or without a partner beside you. The mod
+  now catches it before it happens.
+- **Radical Red, special battles**: after one fought together (Miltank's inverse battle, the Audino training), the rule of that battle could
+  stay on for the player who joined, in their next battle. It now ends with the battle.
+- **A pair battle won just as the line drops**: if the partner's connection fell in the moment between the end of the battle and the map, the
+  trainer stayed beaten but gave nothing; a Gym Leader treated that way never gave the badge. The win now stands.
+- **A Pokémon given after a battle**: when both players talked to the giver at the same time and each won their own battle (the Day Care
+  breeder on Route 5 in Radical Red), each could get two. Now each gets one.
+- **What a trainer gives after a battle won together**: it reached only the player who had talked to them, and the trainer was gone for the
+  other (about thirty people in Radical Red; in FireRed, the Rocket who hands over the stolen TM in Cerulean City). Now both get it.
+- **Radical Red**: the TMs of Lt. Surge, Koga, Sabrina and Clair now reach both players too, not only whoever talks to them.
+- **Radical Red, pair battles**: when a Pokémon leaves with U-turn or Volt Switch, and when one Mega Evolves, the message names its own trainer
+  on both screens.
+- **Radical Red, pair battles**: each player can use their own Mega Evolution, even if the other used theirs on an earlier turn. The host needs
+  this version.
+- **Radical Red, battles that were skipped**: a battle the game offers again, or that comes after another in the same scene, is fought by both
+  players: Lance in the second League, the rematch at the Copycat's house, Ketchup's next battle, each battle paid to the Coach, Oak's two and
+  others. The bikers of Three Island are four battles, one after the other. Meeting an ordinary trainer no longer pulls a boss into the battle.
+- **Radical Red, Clair** is the eighth gym leader for the mod too: the leader count, the trainer card, the next goal and the level cap. Lance counts
+  as Elite Four. A randomized run already begun with themed leaders changes the teams of several characters.
+- **Mauville's gym in Emerald**: the floor switches no longer wait for your partner in Together mode. Each player moves their own barriers,
+  and going to your partner there gives you theirs, also when each plays their own story. With the barriers moved and your partner far away,
+  the gym's door no longer keeps you inside.
+- **Together mode, scenes that start by themselves**: in Rusturf Tunnel, smashing the last rock with your partner far away left both of you unable
+  to walk or open the menu. Now you both keep moving, and the scene starts once you are together. The same goes for the other scenes of this
+  kind in Emerald, FireRed, LeafGreen and Radical Red, also after answering "Later".
+- **Together mode, the S.S. Anne**: if one of you lost a battle aboard and woke up in Vermilion City, neither could get back to the other. The
+  one aboard can now walk out, and the ship leaves for both. The same goes for other story doors with your partner one map further on.
+- **Two players on one tile with a single way out can both leave it**: in Mossdeep Gym, after Tate and Liza, each could be held there by the
+  other's character.
+- **Pokémon League, Together mode**: if one player's whole team fainted and the other won the battle, neither of you could go on. Now the one
+  inside is brought back to the other and you start the League again together, with your teams, money and items as they were. If it happens
+  against the Champion, the win counts for both. Both players need this version.
+- **Pokémon League lost with the connection down**: if one player's whole team fainted while the line was down, the reconnection gave them back
+  the partner's progress in the League and its first room shut on them for good. Now both of you start the League again, as when the line
+  is up, and a player already shut in there is taken to the partner. A League you already won stays won.
+- **Pokémon League won by one of you**: if you win the last battle while your partner's team has fallen, the ending now saves both games
+  together, so your partner keeps the title and is not taken back inside the League. In Emerald they also get the scenes that follow it.
+  A League already won opens again from its first room, also for two who had never saved together.
+- **Pokémon League won while your partner was busy elsewhere**: if they were in a battle or a menu when your ending was saved, their game
+  went back to the last save made together when you returned, and they lost what they had played since. Now they stay where they are, and both
+  games are saved together as soon as both can. Both players need this version.
+- **A story gift that did not fit in your bag** is no longer lost when your partner gets theirs: make room and ask again, or it arrives by
+  itself. Next to an older version, the player with the older one still loses it.
+- **A Pokémon you can buy again and again**, such as a Game Corner prize, now goes only to the player who pays for it. Gifts, and what can be
+  bought once, still reach both. The buyer needs this version.
+- **A boulder your partner pushes while you are in a battle or a conversation** now ends up in the right place once you are done, and a tree
+  they cut or a rock they smash meanwhile goes away for you too, even if they have already left the area.
+- **A Ball, Poké Doll or Fluffy Tail you chose but never got to use** in a wild battle fought together, because your partner caught the
+  Pokémon or ended the battle first, now goes back to your bag.
+- **The ferry from Vermilion City** (FireRed, LeafGreen, Radical Red) takes each player on their own once the S.S. Anne has left: nobody waits
+  for a partner who is already on an island, and each picks where to go.
+- **Radical Red: the gift after Lostelle's rescue and the one after the ghost of Pokémon Tower** also reach the player who lost that battle.
+- **Going back to Together after playing apart**: the app now says how: talk to your partner in the game, pick Reunite, then choose Together.
+- **An empty-looking TM pocket is put right**: if yours looked empty after using a field move next to your partner, your TMs show again when
+  you load the game.
+- **Radical Red, Together mode**: a player far from the partner is no longer pushed back from a spot whose scene is already over, such as the
+  entrance of Celadon City's Game Corner after the fourth badge.
+- **Pair battles, medicine on your partner's Pokémon**: a Potion, a Revive or an Ether used on one of them was spent but only worked on your own
+  screen, and a Revive could stop the battle for ever. It now works in both games. Both players need this version.
+- **Pair battles, when your partner is using your last Pokémon**: if yours on the field fainted, you were asked for nothing and could only watch
+  until they took it back. You now send out one of theirs in the meantime. Everybody still goes home with their own. Both players need this
+  version; next to an older one it stays as it was.
+- **Emerald, the cable car**: with one player below in Route 112 and the other already up in Lavaridge or on Mt. Chimney, neither could get to the
+  other: the cable car waited for both and so did Jagged Pass. Now the attendant takes whoever asks, and Jagged Pass only waits for your partner
+  when you carry the Magma Emblem. Side by side, each player asks for their own ride. Both players need this version.
+- **Emerald, the boats**: with one player in Dewford Town and the other back on the mainland, Mr. Briney refused both and nobody could get to
+  the other; the first crossing of the S.S. Tidal had the same trap if one of you woke up ashore. Now the boat takes whoever asks when the sea is
+  between you. The first sailing, which is part of the story, still waits for both. Both players need this version.
+- **Emerald, Norman would not battle**: if you and your partner beat the same Gym Leader each on your own at about the same time, that badge
+  counted twice and Norman only talked, with no fifth badge and no way on. Now each badge counts once. A game that already has the fault is
+  put right a few seconds after you load it, even if your partner has an older version.
+- **FireRed, LeafGreen and Radical Red, the credits after the League**: if only one of you beat the Champion, the winner stood outside
+  with no credits until the other came back, and then both saw them. Now whoever wins sees their own credits at once, and nobody else's.
+- **Emerald, the Champion's room**: if you beat Wallace together while one of you was still in the room before, that player walked in to a
+  shut door with no way out. Now the scene goes on for them too and the door to the Hall of Fame opens.
+- **The Hall of Fame**: a player already standing in it is no longer called out to fight your partner's Champion. In FireRed, LeafGreen and
+  Radical Red, when two players with different starters beat the Champion together, the win now counts for both.
+- **A game that froze for good near somebody who walks in circles**: coming back from a battle while your partner stayed on the map could leave
+  one of those people off their path, and your game stopped answering. Seen on Radical Red's Route 21; it could happen in every game.
+- **Radical Red, pair battles, two Pokémon that faint at once**: when an opponent's last Pokémon and one of yours fainted in the same turn, the
+  one you chose next could fail to come out, your team was shown with repeated Pokémon and the battle never went on. Now it comes out as it
+  should. The host needs this version.
+- **Radical Red, pair battles with an empty side**: if a trainer had already run out of Pokémon and two more fainted in the same turn, the menu to
+  send out the next one could refuse every choice for ever, or a player lost their place in the battle. The next Pokémon now comes out as in the
+  other games, also against two wild Pokémon when your partner has just revived one of yours. The host needs this version.
+- **Together mode, guards and ticket counters**: the ticket check at the S.S. Anne's pier, Cycling Road's gates and the counters of the
+  museums in Pewter City and Slateport could hold a player whose partner stood on the other side, or take away a ticket already paid. Each
+  player now shows their own ticket, gets on and off their own bicycle and pays their own way in.
+- **Mt. Moon, the fossils**: with one of you waiting after taking a fossil, the other could be left unable to get past the trainer in front of
+  them, and neither could go on. That scene is now played alone and both of you carry on. And a wild battle that starts while you step
+  onto the tile of a story scene no longer lets you walk past it. Both players need this version. On an older one, restart one of the two
+  games: both go back to the last save.
+- **Three players at the fossils**: the two who had already chosen stood on the only tiles from which the third could take one, and nobody
+  could go on. You now walk through a partner who is waiting for your choice.
+- **Pair battles, X items**: used by the player who joined on a Pokémon of the other player, they were spent and did nothing. They now work.
+- **Radical Red, Cerulean Cave**: after Viridian Gym's last scene, taking a step while the screen faded could start another scene just as the
+  cave loaded, and leave both of you unable to move. You now stay still until you arrive. In every game, a shared scene asked for on a map
+  you have already left is dropped instead of holding a player, also with a partner on an older version.
+- **Radical Red, a switch that stayed on for your partner**: the game keeps 28 switches of its own for a single battle (no experience, an
+  inverse battle, a level limit and so on). One player's could reach the other, whose next battle was then played under it. Each game now
+  keeps its own.
+- **Radical Red, the trade at Route 11's gatehouse**: when one of you traded there, the other could no longer do it. It is now done by both, like
+  the game's other trades. The same goes for a few other people who give something once after a choice.
+- **Trainers who walk about**: one who spotted the guest could stop halfway, and the guest could not move (seen on Route 103). He now comes all
+  the way. The guest needs this version.
+- **The guard at the stairs of Mossdeep's Space Center** steps aside for good, also when both of you talk to him at once.
+- **Trees and rocks**: if your partner cut a tree or smashed a rock while you were on another map, you now find it gone when you arrive too. In
+  Separate stories, a rock of the story that your partner smashed no longer vanishes from your game.
+- **Text size "Extra large"** on large, high-resolution PC screens.
+- **The website** is now also in Polish, Turkish and Indonesian.
+- **The app in Korean**, the interface only: the texts were written and read twice by AI and wait for a native reader.
+- **French proofread** by [klopez-dev](https://github.com/klopez-dev): some 500 texts of the app and the game read better.
+- **Your partner's screen, live**: watch it while they battle on their own, if they turned sharing on. The two of you only, with a sign on
+  the screen of whoever shares and a Stop button. Off unless they choose it.
+- **Three players**: the picture of your battle is only sent while somebody is watching it.
+- **Speed up shared scenes**: while every player fast-forwards and has it on, a story scene plays faster. Nothing is skipped. Off unless you
+  choose it.
+- **New challenge rules**, off by default: **Cage match** (after each gym badge you two fight, one Pokémon each at level 50; the loser's is
+  gone for good) and **No held items**. There is a **Cagelocke** preset too.
+- **Second catch**, off by default: when one player catches a wild Pokémon and the other one still stands, the other player meets it alone
+  right after.
+- **Leader TMs reach both**, off by default: a Gym Leader's TM also goes to a friend who was somewhere else or joined later. TMs missed
+  before you turn it on are not given back.
+- **Hair color** for May and Leaf, and orange, pink and teal in **Clothes color**. Your partner sees them too, if they have this version. Off
+  unless you choose them.
+- Two new screen filters redraw the game's pixels at your screen's resolution: **Smooth outlines** and **Smooth curves**. Off unless you
+  choose them.
+- **Each player in their own language** (experimental, off by default, in Settings > My game): two or three players of the same game,
+  FireRed or LeafGreen, can play together with copies in different languages. Each game shows its own texts, each player turns their own
+  pages and the game waits at the end of a message. Turn it on on every device; everyone needs this version. So far it has only run in
+  automated tests, which play stretches of the story in every pair of the five languages. Not in it: Emerald, Radical Red, modified
+  copies, and the battle text while you watch your partner.
 - **Soul Link after a reset to the joint save**: a Pokémon that fell in your partner's game after the save, a game they are sent back
   from, no longer buries your linked Pokémon. Likewise a species they saw there no longer stays seen in your Pokédex with the shared
   "seen" rule.
 - **Shared Pokédex "seen" after a reset**: when your game loads an older save, your partner's seen species are sent again, instead of
   only once they see a new one.
+- **Two players changing the same thing in the story at the same moment** end with the same story; before, each game could keep the other's
+  value until the next time somebody joined. Every player needs this version.
+- **Three players, separate stories**: somebody who comes back in another player's place is asked before their story is merged, as in their
+  own place.
 - **Partner HP and progress on the portal**: they no longer stay frozen when the partner's connection drops and comes back within a
   moment (for example Wi-Fi to mobile data).
+- **A story scene cut half way** (the line drops, or your partner leaves, in the middle of it or of its battle) can be played again by
+  walking on. Before, it was skipped or left half done, sometimes with somebody standing in the way.
 
 ## [0.1.0-alpha.5] - 2026-12-28
 

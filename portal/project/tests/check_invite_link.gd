@@ -103,5 +103,50 @@ func _initialize() -> void:
 	ok("command_line_link_found", InviteLink.from_args(PackedStringArray(["--x", InviteLink.APP_PREFIX + good])) == InviteLink.APP_PREFIX + good)
 	ok("command_line_without_a_link", InviteLink.from_args(PackedStringArray(["--path", "portal/project"])) == "")
 
+	ipv6_addresses()
+	ipv6_link(sha)
+
 	print("INV done (%d failed)" % failed)
 	quit(1 if failed > 0 else 0)
+
+
+# A virtual network that gives only IPv6 addresses (Nebula or ZeroTier set so): the address is typed, shown and carried in brackets
+func ipv6_addresses() -> void:
+	for c: Array in [["[fd7a:115c:a1e0::1]:7779", "fd7a:115c:a1e0::1", 7779], ["[fd00::1]", "fd00::1", 7777], ["fd00:0:0:0:0:0:0:1", "fd00:0:0:0:0:0:0:1", 7777], ["::1", "::1", 7777]]:
+		var got := Portal.parse_server(c[0])
+		ok("v6_address_read", got == {"host": c[1], "port": c[2], "tls": false}, "%s -> %s" % [c[0], got])
+	var tls := Portal.parse_server("tls://[2001:db8::1]:8443")
+	ok("v6_tls_address_read", tls == {"host": "2001:db8::1", "port": 8443, "tls": true}, str(tls))
+	var through: Array[String] = []
+	for text: String in ["1:2:3", "192.168.1.20:7777:1", "[192.168.1.20]:7777", "[fd00::1", "[fd00::1]x", "fd00::1::2", "[fd00::1]:0", "[fd00::1]:", "fe80::1%wlan0", ":::",
+			"[]:7777", "fd00:12345::1", "1:2:3:4:5:6:7:8:9", ":1:2:3:4:5:6:7", "[host]:7777"]:
+		if not Portal.parse_server(text).has("error"):
+			through.append(text)
+	ok("v6_junk_refused", through.is_empty(), str(through))
+	var names := func(ifaces: Array) -> String: return str(Portal.lan_networks_of(ifaces))
+	var home := {"name": "eth0", "addresses": ["192.168.0.2", "fd00:0:0:0:0:0:0:9", "fe80:0:0:0:0:0:0:9"]}
+	var only6 := {"name": "zt0", "addresses": ["fe80:0:0:0:0:0:0:5", "fd12:0:0:0:0:0:0:5", "2001:db8:0:0:0:0:0:5"]}
+	var got6 := Portal.lan_networks_of([home, only6])
+	ok("v6_only_network_offered", got6.size() == 2 and got6[1].name == "ZeroTier" and got6[1].addresses == PackedStringArray(["fd12:0:0:0:0:0:0:5"]) and got6[0].addresses == PackedStringArray(["192.168.0.2"]), names.call([home, only6]))
+	var both := Portal.lan_addresses_of([home, {"name": "tailscale0", "addresses": ["fd7a:115c:a1e0:0:0:0:0:1", "100.70.0.1"]}])
+	ok("v4_chosen_when_both", both == PackedStringArray(["192.168.0.2", "100.70.0.1"]), str(both))
+	ok("v6_far_address", Portal.far_address("fd12::5", []) and Portal.far_address("FC00::1", []) and not Portal.far_address("2001:db8::1", []) and not Portal.far_address("::1", []))
+	var off := Portal.far_fail("fd12::5", "", [home])
+	ok("v6_without_the_network_says_so", str(off.title).contains("not on the virtual network"), str(off))
+	ok("v6_written_in_brackets", Portal.join_address("fd00::1", 7777) == "[fd00::1]:7777" and Portal.join_address("10.0.0.1", 80) == "10.0.0.1:80")
+
+
+# The link carries the IPv6 address bare, with the port apart: brackets are not link characters, and a chat app may cut a link at one
+func ipv6_link(sha: String) -> void:
+	var addr := "[fd12:0:0:0:0:0:0:5]:7779"
+	var link := InviteLink.make_far(addr, "AB23CD", sha)
+	ok("v6_link_made", link != "" and not link.contains("[") and link.contains("&a=fd12:0:0:0:0:0:0:5&p=7779"), link)
+	ok("v6_link_read", InviteLink.parse_far(link) == {"addr": addr, "room": "AB23CD"}, str(InviteLink.parse_far(link)))
+	ok("v6_link_in_a_message", InviteLink.parse_far("Here: %s. Bye" % link) == {"addr": addr, "room": "AB23CD"})
+	ok("v6_link_fits_the_qr", link != "" and link.length() <= InviteLink.MAX_LEN and not QR.encode(link).is_empty(), str(link.length()))
+	var head := InviteLink.WEB_PREFIX + "v=1&r=AB23CD&a="
+	var through: Array[String] = []
+	for tail: String in ["fd00::1", "fd00::1&p=0", "fd00::1&p=70000", "fd00::1&p=x", "1:2:3&p=7777", "[fd00::1]:7777", "fd00::1%25eth0&p=7777"]:
+		if not InviteLink.parse_far(head + tail).is_empty():
+			through.append(tail)
+	ok("v6_link_junk_refused", through.is_empty(), str(through))

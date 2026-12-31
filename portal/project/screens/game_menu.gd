@@ -18,6 +18,8 @@ const Lang := preload("res://lang.gd")
 const VideoPrefs := preload("res://video_prefs.gd")
 const LayoutEditor := preload("res://touch_layout_editor.gd")
 const Notices := preload("res://notices.gd")
+const PhoneControl := preload("res://phone_control.gd")
+const Seats := preload("res://seats.gd")
 const PartnerSafety := preload("res://partner_safety.gd")
 const PickCard := preload("res://pick_card.gd")
 const Portal := preload("res://portal.gd")
@@ -44,6 +46,7 @@ var cover := CodeCover.new() # the menu's codes: Show holds through its rebuilds
 var line_label: Label # the connection line of the open page; null when the page has none
 
 
+var _watch_took := Rect2() # what the watch card takes of the screen
 var _watch_end: SceneTreeTimer = null # the running count before the card of an ended battle closes
 
 
@@ -158,6 +161,10 @@ func _fill_main_page() -> void:
 		_tile(Lang.t("Stop watching"), func():
 			shell.menu.hide()
 			_watch_close())
+	if shell.watch_state.watched_by != "": # the sign's button, for a controller
+		_tile(Lang.t("Stop showing my screen"), func():
+			shell.menu.hide()
+			_screen_stop())
 	var leash: Variant = shell.status.get("leash") # the leash stretched for a while, a warp to the partner's tile
 	if leash is Dictionary and leash.get("far", false) == true:
 		_tile(Lang.t("Go to my partner"), func():
@@ -323,17 +330,47 @@ func _watch_changed() -> void:
 		shell.watch_overlay.remove_child(c)
 		c.queue_free()
 	shell.watch_overlay.visible = shell.watch_state.active
-	var took := Rect2()
+	_watch_took = Rect2()
 	if shell.watch_state.active:
-		took = WatchPanel.place(shell.watch_overlay, shell.watch_state, _watch_room(), _watch_close, _watch_toggle)
+		var room := _watch_room()
+		if shell.share_sign.rect.has_area(): # the sign that this game is being seen stays where it is
+			room.blocks.append(shell.share_sign.rect)
+		_watch_took = WatchPanel.place(shell.watch_overlay, shell.watch_state, room, _watch_close, _watch_toggle)
 	if shell.pad != null:
-		shell.pad.card_rect = took # a tap on the card is not a tap on the picture
+		shell.pad.card_rect = _watch_took # a tap on the card is not a tap on the picture
 	_watch_timer()
 
 func _watch_relayout() -> void:
-	if shell.watch_state.active:
+	if is_instance_valid(shell.share_sign) and (shell.watch_state.active or shell.share_sign.visible):
 		shell._as_seat()
+		shell.share_sign.relayout()
 		_watch_changed()
+
+# the sign's room: also clear of the small watch card
+func _sign_room() -> Dictionary:
+	var room := _watch_room()
+	if _watch_took.has_area() and not shell.watch_state.full:
+		room.blocks.append(_watch_took)
+	return room
+
+func _sign_moved(r: Rect2) -> void:
+	if shell.pad != null:
+		shell.pad.sign_rect = r
+
+# One frame of the sign. `covered`: a panel is over the game. A phone that plays this seat shows the game without the sign, a list or a file
+# window of the system is drawn over every layer, and a minimized window shows nothing: no picture leaves then either.
+func _share_tick(now: int, covered: bool) -> void:
+	var who: String = shell.watch_state.watched_by
+	if not is_instance_valid(shell.share_sign) or (who == "" and not shell.share_sign.visible):
+		return
+	var away: bool = shell.get_window().mode == Window.MODE_MINIMIZED and DisplayServer.get_name() != "headless" # with no display every window says so
+	var hidden: bool = covered or shell.layout_editor != null or shell.overlay_editor != null or shell.help_screen != null \
+			or not shell.screens.top().is_empty() or away \
+			or shell.get_viewport().get_embedded_subwindows().any(func(w: Window): return w.visible)
+	if not hidden and is_instance_valid(PhoneControl.instance):
+		var phone: Variant = PhoneControl.instance.servers.get(Seats.cur())
+		hidden = phone != null and phone.connected()
+	shell.share_sign.tick(now, who, hidden, shell.battle_link.last_sent_ms, shell.battle_link.refused())
 
 # the picture, the safe frame, and what the card must not cover (the touch controls) or had better not (lines and boxes)
 func _watch_room() -> Dictionary:
@@ -370,6 +407,16 @@ func _watch_timer() -> void:
 		if _watch_end == t:
 			shell._as_seat()
 			_watch_close())
+
+# "Stop": nothing more leaves from this moment; the script is told, so the partner is told too
+func _screen_stop() -> void:
+	if shell.core != null:
+		shell.core.run_lua("coop.screen_stop()")
+	if shell.battle_link != null:
+		shell.battle_link.stop_screen()
+	shell.watch_state.stop_sharing()
+	if is_instance_valid(shell.share_sign):
+		shell.share_sign.dismiss()
 
 func _watch_close() -> void:
 	if shell.core != null:
@@ -476,7 +523,7 @@ func _fill_invite() -> void:
 	if not shell.online_rooms or shell.playing_local:
 		return
 	var link := InviteLink.make({"room": shell.flow_ctl._code_of(str(shell.status.room)), "relay": shell.server_text, "game": shell.play_ctl._game_identity(shell.selected_rom),
-		"players": 3 if shell.trio_room.active or shell.room_seats == 3 else 2})
+		"players": 3 if shell.trio_room.active or shell.room_seats == 3 else 2, "own": shell.games_ctl._own_language()})
 	if link == "":
 		return
 	var copy := _copy_button(Lang.t("Copy invite link"), link)

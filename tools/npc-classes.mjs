@@ -63,7 +63,8 @@ export function groupTypes(types) {
 const hex2 = (n) => '0x' + n.toString(16).toUpperCase().padStart(2, '0');
 
 // The generated lua/data/npc.lua text. `header` is the generator's three-line comment block.
-export function renderLua(header, types, actions) {
+// `turning`: "group:map" of each map whose scripts turn its people with the floor (each game's own puzzle, never synced).
+export function renderLua(header, types, actions, turning = []) {
   const { by, statics } = groupTypes(types);
   const nameOf = new Map(types.map((t) => [t.id, t.name]));
   let s = header + '-- Class of each object-event movement type (tools/npc-classes.mjs): the NPC sync drives the objects whose template type is in\n';
@@ -83,6 +84,11 @@ export function renderLua(header, types, actions) {
       if (actions[n] === undefined) throw new Error(`event_object_movement.h: no MOVEMENT_ACTION_${n}`);
       s += `    ${k} = ${hex2(actions[n])}, -- ${n}\n`;
     }
+    s += '  },\n';
+  }
+  if (turning.length) {
+    s += '  -- maps whose floor turns its people (moverotatingtileobjects): each game keeps its own arrangement\n  turning = {\n';
+    for (const t of turning) s += `    ["${t.key}"] = true, -- ${t.name}\n`;
     s += '  },\n';
   }
   s += '}\n';

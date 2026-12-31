@@ -8,7 +8,7 @@ return {
     { 0x090C783C, 0xD4C8, "ai_table", { on = 0x46C0 } },
   },
   counts = { trainers = 743, items = 750, species = 1376 },
-  boss = { [0] = 14, 27, 34, 44, 68, 68, 76, 76, 76 },
+  boss = { [0] = 14, 27, 34, 44, 68, 68, 76, 81, 81 },
   wild_more = { 0x09166428, 0x09166AB8 },
   wild_clock = { at = 0x03005EA6, from = 4, to = 16 },
   guide = { groups = 43, itemGfx = 92, species = 1376 },

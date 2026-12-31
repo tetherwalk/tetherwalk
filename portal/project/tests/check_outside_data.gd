@@ -19,6 +19,8 @@ const PhoneServer := preload("res://phone_server.gd")
 const Achievements := preload("res://achievements_store.gd")
 const LocalGame := preload("res://local_game.gd")
 const BattleView := preload("res://battle_view.gd")
+const BattleLink := preload("res://battle_link.gd")
+const WatchState := preload("res://watch_state.gd")
 const VoiceChat := preload("res://voice_chat.gd")
 const TouchPrefs := preload("res://touch_prefs.gd")
 const OverlayPrefs := preload("res://overlay_prefs.gd")
@@ -195,6 +197,7 @@ func _readers() -> void:
 		var j := JSON.new()
 		if j.parse(t) == OK and j.data is Dictionary:
 			BattleCodec.decode(j.data))
+	_screen(frame)
 	_run("spoiler_log", {"sig": "s", "i": 1, "n": 2, "t": "x"}, func(t): Portal.take_rnd_log_chunk(Portal.RNDLOG_PREFIX + t, Portal.Lines.new()))
 	_run("status_line", {"room": "R", "settings": {"rnd_log_sig": "s"}}, func(t): Portal.parse_status(Portal.STATUS_PREFIX + t))
 	_beacon()
@@ -215,6 +218,31 @@ func _readers() -> void:
 			prefs[pair[0]][key] = cfg.get_value(pair[0], key)
 	for part in [{"common": common}, {"cheats": cheats}, {"prefs": prefs}]:
 		_run("config_" + part.keys()[0], part.merged({"schema": 1}), func(t): _config(settings, t))
+
+
+# The partner's screen: what the script says about it, and a frame before anything is decoded
+func _screen(small: Dictionary) -> void:
+	var link := BattleLink.new()
+	var watch := WatchState.new()
+	_run("screen_status", {"room": "R", "screen": {"role": "view", "seat": 1, "vk": "k", "who": "Ann"}}, func(t):
+		var j := JSON.new()
+		if j.parse(t) == OK and j.data is Dictionary:
+			link.on_status(j.data, "127.0.0.1", 9)
+			link.stop_screen()
+			watch.take_status(j.data))
+	link.on_status({"room": "R", "screen": {"role": "view", "seat": 1, "vk": "k"}}, "127.0.0.1", 9)
+	var game := BattleCodec.encode(Image.create(BattleLink.SCREEN_W, BattleLink.SCREEN_H, false, Image.FORMAT_RGB565))
+	_run("screen_frame", game, func(t):
+		var j := JSON.new()
+		if j.parse(t) == OK and j.data is Dictionary:
+			link._on_frame(j.data)
+			link.show_next(Time.get_ticks_msec() + 1000))
+	link._drop_picture()
+	link._on_frame(BattleCodec.encode(Image.create(512, 512, false, Image.FORMAT_RGB565)))
+	link._on_frame(small)
+	ok("screen_takes_only_the_games_size", link._next.is_empty() and link.picture == null)
+	link.pic.free()
+	link.free()
 
 
 # The handlers behind the sockets, handed the lines directly

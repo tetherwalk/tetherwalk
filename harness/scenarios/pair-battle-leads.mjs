@@ -37,7 +37,7 @@ export default async function (t, states) {
     await givePokemon(d.B, strong(SPECIES.MUDKIP, mv, { slot: 0 }));
     const said = { A: new Set(), B: new Set() };
     const listen = async () => {
-      for (const [n, e] of [['A', d.A], ['B', d.B]]) said[n].add(text(await e.rr(TEXT, 100)));
+      for (const [n, e] of [['A', d.A], ['B', d.B]]) said[n].add(text(await e.rr(TEXT, 0x12c)));
     };
     const step = d.step.bind(d);
     let listening = true;
@@ -61,12 +61,14 @@ export default async function (t, states) {
 
     const inHalf = async (h) => { let n = 0; for (let s = 0; s < 3; s++) if (await d.A.r8(ENEMY + (h * 3 + s) * 100 + 84)) n++; return n; };
     const sizes = [await inHalf(0), await inHalf(1)];
+    const nicks = new Set(); // every Pokemon seen on the opponents' side
     const place = async (tag) => {
       const x = await d.A.rr(INDEXES, 8);
       const out = {};
       for (const b of [1, 3]) {
         const i = x.readUInt16LE(2 * b), nick = text(await d.A.rr(A.gBattleMons + b * BM.bytes + NICK, 10));
         out[b] = { i, nick };
+        nicks.add(nick.toLowerCase());
         const half = i < 3 ? 0 : 1;
         t.check(`${tag}: battler ${b}'s Pokemon (${nick}) is from ${trainers[b].name}'s party`, sizes[half] === trainers[b].size,
           `party index ${i}, its half holds ${sizes[half]}, ${trainers[b].name} has ${trainers[b].size}`);
@@ -74,10 +76,21 @@ export default async function (t, states) {
       return out;
     };
     const attributed = (tag, b, nick) => {
-      const want = `${trainers[b].name} sent out ${nick}`.toLowerCase();
+      const name = trainers[b].name, other = trainers[4 - b].name;
+      // Any language. English names the trainer and then the Pokemon, the translations the Pokemon and then its trainer; both
+      // trainers may be on the same text, so the Pokemon has to be on this trainer's side of the other one.
+      const sends = (line) => {
+        const [s, own, theirs] = [line, name, other].map((x) => x.toLowerCase());
+        const at = s.indexOf(own); if (at < 0) return false;
+        const firstTrainer = Math.min(...[own, theirs].map((x) => s.indexOf(x)).filter((x) => x >= 0));
+        const monFirst = [...nicks].some((x) => s.slice(0, firstTrainer).includes(x));
+        const before = s.lastIndexOf(theirs, at), after = s.indexOf(theirs, at + own.length);
+        const side = monFirst ? s.slice(before < 0 ? 0 : before + theirs.length, at) : s.slice(at + own.length, after < 0 ? undefined : after);
+        return side.includes(nick.toLowerCase());
+      };
       for (const n of ['A', 'B']) {
-        const lines = [...said[n]].filter((s) => s.includes('sent out'));
-        t.check(`${tag}, ${n}: the game says "${trainers[b].name} sent out ${nick}"`, lines.some((s) => s.toLowerCase().includes(want)), JSON.stringify(lines));
+        const lines = [...said[n]].filter((s) => s.includes(trainers[1].name) || s.includes(trainers[3].name));
+        t.check(`${tag}, ${n}: the game says that ${name} sent out ${nick}`, lines.some(sends), JSON.stringify(lines));
       }
     };
     const first = await place('opening');

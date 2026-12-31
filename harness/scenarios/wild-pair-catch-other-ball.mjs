@@ -20,11 +20,11 @@ const OTHER = PLACE.bag?.otherBall;
 export const skip = () => (OTHER ? null : 'every Ball of this game is one of the first twelve items');
 
 export default async function (t, states) {
-  useBall(OTHER);
   const mv = [[GROWL, 40], [TACKLE, 35]];
   for (const [n, thr, target] of [[1, 'B', 1], [2, 'A', 3]]) {
     const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot });
     try {
+      useBall(OTHER);
       await d.connect();
       const e = d[thr], o = thr === 'A' ? d.B : d.A, b = thr === 'A' ? 0 : 2, front = b ^ 1;
       await givePokemon(d.A, strong(SPECIES.TREECKO, mv));
@@ -58,6 +58,6 @@ export default async function (t, states) {
       t.check(`(${n}) ${thr} catches the chosen one (both "caught"); the Ball leaves the bag; the other player has nothing new`,
         r[0] === CAUGHT && r[1] === CAUGHT && q === 0 && got && got.pid === parseInt(before.pid, 16) && (await o.r8(PLAYER_PARTY_COUNT)) === 1,
         `result A ${r[0]}, B ${r[1]}; Balls ${q}; team ${nE}; caught ${got?.pid?.toString(16)} (chosen ${before.pid}); ${JSON.stringify(fin)}`);
-    } finally { await d.close(); }
+    } finally { useBall(); await d.close(); }
   }
 }

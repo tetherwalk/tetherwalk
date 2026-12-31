@@ -477,7 +477,7 @@ test('viewer channel: view takes no seat and receives the frames of one seat, ne
   const w = await view(s, code, 1);
   await w.next();
   const p = await view(s, code, 0, true); // the connection that publishes seat 0's frames
-  assert.deepEqual(await p.next(), { t: 'viewing', room: code, seat: 0, pub: true });
+  assert.deepEqual(await p.next(), { t: 'viewing', room: code, seat: 0, pub: true, viewers: 1 });
   p.send(frame(1));
   assert.deepEqual(await v.next(), { t: 'fr', w: 240, h: 160, z: 'd', d: '00000001', from: 0 });
   await w.quiet(); await a.quiet(); await b.quiet(); await c.quiet(); await p.quiet();

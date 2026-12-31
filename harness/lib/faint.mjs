@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Forced battle loss for the walked playthroughs: FAINT=host|guest|both FAINT_LEG=<leg id> FAINT_MAP=<group.map>. While that
-// leg is on that map and the player has not fought a trainer yet, its lead keeps 1 HP, so the next trainer battle there is lost.
+// leg is on that map and the player has not fought a trainer yet, its team keeps 1 HP, so the next trainer battle there is lost.
 // With host or guest the other player's lead is made strong, so only the chosen one faints.
 // The walk then goes on by key presses as usual, which shows whether the two players can still meet and play.
 import { MON, PLAYER_PARTY } from './game.mjs';
@@ -32,7 +32,7 @@ export async function faint(leg, k, e, s, me) {
   if (NEAR && Math.max(Math.abs(s.p.x - NEAR[0]), Math.abs(s.p.y - NEAR[1])) > NEAR[2]) return;
   leg.heal = false; // Emerald's walk would go off to heal the 1 HP first
   // 1 HP, and nothing to win with
-  await stat([0, 2, 3, 4, 5, 6], 1);
+  for (let i = 0; i < s.count; i++) await stat([0, 2, 3, 4, 5, 6].map((h) => h + i * MON.bytes / 2), 1);
   me.weak = true;
 }
 

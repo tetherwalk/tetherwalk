@@ -56,10 +56,10 @@ end
 local Sync = {}
 Sync.__index = Sync
 
---- Creates a change detector with no snapshot.
+--- Creates a change detector with no snapshot. `told`: the last value of each var that came from the partner.
 ---@return table
 function M.new()
-  return setmetatable({ fb = nil, vv = nil, live = {}, recent = {}, out = {}, now = 0 }, Sync)
+  return setmetatable({ fb = nil, vv = nil, told = {}, live = {}, recent = {}, out = {}, now = 0 }, Sync)
 end
 
 --- Compares memory with the last snapshot. Returns (flags, vars): lists of {id, value} / {idx, value}
@@ -84,7 +84,7 @@ function Sync:scan(raw_flags, raw_vars)
         local id = (b - 1) * 8 + k
         local c, o = (cur >> k) & 1, (old >> k) & 1
         if c > o and BADGE_OF[id] and bit(raw_flags, BADGE_OF[id]) == 0 then cur = cur & ~(1 << k) -- looked at again on every scan
-        elseif c ~= o and (policy.flag(id) ~= 0 or id == M.TELL_CLEAR and c == 0 and not policy.individual) then fch[#fch + 1] = { id, c } end
+        elseif c ~= o and (policy.flag(id) ~= 0 or policy.puzzle_flags[id] or id == M.TELL_CLEAR and c == 0 and not policy.individual) then fch[#fch + 1] = { id, c } end
       end
       self.fb[b] = cur
     end
@@ -92,7 +92,8 @@ function Sync:scan(raw_flags, raw_vars)
   for i = 0, policy.VARS_COUNT - 1 do
     local cur = var(raw_vars, i)
     if cur ~= self.vv[i] then
-      if policy.var(i) then vch[#vch + 1] = { i, cur } end
+      -- a puzzle's go whatever the story setting: the partner keeps them aside (lib/coop/puzzle.lua)
+      if policy.var(i) or policy.puzzle_vars[i] then vch[#vch + 1] = { i, cur } end
       self.vv[i] = cur
     end
   end
@@ -105,7 +106,7 @@ end
 ---@return string
 function M.with(raw, ids)
   for id in pairs(ids) do
-    if policy.flag(id) == 1 and bit(raw, id) == 0 then
+    if policy.live_flag(id) == 1 and bit(raw, id) == 0 then
       local b = id // 8 + 1
       raw = raw:sub(1, b - 1) .. string.char(raw:byte(b) | (1 << (id % 8))) .. raw:sub(b + 1)
     end
@@ -125,7 +126,7 @@ function Sync:apply(fch, vch, io)
   local n = 0
   for _, c in ipairs(type(fch) == "table" and fch or {}) do
     local id, v = type(c) == "table" and c[1], type(c) == "table" and c[2]
-    if is_int(id) and (v == 0 or v == 1) and policy.flag(id) ~= 0 then
+    if is_int(id) and (v == 0 or v == 1) and policy.live_flag(id) ~= 0 then
       io.write_flag(id, v)
       if self.fb then
         local b, k = id // 8 + 1, id % 8
@@ -136,7 +137,8 @@ function Sync:apply(fch, vch, io)
   end
   for _, c in ipairs(type(vch) == "table" and vch or {}) do
     local idx, v = type(c) == "table" and c[1], type(c) == "table" and c[2]
-    if is_int(idx) and is_int(v) and v >= 0 and v <= 0xFFFF and policy.var(idx) then
+    if is_int(idx) and is_int(v) and v >= 0 and v <= 0xFFFF and policy.live_var(idx) then
+      if not (io.read_var and io.read_var(idx) == v) then self.told[idx] = v end -- what this game had already is no news
       io.write_var(idx, v)
       if self.vv then self.vv[idx] = v end
       n = n + 1
@@ -159,10 +161,10 @@ M.OUT_MAX = 64 -- writes on their way kept apart; past that the two oldest becom
 -- Puts the valid writes of a message in l = { f = { [id] = value }, v = { [idx] = value } }
 local function put(l, fch, vch)
   for _, c in ipairs(type(fch) == "table" and fch or {}) do
-    if type(c) == "table" and is_int(c[1]) and (c[2] == 0 or c[2] == 1) and policy.flag(c[1]) ~= 0 then l.f[c[1]] = c[2] end
+    if type(c) == "table" and is_int(c[1]) and (c[2] == 0 or c[2] == 1) and policy.live_flag(c[1]) ~= 0 then l.f[c[1]] = c[2] end
   end
   for _, c in ipairs(type(vch) == "table" and vch or {}) do
-    if type(c) == "table" and is_int(c[1]) and is_int(c[2]) and c[2] >= 0 and c[2] <= 0xFFFF and policy.var(c[1]) then l.v[c[1]] = c[2] end
+    if type(c) == "table" and is_int(c[1]) and is_int(c[2]) and c[2] >= 0 and c[2] <= 0xFFFF and policy.live_var(c[1]) then l.v[c[1]] = c[2] end
   end
 end
 
@@ -183,6 +185,21 @@ function Sync:open(k, same)
   end
 end
 
+-- A League the game puts back to its start (a whiteout) is the one story write that goes back, so a snapshot cannot tell of it: the merge
+-- takes the story further on, the League the partner is still in, and whoever lost finds its first room with no scene to let them in.
+-- So this game remembers that the write is its own and not told, until it goes out as the live write it is (Coop:_league_tell).
+
+--- This game put the League back to its start, or moved it on from there.
+---@param back boolean
+---@param told boolean? everybody was in the room to be told
+function Sync:league(back, told) self.fell = back and { at = told and self.now or nil } or nil end
+
+--- The line fell, this game's or a partner's: a reset told so shortly before may have gone with it.
+function Sync:cut()
+  local r = self.fell
+  if r and r.at then self.fell = self.now - r.at <= M.RECENT and {} or nil end
+end
+
 --- Forgets what was noted for k's next snapshot: that snapshot is of another connection, or of another game than the one noted.
 ---@param k integer?
 function Sync:close(k) self.live[k or "p"] = nil end
@@ -196,6 +213,7 @@ function Sync:forget() self.live, self.recent, self.out = {}, {}, {} end
 function Sync:met(k)
   k = k or "p"
   self:close(k)
+  self:cut()
   for _, r in ipairs(self.recent) do r.old = r.old or {}; r.old[k] = true end
   if #self.out == 0 then return end
   local e = { at = self.now, f = {}, v = {}, only = k }
@@ -224,9 +242,9 @@ end
 ---@param vch table[]
 function Sync:sent(n, p, fch, vch)
   local o = self.out
-  o[#o + 1] = { n = n, p = p, f = fch, v = vch }
+  o[#o + 1] = { n = n, p = p, at = self.now, f = fch, v = vch }
   if #o > M.OUT_MAX then -- the two oldest as one, gone when the later one is; the last value of a flag or var stands
-    local l, two = { f = {}, v = {} }, { n = o[2].n, p = o[2].p, f = {}, v = {} }
+    local l, two = { f = {}, v = {} }, { n = o[2].n, p = o[2].p, at = o[2].at, f = {}, v = {} }
     put(l, o[1].f, o[1].v); put(l, o[2].f, o[2].v)
     for id, x in pairs(l.f) do two.f[#two.f + 1] = { id, x } end
     for i, x in pairs(l.v) do two.v[#two.v + 1] = { i, x } end
@@ -246,6 +264,30 @@ end
 ---@param p integer
 function Sync:passed(p)
   while self.out[1] and self.out[1].p <= p do table.remove(self.out, 1) end
+end
+
+--- A partner's write as it comes in, without what a write of this game's still on its way changes to something else. The relay passes on
+--- one write after another, in the same order to everybody, and the partner's came first: this game's is the later one, and it is what
+--- the partner (and a third game) ends with. Taken here, the two games would keep each other's value until the next join.
+--- An older partner takes this game's all the same; when it is the partner's that comes last, it keeps the other's as it always did.
+--- A write counts for M.RECENT frames: with a relay that never answers a ping it would hide the partner's for good.
+---@param fch any
+---@param vch any
+---@return any flags
+---@return any vars
+function Sync:unwritten(fch, vch)
+  if #self.out == 0 then return fch, vch end
+  local mine = { f = {}, v = {} }
+  for _, o in ipairs(self.out) do if self.now - o.at <= M.RECENT then put(mine, o.f, o.v) end end
+  local function rest(list, own)
+    local l = {}
+    for _, c in ipairs(type(list) == "table" and list or {}) do
+      local x = type(c) == "table" and c[1] ~= nil and own[c[1]] or nil
+      if x == nil or x == c[2] then l[#l + 1] = c end
+    end
+    return l
+  end
+  return rest(fch, mine.f), rest(vch, mine.v)
 end
 
 --- Notes live writes, sent or taken, in their order (the last one of a flag or var stands).
@@ -363,10 +405,10 @@ end
 function M.differ(a, b)
   local af, bf = whole(a.flags), whole(b.flags)
   for id = 0, policy.FLAGS_COUNT - 1 do
-    if policy.flag(id) ~= 0 and bit(af, id) ~= bit(bf, id) then return true end
+    if policy.live_flag(id) ~= 0 and bit(af, id) ~= bit(bf, id) then return true end
   end
   for i = 0, policy.VARS_COUNT - 1 do
-    if policy.var(i) and var(a.vars, i) ~= var(b.vars, i) then return true end
+    if policy.live_var(i) and var(a.vars, i) ~= var(b.vars, i) then return true end
   end
   return false
 end
@@ -387,11 +429,11 @@ end
 function M.theirs_ahead(mine, theirs, i_am_host, line)
   local d, tf, mf = 0, theirs.weighs or theirs.flags, mine.weighs or mine.flags
   for id = 0, policy.FLAGS_COUNT - 1 do
-    if policy.flag(id) == 1 then d = d + bit(tf, id) - bit(mf, id) end
+    if policy.live_flag(id) == 1 then d = d + bit(tf, id) - bit(mf, id) end
   end
   if d == 0 then
     for i = 0, policy.VARS_COUNT - 1 do
-      if policy.var(i) then
+      if policy.live_var(i) then
         local tv, mv = var(theirs.vars, i), var(mine.vars, i)
         if line and tv ~= mv then return tv > mv end
         d = d + (tv > mv and 1 or tv < mv and -1 or 0)
@@ -431,7 +473,7 @@ function M.reconcile(mine, theirs, i_am_host)
   local fch, vch = {}, {}
   local theirs_flags = whole(theirs.flags) -- an older partner sends a loose mark
   for id = 0, policy.FLAGS_COUNT - 1 do
-    local p = policy.flag(id)
+    local p = policy.live_flag(id)
     if p ~= 0 then
       local mb, tb = bit(mine.flags, id), bit(theirs_flags, id)
       if mb ~= tb then
@@ -445,7 +487,7 @@ function M.reconcile(mine, theirs, i_am_host)
   end
   if take then
     for i = 0, policy.VARS_COUNT - 1 do
-      if policy.var(i) then
+      if policy.live_var(i) then
         local tv = var(theirs.vars, i)
         if tv ~= var(mine.vars, i) then vch[#vch + 1] = { i, tv } end
       end
@@ -480,7 +522,7 @@ function M.reconcile_many(mine, theirs, line)
   local fch, vch, whole_flags = {}, {}, {}
   for i, t in ipairs(all) do whole_flags[i] = whole(t.flags) end
   for id = 0, policy.FLAGS_COUNT - 1 do
-    local p = policy.flag(id)
+    local p = policy.live_flag(id)
     if p ~= 0 then
       local mb = bit(mine.flags, id)
       local want = mb
@@ -494,7 +536,7 @@ function M.reconcile_many(mine, theirs, line)
   end
   if best ~= mine then
     for i = 0, policy.VARS_COUNT - 1 do
-      if policy.var(i) then
+      if policy.live_var(i) then
         local tv = var(best.vars, i)
         if tv ~= var(mine.vars, i) then vch[#vch + 1] = { i, tv } end
       end

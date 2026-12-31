@@ -21,6 +21,8 @@
 -- Addresses: asked by pret name (lib/names.lua), from the active ROM's own data (pret is reference only).
 local M = {}
 local T = require("lib.strings").get -- the texts we print: data/text/<lang>.lua
+local scriptpos = require("lib.scriptpos")
+pcall(require, "data.scriptranges") -- read here, in the main context: mGBA loads no file from a coroutine (lib/strings.lua)
 
 M.KEEP = 600 -- frames a partner's advance waits while this game runs no script (a scene that starts late here); in a script, until it ends
 M.RETRY = 10 -- frames before the same press is added again if the game did not take it
@@ -430,10 +432,43 @@ end
 ---@return boolean
 function M.mixed_ok()
   local rec = require("lib.romselect").current
-  return rec ~= nil and rec.gameCode ~= nil and rec.gameCode:match("^BP[RG]") ~= nil and rec.engine ~= "expansion"
+  if rec == nil or rec.gameCode == nil or rec.engine == "expansion" then return false end
+  -- Emerald: only where the story's side could be split from the character (lib/story_side.lua)
+  return rec.gameCode:match("^BP[RG]") ~= nil or require("lib.story_side").ready()
 end
 
 local function forced_gender(self) return M.sibling_gender(self.gender_peer, self.mixed) end
+
+-- The games where an older client, which does not say "sg", already keys every wait as mixed siblings when the rule is "mixed"
+local function older_keys_mixed()
+  local rec = require("lib.romselect").current
+  return rec ~= nil and rec.gameCode ~= nil and rec.gameCode:match("^BP[RG]") ~= nil and rec.engine ~= "expansion"
+end
+
+-- Whether a partner's client is one of those (its "ts" carries no "sg")
+function S:_older_partner()
+  if not self.need then return self.peer ~= nil and not self.peer_sg end
+  for _, s in ipairs(self.need) do
+    local a = self.at[s]
+    if s ~= self.seat and a and not a.peer_sg then return true end
+  end
+  return false
+end
+
+-- Whether the field waits are keyed as mixed siblings (_wait): the rule "mixed" and two genders that really differ, so two players
+-- with the same character play exactly as under "same". Both games hold both facts: their own gender in the save block, the
+-- partners' in their positions (`peer_genders`, set by the client). Between three, any pair that differs: one differs from mine.
+function S:_keys_mixed()
+  if not self.mixed then return false end
+  if older_keys_mixed() and self:_older_partner() then return true end
+  local sb2 = self:_sb2()
+  if not sb2 then return false end
+  local mine = self.mem.read8(sb2 + 8) & 1
+  for _, g in pairs(self.peer_genders or {}) do
+    if g ~= mine then return true end
+  end
+  return false
+end
 
 --- The siblings line of the mixed mode (a notice, once both genders are known): the guest is the little one, the host the big one.
 --- The guest's key carries BOTH genders (its own for the noun, the host's for the pronoun: _mix_<little><big>, b or g); the host's
@@ -516,13 +551,14 @@ end
 ---@param duo boolean
 ---@param from integer? seat in a trio
 ---@param lm boolean? the sender's client waits at list menus (an older one does not say)
-function S:on_ts(s, duo, from, lm)
+---@param sg boolean? the sender keys mixed siblings by the genders (_keys_mixed; an older one does not say)
+function S:on_ts(s, duo, from, lm, sg)
   local a = self
   if from ~= nil then
     a = self.at[from] or {}
     self.at[from], a.s = a, s
   end
-  a.peer_lm = lm == true
+  a.peer_lm, a.peer_sg = lm == true, sg == true
   if s == "pre" then
     a.peer_pre = true
   elseif s == "speech" and a.peer_pre then
@@ -585,7 +621,7 @@ function S:gender_tick(frame, partner, who)
   if self.mixed then
     -- each keeps the gender they chose: nothing is forced and no box changes; both genders known, the siblings line is a notice
     if partner and m and self.gender_peer ~= nil then
-      local key = M.sibling_key(G.text or "intro.gender_narrow", self.host, m, self.gender_peer)
+      local key = M.sibling_key(G.text or "intro.gender", self.host, m, self.gender_peer)
       if self.sib_told ~= key then
         self.sib_told = key
         local name = who or string.format(T("note.player"), peer_no(self))
@@ -679,7 +715,40 @@ end
 --       told, and both answer again (the menu never closed: the press was kept from the game) until they match; "host" applies
 --       the host's answer in both games and tells the one who differed. B on a multiple choice is an answer; B on a yes/no is NO.
 
--- What the game waits for right now: nil, or { base, kind = "box" | "yesno" | "multi" | "list", printer, ready, task, list }.
+-- Two languages (`langs`, S:set_languages; the partner's game is the same one in another official language): the scripts are the same at
+-- other addresses, and a message may take another number of pages. So
+--   * a key names the script position and its callers by the family's reference (lib/scriptpos.lua), without the message's address;
+--   * a page of a message is this player's alone (`apart`): it is not sent, not counted and no press of the partner's turns it;
+--   * the wait that ends a message, and every menu, waits for both in either dialogue mode: a slower reader is waited for;
+--   * a wait at a position the reference does not know is this player's alone too: an unknown place is never joined;
+--   * a new game's intro has no key two languages share (its steps are code): each reads it alone, and the two meet at the boy or girl
+--     question and at the names, whose messages carry no place.
+
+--- Turns the two languages rules on or off (Coop:set_two_languages). What was kept of the partner under the other rules goes.
+---@param on boolean
+---@param pos? table this game's script positions (tests); `lib.scriptpos`'s by default
+function S:set_languages(on, pos)
+  on = on == true
+  if on == (self.langs == true) then return end
+  self.langs, self.pos = on, on and (pos or scriptpos.current()) or nil
+  self:forget()
+  self.base, self.sub, self.auto_key, self.last = nil, 0, nil, nil
+end
+
+-- The place of a field wait between two languages, or nil when the reference does not know it. Mixed siblings leave the callers out,
+-- as in one language; a caller the reference does not know is "?" (the place itself is known).
+function S:_ref_base(ptr, depth)
+  local at = self.pos and self.pos:to_ref(ptr)
+  if not at then return nil end
+  local parts = { string.format("%x", at) }
+  for i = 0, self.kmix and -1 or math.min(depth, 20) - 1 do
+    local c = self.pos:to_ref(self.mem.read32(A.ctx + 0xC + i * 4))
+    parts[#parts + 1] = c and string.format("%x", c) or "?"
+  end
+  return table.concat(parts, ".")
+end
+
+-- What the game waits for right now: nil, or { base, kind = "box" | "yesno" | "multi" | "list", printer, ready, task, list, apart }.
 -- base = the script's position (pointer, call stack and the message it loaded): the same in both games at the same box.
 
 function S:_wait()
@@ -690,10 +759,11 @@ function S:_wait()
     local f = speech_task(self)
     if not f or self.hold then return nil end -- our own waiting page is no box of the speech's
     local base = string.format("i%x", f)
-    if box_ready(mem) then return { base = base, kind = "box", printer = true, ready = true } end
+    local apart = self.langs or nil -- two languages: the whole intro is read alone
+    if box_ready(mem) then return { base = base, kind = "box", printer = true, ready = true, apart = apart } end
     local pw = self.press[f] -- a step that waits for A with no box (Emerald: A or B goes to the naming screen)
     if pw and (not pw.fade or not fading(mem)) and (not pw.state or mem.read8(A.gMain + pw.state) == pw.value) then
-      return { base = base, kind = "box", ready = true, nob = pw.nob, pages = pw.pages }
+      return { base = base, kind = "box", ready = true, nob = pw.nob, pages = pw.pages, apart = apart }
     end
     return nil -- the boy/girl menu and the name's yes/no are not boxes (gender_tick; each player confirms their own name)
   end
@@ -705,10 +775,15 @@ function S:_wait()
   local parts = { string.format("%x", ptr) }
   for i = 0, math.min(depth, 20) - 1 do parts[#parts + 1] = string.format("%x", mem.read32(A.ctx + 0xC + i * 4)) end
   parts[#parts + 1] = string.format("%x", mem.read32(A.ctx + 0x64))
-  -- siblings "mixed": the two games may take different branches of a checkplayergender script, which differ in the call stack
+  -- mixed siblings (kmix, _keys_mixed): the two games may take different branches of a checkplayergender script, which differ in the call stack
   -- and the message loaded, so the key cannot hold them: it is the script position of the wait and the count of waits so far (scene_tick)
-  local base = self.mixed and string.format("%x", ptr) or table.concat(parts, ".")
+  local base = self.kmix and string.format("%x", ptr) or table.concat(parts, ".")
   local top = depth > 0 and depth <= 20 and mem.read32(A.ctx + 0xC + (depth - 1) * 4) or nil
+  if self.langs then
+    local ref = self:_ref_base(ptr, depth)
+    if box_ready(mem) then return { base = "p" .. (ref or base), kind = "box", printer = true, ready = true, apart = true } end
+    base = ref or "u" .. base
+  end
   if box_ready(mem) then return self:_mark({ base = base, kind = "box", printer = true, ready = true }, ptr, top) end
   if mem.read8(A.ctx + 1) == 2 and mem.read32(A.ctx + 4) == A.WaitForAorBPress then return self:_mark({ base = base, kind = "box", ready = true }, ptr, top) end
   if status == 1 then
@@ -767,6 +842,7 @@ end
 -- of this player's own way after an own menu, before that join.
 function S:_mark(w, ptr, top)
   if not w then return nil end
+  if self.langs and w.base:sub(1, 1) == "u" then w.apart = true; return w end -- a place the reference does not know
   local e = M.OWN[ptr] or (top and M.OWN[top])
   if e then w.own = e; w.at = M.OWN[ptr] and ptr or top end
   local u = self.own_until
@@ -926,11 +1002,11 @@ end
 -- player's own press advances it, and only here (_followed).
 -- An own menu (M.OWN) and the private waits after it never wait for both; the join's wait always does (the barrier).
 function S:_both_wait(w)
-  if w == nil or w.own or w.private or not self.shared then return false end
-  return w.join or self.mode == "both" or w.kind ~= "box"
+  if w == nil or w.own or w.private or w.apart or not self.shared then return false end
+  return w.join or self.mode == "both" or w.kind ~= "box" or self.langs == true
 end
 -- A wait whose answer or advance is this player's alone (never sent, the partner's never applied)
-local function alone(w) return w.own or w.private end
+local function alone(w) return w.own or w.private or w.apart end
 -- Whether one player's advance is also the other's here: in a shared scene and in a new game's intro. Two players who talk to the
 -- same NPC, at once or one after the other, are not in a shared scene: each reads and answers for themselves.
 function S:_followed() return self.shared == true or self.stage == 5 end
@@ -938,7 +1014,7 @@ function S:_followed() return self.shared == true or self.stage == 5 end
 --- Clears the shared-scene sync state.
 function S:forget()
   self.held = nil
-  if self.mixed then self.base, self.sub, self.auto_key = nil, 0, nil end
+  if self.kmix then self.base, self.sub, self.auto_key = nil, 0, nil end
   self.adv, self.pp, self.passed, self.inj, self.mine, self.waiting, self.round, self.again = {}, {}, {}, nil, nil, false, {}, {}
   self.theirs, self.seat_at, self.told_past = nil, {}, {}
   self.peer_held, self.held_by, self.own_until, self.peer_end, self.seat_end, self.past = false, {}, nil, nil, nil, nil
@@ -999,7 +1075,7 @@ function S:filter(held)
   if g ~= 0 then return g end
   local w = self.last
   -- a page of the speech whose B goes back a page (FireRed's guide): B is taken off while it is synced
-  local nob = (w and w.nob and w.ready and self.together and self.shared) and held & KEY_B or 0
+  local nob = (w and w.nob and w.ready and not w.apart and self.together and self.shared) and held & KEY_B or 0
   if not self.together or not (w and w.ready) or not self:_both_wait(w) then return nob end
   local ab = held & (KEY_A | KEY_B)
   if ab ~= 0 and not self.mine and new & ab ~= 0 then
@@ -1031,18 +1107,20 @@ function S:scene_tick(frame, together)
   -- partner's that left after its "te", so the "te" is in by now)
   if running and not self.was_running then self.peer_end, self.seat_end, self.hist = nil, nil, nil end
   if not running then self.ran_shared = false elseif self.shared and together then self.ran_shared, self.ran_end = true, nil end
+  -- decided as a script starts and kept while it runs, so that no key changes under a wait (the intro's keys do not use it)
+  if not running or not self.was_running or self.stage == 5 then self.kmix = self:_keys_mixed() end
   self.was_running, self.together, self.waiting, self.sync = running, together, false, together and running and self.shared
   local w = self:_wait()
-  local count = self.mixed and self.stage ~= 5 -- mixed siblings, in the field: the key counts every wait of the scene (see _wait)
+  local count = self.kmix and self.stage ~= 5 -- mixed siblings, in the field: the key counts every wait of the scene (see _wait)
   if w and w.base ~= self.base then self.base, self.sub = w.base, count and self.sub or 0 end
   local last, out = self.last, nil
   if last and not (w and w.base == last.base and w.kind == last.kind) then -- the wait `last` ended
-    if count or (last.printer or last.pages) and (not w or w.base == last.base) then self.sub = self.sub + 1 end
+    if not (self.langs and alone(last)) and (count or (last.printer or last.pages) and (not w or w.base == last.base)) then self.sub = self.sub + 1 end
     local injected = self.inj and self.inj.key == last.key
     self.adv[last.key], self.pp[last.key], self.round[last.key], self.inj, self.passed[last.key] = nil, nil, nil, nil, true
     self.again[last.place] = (self.again[last.place] or 0) + 1
     self.hist = self.hist or {}
-    self.hist[#self.hist + 1] = last.key
+    if not last.apart then self.hist[#self.hist + 1] = last.key end
     if #self.hist > HIST then table.remove(self.hist, 1) end
     if self.mine and self.mine.key == last.key then self.mine = nil end
     -- an own menu answered: this player's own way until its join's wait (an own menu that is the join of the one before hands
@@ -1079,7 +1157,7 @@ function S:scene_tick(frame, together)
   -- set prints a character a frame), when the partner is past a box this game has not reached (catching up), or its own
   -- shared text prints fast (`th`). Setting the state is what makes it fast also for a player who already held A before the
   -- box (the game only sets it on a new press).
-  local fast = together and not w and running and self:_followed() and (next(self.adv) or (self.peer_held and self.shared)) and self:_printing()
+  local fast = together and not self.langs and not w and running and self:_followed() and (next(self.adv) or (self.peer_held and self.shared)) and self:_printing()
   if not fast then self.holding = false end
   if self:_both_wait(w) then return self:_both(w, frame, together, out) end
   if not (w and together and w.ready) then
@@ -1106,7 +1184,7 @@ function S:speed_msg()
   local mem = self.mem
   local sped = mem.read8(A.printer0 + 0x1B) == 1 and mem.read8(A.printer0 + 0x14) & SPED ~= 0
   if not sped then self.forced = nil end -- a new page: the game's own state again
-  local h = (self.sync and not self.hold and sped and not self.forced and self.prev_held & (KEY_A | KEY_B) ~= 0) and true or false
+  local h = (self.sync and not self.langs and not self.hold and sped and not self.forced and self.prev_held & (KEY_A | KEY_B) ~= 0) and true or false
   if h == self.th_sent then return nil end
   self.th_sent = h
   return { t = "th", h = h }

@@ -21,10 +21,22 @@ const allFF = (T, from, to) => { for (let p = from - ROM; p < to - ROM; p++) if 
 // layout check below reads those words from the image (the constants cannot use a reference decoder: FireRed adds immediates to the pointer)
 const SB1_STATIC = 0x0202552C, DEX_SEEN_AT = 0x310, DEX_OWNED_AT = 0x3B4;
 const dexArray = (at, what) => ({ fixed: at, why: `${what}: SaveBlock1 (static ${SB1_STATIC.toString(16)}) + 0x${at.toString(16)}, the absolute word DexScreen_GetSetPokedexFlag loads in this image (checked by layoutCheck)` });
-// the eight gym leaders' trainer ids (FireRed's: Brock .. Giovanni; Sabrina 420 before Blaine 419)
-const LEADER_IDS = [414, 415, 416, 417, 418, 420, 419, 350];
+// The eight gym leaders' trainer ids: FireRed's rows for Brock .. Blaine (Sabrina 420 before Blaine 419), and Clair, who has the
+// eighth Gym in Radical Red. Her row is class 8 and her badge script fights it with a type-3 trainerbattle; row 350 is still
+// Giovanni's class-84 row, which no script fights. LEADER_8_MATE is her own one-Pokemon row, fought by a later event.
+const CLAIR = 74, CLAIR_EVENT = 38;
+const LEADER_IDS = [414, 415, 416, 417, 418, 420, 419, CLAIR];
+const LEADER_ROWS = { [CLAIR]: { cls: 8, battle: 3 } }; // the class and trainerbattle type of a leader that is not the usual 84 and 1
+// Rows that are never paired and that the scripts cannot tell (pairs.readScripts finds the others). A pair battle marks both rows,
+// and the hack's classes for special people are not the ones pairs.boss names
+const SOLO = [
+  48, // Misty's second team, after the badge: a type-1 battle like any trainer's, beside an ordinary one of her gym
+];
 const GTRAINERS = 0x0823EAC8, TRAINER_ROW = 40;
-const leaderId = (i) => ({ fixed: LEADER_IDS[i], why: `trainer id ${LEADER_IDS[i]}: a class-84 row of gTrainers fought by a type-1 trainerbattle in the image (layoutCheck)` });
+const leaderId = (i) => {
+  const { cls = 84, battle = 1 } = LEADER_ROWS[LEADER_IDS[i]] ?? {};
+  return { fixed: LEADER_IDS[i], why: `trainer id ${LEADER_IDS[i]}: a class-${cls} row of gTrainers fought by a type-${battle} trainerbattle in the image (layoutCheck)` };
+};
 export function layoutCheck(T) {
   const errors = [];
   const imgEnd = ROM + T.length, top = imgEnd - 0x10000;
@@ -41,13 +53,15 @@ export function layoutCheck(T) {
   else for (let p = layout.stubBase - ROM; p < end - ROM; p++) if (T[p] !== 0xFF) {
     errors.push(`byte 0x${(p + ROM).toString(16)} of the stub space is 0x${T[p].toString(16)}, not 0xFF`); break;
   }
-  // the gym leaders: each id is a class-84 (TRAINER_CLASS_LEADER) row with a name and a party, and a type-1 trainerbattle names it
+  // the gym leaders: each id is a row with a name, a party and the class LEADER_ROWS names (84, TRAINER_CLASS_LEADER, for all but
+  // Clair), and a trainerbattle of its type names it
   for (const id of LEADER_IDS) {
+    const { cls = 84, battle = 1 } = LEADER_ROWS[id] ?? {};
     const row = GTRAINERS - ROM + id * TRAINER_ROW;
-    if (T[row + 1] !== 84 || T[row + 4] === 0xFF || T[row + 32] < 1) errors.push(`gTrainers row ${id} is not a gym leader row (class ${T[row + 1]})`);
+    if (T[row + 1] !== cls || T[row + 4] === 0xFF || T[row + 32] < 1) errors.push(`gTrainers row ${id} is not a gym leader row (class ${T[row + 1]})`);
     let hit = false;
-    for (let o = 0; o + 4 <= T.length && !hit; o++) if (T[o] === 0x5C && T[o + 1] === 1 && T[o + 2] === (id & 255) && T[o + 3] === id >> 8) hit = true;
-    if (!hit) errors.push(`no type-1 trainerbattle names the gym leader ${id}`);
+    for (let o = 0; o + 4 <= T.length && !hit; o++) if (T[o] === 0x5C && T[o + 1] === battle && T[o + 2] === (id & 255) && T[o + 3] === id >> 8) hit = true;
+    if (!hit) errors.push(`no type-${battle} trainerbattle names the gym leader ${id}`);
   }
   // the prize table: 4-byte { class, rate } rows ended by class 0xFF within 105 rows, the first row the gym leaders' (class 84)
   {
@@ -229,6 +243,8 @@ export const consts = {
   // (checked in layoutCheck), each fought by a type-1 trainerbattle in the image. The ids are FireRed's order (Sabrina 420 is 6th, Blaine 419 7th)
   GYM_LEADER_1: leaderId(0), GYM_LEADER_2: leaderId(1), GYM_LEADER_3: leaderId(2), GYM_LEADER_4: leaderId(3),
   GYM_LEADER_5: leaderId(4), GYM_LEADER_6: leaderId(5), GYM_LEADER_7: leaderId(6), GYM_LEADER_8: leaderId(7),
+  // saves written while the mod still took row 350 for the eighth leader hold her pair win as her mark plus this one (lib/achieve.lua)
+  LEADER_8_OLD_MATE: { fixed: CLAIR_EVENT, why: `trainer id ${CLAIR_EVENT}: Clair's one-Pokemon row, which an older pairing fought beside trainer ${CLAIR}` },
   // the Final Duel's town: Pallet Town, FireRed's map 3.0, where both players start and the bench's town state stands. Radical
   // Red keeps gMapGroups in FireRed's place and replaces only groups 1 and 2 (its new maps); group 3's first header is still the one whose
   // region map section is MAPSEC_PALLET_TOWN (0x58), checked by layoutCheck
@@ -418,6 +434,27 @@ const cfruTrySpikesWord = (off) => (img) => {
   const fn = cfruTrySpikes(img);
   return typeof fn === 'number' ? img.ldr(fn + off) : fn;
 };
+// CFRU's "has this side used its Mega Evolution (r1 = 0) or its Ultra Burst (r1 = 1)" (0x090A9764 on Radical Red 4.1), which the move
+// request asks before it offers either. For a player's battler it reads that battler's mark alone when gBattleTypeFlags has CFRU's partner
+// battle (`lsls r3, #9; bpl`: bit 22) and either battler's otherwise: it does not know the link multi battle, where the code that performs
+// the Mega Evolution marks the one battler only. The stub's mega_used asks it with the partner battle's bit set, and replays its first 8
+// bytes: push {r3-r7, lr}; ldr r6, [pc, #136] (CFRU_MEGA_USED_R6); movs r5, r0; movs r4, r1. Witness: the one function of the hack's
+// code that starts so, loads GetBattlerSide, gNewBS and gBattleTypeFlags, and tests that bit
+const RR_MEGA_USED_HEAD = 'f8b5224e05000c00';
+function cfruMegaUsed(img) {
+  const side = img.ref('GetBattlerSide'), flags = img.ref('gBattleTypeFlags'), bs = cfruNewBs(img);
+  if (!side || !flags) return 'GetBattlerSide or gBattleTypeFlags is not in the reference build';
+  if (typeof bs === 'string') return bs;
+  const w0 = 0x4E22B5F8, w1 = 0x000C0005, hits = []; // the head, as words
+  for (let a = 0x09000000; a < 0x09200000; a += 4) {
+    if (img.u32(a) !== w0 || img.u32(a + 4) !== w1) continue;
+    if (img.ldr(a + 2) === (side.at | 1) && img.ldr(a + 0x16) === bs && img.ldr(a + 0x1C) === flags.at && img.u16(a + 0x20) === 0x025B) hits.push(a);
+  }
+  return hits.length === 1 ? hits[0] : `${hits.length} functions start ${RR_MEGA_USED_HEAD} and test the partner battle's bit, not 1`;
+}
+const cfruMegaUsedR6 = (img) => { const fn = cfruMegaUsed(img); return typeof fn === 'number' ? img.ldr(fn + 2) : fn; };
+// the bit that function's `lsls r3, #9` brings to the sign: CFRU's own flag of the battle beside a partner
+const cfruPartnerFlag = (img) => { const fn = cfruMegaUsed(img); return typeof fn === 'number' ? 2 ** (31 - ((img.u16(fn + 0x20) >> 6) & 31)) : fn; };
 // the capture runs CFRU's own commands. RunBattleScriptCommands (FireRed's, kept) loads CFRU's command table; its rows 0xEF
 // (handleballthrow), 0xF0 (givecaughtmon) and 0xF1 (trysetcaughtmondexflags) are CFRU's functions, so the stub's wild_ball,
 // catch_give and catch_dex (on FireRed's three) sit on them instead (cfru.stub.retarget) and replay their first 8 bytes:
@@ -671,6 +708,28 @@ function cfruFaintQueue(img) {
 }
 const cfruNewBs = (img) => { const q = cfruFaintQueue(img); return typeof q === 'string' ? q : q.ptr; };
 const cfruSwitchQueue = (img) => { const q = cfruFaintQueue(img); return typeof q === 'string' ? q : q.off; };
+// CFRU's HandleFaintedMonActions gives back its place to every absent battler with a Pokémon left, and asks that of CFRU's own
+// HasNoMonsToSwitch, not of FireRed's entry where the stub's shared-team rule hooks in: the one bl in it whose target is the function
+// that entry leads to (the stub's faint_none bl hook)
+function cfruFaintNone(img) {
+  const to = [];
+  for (const n of ['HandleFaintedMonActions', 'HasNoMonsToSwitch']) {
+    const f = img.ref(n);
+    if (!f) return `${n} is not in the reference build`;
+    const h = img.u16(f.at);
+    if ((h & 0xF800) !== 0x4800 || img.u16(f.at + 2) !== (0x4700 | (((h >> 8) & 7) << 3))) return `${n} (0x${f.at.toString(16)}) is not CFRU's ldr/bx hook`;
+    to.push(img.ldr(f.at) & ~1);
+  }
+  const [from, target] = to, hits = [];
+  for (let a = from; a < from + 0x200; a += 2) if (img.bl(a) === target) hits.push(a);
+  if (hits.length !== 1) return `CFRU's HandleFaintedMonActions (0x${from.toString(16)}) calls its HasNoMonsToSwitch ${hits.length} times, not once`;
+  // the battlers it goes on handling although absent, a byte of CFRU's battle struct: movs r3, #<offset>; mov ip, r3, its one such pair
+  const off = [];
+  for (let a = from; a < from + 0x600; a += 2) if ((img.u16(a) & 0xFF00) === 0x2300 && img.u16(a + 2) === 0x469C) off.push(img.u16(a) & 0xFF);
+  return off.length === 1 ? { bl: hits[0], again: off[0] } : `CFRU's HandleFaintedMonActions (0x${from.toString(16)}) has ${off.length} movs r3; mov ip, r3 pairs, not 1`;
+}
+const cfruFaintNoneBl = (img) => { const f = cfruFaintNone(img); return typeof f === 'string' ? f : f.bl; };
+const cfruFaintAgain = (img) => { const f = cfruFaintNone(img); return typeof f === 'string' ? f : f.again; };
 const cfruDexFlagsR3 = (img) => { const d = cfruDexFlags(img); return typeof d === 'string' ? d : img.ldr(d + 6); };
 // CFRU's getexp (row 0x23 of its command table) sends a mon's EXP update to the battler the mon stands under, the slave's
 // battler 2 for the slave's mon on the field, so only the slave's copy gains it and the level-up's battle data from the master then
@@ -981,6 +1040,12 @@ export const extraConsts = {
   // CFRU's Toxic Debris command (battlescript opcode 0xB0) never advances the script on its third trigger (two layers already set):
   // the battle soft-locks. lua/lib/aiplus_hook.lua Team:frame() steps the script past it (its operand is a pointer, 5 bytes in all)
   CFRU_HAZARD_OP: 0xB0, CFRU_HAZARD_LEN: 5,
+  // the lists of sound channels end now and then in a false value and the engine never comes back (seen three times in long games):
+  // lua/lib/sound_guard.lua clears it. The value: where MPlayMain's walk of a track's channels starts (ldrb r1, [r4]), 0x28 bytes long
+  SOUND_CHAIN_WALK: 0x081DCA8E,
+  // the switches CFRU puts out at the end of a battle: its table of halfwords (0x905 ... 0x1079, the one 0x09090ABC loads) and how many.
+  // lua/lib/pair.lua does the same in the game that does not run the battle
+  CFRU_BATTLE_CLEAR: 0x091476B0, CFRU_BATTLE_CLEAR_N: 28,
   CFRU_ORACLE_SCRATCH: 0x02020010, // bytes the estimator leaves behind (about 10-21), saved and restored by the oracle
   // the area bitmap (lib/challenge.lua: one bit per map section, 32 bytes) sits at +0x40 of the solo home, the offset the other games use there;
   // the home is SaveBlock2 +0xB20 (1,024 bytes, measured free) and it is carried by the save like the rest of the home
@@ -1036,6 +1101,9 @@ export const extraConsts = {
   CFRU_TRYSPIKES: { witness: { image: cfruTrySpikes, what: "CFRU's command 0xB0 (trysetspikes): row 0xB0 of CFRU's command table, whose first 8 bytes the stub replays (its Toxic Debris branch can return without advancing)" } },
   CFRU_TRYSPIKES_R5: { witness: { image: cfruTrySpikesWord(2), what: "the word command 0xB0's ldr r5, [pc, #588] loads (the stub's replay loads it as a literal)" } },
   CFRU_TRYSPIKES_R3: { witness: { image: cfruTrySpikesWord(4), what: "the word command 0xB0's ldr r3, [pc, #588] loads (the stub's replay loads it as a literal)" } },
+  CFRU_MEGA_USED: { witness: { image: cfruMegaUsed, what: "CFRU's check of a side's used Mega Evolution or Ultra Burst: the one function with its first 8 bytes (which the stub replays), GetBattlerSide, gNewBS, gBattleTypeFlags and the partner battle's bit" } },
+  CFRU_MEGA_USED_R6: { witness: { image: cfruMegaUsedR6, what: "the word that check's ldr r6, [pc, #136] loads (GetBattlerSide; the stub's replay loads it as a literal)" } },
+  CFRU_BT_PARTNER: { witness: { image: cfruPartnerFlag, what: "gBattleTypeFlags's bit of CFRU's battle beside a partner: the one that check's lsls r3, #9 tests" } },
   CFRU_PARTY_RANGE_R6: { witness: { image: cfruPartyRangeR6, what: "the word the party range loader's ldr r6, [pc, #172] loads (the stub's replay loads it as a literal)" } },
   // CFRU's wild pair stands battler 1 on enemy slot 0 and battler 3 on slot 3 (measured): after a capture the slave's lib/pair.lua
   // points both opponents' indexes at slot 0, as the stub's GAME_CATCH_INDEXES does on the master (patches/games/frlg.c)
@@ -1089,6 +1157,8 @@ export const extraConsts = {
   CFRU_AI_SETUP: { witness: { image: cfruAiSetup, what: "CFRU's BattleAI_SetupAIData: the callee of `movs r0, #15; bl` in CFRU's OpponentHandleChooseMove and BattleAI_HandleItemUseBeforeAISetup, whose first 8 bytes the stub's ai_setup replays (each opponent of a pair battle with its own trainer's AI flags)" } },
   CFRU_NEW_BS: { witness: { image: cfruNewBs, what: "CFRU's gNewBS (the pointer to its own battle struct): the first pool word of the callasm of CFRU's BattleScript_FaintedMonEnd, reached from CFRU's HandleFaintedMonActions" } },
   CFRU_SWITCH_QUEUE: { witness: { image: cfruSwitchQueue, what: "the offset in CFRU's battle struct of its end-of-turn switch-in queue (a bit per battler), which that callasm clears for gBattlerFainted (the stub's pool_has_no_mons clears it for a pair battler with no replacement)" } },
+  CFRU_FAINT_NONE_BL: { witness: { image: cfruFaintNoneBl, what: "the one bl to CFRU's HasNoMonsToSwitch in CFRU's HandleFaintedMonActions, which decides whether an absent battler gets its place back (the stub's faint_none bl hook: the shared team's rule)" } },
+  CFRU_FAINT_AGAIN: { witness: { image: cfruFaintAgain, what: "the offset in CFRU's battle struct of the battlers (a bit each) whose fainted-mon script CFRU's HandleFaintedMonActions runs again at every later faint although they are absent (the stub's faint_none takes one with nobody left out)" } },
   // FireRed's gHitMarker (CFRU keeps it where FireRed has it): its HITMARKER_FAINTED bits (28-31) tell which battlers a
   // fainted-mon script still has to replace. The stub's pool_has_no_mons clears battler 2's in battler 0's pass when battler 0 has
   // nothing left, so battler 2's own pass takes its pick
@@ -1166,8 +1236,9 @@ export default {
   gMonIconPaletteIndices: { at: 0x097FE164, data: true, moved: true, witness: { ldr: 'SafeLoadMonIconPalette' } },
   gMonIconPaletteTable: { at: 0x083D4038, data: true, witness: { ldr: 'LoadMonIconPalettes' } },
 }, consts, extraConsts, stubGuards, headerFields: {}, bagCheck: () => null, phaseOf, settledWhy, withheld,
-  // the leaders' TMs: the eight FireRed TM ids all appear in Radical Red's giveitem scripts (checked by scanning the image
-  // for setorcopyvar 0x8000 <tm>), so the list is FireRed's; leaderDefeat: Brock (map 6.2, local id 1, trainer 414) gives TM39 in the
+  // the leaders' TMs, read off what runs after each gym's battle is won (the only time they are given): Lt. Surge (417),
+  // Koga (324), Sabrina (441; 429 in Hardcore) and Clair, who leads the eighth gym (444), give other TMs than FireRed's.
+  // In badge order, the Hardcore one last. leaderDefeat: Brock (map 6.2, local id 1, trainer 414) gives TM39 in the
   // continue script of his trainerbattle (the bench's LEADER_DEFEAT witnessed by a private generator)
   // the story state CFRU keeps in its own EWRAM arrays (CFRU_EXT_FLAGS: 0x900..0x18FF, CFRU_EXT_VARS: 0x5000..0x51FF); the policy
   // of that range is decided from the image's scripts (a private generator); the hack's own options (the RR_FLAG_* constants) stay per player
@@ -1195,7 +1266,14 @@ export default {
       { id: 'fun_min_grinding_clear', group: 'Fu', shown: 'hidden', rule: 'S', mode: 'min_grinding', steady: true, edge: true },
     ],
   },
-  extStory: { flags: { first: 0x900, count: 0x1000, own: ['RR_FLAG_'], exclude: [...[0x952, 0x953, 0x954].map((id) => ({ id, why: 'the Fighting Dojo\'s "already picked" flag and its balls\' own: each player picks for themselves (bpre\'s per-player dojo flags)' })), { id: 0x1043, why: 'Celadon\'s Pokémon Center: the hide flag its arrival script toggles for the aide; synced, a player alone was held at the door' }, { id: 0x900, why: 'the engine\'s own flag, read by 33 byte patterns and set by scripts around battles: synced, the first rival battle in Oak\'s lab never ended' }, { id: 0x915, why: 'set by 44 scripts and cleared by 11 around trainer battles, read by none: the engine\'s own battle toggle; synced, it kept a pair battle from ending' }, { id: 0x104E, why: 'set by 11 scripts right before a trainerbattle or a battle special and cleared by 10, checked by none, read by 7 literals of the engine: a battle toggle; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x90E, why: 'set by 32 scripts before a boss trainerbattle (15 of them right after 0x915), cleared and checked by none, read by 3 literals of the engine: a battle toggle; synced, the Whitney and Bugsy rows ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x104F, why: 'set by 3 scripts right before a trainerbattle (the Cinnabar quiz and the like), cleared and checked by none, read by 2 literals of the engine: a battle toggle like 0x104E; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x926, why: 'set by 17 script commands and cleared by 11, checked by none, read by 5 literals of the engine: a battle toggle like 0x915; synced, the two games ended Archer and Ariana\'s Heatran battle with it different (found by the story sweep)' }, { id: 0x1054, why: 'hides the follower placeholder (lid 20) in the Viridian PC; synced, a player taking his follower made the partner\'s game spawn a stray placeholder there' }, { id: 0x1055, why: '"a follower is out", read by the engine\'s map-load code to rebuild the follower; synced, the partner\'s next map change built a phantom follower (flags 0) from his own party lead that CFRU treats as blocking the Bike, Fly and Escape Rope' }] }, vars: { first: 0x5000, count: 0x200,
+  extStory: { flags: { first: 0x900, count: 0x1000, own: ['RR_FLAG_'], exclude: [...[0x952, 0x953, 0x954].map((id) => ({ id, why: 'the Fighting Dojo\'s "already picked" flag and its balls\' own: each player picks for themselves (bpre\'s per-player dojo flags)' })), { id: 0x1043, why: 'Celadon\'s Pokémon Center: the hide flag its arrival script toggles for the aide; synced, a player alone was held at the door' }, { id: 0x900, why: 'the engine\'s own flag, read by 33 byte patterns and set by scripts around battles: synced, the first rival battle in Oak\'s lab never ended' }, { id: 0x915, why: 'set by 44 scripts and cleared by 11 around trainer battles, read by none: the engine\'s own battle toggle; synced, it kept a pair battle from ending' }, { id: 0x104E, why: 'set by 11 scripts right before a trainerbattle or a battle special and cleared by 10, checked by none, read by 7 literals of the engine: a battle toggle; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x90E, why: 'set by 32 scripts before a boss trainerbattle (15 of them right after 0x915), cleared and checked by none, read by 3 literals of the engine: a battle toggle; synced, the Whitney and Bugsy rows ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x104F, why: 'set by 3 scripts right before a trainerbattle (the Cinnabar quiz and the like), cleared and checked by none, read by 2 literals of the engine: a battle toggle like 0x104E; synced, the two games ended a finished pair battle with it different (found by the story sweep)' }, { id: 0x926, why: 'set by 17 script commands and cleared by 11, checked by none, read by 5 literals of the engine: a battle toggle like 0x915; synced, the two games ended Archer and Ariana\'s Heatran battle with it different (found by the story sweep)' }, ...[
+    [0x90F, 'the Hidden Ability asked for a Pokemon being bought'], [0x913, 'the shiny form asked for a Pokemon being bought'],
+    [0x917, 'an egg move being taught'], [0x94F, 'the kind of Egg being handed over'], [0x103E, 'the kind of Egg being handed over'], [0x104A, 'the kind of Egg being handed over'],
+    [0x91B, 'the Sandshrew race being run'], [0x1073, 'a place left only by its own way out'],
+    [0x1042, 'a trial battle with a lent team'], [0x1048, 'a trial battle shown to its end'],
+    [0x1065, 'a Normal streak of the battle house'], [0x1066, 'a Hardcore streak of the battle house'],
+  ].map(([id, what]) => ({ id, why: `${what}: set and cleared around it by the scripts and read by the engine's code; synced, the one player's choice worked in the other's game too, and was lost when the other's script cleared it (found by reading, 0x913 seen in two games)` })), ...[0x902, 0x903, 0x909, 0x90B, 0x90C, 0x104B].map((id) => ({ id, once: true, why: 'one of the 28 flags the engine clears by itself after every battle (its list at 0x91476B0): no script clears it, so it looked like story; synced, the partner\'s next battle ran under it' })),
+    { id: 0x1054, why: 'hides the follower placeholder (lid 20) in the Viridian PC; synced, a player taking his follower made the partner\'s game spawn a stray placeholder there' }, { id: 0x1055, why: '"a follower is out", read by the engine\'s map-load code to rebuild the follower; synced, the partner\'s next map change built a phantom follower (flags 0) from his own party lead that CFRU treats as blocking the Bike, Fly and Escape Rope' }] }, vars: { first: 0x5000, count: 0x200,
     // the bedroom stairs show SAVE again after the questions: as shared story the partner's step was this player's too, theirs never ran
     // and SAVE stayed hidden for the whole game. And the ground floor scenes of four Pokémon Centers on the first visit: an aide's gifts and talk, each player's own. As shared
     // story they held a player alone in Viridian's center without one step
@@ -1216,7 +1294,7 @@ export default {
   legendAnyStart: true, // the one-time table pairs a legendary by its done flag even when the image's script starts with other commands
   // ownChoice: Oak's lab's three (FireRed's ids) and the Fighting Dojo's two Tauros (the givemon of its ball scripts,
   // checked by layoutCheck), each player's own pick, never sent to the partner
-  gifts: { ownChoice: [1, 7, 4, 1235, 1240], leaderTm: [327, 291, 322, 307, 294, 292, 326, 314], leaderDefeat: { group: 6, map: 2, lid: 1, lenient: true } },
+  gifts: { ownChoice: [1, 7, 4, 1235, 1240], leaderTm: [327, 291, 417, 307, 324, 441, 326, 444, 429], leaderDefeat: { group: 6, map: 2, lid: 1, lenient: true } },
   picks: [{
     what: "Radical Red's own Oak's lab ball scripts (Bulbasaur, Squirtle, Charmander)", selVar: 0x4001, doneVar: 0x4055, doneValue: 3,
     roots: [[0x0904FA29, 0], [0x0904FA6D, 1], [0x0904FAB1, 2]],
@@ -1352,7 +1430,9 @@ export default {
   tweakSites, tweakSitesDefault: { phase: 'none', why: 'not a FireRed tweak site' },
   // the trainer pairings (a private generator): FireRed's rule over the image's own battles and trainer tables; struct Trainer is
   // pret FireRed's 40-byte row (CFRU's include/battle.h, reference only)
-  pairs: { ...bpre.pairs, money: { table: 'gTrainerMoneyTable', via: 'Cmd_getmoneyreward', scan: 0x1C4, stride: 4 } },
+  // Clair's class is not the leaders', so she is listed to go alone as they do; SOLO is paired with nobody. readScripts: the
+  // scripts also say who is never paired (a private generator); trainerFlags is FireRed's TRAINER_FLAGS_START
+  pairs: { ...bpre.pairs, leaderIds: [CLAIR], solo: SOLO, readScripts: { trainerFlags: 0x500 }, money: { table: 'gTrainerMoneyTable', via: 'Cmd_getmoneyreward', scan: 0x1C4, stride: 4 } },
   // (tools/trainer-cats.mjs): the Custom difficulty categories. The class names are pokefirered's constants by number (the
   // hack keeps FireRed's class numbering for these); the grunts (TEAM_ROCKET, TEAM_AQUA/MAGMA rows named Owen, Logan, Thug) stay route
   // trainers: the evil category is "admins and bosses". 69 is a TEAM_AQUA row that is Giovanni (Cerulean Cave). CFRU's rematch
@@ -1364,7 +1444,8 @@ export default {
       rival: ['TRAINER_CLASS_RIVAL_EARLY', 'TRAINER_CLASS_RIVAL_LATE'],
       evil: ['TRAINER_CLASS_BOSS', 'TRAINER_CLASS_AQUA_LEADER', 'TRAINER_CLASS_MAGMA_LEADER', 'TRAINER_CLASS_AQUA_ADMIN', 'TRAINER_CLASS_MAGMA_ADMIN'],
     },
-    ids: { evil: [69], post: [735, 736, 737, 738, 739, 740, 741] },
+    // Lance's two rows (86, 87: the two variants the room fights) have a class of their own; 413, FireRed's row, is not fought
+    ids: { leader: [CLAIR], elite: [86, 87], evil: [69, 350], post: [735, 736, 737, 738, 739, 740, 741] },
     expect: { leader: 8, elite: 4, champion: 1 },
   },
   trainer: { bytes: 0x28, flags: 0, cls: 1, double: 0x18, n: 0x20, party: 0x24 },
@@ -1407,12 +1488,13 @@ export default {
       retarget: { wild_gen_land: 'CFRU_WILD_GEN', wild_ball: 'CFRU_BALL_THROW', catch_give: 'CFRU_GIVE_CAUGHT', catch_dex: 'CFRU_DEX_FLAGS', pool_force_switch: 'CFRU_FORCE', lvl_getexp: 'CFRU_GETEXP',
         ai_setup: 'CFRU_AI_SETUP' },
       // hooks on the hack's own functions (an image constant each), appended after the reference's rows
-      extraAt: { party_range: 'CFRU_PARTY_RANGE', tryspikes_guard: 'CFRU_TRYSPIKES' },
+      extraAt: { party_range: 'CFRU_PARTY_RANGE', tryspikes_guard: 'CFRU_TRYSPIKES', mega_used: 'CFRU_MEGA_USED' },
       // a word hook on a pool word of the hack's getexp (an image constant), the callee a reference function
       // a bl hook on a call of getexp (cfru.stub.extraBl: hook -> the image constant of the bl)
       extraBl: { cfru_exp: 'CFRU_EXP_MAX_BL', items_gate: { at: 'CFRU_ITEMS_GATE_BL', alone: true },
         ally_tag: { at: 'CFRU_ALLY_TAG_BL', alone: true }, ally_name: { at: 'CFRU_ALLY_NAME_BL', alone: true },
-        intro_tag: { at: 'CFRU_INTRO_TAG_BL', alone: true }, sendout_tag: { at: 'CFRU_SENDOUT_TAG_BL', alone: true } },
+        intro_tag: { at: 'CFRU_INTRO_TAG_BL', alone: true }, sendout_tag: { at: 'CFRU_SENDOUT_TAG_BL', alone: true },
+        faint_none: { at: 'CFRU_FAINT_NONE_BL', alone: true } },
       extraWord: { cfru_traded: { at: 'CFRU_EXP_TRADED', fn: 'IsTradedMon', anyLoads: true }, exp_xfer: { at: 'CFRU_EXP_XFER', fn: 'PrepareBufferDataTransfer' }, share_flag: { at: 'CFRU_SHARE_FLAG', fn: 'FlagGet' },
         share_mon: { at: 'CFRU_SHARE_MON', fn: 'GetMonData3' } },
       moves: { pair_trainer_battle: 0x090B1308, ball_anim: 0x0907DA40 },

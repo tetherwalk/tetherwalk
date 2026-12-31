@@ -50,6 +50,7 @@ var found_room := "" # The room that host holds for the pair
 var found_game := "" # What that host said of its game (the ROM's sha1 or the hack's id) and of itself, when it answered for a room
 var found_name := ""
 var found_key := "" # the join secret of the room it named (docs/protocol.md "Local game join secret"); "" when it sent none
+var found_own := false # the host that answered has Each player in their own language on
 var found_gname := "" # the host's name for the game (docs/protocol.md "The game's name")
 var alone := false # a guest playing its game alone asks: the host that answers tells its player (docs/protocol.md "find")
 var found_pair := "" # the host game pair id, when it said one (docs/protocol.md "The pair id")
@@ -75,6 +76,8 @@ func poll(now := Time.get_ticks_msec()) -> String:
 		_next_ms = now + EVERY_MS
 		var ask := ('{"t":"find"}' if gentle else _ask()).to_utf8_buffer()
 		for a in _to:
+			if ":" in a: # this socket is IPv4 (below): an IPv6 host is asked over TCP (`direct`)
+				continue
 			_udp.set_dest_address(a, _find_port)
 			_udp.put_packet(ask) # a network that is not there (no default route) is an error here, and nothing to act on
 	var n := 0
@@ -125,6 +128,7 @@ func _take(msg: Dictionary, ip: String) -> void:
 		found_pair = str(msg.get("pair", ""))
 		found_gname = str(msg.get("gname", ""))
 		found_find = str(msg.get("find", ""))
+		found_own = is_same(msg.get("own"), true)
 
 
 # One TCP ask at a time. A denied one waits longer before the next: every wrong code counts towards the host's backoff.

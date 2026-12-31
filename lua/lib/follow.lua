@@ -15,6 +15,7 @@ M.DYNAMIC = 127         -- MAP_GROUP(DYNAMIC) / MAP_NUM(DYNAMIC): the warp goes 
 M.SB1_DYNAMIC = 0x14    -- SaveBlock1.dynamicWarp: { s8 group, s8 map, s8 warpId, pad, s16 x, s16 y }
 M.SB1_ESCAPE = 0x24     -- SaveBlock1.escapeWarp, the same layout
 M.VARS_START = 0x4000
+M.CONNECTIONS = 0x0C      -- MapHeader.connections: the maps joined to this one's edges, or 0
 M.MAP_OFFSET = 7
 -- game dir (1 south, 2 north, 3 west, 4 east) -> tile step and GBA key
 M.STEP = { { 0, 1 }, { 0, -1 }, { -1, 0 }, { 1, 0 } }
@@ -47,8 +48,9 @@ local function u32(m, a)
   if a & 3 == 0 and m.read32 then return m.read32(a) end
   return u16(m, a) | (u16(m, a + 2) << 16)
 end
+M.rom = rom
 local function s16(v) return v >= 0x8000 and v - 0x10000 or v end
-M.u16, M.u32, M.rom = u16, u32, rom
+M.u16, M.u32 = u16, u32
 
 -- VarGet: an id under 0x4000 is a literal; a save var is read through var(idx); special vars (0x8000+) are not followed (nil)
 local function var_get(id, var)
@@ -56,6 +58,7 @@ local function var_get(id, var)
   if id < 0x8000 then return var(id - M.VARS_START) end
   return nil
 end
+M.var_get = var_get
 
 -- The current map's events (gMapHeader.events), or nil
 local function events(mem, map_header)
@@ -174,6 +177,24 @@ function M.warp_by_id(mem, map_header, id)
   return { x = s16(u16(mem, a)), y = s16(u16(mem, a + 2)), g = mem.read8(a + 7), m = mem.read8(a + 6) }
 end
 
+--- Whether map (g, m) has a door into map (tg, tm): the map between two players who are one door each from meeting on it
+---@param mem table memory reader
+---@param g integer map group
+---@param m integer map number
+---@param tg integer
+---@param tm integer
+---@return boolean
+function M.leads(mem, g, m, tg, tm)
+  local h, i = M.header(mem, g, m), 0
+  local w = h and M.warp_by_id(mem, h, 0)
+  while w do
+    if w.g == tg and w.m == tm then return true end
+    i = i + 1
+    w = M.warp_by_id(mem, h, i)
+  end
+  return false
+end
+
 --- Whether map (g, m) is a lift: a door of it leads back where SaveBlock1.dynamicWarp says, and that map has a door into it.
 --- A lift's floor script only rewrites dynamicWarp (pret, reference only: setdynamicwarp), with both players in the same car.
 ---@param mem table memory reader
@@ -238,18 +259,34 @@ local ENDS = { [0x24] = true, [0x02] = true, [0x08] = true, [0x0C] = true, [0x0D
 -- sScriptConditionTable[condition][comparisonResult + 1]: lt, eq, gt, le, ge, ne
 local COND = { [0] = { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 1, 0 }, { 0, 1, 1 }, { 1, 0, 1 } }
 local UNKNOWN = {}
+-- callnative, special, specialvar: a menu or a choice leaves its answer in the special vars (0x8000 on), the number a script put in
+-- one before (which trade it is) is no longer there after
+local ASKS = { [0x23] = true, [0x25] = true, [0x26] = true }
 M.SCAN_STEPS = 3000 -- commands read per script at most (every way together)
+M.ITEM = 0x10000 -- var(M.ITEM + item): how many of an item this player's bag holds
+local RESULT = 0x800D -- VAR_RESULT, where checkitem leaves its answer
 
-local function shared_var(id) return id >= M.VARS_START and id < 0x8000 and policy.base_var(id - M.VARS_START) end
+-- A floor puzzle's own flags and vars are no story (lib/coop/puzzle.lua): the town outside puts them back on arrival, and a door
+-- held for that shut in the player whose partner was far.
+local function shared_var(id)
+  local i = id - M.VARS_START
+  return i >= 0 and id < 0x8000 and policy.base_var(i) and not policy.puzzle_vars[i]
+end
 
 --- Does the script at p write the shared story now? var(idx) reads save var idx, flag(id) a flag (nil: unknown).
 ---@param mem table memory reader
 ---@param p integer script address
 ---@param var function
 ---@param flag function?
+---@param ends? boolean only the end of the story counts (special GameClear: the Hall of Fame's scene)
+---@param battles? boolean a trainer battle on the way counts too (what follows one is not read otherwise)
+---@param items? boolean `checkitem` is answered from this save's bag (var(M.ITEM + item): how many, nil unknown), not both ways
+---@param own? table<integer, boolean> flag and var ids whose writes do not count (a boat's own state)
 ---@return boolean
-function M.story_write(mem, p, var, flag)
-  local ways, steps, seen = { { p = p, stack = {}, vars = {}, flags = {} } }, 0, {}
+---@return boolean? touched false: whether the script reads or writes one of `own`
+function M.story_write(mem, p, var, flag, ends, battles, items, own)
+  local ways, steps, seen, touched = { { p = p, stack = {}, vars = {}, flags = {} } }, 0, {}, false
+  own = own or {}
   local function vget(w, id)
     local v = w.vars[id]
     if v == UNKNOWN then return nil end
@@ -278,6 +315,11 @@ function M.story_write(mem, p, var, flag)
       seen[key] = true
       local a = w.p
       local op = mem.read8(a)
+      local has = w.has -- checkitem's answer: good until a command that is no compare, jump or return
+      if not (op >= 0x03 and op <= 0x07 or op == 0x21) then w.has = nil end
+      if ASKS[op] then -- the game's code runs: what the script had put in its own vars may be answered over
+        for id in pairs(w.vars) do if id >= 0x8000 then w.vars[id] = UNKNOWN end end
+      end
       if ENDS[op] then
         w = nil
       elseif op == 0x03 then -- return
@@ -307,17 +349,21 @@ function M.story_write(mem, p, var, flag)
         elseif op == 0x18 then new = old and (old - arg) & 0xFFFF
         elseif op == 0x19 then new = arg >= M.VARS_START and vget(w, arg) or nil
         else new = vget(w, arg) end
-        if shared_var(id) and (new == nil or old ~= new) and not w.past then return true end
+        touched = touched or own[id] or false
+        if shared_var(id) and not own[id] and (new == nil or old ~= new) and not w.past and not ends then return true end
         w.vars[id] = new == nil and UNKNOWN or new
         w.p = a + 5
       elseif op == 0x21 or op == 0x22 then -- compare var to value / var to var
-        local x = vget(w, u16(mem, a + 1))
+        local id = u16(mem, a + 1)
+        touched = touched or own[id] or false
+        local x = vget(w, id)
+        if op == 0x21 and id == RESULT and has then x = has end
         local y = op == 0x21 and u16(mem, a + 3) or vget(w, u16(mem, a + 3))
         w.cmp = (x and y) and (x < y and 0 or x == y and 1 or 2) or nil
         w.p = a + 5
       elseif op == 0x26 then -- specialvar: what the special puts in the var is not known here
         local id = u16(mem, a + 1)
-        if shared_var(id) and not w.past then return true end
+        if shared_var(id) and not w.past and not ends then return true end
         w.vars[id] = UNKNOWN
         w.p = a + 5
       elseif op == 0x25 and GAME_CLEAR and SPECIALS and u16(mem, a + 1) < 0x400
@@ -326,12 +372,20 @@ function M.story_write(mem, p, var, flag)
       elseif op == 0x29 or op == 0x2A then -- setflag, clearflag
         local id = u16(mem, a + 1)
         local want = op == 0x29 and 1 or 0
-        if policy.flag(id) ~= 0 and fget(w, id) ~= want and not w.past then return true end
+        touched = touched or own[id] or false
+        if policy.live_flag(id) ~= 0 and not own[id] and fget(w, id) ~= want and not w.past and not ends then return true end
         w.flags[id] = want
         w.p = a + 3
       elseif op == 0x2B then -- checkflag
         w.cmp = fget(w, u16(mem, a + 1))
         w.p = a + 3
+      elseif op == 0x47 and items then -- checkitem
+        local n, want = vget(w, u16(mem, a + 1)), vget(w, u16(mem, a + 3))
+        n = n and var(M.ITEM + n)
+        w.has = n and want and (n >= want and 1 or 0) or nil
+        w.p = a + 5
+      elseif op == 0x5C and battles then
+        return true
       elseif op == 0x5C and XTB then -- trainerbattle: on after the battle (its continuation script when the type has one)
         local t = XTB[mem.read8(a + 1)]
         if not t then break end
@@ -344,6 +398,58 @@ function M.story_write(mem, p, var, flag)
       else
         break -- a command this reader does not know: that way is not story
       end
+    end
+  end
+  return false, touched
+end
+
+-- Commands that change nothing by themselves, with their lengths: nop, nop1, the two comparisons, checkflag and the four locks
+-- and releases. Everything that writes, shows, gives, moves or calls the game's code is left out.
+local IDLE_OPS = { [0x00] = 1, [0x01] = 1, [0x21] = 5, [0x22] = 5, [0x2B] = 3, [0x69] = 1, [0x6A] = 1, [0x6B] = 1, [0x6C] = 1 }
+M.IDLE_STEPS = 40 -- commands followed at most: past them nothing is certain
+
+--- Is it certain that running the script at p now changes nothing: it only frees the player and ends? Followed along the one way
+--- the present vars and flags give (Celadon's trigger before the Game Corner, with the badge: `release; end`). Any other command,
+--- a condition that cannot be read or a comparison not made here answers false. var and flag as for M.story_write.
+---@param mem table memory reader
+---@param p integer script address
+---@param var function
+---@param flag function
+---@return boolean
+function M.idle(mem, p, var, flag)
+  local stack, cmp = {}, nil
+  for _ = 1, M.IDLE_STEPS do
+    if not rom(p) then return false end
+    local op = mem.read8(p)
+    if op == 0x02 then return true end -- end
+    if op == 0x03 then -- return
+      p = table.remove(stack)
+      if not p then return false end
+    elseif op == 0x04 or op == 0x05 then -- call, goto
+      if op == 0x04 then stack[#stack + 1] = p + 5 end
+      p = u32(mem, p + 1)
+    elseif op == 0x06 or op == 0x07 then -- goto_if, call_if
+      local c = COND[mem.read8(p + 1)]
+      if not (c and cmp) then return false end
+      if c[cmp + 1] == 1 then
+        if op == 0x07 then stack[#stack + 1] = p + 6 end
+        p = u32(mem, p + 2)
+      else
+        p = p + 6
+      end
+    elseif IDLE_OPS[op] then
+      if op == 0x21 or op == 0x22 then
+        local x, y = var_get(u16(mem, p + 1), var), u16(mem, p + 3)
+        if op == 0x22 then y = var_get(y, var) end
+        if not (x and y) then return false end
+        cmp = x < y and 0 or x == y and 1 or 2
+      elseif op == 0x2B then
+        cmp = flag(u16(mem, p + 1))
+        if not cmp then return false end
+      end
+      p = p + IDLE_OPS[op]
+    else
+      return false
     end
   end
   return false
@@ -361,7 +467,7 @@ local function map_script(mem, h, t)
   return nil
 end
 
--- The first entry of a var table (ON_FRAME, ON_WARP_INTO) whose condition holds now: its script, or nil
+-- The first entry of a var table (ON_FRAME, ON_WARP_INTO) whose condition holds now: its script and its var's index, or nil
 local function table_match(mem, tab, var)
   if not (tab and rom(tab)) then return nil end
   for j = 0, 31 do
@@ -369,7 +475,7 @@ local function table_match(mem, tab, var)
     local v = u16(mem, a)
     if v == 0 then return nil end
     local cur = var_get(v, var)
-    if cur ~= nil and cur == var_get(u16(mem, a + 2), var) then return u32(mem, a + 4) end
+    if cur ~= nil and cur == var_get(u16(mem, a + 2), var) then return u32(mem, a + 4), v - M.VARS_START end
   end
   return nil
 end
@@ -378,7 +484,8 @@ end
 -- matching ON_WARP_INTO entry) that writes a shared var or flag, or nil. The engine runs these during the load with no script
 -- context, so they cannot be stopped: they can only be predicted.
 M.ARRIVAL = { 1, 3, 5 }
---- The arrival script of a map that writes the shared story, or nil.
+--- The arrival script of a map that writes the shared story, or nil. What it asks of the bag is answered from this player's own: the
+--- engine runs it in each game by itself. Jagged Pass looks for the Magma Emblem, and read both ways it was story for whoever had none.
 ---@param mem table memory reader
 ---@param h integer? MapHeader address
 ---@param var function
@@ -388,11 +495,203 @@ function M.arrival_write(mem, h, var, flag)
   if not h then return nil end
   for _, t in ipairs(M.ARRIVAL) do
     local p = map_script(mem, h, t)
-    if p and rom(p) and M.story_write(mem, p, var, flag) then return p end
+    if p and rom(p) and M.story_write(mem, p, var, flag, nil, nil, true) then return p end
   end
   local p = table_match(mem, map_script(mem, h, 4), var)
-  if p and rom(p) and M.story_write(mem, p, var, flag) then return p end
+  if p and rom(p) and M.story_write(mem, p, var, flag, nil, nil, true) then return p end
   return nil
+end
+
+--- The entry of a map's ON_FRAME table the engine starts now, story or not: on every frame with the player free, until its var moves on.
+---@param mem table memory reader
+---@param h integer? MapHeader address
+---@param var function
+---@return integer? script
+---@return integer? idx index of the var it waits on
+function M.frame_entry(mem, h, var)
+  return table_match(mem, map_script(mem, h, M.ON_FRAME), var)
+end
+
+--- Is p a scene a map starts by itself on a var that is each player's own (flagpolicy.own_var), whatever that var says now?
+---@param mem table memory reader
+---@param h integer? MapHeader address
+---@param p integer script address
+---@return boolean
+function M.own_frame(mem, h, p)
+  local tab = map_script(mem, h, M.ON_FRAME)
+  for j = 0, tab and rom(tab) and 31 or -1 do
+    local v = u16(mem, tab + j * 8)
+    if v == 0 then return false end
+    if policy.own_var(v) and u32(mem, tab + j * 8 + 4) == p then return true end
+  end
+  return false
+end
+
+-- ---- the story put back behind a player ----------------------------------------------------------------------------------
+-- A row of rooms told by one story var (a League): each room's walk-in scene waits for the var's next number and moves it on.
+-- Put back to its start by a whiteout, that var says nobody has been in the first room yet, so whoever stands further in is where
+-- the story cannot have them: the rooms do not open for them any more, and those ahead have no scene to let them in.
+
+-- The scene map h starts by itself now on a story var that is no player's own: its idx, or nil
+local function due(mem, h, var)
+  local p, idx = M.frame_entry(mem, h, var)
+  if p and idx and policy.base_var(idx) and not policy.own_var(M.VARS_START + idx) then return idx end
+end
+
+-- Whether a scene of map h's own waits for a later number of var idx
+local function later(mem, h, idx, var)
+  local tab = map_script(mem, h, M.ON_FRAME)
+  for j = 0, 31 do
+    local v = tab and rom(tab) and u16(mem, tab + j * 8) or 0
+    if v == 0 then return false end
+    local want = v == M.VARS_START + idx and var_get(u16(mem, tab + j * 8 + 2), var)
+    if want and want > var(idx) then return true end
+  end
+  return false
+end
+
+-- Every door out of map m of group g, and of the maps they lead to, ends at one map whose scene is due now, and one of those
+-- maps has a later scene of the same var: that map's number, its var's idx and the maps read, or nil. A door out of the group, a
+-- dynamic one or a map joined to its neighbours is a way out.
+local function closed_in(mem, g, m, var)
+  local seen, queue, at, first, idx = { [m] = true }, { m }, 1, nil, nil
+  while queue[at] do
+    local h = M.header(mem, g, queue[at])
+    if not h or rom(u32(mem, h + M.CONNECTIONS)) then return nil end
+    local due_idx = due(mem, h, var)
+    if due_idx then
+      if first or at == 1 then return nil end
+      first, idx = queue[at], due_idx
+    else
+      local i = 0
+      local w = M.warp_by_id(mem, h, 0)
+      while w do
+        if w.g ~= g then return nil end
+        if not seen[w.m] then seen[w.m], queue[#queue + 1] = true, w.m end
+        i = i + 1
+        w = M.warp_by_id(mem, h, i)
+      end
+    end
+    at = at + 1
+  end
+  if not first then return nil end
+  for _, n in ipairs(queue) do
+    if n ~= first and later(mem, M.header(mem, g, n), idx, var) then return first, idx, seen end
+  end
+  return nil
+end
+
+--- Whether the story was put back behind a player on map (g, m), the live one: the only way in is through a room whose walk-in
+--- scene is due now, as if nobody had ever entered (see above). In that first room itself only while no way out of it is a warp
+--- to step on. In a League that way out is plain floor from the start, so this says nothing of who has just come in: they are held
+--- until the partner arrives (Coop:_wait_tick), and that is what keeps them there.
+---@param mem table memory reader
+---@param g integer map group
+---@param m integer map number
+---@param var fun(idx:integer):integer
+---@return table? maps the numbers of the maps closed in with the player, the first room only when they stand in it
+---@return integer? first the first room, when they stand further in
+function M.put_back(mem, g, m, var)
+  local h = M.header(mem, g, m)
+  if not h then return nil end
+  if not due(mem, h, var) then
+    local first, _, maps = closed_in(mem, g, m, var)
+    if maps then maps[first] = nil end
+    return maps, first
+  end
+  local inner, ways, i = nil, {}, 0
+  local w = M.warp_by_id(mem, h, 0)
+  while w do
+    ways[#ways + 1] = w
+    if not inner and w.g == g and w.m ~= m then
+      local first, _, maps = closed_in(mem, g, w.m, var)
+      if first == m then inner = maps end
+    end
+    i = i + 1
+    w = M.warp_by_id(mem, h, i)
+  end
+  for _, d in ipairs(inner and ways or {}) do
+    local b = (d.g ~= g or not inner[d.m]) and M.behavior(mem, h, d.x, d.y)
+    if b == nil or b and M.warps(b) then return nil end
+  end
+  return inner
+end
+
+--- Whether map (g, m) is one of a row of rooms like M.put_back's with its story var past its start: read as if that var were back at an
+--- earlier number, the row closes in on the player. On its own this is any League in progress; who asks knows why the player
+--- cannot go on in it (Coop:_put_back_maps).
+---@param mem table memory reader
+---@param g integer map group
+---@param m integer map number
+---@param var fun(idx:integer):integer
+---@return table? maps the numbers of the row's maps, the first room too: a partner in there is on the way in
+function M.put_back_later(mem, g, m, var)
+  local h = M.header(mem, g, m)
+  local tab = h and map_script(mem, h, M.ON_FRAME)
+  for j = 0, 31 do
+    local v = tab and rom(tab) and u16(mem, tab + j * 8) or 0
+    if v == 0 then return nil end
+    local idx = v - M.VARS_START
+    local want = var_get(u16(mem, tab + j * 8 + 2), var)
+    if want and idx >= 0 and policy.base_var(idx) and not policy.own_var(v) then
+      for back = 0, math.min(want, var(idx) - 1, M.ROW_MAX) do
+        local maps, first = M.put_back(mem, g, m, function(i) return i == idx and back or var(i) end)
+        if maps then
+          if first then maps[first] = true end
+          return maps
+        end
+      end
+    end
+  end
+  return nil
+end
+M.ROW_MAX = 8 -- numbers of a row's var tried from its start
+
+--- Whether map (g, m), the live one, is a room of such a row whose own scene the story var is already past, with map `to` further in: the
+--- only way out of `to` is back through this room.
+---@param mem table memory reader
+---@param g integer map group
+---@param m integer map number
+---@param to integer map number
+---@param var fun(idx:integer):integer
+---@return boolean
+function M.row_behind(mem, g, m, to, var)
+  local h = M.header(mem, g, m)
+  local tab = h and map_script(mem, h, M.ON_FRAME)
+  for j = 0, 31 do
+    local v = tab and rom(tab) and u16(mem, tab + j * 8) or 0
+    if v == 0 then return false end
+    local idx = v - M.VARS_START
+    local want = var_get(u16(mem, tab + j * 8 + 2), var)
+    if want and idx >= 0 and policy.base_var(idx) and not policy.own_var(v) and var(idx) > want
+      and closed_in(mem, g, to, function(i) return i == idx and want or var(i) end) == m then return true end
+  end
+  return false
+end
+
+--- Whether no way out of the live map can be walked to from (x, y): the tiles in reach and those beside them (a door is solid, and opens to
+--- whoever steps against it) hold no warp to step on. People in the way do not count.
+---@param mem table memory reader
+---@param h integer MapHeader address of the live map
+---@param x integer
+---@param y integer
+---@return boolean
+function M.boxed(mem, h, x, y)
+  local seen, q, i = { [x .. "," .. y] = true }, { { x, y } }, 1
+  if M.warps(M.behavior(mem, h, x, y)) then return false end
+  while q[i] do
+    for _, d in ipairs(M.STEP) do
+      local nx, ny = q[i][1] + d[1], q[i][2] + d[2]
+      local k = nx .. "," .. ny
+      if not seen[k] and M.in_map(mem, h, nx, ny) then
+        seen[k] = true
+        if M.warps(M.behavior(mem, h, nx, ny)) then return false end
+        if M.walkable(mem, nx, ny) then q[#q + 1] = { nx, ny } end
+      end
+    end
+    i = i + 1
+  end
+  return true
 end
 
 --- The story a warp at (x, y) leads to: its destination with p, the scene its arrival starts (ON_FRAME on a story var) or else
@@ -508,6 +807,20 @@ function M.walkable(mem, x, y)
   local bx, by = x + M.MAP_OFFSET, y + M.MAP_OFFSET
   if w <= 0 or h <= 0 or w > 0x400 or h > 0x400 or bx < 0 or by < 0 or bx >= w or by >= h then return false end
   return u16(mem, grid + (by * w + bx) * 2) & 0x0C00 == 0
+end
+
+--- The elevation of the map tile (x, y) on the live grid (bits 12-15; 0 = any level, 15 = two levels), 0 off the map.
+---@param mem table memory reader
+---@param x integer
+---@param y integer
+---@return integer
+function M.elevation(mem, x, y)
+  local b = M.BACKUP_LAYOUT
+  if not b then return 0 end
+  local w, h, grid = u32(mem, b), u32(mem, b + 4), u32(mem, b + 8)
+  local bx, by = x + M.MAP_OFFSET, y + M.MAP_OFFSET
+  if w <= 0 or h <= 0 or w > 0x400 or h > 0x400 or bx < 0 or by < 0 or bx >= w or by >= h then return 0 end
+  return u16(mem, grid + (by * w + bx) * 2) >> 12
 end
 
 --- The current map's own size in tiles { width, height } (gMapHeader.mapLayout: struct MapLayout width +0, height +4, both s32), or nil

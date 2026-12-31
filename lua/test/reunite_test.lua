@@ -85,7 +85,41 @@ function T.a_leaders_mark_without_its_badge_goes_with_an_older_version()
   assert(#reunite.copy(none, loose) == 0, "and not between two that know the rule")
   local new, old = reunite.digest(loose.flags, loose.vars), reunite.digest(loose.flags, loose.vars, true)
   assert(new ~= old and reunite.digest(loose.flags, loose.vars) == new, "each rule its own digest")
-  assert(reunite.digest(none.flags, none.vars) == new and reunite.digest(none.flags, none.vars, true) == new, "no mark: the same one")
+  assert(reunite.digest(none.flags, none.vars) == new and reunite.digest(none.flags, none.vars, true) ~= old, "only an older one sees the mark")
+end
+
+-- The cable car's var, like the ticket of Slateport's museum (0x40AA), was shared story up to 0.1.0-alpha.5: two builds agree on one story only if the newer one counts it with them
+function T.a_ride_counts_as_story_only_with_an_older_version()
+  local here, riding = state({ f = {}, v = {} }), state({ f = {}, v = { [0xA3] = 1 } })
+  assert(#policy.once_shared == 2 and policy.once_shared[1] == 0x40A3 and policy.once_shared[2] == 0x40AA)
+  assert(not policy.base_var(0xAA), "each player pays their own way into the museum")
+  assert(reunite.digest(here.flags, here.vars) == reunite.digest(riding.flags, riding.vars), "each player's own")
+  assert(reunite.digest(here.flags, here.vars, true) ~= reunite.digest(riding.flags, riding.vars, true), "counted as they do")
+  local _, own = reunite.copy(here, riding)
+  local _, old = reunite.copy(here, riding, true)
+  assert(#own == 0 and #old == 1 and old[1][1] == 0xA3 and old[1][2] == 1)
+end
+
+-- What 0.1.0-alpha.5 itself answers for one made-up story, per game. A value that becomes each player's own goes in the game's
+-- `onceShared` list (tools/games/): left out of it, a room with an older version sees two different stories for ever
+function T.with_an_older_version_every_game_answers_as_that_version_does()
+  local dir = (arg and arg[0] and arg[0]:gsub("\\", "/"):match("^(.*)/[^/]*$") or "lua/test") .. "/../data/"
+  local names = { "data.flags", "data.symbols", "data.onetime", "lib.flagpolicy", "lib.reunite" }
+  for game, want in pairs({ [""] = 91324374, ["bpre/"] = 1320761159, ["bpre1/"] = 1320761159, ["bpge/"] = 1320761159, ["bprs/"] = 1320761159,
+    ["rr41/"] = 2477743079 }) do
+    local kept = {}
+    for _, n in ipairs(names) do kept[n] = package.loaded[n]; package.loaded[n] = nil end
+    for _, n in ipairs({ "flags", "symbols", "onetime" }) do package.loaded["data." .. n] = dofile(dir .. game .. n .. ".lua") end
+    local ok, got = pcall(function()
+      local R, P = require("lib.reunite"), require("lib.flagpolicy")
+      local f, v = {}, {}
+      for i = 0, (P.FLAGS_COUNT + 7) // 8 - 1 do f[#f + 1] = string.char((i * 37 + 11) % 256) end
+      for i = 1, P.VARS_COUNT do v[#v + 1] = string.pack("<I2", i) end
+      return R.digest(table.concat(f), table.concat(v), true)
+    end)
+    for _, n in ipairs(names) do package.loaded[n] = kept[n] end
+    assert(ok and got == want, (game == "" and "Emerald" or game) .. ": " .. tostring(got))
+  end
 end
 
 function T.digest_ignores_toggles_and_sees_story()

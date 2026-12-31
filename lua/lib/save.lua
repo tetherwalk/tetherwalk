@@ -74,6 +74,12 @@ function Save:sb1()
   return ewram(p) and p or nil
 end
 
+---@return integer?
+function Save:sb2()
+  local p = self.mem.read32(A.gSaveBlock2Ptr)
+  return ewram(p) and p or nil
+end
+
 --- The base of the solo home (SB1_UNUSED), through whichever save-block pointer the data name, or nil (no home, or the block is not in EWRAM). The pointers move at every map load and battle start, so it is read every time.
 ---@return integer?
 function Save:home()
@@ -336,6 +342,35 @@ function Save:bag_raw()
   return sb1 and bag_xor(self.mem.readRange(sb1 + M.SB1_BAG, M.BAG_BYTES), key(self) & 0xFFFF) or nil
 end
 
+--- How many of an item the bag holds, every slot of it together, or nil when there is no bag to read.
+---@param item integer
+---@return integer?
+function Save:bag_count(item)
+  local n, k = 0, nil
+  local function add(at, bytes)
+    local b = self.mem.readRange(at, bytes)
+    for i = 1, #b, 4 do
+      local id, q = string.unpack("<I2I2", b, i)
+      if id == item then
+        k = k or key(self) & 0xFFFF
+        n = n + (q ~ k)
+      end
+    end
+  end
+  if M.BAG_PTR then
+    for i, s in ipairs(POCKET_SLOTS) do
+      local base = pocket_base(self, i)
+      if not base then return nil end
+      add(base, 4 * s)
+    end
+    return n
+  end
+  local sb1 = M.SB1_BAG and self:sb1()
+  if not sb1 then return nil end
+  add(sb1 + M.SB1_BAG, M.BAG_BYTES)
+  return n
+end
+
 --- Writes the bag back from the string bag_raw returned.
 ---@param b string
 ---@return boolean ok
@@ -357,6 +392,42 @@ function Save:set_bag_raw(b)
   b = bag_xor(b, key(self) & 0xFFFF)
   for i = 0, #b - 4, 4 do self.mem.write32(sb1 + M.SB1_BAG + i, (string.unpack("<I4", b, i + 1))) end
   return true
+end
+
+-- A slot with no item always holds quantity 0: every function of the game that empties a slot clears both, and every pocket ends at its first
+-- slot with no item. A version before this one could leave a mark in the quantity of an empty slot (only ever these three bits: the two of a
+-- bad egg and the one of an egg, which the game had put past the party). The game then sorts that slot as if it were taken, so everything
+-- behind it stops showing.
+local GHOST_BITS = 0x4500
+
+--- Clears the quantity of the slots with no item that were marked so. Nothing else is written, no slot is moved: the game closes the pocket up
+--- by itself each time it is opened (pret: UpdatePocketItemList; TMCaseSetup_GetTMCount, Pocket_CalculateNItemsAndMaxShowed). Read back
+--- afterwards: if the bag is not the same but for those slots, the bytes that were there return.
+--- Only where the bag is in SaveBlock1. CFRU's arrays (BAG_PTR) are out of reach of that fault, so nothing is looked for there.
+---@return integer cleared
+---@return string? why nothing was cleared although some slot is not as it should be
+---@return integer? odd slots with an item and more units than any pocket takes (999): the same fault. What they held is not known: left alone
+function Save:mend_bag()
+  local b = not M.BAG_PTR and not K.BAG_BYTES and self:bag_raw()
+  if not b then return 0 end
+  local at, hurt, good, odd = self:sb1() + M.SB1_BAG, {}, {}, 0
+  for i = 1, #b, 4 do
+    local id, q = string.unpack("<I2I2", b, i)
+    if id == 0 and q ~= 0 then
+      if q & ~GHOST_BITS ~= 0 then return 0, "a quantity of another kind" end -- not that fault: nothing is known of this bag
+      hurt[#hurt + 1] = at + i + 1 -- (i counts from 1; the quantity is the slot's second halfword)
+      good[#good + 1] = "\0\0\0\0"
+    else
+      if q > 999 then odd = odd + 1 end
+      good[#good + 1] = b:sub(i, i + 3)
+    end
+  end
+  if #hurt == 0 then return 0, nil, odd end
+  local m, was, empty = self.mem, {}, key(self) & 0xFFFF
+  for i, a in ipairs(hurt) do was[i] = m.read16(a); m.write16(a, empty) end
+  if self:bag_raw() == table.concat(good) then return #hurt, nil, odd end
+  for i, a in ipairs(hurt) do m.write16(a, was[i]) end
+  return 0, "the bag did not read back"
 end
 
 --- CFRU (Radical Red) answers yes on a full pocket and writes the item just before it, over the last slot of the pocket before:
@@ -411,6 +482,51 @@ function Save:return_item(id)
   if not free then return false end
   local item, q = string.unpack("<I2I2", b, free)
   return self:set_bag_raw(b:sub(1, free - 1) .. string.pack("<I2I2", id, item == id and q + 1 or 1) .. b:sub(free + 4))
+end
+
+--- Puts back one unit of an item that left the bag after `was` was read: on its own stack, or on the first free slot of the pocket that
+--- held it then (it had a place there). Never more units than there were, and never an item that was not there.
+---@param id integer item id
+---@param was string? the bag before (bag_raw)
+---@return boolean ok
+function Save:put_back(id, was)
+  local b = self:bag_raw()
+  if not b or not was or #was ~= #b or id == 0 then return false end
+  local at = 1
+  for _, slots in ipairs(POCKET_SLOTS) do
+    local had, most, has, own, free = 0, 0, 0, nil, nil
+    for i = at, at + 4 * slots - 4, 4 do
+      local item, q = string.unpack("<I2I2", was, i)
+      if item == id then had, most = had + q, math.max(most, q) end
+    end
+    for i = at, at + 4 * slots - 4, 4 do
+      local item, q = string.unpack("<I2I2", b, i)
+      if item == id then
+        has = has + q
+        if q < most and not own then own = i end -- a stack no fuller than it was: a slot's limit is each game's own
+      elseif item == 0 and not free then free = i end
+    end
+    if had > 0 then
+      local i = own or free
+      if has >= had or not i then return false end
+      local q = own and select(2, string.unpack("<I2I2", b, i)) or 0
+      return self:set_bag_raw(b:sub(1, i - 1) .. string.pack("<I2I2", id, q + 1) .. b:sub(i + 4))
+    end
+    at = at + 4 * slots
+  end
+  return false
+end
+
+--- Whether an item was in the Poke Balls pocket of a copy of the bag (bag_raw).
+---@param id integer
+---@param was string?
+---@return boolean
+function Save:is_ball_in(id, was)
+  local from = 4 * ((K.BAG_ITEMS_N or 0) + (K.BAG_KEY_N or 0))
+  for i = from + 1, math.min(from + 4 * (K.BAG_BALLS_N or 0), was and #was or 0) - 3, 4 do
+    if string.unpack("<I2", was, i) == id then return id ~= 0 end
+  end
+  return false
 end
 
 --- Play time in minutes (SaveBlock2: hours u16 at +0x0E, minutes u8 at +0x10).

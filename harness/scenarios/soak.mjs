@@ -52,11 +52,14 @@ const du = (dir) => { let files = 0, bytes = 0; try { for (const n of readdirSyn
 
 // The bench's own evals stay behind: mGBA's engine keeps a reference in the registry to every chunk it loads and never releases it
 // (about 1 KB each), so they are dropped before the heap is read. What the game's scripts loaded stays.
+// They are known by the name the host loads them under ("*eval", harness/host/coophost.c, which mGBA hands to Lua as "=eval"). The one
+// that is running is always there, so finding none means the name changed and the heap would grow with the bench's own evals.
 const HEAP = `local r = debug.getregistry()
 local dead = {}
 for k, v in next, r do
-  if type(k) == 'number' and type(v) == 'function' and debug.getinfo(v, 'S').source:find('eval%-%d%.lua$') then dead[#dead + 1] = k end
+  if type(k) == 'number' and type(v) == 'function' and debug.getinfo(v, 'S').source == '=eval' then dead[#dead + 1] = k end
 end
+if not dead[1] then error('no eval of the bench found to drop: is its chunk still named =eval?') end
 for _, k in ipairs(dead) do r[k] = nil end
 dead = nil
 collectgarbage('collect'); collectgarbage('collect')

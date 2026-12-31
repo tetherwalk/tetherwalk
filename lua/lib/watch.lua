@@ -87,14 +87,26 @@ local function battler(mem, A, K, b)
     h = math.min(hp, mhp), x = mhp, st = M.status_of(mem.read32(base + (K.BM_STATUS1 or BM_STATUS1))) }
 end
 
--- The same row from the parties: in the game that joined a link battle nothing fills in gBattleMons, the parties are kept up to date
-local function in_party(mem, A, K, b)
+--- The party struct of battler `b`, or nil when this game cannot say.
+---@param mem table memory reader
+---@param A table address table
+---@param K table constants table
+---@param b integer battler
+---@return string?
+function M.party_mon(mem, A, K, b)
+  if not (A.gBattlerPartyIndexes and A.gBattlerPositions) then return nil end
   local slot = mem.read16(A.gBattlerPartyIndexes + 2 * b)
   if slot >= K.PARTY_SIZE then return nil end
   local party = mem.read8(A.gBattlerPositions + b) & 1 == 0 and A.gPlayerParty or A.gEnemyParty
   local one = mem.readRange(party + slot * mon.BYTES, mon.BYTES)
-  local mhp = string.unpack("<I2", one, mon.HP + 3)
-  if not mon.has(one) or mhp == 0 then return nil end
+  return mon.has(one) and one or nil
+end
+
+-- The same row from the parties: in the game that joined a link battle nothing fills in gBattleMons, the parties are kept up to date
+local function in_party(mem, A, K, b)
+  local one = M.party_mon(mem, A, K, b)
+  local mhp = one and string.unpack("<I2", one, mon.HP + 3) or 0
+  if mhp == 0 then return nil end
   return { n = clip(trade.untext(one:sub(9, 18) .. "\255"), M.MAX_NAME), sp = mon.species(one), l = one:byte(mon.LEVEL + 1),
     h = math.min(mon.hp(one), mhp), x = mhp, st = M.status_of((string.unpack("<I4", one, mon.STATUS + 1))) }
 end
@@ -130,18 +142,23 @@ function M.push(log, line)
 end
 
 --- Builds the `bs` message for a snapshot: kind "on", `m` the leads (a missing one is dropped, `b` says which battler a row is), `tx` the text lines and `o` the outcome name.
+--- The text lines are the game's own, so a partner whose game is in another language gets no `tx`.
 ---@param leads table from `M.leads`
 ---@param log string[] the last lines of text
 ---@param outcome integer? gBattleOutcome value
+---@param no_text? boolean leave the text lines out (two languages)
 ---@return table msg
-function M.message(leads, log, outcome)
+function M.message(leads, log, outcome, no_text)
   local m = {}
   for b = 1, 2 do
     local x = leads[b]
     if x then m[#m + 1] = { b = b - 1, n = x.n, s = x.sp, l = x.l, h = x.h, x = x.x, t = x.st } end
   end
-  local tx = {}
-  for i, l in ipairs(log) do tx[i] = l end
+  local tx
+  if not no_text then
+    tx = {}
+    for i, l in ipairs(log) do tx[i] = l end
+  end
   return { t = "bs", k = "on", m = m, tx = tx, o = outcome and M.OUTCOMES[outcome] or nil }
 end
 

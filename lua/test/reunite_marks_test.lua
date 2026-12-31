@@ -922,6 +922,16 @@ function T.rr41_the_join_merge_brings_the_item_with_the_mark()
   end)
 end
 
+function T.rr41_a_scenes_gift_reaches_who_lost_its_battle()
+  radical_red(function(marks)
+    for _, s in ipairs({ { 0x79, 2, 593 }, { 0x59, 1, 224 } }) do
+      local over = marks.scenes_over({ { s[1], s[2] } }, function() return s[2] - 1 end)
+      assert(#over == 1 and over[1].item == s[3] and over[1].n == nil, string.format("no late gift for var %x", s[1]))
+      assert(#marks.scenes_over({ { s[1], s[2] + 1 } }, function() return s[2] end) == 0, "given twice to who played it")
+    end
+  end)
+end
+
 function T.any_stories_of_radical_red_together_hold_no_mark_without_its_item()
   radical_red(function(marks, R) random_stories(marks, R, RUNS) end)
 end
@@ -958,6 +968,14 @@ local function with_table(t, fn)
   marks.of = was
   assert(ok, err)
 end
+
+test("rr41_reunite_reads_the_table_and_continue_stays_off", function()
+  radical_red(function(marks) assert(marks.of() and not marks.continues(), "Continue my game by a table that reads no scene") end)
+  firered(function(marks) assert(marks.continues() == marks.of()) end)
+  local w = world()
+  assert(w.b.coop:_continue_ok(), "no game offers it here: the test proves nothing")
+  with_table(radical_reds(), function() assert(not w.b.coop:_continue_ok()) end)
+end)
 
 test("rr41_a_table_with_no_dex_flag_still_offers_the_reunite", function()
   local w, t = world(), radical_reds()
@@ -1052,7 +1070,7 @@ function T.a_game_with_no_table_is_as_before()
     local theirs, gives = marks.adopt(mine, all)
     assert(theirs.flags == all.flags and theirs.vars == all.vars and #gives == 0)
     local d = new.reunite.digest
-    assert(d(all.flags, all.vars) == d(all.flags, all.vars, true) and d(all.flags, all.vars) ~= d(mine.flags, mine.vars))
+    for _, old in ipairs({ false, true }) do assert(d(all.flags, all.vars, old) ~= d(mine.flags, mine.vars, old), "the marks count") end
   end)
   K.CFRU_EXT_FLAGS = nil
   assert(ok, err)

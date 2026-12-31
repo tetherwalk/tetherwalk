@@ -7,13 +7,14 @@ import { loadGame } from '../../tools/story-lib.mjs';
 import { scan } from '../../tools/story-scan.mjs';
 import { planRow } from '../../tools/story-pre.mjs';
 import { REC } from '../lib/addr.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const title = "a contest's scene is each player's own (the Lilycove artist): the partner is never pulled in nor kept waiting";
 
 const LABEL = 'LilycoveCity_ContestLobby_EventScript_TryDoContestArtist';
 const PAINTING = 0xA0; // FLAG_COOL_PAINTING_MADE (VAR_CONTEST_CATEGORY 0)
 const LOBBY_STATE = 0x4099; // VAR_LILYCOVE_CONTEST_LOBBY_STATE
-const SHARED = /story lock-step|Waiting for/;
+const SHARED = msgAny(['trade.waiting', 'trade.away_here', 'trade.waiting_name'], ['story lock-step']);
 
 export default async function (t, states) {
   if (!contestScreens().size) { t.note('this game has no contests'); return; }

@@ -16,6 +16,7 @@ const SECTION_ALONE := "settings_solo"
 # The cfg section of the portal-owned values, one value for the device whatever game and slot is played.
 # [settings] and [settings_solo] stay as older builds wrote them (readable by an older build); a bound slot never writes them (see bind_slot).
 const SECTION_PERSONAL := "personal"
+const SCREEN_FOR := "own_screen_for" # in [personal], beside `own_screen`: whom it was switched on for
 const OWNER_SLOT := "slot"
 const OWNER_PORTAL := "portal"
 # A slot's kind (slot_store.gd KIND_*; spelled out here because slot_store.gd preloads this file)
@@ -28,17 +29,17 @@ const PAGE_CONVENIENCE := "Convenience"
 const PAGE_CHEATS := "Cheats"
 const PAGE_MYGAME := "My game"
 const CHEAT_PHRASE := "enable cheat mode"
-# Options that only FireRed and LeafGreen can offer: on any other game the row is shown, selectable and explained,
-# and the game receives its default. The Lua client ignores them there too (lib/screen.lua mixed_ok), so a value that arrives by
-# profile or by a host does nothing half-way.
-const FRLG_ONLY: Array = ["siblings"]
-# Hacks where mixed siblings work, so the row is not limited there
-const SIBLINGS_OK: Array = ["rr41"]
-const PAIR_ONLY: Array = ["soul_link"] # Needs two players, so the player's own slot (alone) does not offer it
+# Needs two players, so the player's own slot (alone) does not offer it
+# (one entry per line with a trailing comma: the string extractor takes a two-element array for a value and its label)
+const PAIR_ONLY: Array = [
+	"soul_link",
+	"cage_match",
+]
 # The pair's rules that do nothing in the player's own slot (no room, no partner); each reader is gated on a room, a partner or
 # a pair battle. They are hidden in slot 2 under one page note (WHY alone/partner_rules).
 const ALONE_HIDDEN: Array = ["exp_p1", "exp_p2", "exp_pair", "per_player", "prize_split", "money_loss", "wild_pairs", "together_tiles", "leash_tiles", "leash_shape",
-	"story_follow", "free_mode", "seen", "wipe", "mono_p2", "species_clause", "dialogue", "answer_conflict", "trades", "capture", "legendaries", "ai_plus"]
+	"story_follow", "free_mode", "seen", "wipe", "mono_p2", "species_clause", "dialogue", "answer_conflict", "trades", "capture", "legendaries", "ai_plus",
+	"second_catch", "leader_tm_late"]
 # Values that exist on one game only, "<id>=<value>" -> its scope: elsewhere the row does not list them and they go out as the default.
 # Fairy is a type of Radical Red alone among the games offered
 const VALUE_SCOPES := {"mono_p1=fairy": "rr41", "mono_p2=fairy": "rr41"}
@@ -55,16 +56,17 @@ const WHY_SCOPES: Array = ["emerald", "frlg", "frlg_game", "rr41", "alone", "and
 # strings are popup texts, so portal/lang.mjs (CONSTS) translates the whole table. A difficulty value (ai_level ...) is added here as
 # data (the ladders): the screen reads it with no code change.
 const WHY := {
-	"emerald/siblings": "Not available on this game yet: it needs graphics and save data that only FireRed and LeafGreen have. Each player keeps the character they chose.",
 	"frlg/both_bikes": "This game has only one kind of bike, so there is no second bike to give.",
 	"rr41/wild_level": "This game keeps its wild Pokémon in its own way, which the mod cannot change yet. Wild levels stay as the game sets them.",
 	"rr41/wild_scaled": "This game keeps its wild Pokémon in its own way, which the mod cannot change yet. Wild levels stay as the game sets them.",
+	"rr41/leader_tm_late=true": "In this game, only while you are both connected.",
 	"rr41/trade_evo": "This game keeps its evolutions in its own way, which the mod cannot change yet. Evolutions work as the game sets them.",
 	"rr41/hm_forget": "This game rewrote how moves are forgotten, so the mod cannot change it. The game's own rule applies.",
 	"rr41/tm_reusable": "This game rewrote how TMs are used, so the mod cannot change it. The game's own rule applies.",
 	"rr41/own_autorun": "This game rewrote how the player runs, so the mod cannot change it. Use the game's own running.",
 	"rr41/own_skin": "This game has characters of its own, so the mod leaves their colors as they are.",
 	"rr41/own_clothes": "This game has characters of its own, so the mod leaves their clothes as they are.",
+	"rr41/own_hair": "This game has characters of its own, so the mod leaves their hair as it is.",
 	"rr41/safari_balls": "This game rewrote the Safari Zone, so the mod cannot change its balls or steps.",
 	"rr41/safari_steps": "This game rewrote the Safari Zone, so the mod cannot change its balls or steps.",
 	"rr41/candy_cap": "This game rewrote how Rare Candies work, so the mod cannot make them stop at the level cap.",
@@ -82,6 +84,7 @@ const WHY := {
 	"rr41/rnd_tms": "The mod does not know yet how Radical Red stores which Pokémon can learn each TM. TM compatibility stays as the game sets it.",
 	"rr41/randomizer_profiles": "Randomizer profiles change the mod's randomizer, not the game's own: they apply only while \"The mod's randomizer instead of the game's\" is on.",
 	"alone/soul_link": "Not available when playing alone: it links two players, so it works only in the pair's game.",
+	"alone/cage_match": "Not available when playing alone: the two players fight each other, so it works only in the pair's game.",
 	"alone/partner_rules": "Rules about your partner are not shown: you play this game alone.",
 	"android/obs": "OBS controls are on the computer version only.",
 	# the opponent levels each game really has. A level the study did not find is
@@ -118,7 +121,10 @@ const CHEAT_WARNING := "Are you really going to enable cheat mode? This save wil
 # UI size: how big the portal's screens are on a PC. Not a game rule and not in the catalog: it
 # is personal to this device (the [portal] ui_size key of the cfg, like the language), live, and it multiplies the scale of
 # ui_scale.gd: the PC rule, and the handheld rule too (one unit = 1 dp x this, in steps of 0.5 px). [id, factor].
-const UI_SIZES: Array = [["small", 0.75], ["normal", 1.0], ["large", 1.5]]
+const UI_SIZES: Array = [["small", 0.75], ["normal", 1.0], ["large", 1.5], ["xlarge", 2.0]]
+# "Extra large" is for a big PC screen (a 1440p or 4K monitor), where twice the size still shows everything: it is offered only
+# where it draws bigger than Large, and where the player already holds it. It is nobody's default.
+const UI_SIZE_XLARGE := "xlarge"
 const UI_SIZE_DEFAULT := "small" # A PC window starts at Small (a cfg that stored "normal" keeps it)
 const UI_SIZE_HANDHELD_DEFAULT := "normal" # A phone or tablet starts at Normal: Small put body text at 12.6 dp and buttons at 44 dp, under what Android and iOS ask for (48 dp, 14 sp)
 const UI_SIZE_TV_DEFAULT := "large"
@@ -126,6 +132,7 @@ const UI_SIZE_TV_DEFAULT := "large"
 # Every value stored before it was written by Settings > UI size alone (nothing else writes the key), so it is the player's own pick and is
 # kept, a Small included; a cfg with no value follows the new default. From the marker on, "no value" means "the default of this device".
 const UI_SIZE_MARK := "ui_size_v2"
+const SIBLINGS_MARK := "siblings_v2" # in portal.cfg [portal] and in each slot sidecar
 
 
 ## The size a device starts at when the player never picked one: Normal on a phone or tablet, and on a console-like PC (a Steam Deck, a
@@ -142,6 +149,18 @@ static func migrate_ui_size(cfg: ConfigFile) -> bool:
 	if cfg.has_section_key("portal", UI_SIZE_MARK):
 		return false
 	cfg.set_value("portal", UI_SIZE_MARK, true)
+	return true
+
+
+## Builds before the siblings default became "mixed" stored "same" in every section, chosen or not: it is dropped once, so the new
+## default rules; a choice made afterwards stays (slot_store.gd does the same to the slot records). True when the marker was written now.
+static func migrate_siblings(cfg: ConfigFile) -> bool:
+	if cfg.has_section_key("portal", SIBLINGS_MARK):
+		return false
+	for sec in [SECTION, SECTION_ALONE]:
+		if str(cfg.get_value(sec, "siblings", "")) == "same":
+			cfg.erase_section_key(sec, "siblings")
+	cfg.set_value("portal", SIBLINGS_MARK, true)
 	return true
 
 
@@ -170,8 +189,25 @@ static func default_of(id: String) -> Variant:
 	return null
 
 
+## True where "Extra large" draws bigger than "Large": a PC screen with the room for it (ui_scale.gd never shows less than 1366x768 units)
+static func ui_size_xlarge_shows() -> bool:
+	if UIScale.is_handheld():
+		return false
+	var px := UIScale.screen_px()
+	var density := UIScale.desktop_density_now()
+	return UIScale.desktop_px_per_unit(px, density, 2.0) > UIScale.desktop_px_per_unit(px, density, 1.5)
+
+
+## The sizes a player is offered on this device, out of UI_SIZES
+static func ui_sizes(cfg: ConfigFile) -> Array:
+	var extra := ui_size(cfg) == UI_SIZE_XLARGE or ui_size_xlarge_shows()
+	return UI_SIZES.filter(func(e): return e[0] != UI_SIZE_XLARGE or extra)
+
+
 static func ui_size_label(id: String) -> String:
 	match id:
+		"xlarge":
+			return Lang.t("Extra large")
 		"normal":
 			return Lang.t("Normal")
 		"large":
@@ -211,17 +247,19 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "capture", "owner": "slot", "page": PAGE_COMMON, "section": "C", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "free",
 		"label": "Capture with two wild Pokémon", "desc": "Which wild Pokémon a thrown Ball can target while two are standing.",
 		"values": [["free", "Free: either player throws at either wild Pokémon"], ["one", "4th-generation rule: no throw while two are standing"]]},
+	{"id": "second_catch", "owner": "slot", "page": PAGE_COMMON, "section": "C", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "Second catch",
+		"label": "Second catch", "desc": "When one player catches a wild Pokémon and the other one still stands, the other player meets it alone right after."},
 	{"id": "exp", "owner": "slot", "page": PAGE_COMMON, "section": "D", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "original",
 		"label": "Experience", "desc": "How the experience of a pair battle is shared.",
 		"values": [["original", "Original: split among the participants, as in the original game"], ["half", "Half: 50/50 between players, then among each one's participants"]]},
 	{"id": "legendaries", "owner": "slot", "page": PAGE_COMMON, "section": "F", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "each",
 		"label": "Unique legendaries", "desc": "Whether each player can catch their own copy of a unique legendary.",
 		"values": [["each", "Each player can catch their own"], ["thrower", "Only the thrower; the encounter closes for both"]]},
-	{"id": "siblings", "owner": "slot", "page": PAGE_COMMON, "section": "A", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "same", "name": "Siblings",
-		"label": "Player 2's gender (FireRed and LeafGreen)", "desc": "Whether Player 2 keeps the gender they choose in the intro or takes Player 1's. Player 1 decides.",
-		"values": [["same", "Same (default): Player 2 takes Player 1's gender"], ["mixed", "Mixed: each keeps the gender they choose"]]},
+	{"id": "siblings", "owner": "slot", "page": PAGE_COMMON, "section": "A", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "mixed", "name": "Siblings",
+		"label": "Player 2's gender", "desc": "Whether each player is the boy or girl they choose in the intro, or Player 2 takes Player 1's gender. Player 1 decides.",
+		"values": [["mixed", "Each their own (default): each keeps the one they choose"], ["same", "Same: Player 2 takes Player 1's gender"]]},
 	{"id": "free_mode", "owner": "slot", "page": PAGE_COMMON, "section": "A", "kind": "choice", "group": "root", "live": true, "default": false, "shared": true, "name": "Story",
-		"label": "Story together or individual", "desc": "Whether the story waits for both players. It does not mark the save.",
+		"label": "Story together or individual", "desc": "Whether the story waits for both players. It does not mark the save. After playing Individual, talk to your partner in the game and pick Reunite before going back to Together.",
 		"values": [[false, "Together (default): the story needs both players"], [true, "Individual: the story does not wait for the partner; each plays it on their own"]]},
 	{"id": "dialogue", "owner": "slot", "page": PAGE_COMMON, "section": "A", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "both", "name": "Dialogue",
 		"label": "Text boxes of a shared scene", "desc": "Who has to press A for a shared text box to go on.",
@@ -333,13 +371,15 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Use HMs from the bag", "desc": "Cut, Surf, Strength, Rock Smash, Waterfall and Dive work with the HM in the bag; badges still needed. Fly and Flash still need a Pokémon that knows them."},
 	{"id": "both_bikes", "owner": "slot", "page": PAGE_COMMON, "section": "F", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "Both bikes",
 		"label": "Both bikes at once", "desc": "A player with one bike gets the other too."},
+	{"id": "leader_tm_late", "owner": "slot", "page": PAGE_COMMON, "section": "F", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "Leader TMs reach both",
+		"label": "Leader TMs reach both", "desc": "A Gym Leader's TM also goes to a friend who was somewhere else or joined later. TMs missed before you turn this on are not given back."},
 	{"id": "trades", "owner": "slot", "page": PAGE_COMMON, "section": "F", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "both", "name": "Trades",
 		"label": "Trades with the partner", "desc": "What talking to the partner offers.",
 		"values": [["both", "Pokémon and items"], ["items", "Items only"], ["pokemon", "Pokémon only"], ["off", "Off"]]},
 	{"id": "held_restore", "owner": "slot", "page": PAGE_COMMON, "section": "F", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "Held items back",
 		"label": "Held items come back after a battle", "desc": "A berry or another held item used up in a battle is back on its Pokémon afterwards."},
 	{"id": "national_dex", "owner": "slot", "page": PAGE_COMMON, "section": "G", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "National Pokédex",
-		"label": "National Pokédex from the start", "desc": "Turned off before the Hall of Fame, the Pokédex goes back to the region's own."},
+		"label": "National Pokédex from the start", "desc": "Turned off before the Hall of Fame, the Pokédex goes back to the region's own. The randomizer turns it on by itself."},
 	{"id": "final_duel", "owner": "slot", "page": PAGE_COMMON, "section": "K", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": true, "name": "Final Duel",
 		"label": "Final Duel between the two champions", "desc": "Two champions in their home town can invite each other to a duel."},
 	{"id": "final_duel_first_double", "owner": "slot", "page": PAGE_COMMON, "section": "K", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": true, "name": "First duel a double",
@@ -411,7 +451,10 @@ const CATALOG: Array[Dictionary] = [
 		"values": [["game", "As in the game"], ["light", "Light tone"], ["tan", "Tan tone"], ["brown", "Brown tone"], ["dark", "Dark tone"]], "icons": "skin"},
 	{"id": "own_clothes", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "choice", "group": "rules", "live": true, "default": "game", "name": "Clothes color",
 		"label": "Clothes color", "desc": "The color of your character's clothes, on the map and in battle. Your partner sees it too, if their Tetherwalk has this setting. In a game for three, choose a different one each to tell yourselves apart.",
-		"values": [["game", "As in the game"], ["red", "Red"], ["blue", "Blue"], ["green", "Green"], ["yellow", "Yellow"], ["purple", "Purple"]], "icons": "clothes"},
+		"values": [["game", "As in the game"], ["red", "Red"], ["blue", "Blue"], ["green", "Green"], ["yellow", "Yellow"], ["purple", "Purple"], ["orange", "Orange"], ["pink", "Pink"], ["teal", "Teal"]], "icons": "clothes"},
+	{"id": "own_hair", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "choice", "group": "rules", "live": true, "default": "game", "name": "Hair color",
+		"label": "Hair color", "desc": "The hair of May and Leaf, on the map and in battle. Brendan's and Red's stays as it is. Your partner sees it too, if their Tetherwalk has this setting.",
+		"values": [["game", "As in the game"], ["black", "Black hair"], ["blond", "Blond hair"], ["red", "Red hair"], ["blue", "Blue hair"], ["silver", "Silver hair"]], "icons": "hair"},
 	{"id": "own_autorun", "owner": "portal", "page": PAGE_MYGAME, "section": "N", "kind": "bool", "group": "rules", "live": true, "default": false, "name": "Auto-run",
 		"label": "Auto-run", "desc": "With the Running Shoes you run without holding B; hold B to walk."},
 	{"id": "own_indoors", "owner": "portal", "page": PAGE_MYGAME, "section": "N", "kind": "choice", "group": "rules", "live": true, "default": "original", "name": "Indoors",
@@ -421,6 +464,11 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Renew Repel from the bag", "desc": "A Repel about to run out is renewed with another of the same kind."},
 	{"id": "own_watchable", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "bool", "group": "rules", "live": true, "default": true, "name": "Watchable battles",
 		"label": "Let my partner watch my battles", "desc": "When you battle alone, your partner can open a panel that follows it (the two Pokémon on the field and the battle text). Off: they are told you would rather not."},
+	{"id": "own_screen", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "bool", "group": "rules", "live": true, "default": false, "name": "Screen sharing",
+		"label": "Let my partner see my screen", "desc": "While you battle alone, your partner can see your game screen live if they choose to watch you; they can take a screenshot of it. The picture goes through the room server without end-to-end encryption, so whoever runs that server could see it. You are told and can stop it. Turn it on while your partner is in your game: it stays on for that partner only. It needs Watchable battles on."},
+	# Read by the app itself (group "app"): it goes out as coop.own_language, not in the rules or the options table
+	{"id": "own_language", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "bool", "group": "app", "live": true, "default": false, "travels": false, "name": "Each player in their own language", "experimental": "own_language",
+		"label": "Each player in their own language", "desc": "For two or three players of the same game, FireRed or LeafGreen, in different languages: each game shows its own texts, each of you turns your own pages and the game waits at the end of a message. Watching a battle shows no battle text. Turn it on on every device. Off: everyone needs the same language."},
 	{"id": "own_achievements", "owner": "portal", "page": PAGE_MYGAME, "section": "M", "kind": "bool", "group": "rules", "live": false, "default": true, "name": "Achievements",
 		"label": "Record achievements", "desc": "The achievements you unlock are kept on this device."},
 	{"id": "egg_hatch", "owner": "slot", "page": PAGE_COMMON, "section": "I", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 100,
@@ -475,6 +523,10 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "lives_badge", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "number", "group": "rules", "live": true, "shared": true, "default": 0,
 		"min": 0, "max": 5, "step": 1, "unit": " lives", "zero": "None", "name": "Lives per badge",
 		"label": "Lives gained per badge", "desc": "With lives on: the lives each badge gives."},
+	{"id": "no_held_items", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "No held items",
+		"label": "No held items", "desc": "No Pokémon holds an item: what one holds goes back to your bag. Mail stays."},
+	{"id": "cage_match", "owner": "slot", "page": PAGE_COMMON, "section": "J", "kind": "bool", "group": "rules", "live": true, "shared": true, "default": false, "name": "Cage match",
+		"label": "Cage match", "desc": "After each gym badge you two fight, one Pokémon each at level 50, if you both say yes. The loser's Pokémon is gone for good (includes permadeath). Two players only. If one of you goes back to an earlier save, that badge may give no second battle."},
 	# The randomizer (lua/lib/randomizer.lua): fixed once the game has started
 	{"id": "rnd_wild", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Random wild Pokémon",
 		"label": "Random wild Pokémon", "desc": "Each species of a route becomes another. Similar: one with about the same base stats. Scaled: one that suits the route's level, so the choice widens along the game. Fixed once the game has started.",
@@ -568,7 +620,7 @@ const CATALOG: Array[Dictionary] = [
 		"label": "Random shops", "desc": "What each Poké Mart sells. Key items are never sold.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
 	{"id": "rnd_ours", "owner": "slot", "page": PAGE_COMMON, "section": "L", "kind": "choice", "group": "rules", "live": true, "shared": true, "default": "off", "name": "Our randomizer",
-		"label": "The mod's randomizer instead of the game's", "desc": "This game has a randomizer of its own: use the mod's instead (one at a time).",
+		"label": "The mod's randomizer instead of the game's", "desc": "This game has a randomizer of its own: use the mod's instead (one at a time). Choose before your first Pokémon: a game already started keeps the randomizer it has.",
 		"values": [["off", "Off (original)"], ["on", "On"]]},
 	# The hack's own configuration (rr41; lua/lib/rules.lua). `custom`: the slot editor draws
 	# these three in its own card (settings_screen.gd _hack_card), not as rows. hack_mode's values are completed from hack_cfg.gd in _init.
@@ -596,6 +648,7 @@ const CATALOG: Array[Dictionary] = [
 
 var catalog: Array[Dictionary] = []  # CATALOG, plus whatever add_entry put there (the checks add test options)
 var values: Dictionary = {}      # id -> value
+var screen_for := ""             # whom the player's screen is shared with, as the relay names a partner ("" = nobody: a newcomer finds it off)
 var unavailable: Dictionary = {} # id -> reason: shown, switched off (the selected game cannot offer it yet); set from the ROM's record
 var lacks: Array = []           # ids the selected ROM cannot offer (its record's `lacks`, lua/data/roms.lua): sent as their default; shown and explained when WHY has a reason
 var rom_file := ""              # the selected original ROM and its species_offsets.gd id: the species pickers read the names there
@@ -759,23 +812,6 @@ func level_gets(id: String, v: Variant) -> Variant:
 	return v
 
 
-## The unavailable options for a game: code is its header game code ("" when no game is selected: nothing is unavailable), hack a
-## ROM hack's patched image, hack_id its record id. FireRed and LeafGreen (BPR*, BPG*; not a hack) offer everything; any other game
-## gets FRLG_ONLY, except a hack in SIBLINGS_OK. The value is the English reason (WHY), "" -> the emerald text.
-static func unavailable_for(code: String, hack: bool, hack_id := "") -> Dictionary:
-	var out := {}
-	if code == "":
-		return out
-	var frlg := (code.begins_with("BPR") or code.begins_with("BPG")) and not hack
-	if not frlg:
-		for id in FRLG_ONLY:
-			if hack and SIBLINGS_OK.has(hack_id) and id == "siblings":
-				continue
-			var t := why_text(scope_of(code, hack_id if hack else ""), id)
-			out[id] = t if t != "" else WHY["emerald/siblings"]
-	return out
-
-
 # A row that cannot work without a code site its record lacks goes with that site: "Rare Candies up to the level cap"
 # needs the cap site (candy_cap), which Radical Red lacks; without it the candies would level past the cap
 const NEEDS := {"candies": "candy_cap"}
@@ -786,9 +822,9 @@ func on_hack() -> bool:
 	return not scopes.is_empty() and not ["emerald", "frlg", "frlg_game"].has(scopes[0])
 
 
-## BetaScope.hides_option for the selected game: the release hides the mod's own randomizer on a ROM hack only
+## BetaScope.hides_option for the selected game: the release hides the mod's own randomizer on a ROM hack it is not offered on
 func hides(id: String) -> bool:
-	return BetaScope.hides_option(id, on_hack())
+	return BetaScope.hides_option(id, on_hack(), scopes[0] if on_hack() else "")
 
 
 ## An option this game cannot offer: its record lacks it, or lacks the site it needs. It is sent as its default; whether the screen
@@ -967,9 +1003,25 @@ func load_personal(cfg: ConfigFile) -> void:
 			continue
 		var v: Variant = cfg.get_value(SECTION_PERSONAL, e.id) if cfg.has_section_key(SECTION_PERSONAL, e.id) else cfg.get_value(SECTION, e.id, e.default)
 		values[e.id] = _clean(e, v)
+	screen_for = clean_whom(cfg.get_value(SECTION_PERSONAL, SCREEN_FOR, ""))
+
+
+## The relay's name for a partner (16 hex digits), "?" for one it could not name; "" for anything else
+static func clean_whom(v: Variant) -> String:
+	return v if v is String and (v == "?" or (v.length() == 16 and v.is_valid_hex_number())) else ""
+
+
+## The game says whom the screen is shared with ("" = nobody). True when it is news to be saved
+func note_screen_for(v: Variant) -> bool:
+	var whom := clean_whom(v)
+	if values.get("own_screen") != true or whom == screen_for:
+		return false
+	screen_for = whom
+	return true
 
 
 func save_personal(cfg: ConfigFile) -> void:
+	cfg.set_value(SECTION_PERSONAL, SCREEN_FOR, screen_for)
 	for id in portal_ids():
 		cfg.set_value(SECTION_PERSONAL, id, values[id])
 
@@ -1356,6 +1408,8 @@ func activate_cheats(now: String) -> void:
 
 
 func set_value(id: String, v: Variant, now: String) -> void:
+	if id == "own_screen" and values.get(id) != v:
+		screen_for = "" # chosen anew: for the partner who is there now (the game says who)
 	values[id] = v
 	if id == "rnd_seed":
 		seed_random = v == 0 # a typed seed is the player's own; 0 is "random from the room" (slot_store.gd reset puts it back)

@@ -1112,7 +1112,7 @@ func ui_size_setting() -> void:
 	ok("ui_size_unknown_is_default", Settings.ui_size(cfg) == "small")
 	Settings.set_ui_size(cfg, "huge")
 	ok("ui_size_set_unknown_is_default", Settings.ui_size(cfg) == "small")
-	ok("ui_size_values_in_order", Settings.UI_SIZES.map(func(e): return e[0]) == ["small", "normal", "large"] and Settings.UI_SIZES[1][1] == 1.0)
+	ok("ui_size_values_in_order", Settings.UI_SIZES.map(func(e): return e[0]) == ["small", "normal", "large", "xlarge"] and Settings.UI_SIZES[1][1] == 1.0)
 	# the row on the settings screen changes the window's scale at once and is kept
 	var main = load("res://main.tscn").instantiate()
 	root.add_child(main)

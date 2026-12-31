@@ -8,6 +8,7 @@ local solo = require("lib.solo")
 local tweaks = require("lib.tweaks")
 local aiplus_play = require("lib.aiplus_play")
 local cfru_unstall = require("lib.cfru_unstall")
+local sound_guard = require("lib.sound_guard")
 local tune = require("lib.tune")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
@@ -30,7 +31,15 @@ function Coop:_scene_tick(speech)
   local sc = self.screen
   sc.mode, sc.host = r.dialogue == "both" and "both" or "either", self.is_host
   sc.conflict = r.answer_conflict == "host" and "host" or "agree" -- what two different menu answers do
-  sc.mixed = r.siblings == "mixed" and screen.mixed_ok() -- each keeps the gender they chose (FireRed, LeafGreen)
+  sc.mixed = r.siblings == "mixed" and screen.mixed_ok() -- each keeps the gender they chose
+  local theirs = {} -- the partners' genders, from their positions (screen.lua _keys_mixed)
+  if self.trio then
+    for _, s in ipairs(self:_trio_present()) do
+      local pr = self.peers[s]
+      if s ~= self.seat and pr and pr.remote then theirs[#theirs + 1] = pr.remote.gender end
+    end
+  elseif self.remote then theirs[1] = self.remote.gender end
+  sc.peer_genders = theirs
   sc.who = self:_partner_name() -- for the join's wait text (story.wait_partner)
   -- the "both" rounds wait for every seat here (none in a duo, also after a trio room)
   if self.trio then sc.need, sc.seat = self:_trio_present(), self.seat else sc.need, sc.seat = nil, nil end
@@ -52,13 +61,14 @@ function Coop:_scene_tick(speech)
   else
     sc.shared = self.scene ~= nil and self.scene.state == "shared" -- the script that runs is a shared scene
   end
+  sc:set_languages(self.two_languages == true) -- also on the new object a restored checkpoint makes
   local shared, last = sc.ran_shared, sc.last
   local out, note = sc:scene_tick(self.frame, together)
   if out then self:send(out) end
   if sc.ended and self:_partner_ok() then self:send({ t = "te" }) end -- our shared scene ended (screen.lua on_te)
   -- A shared box left behind while the partner was away: its press never reaches them, so sharing is over for the rest of this
   -- script. They hear it once they are back ("te"), else each game would wait at a different box for the other's press.
-  if shared and not ok and last and not (last.own or last.private) and sc.passed[last.key] then self.split, self.split_te = true, true end
+  if shared and not ok and last and not (last.own or last.private or last.apart) and sc.passed[last.key] then self.split, self.split_te = true, true end
   if self.split_te and ok then self:send({ t = "te" }); self.split_te = nil end
   if self.split and not sc.was_running then self.split = nil end
   if note then self:notify(note) end
@@ -213,6 +223,12 @@ function Coop:_tune_knobs_tick()
     self.knobs_play:frame(want)
     if not want and not self.knobs_play:active() then self.knobs_play = nil end
   end
+end
+
+--- Guard against the freeze of Radical Red's sound engine (lib/sound_guard.lua), on every frame of a running game.
+function Coop:_sound_tick()
+  if self.sound_guard == nil then self.sound_guard = sound_guard.new(self.env.mem, K, self.env) or false end
+  if self.sound_guard then self.sound_guard:frame() end
 end
 
 --- Guard against the Toxic Debris soft-lock of Radical Red (lib/cfru_unstall.lua) in any battle, Extreme+ or not. Only built in a

@@ -13,6 +13,9 @@ local follow = require("lib.follow")
 local peers = require("lib.peers")
 local leash = require("lib.leash")
 local again = require("lib.again")
+local policy = require("lib.flagpolicy")
+local title = require("lib.title")
+local puzzle = require("lib.coop.puzzle")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
 local say, M, Coop, int, FACE = C.say, C.M, C.Coop, C.int, C.FACE
@@ -93,6 +96,21 @@ function Coop:_partner_seen(pos)
   return math.abs(dx) <= invite.VIEW_X and dy >= -invite.VIEW_UP and dy <= invite.VIEW_DOWN
 end
 
+--- Does story warp d (follow.story_warp) take this player toward r, who is on another map: into r's map, or into one with a door to it?
+---@param pos table this player's position
+---@param d table
+---@param r table the other player's position
+---@return boolean
+function Coop:_reaches(pos, d, r)
+  if r.group == pos.group and r.map == pos.map then return false end
+  if d.g == r.group and d.m == r.map then return true end
+  local mem = self.env.mem
+  -- Through the map, but not when its arrival writes the story, which no wait can hold back (a scene on the same map does not stop
+  -- that script).
+  return not d.quiet and follow.leads(mem, d.g, d.m, r.group, r.map)
+    and not follow.arrival_write(mem, follow.header(mem, d.g, d.m), self:_var_reader(), self:_flag_reader())
+end
+
 -- The keys a story warp ahead takes off the game's read, and that warp's story. Together in "auto": while the partner is not on
 -- the screen. Together in "ask": until the partner accepted that moment. Not together (together mode): always (a trigger tile is
 -- the stub's own block). Story scripts are the stub's (lock-step).
@@ -108,11 +126,13 @@ function Coop:_moment_keys(pos)
   local mask, moment = 0, nil
   -- walking toward the partner is never held: a story warp into the map the partner is on (another map) always opens, so the
   -- one behind can catch up whatever else went wrong (a lost "sf", a drop and rejoin). Only going on without them is held.
+  -- So is one into a map with a door to the partner's: that scene waits there for both (Coop:_frame_stopped), and with it held on
+  -- both sides neither could reach the other (the S.S. Anne's pier: one aboard, the other back in the city after a lost battle).
+  -- Not a quiet arrival: its script would change the story with one of them there.
   local r = self.remote
-  local away = r and (r.group ~= pos.group or r.map ~= pos.map)
   local function toward(d) -- a trio: the map of either other seat
     if self.trio then return self:_trio_toward(pos, d) end
-    return away and d.g == r.group and d.m == r.map
+    return r and self:_reaches(pos, d, r)
   end
   -- a duo stopped twice: the partner waits at a story moment on another map (their invitation is in), so neither would ever
   -- reach the other. An arrival with no scene opens (a lost battle sent one home from Route 103, the other at Oldale's exit).
@@ -178,8 +198,14 @@ end
 -- The other players the leash ties this one to: { key, remote } (a duo's partner as key 0, a trio's present seats); none when the
 -- leash is off or nobody is here
 function Coop:_leash_list()
+  if (self:_rules().leash_tiles or 0) <= 0 then return {} end
+  return self:_others()
+end
+
+-- The other players in the room, whatever the leash says: { seat, record } each, as above
+function Coop:_others()
   local list = {}
-  if (self:_rules().leash_tiles or 0) <= 0 or not self:_partner_ok() then return list end
+  if not self:_partner_ok() then return list end
   if self.trio and self.peers and self.seat then
     for _, s in ipairs(peers.present(self.peers, self.seat, true)) do list[#list + 1] = { s, self.peers[s].remote } end
   else
@@ -233,12 +259,13 @@ function Coop:_leash_track(pos)
   self.leash_at = { group = pos.group, map = pos.map, x = pos.x, y = pos.y } -- where a map change is measured from (_leash_map_pull)
 end
 
---- The status line's leash (coop_main.lua): nil while off or alone; n = leash_tiles, far = stretched for a while (the Menu's button)
+--- The status line's leash (coop_main.lua): nil while off or alone; n = leash_tiles, far = stretched for a while, or shut in with the
+--- story put back under "ask" (_put_back_tick), the leash off too: the Menu's button
 ---@return table? { n = integer, far = boolean? }
 function Coop:leash_view()
   local n = self:_rules().leash_tiles or 0
-  if n <= 0 or not self:_partner_ok() then return nil end
-  return { n = n, far = self.leash_far or nil }
+  if n <= 0 and not self.shut_in or not self:_partner_ok() then return nil end
+  return { n = n, far = self.leash_far or self.shut_in ~= nil or nil }
 end
 
 -- The name of the other player a leash key stands for
@@ -308,10 +335,13 @@ end
 function Coop:_follow_tick(pos)
   local mem = self.env.mem
   local lock, status = mem.read8(A.sLockFieldControls), mem.read8(A.sGlobalScriptContextStatus)
+  -- our own hold of a warp's fade (_stub_gate) is no crossing: the lock rose, but not because this player stepped onto a warp
+  if self.fade_at and mem.read32(A.gFieldCallback) ~= 0 then lock = 0 end
   if self.scene and self.scene.state == "shared" then self.shared_at = self.frame end
   local here = self.at_map
   if not here or here.g ~= pos.group or here.m ~= pos.map then
-    self.at_map, self.calm, self.loaded_at = { g = pos.group, m = pos.map }, { x = pos.x, y = pos.y }, nil
+    -- ours: a warp of ours brought them here, to the partner
+    self.at_map, self.calm, self.loaded_at = { g = pos.group, m = pos.map, ours = self.follow ~= nil }, { x = pos.x, y = pos.y }, nil
     self.lift = nil
     if here then self:_arrive(pos, here) end
   end
@@ -375,6 +405,7 @@ function Coop:_follow_tick(pos)
     self.keys_hit = false
     if moment then self:_moment_hit(pos, moment, why) end
   end
+  self:_put_back_tick(pos)
 end
 
 --- The notice of a stop by the together rule. A missing partner whose place has a name other than this player's is named with it
@@ -559,7 +590,8 @@ function Coop:_on_back_answer(msg)
   local dw, ew = self:_warp_bytes(sb1)
   local b = w.back
   self.wait = nil
-  self.follow_in = { g0 = w.g, m0 = w.m, g = b.g, m = b.m, w = 0xFF, x = b.x, y = b.y, dw = dw, ew = ew, lh = true, go = true }
+  self.follow_in = { g0 = w.g, m0 = w.m, g = b.g, m = b.m, w = 0xFF, x = b.x, y = b.y, dw = dw, ew = ew, lh = true, go = true,
+    own = true } -- to this player's own tile: their own pieces too
   self.env.log(string.format("leash: going back to %d:%d (%d,%d)", b.g, b.m, b.x, b.y))
 end
 
@@ -599,21 +631,26 @@ end
 --- "Go to my partner" (the in-game Menu, coop.go_partner): a warp to the partner's tile, for one-way terrain the leash cannot undo
 --- (a ledge jumped, an ice puzzle) or a partner left behind a door. With the leash on only; a trio: the first other player who is
 --- apart or beyond N. It runs as a followed crossing (warp only), once this game is free. false and the reason when it cannot.
+--- Shut in with the story put back (_put_back_tick, under "ask"): with the leash off too, to a player who is outside.
 ---@return boolean ok
 ---@return string? why it cannot
 function Coop:go_partner()
   local n = self:_rules().leash_tiles or 0
   local pos = self.save:overworld() and self.save:position()
   local why
-  if n <= 0 then why = "the leash is off"
+  local shut = self.shut_in and pos and self:_put_back_maps(pos)
+  local on, on_seat
+  if self.shut_in and pos and not shut then on, on_seat = self:_left_behind(pos) end
+  if n <= 0 and not (shut or on) then why = "the leash is off"
   elseif not self:_partner_ok() then why = "no partner in the room"
   elseif self.follow or self.lead or self.wait or self.follow_in then why = "already on the way"
   elseif not pos or not self.save:sb1() then why = "not in the overworld" end
-  local r
-  if not why then
-    for _, e in ipairs(self:_leash_list()) do
+  local r, seat = on, on_seat
+  if not why and not on then
+    for _, e in ipairs(shut and self:_others() or self:_leash_list()) do
       local o = e[2]
-      if o and not r then r = o end
+      if o and shut and o.group == pos.group and shut[o.map] then o = nil end -- shut in as well
+      if o and not r then r, seat = o, e[1] end
       if o then
         local dx, dy = self.geo:rel(pos, o)
         local far = not dx
@@ -621,7 +658,7 @@ function Coop:go_partner()
           local mode = self:_leash_mode()
           far = mode and leash.farthest(pos, { { x = pos.x + dx, y = pos.y + dy } }, mode) > 0 or not mode and math.max(math.abs(dx), math.abs(dy)) > n
         end
-        if far then r = o; break end
+        if far then r, seat = o, e[1]; break end
       end
     end
     if not r then why = "the partner's position is not known" end
@@ -637,11 +674,141 @@ function Coop:go_partner()
     self:notify(say(note, self:_partner_name()))
     return false, why
   end
+  if shut then self:_drop_request() end
+  self:_go_to(pos, r, seat)
+  return true
+end
+
+-- A warp of this game alone to the tile the partner r is on (the follow's own, with no walk and no story)
+function Coop:_go_to(pos, r, seat)
   local dw, ew = self:_warp_bytes(self.save:sb1())
   self.follow_in = { g0 = pos.group, m0 = pos.map, g = r.group, m = r.map, w = 0xFF, x = r.x, y = r.y, dw = dw, ew = ew,
-    lh = true, go = true }
+    lh = true, go = true, seat = seat }
   self.env.log(string.format("go to my partner: to %d:%d (%d,%d)", r.group, r.map, r.x, r.y))
-  return true
+end
+
+-- ---- inside, with the story put back to its start ------------------------------------------------------------------------
+-- A whole party can faint in one player's game only (a pair battle won by the partner's Pokemon): that player wakes at the heal
+-- place and the other stays where they were. In a League the game's own whiteout also puts the League back to its start, and
+-- that is the story of both: the one inside is behind rooms that shut, and those ahead have no scene for them. They are brought
+-- out to the partner, and the League starts over with both. Read from where everyone is and what the story says
+-- (follow.put_back), with no mark kept: a restart of either game, or a pair caught this way in an older build, changes nothing.
+-- Under "ask" nobody is moved without a word: the Menu offers "Go to my partner" instead (self.shut_in, leash_view).
+M.PUT_BACK_STEADY = 90 -- frames everything has held still: a story change of the partner's may still be on its way
+M.PUT_BACK_AGAIN = 900 -- frames before another try, when the way there was refused (their puzzle pieces are not known)
+
+-- Whether the way out is offered in the Menu
+function Coop:_shut_in(on)
+  if (on ~= nil) == (self.shut_in ~= nil) then return end
+  self.shut_in, self.leash_rev = on, self.leash_rev + 1
+end
+
+--- The rooms closed in with this player, whose partner is outside: the story was put back behind them, or it was already finished. A pair
+--- that saved together in there and won the title later, one of them alone, is taken back to that save by the joint-save rule while
+--- the other goes on from the title: the story var is past its start, and the rooms ahead wait for two.
+---@param pos table this player's position
+---@return table? maps follow.put_back's
+function Coop:_put_back_maps(pos)
+  local mem, var = self.env.mem, self:_var_reader()
+  local maps = follow.put_back(mem, pos.group, pos.map, var)
+  if maps or self.save:flag(policy.named.FLAG_SYS_GAME_CLEAR) ~= 1 then return maps end
+  return follow.put_back_later(mem, pos.group, pos.map, var)
+end
+
+--- The partner further into the same League, when this player stands in a room of it that the story is past and nothing there lets them on:
+--- a save made outside after a white-out with the line down, then the partner's story taken in. The first room has no scene for
+--- them any more and shuts on them where they came in. The story is the partner's, so they are taken to them.
+---@param pos table this player's position
+---@return table? r the partner's position
+---@return integer? seat
+function Coop:_left_behind(pos)
+  local mem, l = self.env.mem, title.LEAGUES[K.SB1_FLAGS]
+  local h
+  for _, e in ipairs(self:_others()) do
+    local r = e[2]
+    if r and r.group == pos.group and r.map ~= pos.map and not title.in_hall(l, r)
+      and follow.row_behind(mem, pos.group, pos.map, r.map, self:_var_reader()) then
+      h = h or follow.header(mem, pos.group, pos.map)
+      return follow.boxed(mem, h, pos.x, pos.y) and r or nil, e[1]
+    end
+  end
+end
+
+-- This room's own scene, due again since the story was put back, waits for the partner's game: withdrawn, or its request holds the warp
+function Coop:_drop_request()
+  if not self.ls_out then return end
+  self:send({ t = "zx", s = self.ls_out.s })
+  self.ls_out = nil
+end
+
+--- Every frame in the overworld, after the rest of the follow's tick
+---@param pos table this player's position
+function Coop:_put_back_tick(pos)
+  local out
+  local o = self.shut_in -- a menu or a script in between leaves the offer as it is
+  if o and (o.g ~= pos.group or o.m ~= pos.map or not self:_lockstep() or self:_rules().story_follow ~= "ask") then self:_shut_in(nil) end
+  if self:_lockstep() and not (self.follow or self.lead or self.wait or self.follow_in)
+    and not (self.ls_in and self.ls_in.state) and self:_free_for_pair(false, true) and self.save:sb1() then
+    for _, e in ipairs(self:_others()) do
+      local r = e[2]
+      if r and (r.group ~= pos.group or r.map ~= pos.map) then out = out or {}; out[#out + 1] = e end
+    end
+  end
+  if not out then self.put_back = nil return end
+  local at = pos.group << 8 | pos.map
+  for _, e in ipairs(out) do at = at << 16 | e[2].group << 8 | e[2].map end
+  local t = self.put_back
+  if not t or t.at ~= at then
+    self.put_back = { at = at, look = self.frame + M.PUT_BACK_STEADY }
+    return
+  end
+  if self.frame < t.look then return end
+  t.look = self.frame + M.PUT_BACK_STEADY
+  local maps = self:_put_back_maps(pos)
+  if not maps then
+    local r, seat = self:_left_behind(pos)
+    if not r then return self:_shut_in(nil) end
+    if self:_rules().story_follow == "ask" then return self:_shut_in({ g = pos.group, m = pos.map }) end
+    t.look = self.frame + M.PUT_BACK_AGAIN
+    self.env.log(string.format("shut in %d:%d with the story past it: taken to the partner", pos.group, pos.map))
+    return self:_go_to(pos, r, seat)
+  end
+  for _, e in ipairs(out) do
+    local r = e[2]
+    if r.group ~= pos.group or not maps[r.map] then
+      t.look = self.frame + M.PUT_BACK_AGAIN
+      -- the Hall of Fame, whose own scene (it ends the story) is still to come: only the last battle won leads here, that scene has no
+      -- partner to wait for, and the way out would take the win away. Not for one whom a warp of ours took to the partner here
+      local here, on = self.at_map, nil
+      if not here.ours and not here.alone then
+        local var = self:_var_reader()
+        on = follow.frame_entry(self.env.mem, follow.header(self.env.mem, pos.group, pos.map), var)
+        on = on and follow.rom(on) and follow.story_write(self.env.mem, on, var, self:_flag_reader(), true) and on or nil
+      end
+      if on then
+        self:_drop_request()
+        here.alone = true
+        if self.frame_wait then self.frame_wait.rest = nil end
+        self.env.log(string.format("the story was put back, but this scene is already won: 0x%08X plays here alone", on))
+        return
+      end
+      if self:_rules().story_follow == "ask" then
+        t.look = self.frame + M.PUT_BACK_STEADY -- the offer goes soon after the story moves on
+        return self:_shut_in({ g = pos.group, m = pos.map })
+      end
+      self:_drop_request()
+      self.env.log(string.format("the story was put back to before %d:%d: brought out to the partner", pos.group, pos.map))
+      return self:_go_to(pos, r, e[1])
+    end
+  end
+end
+
+--- Is this the room of a scene already won, that plays with no partner (_put_back_tick)? Until the player leaves the map.
+---@param pos table this player's position
+---@return boolean
+function Coop:_won_alone(pos)
+  local here = self.at_map
+  return here ~= nil and here.alone == true and here.g == pos.group and here.m == pos.map
 end
 
 -- This game arrived on a new map. The one who crossed first waits here, held, until the partner arrives; a story start here
@@ -776,12 +943,14 @@ function Coop:_on_follow_no(msg, from)
   self:notify(say("note.cant_follow", self:_partner_name()))
 end
 
+M.FOLLOW_SIZE = 64 -- bytes of the mailbox's FOLLOW area
+
 -- The script that takes this game to the partner's warp: a walk to the tile the partner crossed from (applymovement, facing the
 -- way they faced) and the same warp, written into the mailbox (FOLLOW). Only the warp when there is no walk within PATH_MAX.
 -- applymovement OBJ_EVENT_ID_PLAYER, moves; waitmovement 0; warp g m w x y; end; moves: walk..., face, step_end
 function Coop:_follow_script(pos, d)
   local mem = self.env.mem
-  local warp, dirs = follow.warp_script(d), nil
+  local warp, dirs = (d.pieces or "") .. follow.warp_script(d), nil
   if d.fx and d.fy and FACE[d.fd] then
     local blocked = {}
     for _, o in ipairs(self:_objects()) do blocked[o.x .. "," .. o.y] = true end
@@ -789,6 +958,7 @@ function Coop:_follow_script(pos, d)
   end
   local base = mailbox.ADDR + mailbox.OFF.FOLLOW
   local bytes = warp
+  if dirs and #dirs + 12 + #warp > M.FOLLOW_SIZE then dirs = nil end -- the walk goes, the pieces stay
   if dirs then
     local moves = {}
     for _, dir in ipairs(dirs) do moves[#moves + 1] = partner.WALK[dir] end
@@ -828,6 +998,18 @@ function Coop:_follow_start(pos)
   elseif why then
     self:send({ t = "sf_no", g = d.g, m = d.m, why = why, to = self.trio and d.from or nil }) -- a trio: to the leader
     return nil
+  end
+  -- placed on the tile the partner is on (a warp to coordinates): with their pieces, or this player could be shut in there
+  d.pieces = nil
+  if d.w == 0xFF and not d.own then
+    local seat = self.trio and (d.seat or d.from) or nil
+    d.pieces = puzzle.take(self:_their_pieces(seat), d.g .. "." .. d.m, self:_flag_reader(), self:_var_reader())
+    if not d.pieces then
+      self.env.log("leash: the partner's puzzle pieces are not known, not placed there")
+      if d.go then self:notify(say("note.go_partner_cant", self:_partner_name()))
+      else self:send({ t = "sf_no", g = d.g, m = d.m, why = "pieces", to = self.trio and d.from or nil }) end
+      return nil
+    end
   end
   if not walk and d.fx then -- another map: only the warp
     local c = {}

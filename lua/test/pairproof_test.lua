@@ -383,6 +383,108 @@ function T.a_proof_is_worth_nothing_a_second_time()
   assert(mac ~= a:_pp_mac(k, "guest", p, nonce, 1), "another room")
 end
 
+-- The host's side of an answer: a stranger that names pair p answers the challenge with `forge(host, hostkv, nonce)` for a proof.
+-- It refuses nothing the host sends it, as a hostile app would
+local function answered(disks, p, forge)
+  local disk = memfs(disks[1])
+  local w = world(2)
+  w.app(1, disk, { known = { [p] = "Ana" } }); w.app(2, stranger(p))
+  w.c[2]._pp_refuses = function() return false end
+  local hostkv, forged
+  function w.forge(msg)
+    if msg.t ~= "kv" then return end
+    if type(msg.h) == "table" then hostkv = msg
+    elseif msg.r and not forged then
+      forged = true
+      msg.r, msg.h = "ok", forge(w.c[1], hostkv, { g = hostkv.n, h = hostkv.q })
+    end
+  end
+  local was = print_of(disk, p)
+  w.meet()
+  w.frames(Coop.CP_RETRY + 60)
+  assert(forged and hostkv.p == p, "the host asked for the proof of the pair and got the answer")
+  return w, disk, was
+end
+
+-- A proof counts only when it is the one of this pair, seat, pair of numbers and room, made with the pair's secret, by the guest
+function T.a_forged_answer_gets_nothing_of_the_pair()
+  local disks, p = friends(2)
+  local key = entry(disks[1], p).keys[1]
+  local function mac(k, role, pair, nonce, seat) return function(host) return host:_pp_mac(k, role, pair, nonce, seat) end end
+  local cases = {
+    { "random bytes", function() return sha.hex("no proof at all") end },
+    { "another secret", function(host, _, n) return mac(("ab"):rep(32), "guest", p, n, 1)(host) end },
+    { "another pair", function(host, _, n) return mac(key, "guest", p == "00000000" and "00000001" or "00000000", n, 1)(host) end },
+    { "another seat", function(host, _, n) return mac(key, "guest", p, n, 2)(host) end },
+    { "another number of the guest", function(host, _, n) return mac(key, "guest", p, { g = ("1"):rep(64), h = n.h }, 1)(host) end },
+    { "another number of the host", function(host, _, n) return mac(key, "guest", p, { g = n.g, h = ("2"):rep(64) }, 1)(host) end },
+    { "another room", function(host, _, n)
+      local room = host.room
+      host.room = "OTHER"
+      local h = mac(key, "guest", p, n, 1)(host)
+      host.room = room
+      return h
+    end },
+    { "the host's own proof sent back", function(_, hostkv) return hostkv.h[1] end },
+  }
+  for _, case in ipairs(cases) do
+    local w, disk, was = answered(disks, p, case[2])
+    local what = "accepted: " .. case[1]
+    assert(not w.c[1]:_pp_trusted(p, 1) and w.c[1].cp_pair ~= p, what)
+    for _, m in ipairs(w.sent) do
+      if m.t == "kp" or m.t == "kq" or m.t == "kn" or m.t == "kk" then
+        local bf = m.bf -- the way back: the older pairs both name, which takes both players' yes (lib/coop/pairback.lua)
+        m.bf = nil
+        assert(not json.encode(m):find(p, 1, true), what .. ", " .. m.t)
+        m.bf = bf
+      end
+    end
+    assert(print_of(disk, p) == was, what .. ", the pair's saves changed")
+  end
+  -- the same way of answering with everything right is taken: what was refused above was refused for what it says
+  local w = answered(disks, p, function(host, _, n) return mac(key, "guest", p, n, 1)(host) end)
+  assert(w.c[1]:_pp_trusted(p, 1) and w.c[1].cp_pair == p, "the right proof")
+end
+
+-- What was shown of one pair says nothing of another: a host that is a new partner asks for things of the guest's pair with a friend
+function T.a_host_of_another_pair_gets_nothing_of_the_friends()
+  local disks, p = friends(2)
+  local was, id = print_of(disks[2], p), entry(disks[2], p).auto[1].id
+  local w = world(2)
+  w.app(1, memfs()); w.app(2, disks[2])
+  w.meet()
+  w.frames(Coop.CP_RETRY + 60)
+  local q, bad = w.c[1].cp_pair, w.c[1]
+  assert(q ~= p and w.c[2].cp_pair == q and w.c[2]:_pp_trusted(q), "a pair of their own")
+  F.set_var(w.env[2], VAR, 7)
+  for _, m in ipairs({ { t = "kn", id = id, s = 6 }, { t = "kq", id = p .. "-10", s = 5, label = "auto" },
+    { t = "kg", id = p .. "-10", s = 5, ok = true }, { t = "kk", p = p, k = ("cd"):rep(32) }, { t = "kp", p = p, ids = { id } } }) do
+    bad:send(bad:_with_ident(m))
+    w.frames(30)
+    assert(print_of(disks[2], p) == was, "the friend's pair changed by a " .. m.t)
+    assert(w.c[2].cp_pair == q and F.var(w.env[2], VAR) == 7, "this game went to the friend's by a " .. m.t)
+  end
+end
+
+-- The same seen by the host: a new partner that has its own pair names the host's pair with a friend afterwards
+function T.a_guest_of_another_pair_that_names_the_friends_later_is_asked_for_the_proof()
+  local disks, p = friends(2)
+  local was = print_of(disks[1], p)
+  local named = {}
+  for _, a in ipairs(entry(disks[1], p).auto) do named[#named + 1] = a.id end
+  local w = world(2)
+  w.app(1, disks[1]); w.app(2, memfs())
+  w.meet()
+  w.frames(Coop.CP_RETRY + 60)
+  local host, bad = w.c[1], w.c[2]
+  local q = host.cp_pair
+  assert(q ~= p and host:_pp_trusted(q, 1), "a pair of their own")
+  bad:send(bad:_with_ident({ t = "kl", p = { [p] = named }, q = ("3"):rep(64) })) -- no "v": as on a link that was shown already
+  w.frames(Coop.CP_RETRY + 60)
+  assert(not host:_pp_trusted(p, 1) and host.cp_pair ~= p and not host:saves_view().together, "the friend's pair without the proof")
+  assert(print_of(disks[1], p) == was)
+end
+
 -- ---- pairs of before the secrets -----------------------------------------------------------------------------------------
 
 local function legacy()
@@ -833,6 +935,42 @@ function T.the_last_of_three_to_update_keeps_the_saves_of_the_three()
       assert(day == 1 or asked == 0, "asked once, late " .. late .. ": " .. asked)
     end
   end
+end
+
+-- Every guest has to have shown the proof, not the first one alone: the third comes in and its hello has not arrived yet
+function T.the_third_seat_counts_before_it_has_said_hello()
+  local disks, p = friends(3)
+  local w = world(3)
+  w.app(1, disks[1]); w.app(2, disks[2]); w.app(3, stranger(p))
+  w.meet(2)
+  w.frames(Coop.CP_RETRY + 60)
+  local host = w.c[1]
+  assert(host.cp_pair == p and host:_pp_proved(), "the two friends")
+  local was = print_of(disks[1], p)
+  function w.lose(msg) return msg.t == "kl" end
+  w.enter(3)
+  w.sent = {}
+  host:_cp_due("start")
+  w.frames(Coop.CP_RETRY * 2)
+  assert(not host:_pp_waiting() and host:_pp_trusted(p, 1) and not host:_pp_trusted(p, 2), "the second guest has shown nothing")
+  assert(not host:_pp_proved() and not host:saves_view().together and not host:cp_save(1), "not the three of the pair")
+  for _, m in ipairs(w.sent) do assert(m.t ~= "kq", "no save of the pair is asked for") end
+  assert(print_of(disks[1], p) == was)
+end
+
+-- A guest that says again it has not seen the proof is asked again, and until it answers nothing of the pair is saved or loaded
+function T.nothing_is_saved_while_an_answer_is_waited_for()
+  local _, p, w = friends(3)
+  local host, two = w.c[1], w.c[2]
+  function w.lose(msg) return msg.t == "kv" and msg.r ~= nil end -- its answer is on the way
+  two.pp.g = nil
+  two:_cp_hello()
+  w.frames(10)
+  assert(host:_pp_waiting() and host.cp_pair == p and host:_pp_trusted(p, 1) and host:_pp_trusted(p, 2), "only the wait is left")
+  assert(not host:_pp_proved() and not host:saves_view().together and not host:cp_save(1), "not while it waits")
+  w.lose = nil
+  w.frames(Coop.PP_RETRY + 60)
+  assert(not host:_pp_waiting() and host:_pp_proved() and host:saves_view().together, "and again once it answered")
 end
 
 -- ---- the way back to the saves of before (lib/coop/pairback.lua) ---------------------------------------------------------

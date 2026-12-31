@@ -20,6 +20,7 @@ signal add_rom # The "Add a ROM..." notice button: the lobby goes to its picker
 signal play(server: String, room: String) # room "" creates a room, Portal.ANY_ROOM joins the host's only room
 signal two_here # the partner is on this PC: the window is split and the game starts (two_players.gd)
 
+const GameLanguage := preload("res://game_language.gd")
 const AndroidPlugin := preload("res://android_plugin.gd")
 const CodeCover := preload("res://code_cover.gd")
 const Portal := preload("res://portal.gd")
@@ -120,6 +121,8 @@ var host_info := {} # {game, name}: what the join QR says about this game and it
 var reserve_room: Callable # main.gd's: -> String, a room held on this device's relay for the partner ("" = none could be made)
 var release_room: Callable # main.gd's: (code) frees that room again when the host leaves without starting
 var looker_of: Callable # main.gd's: (code) -> {name} of who looked at that room a moment ago, {} when nobody did
+var own_of: Callable # main.gd's: () -> bool, Each player in their own language is on; the join QR says it
+var language_pick: Callable # main.gd's: (info, have: Array) -> GameLanguage.join_copy's answer, for a Continue on another language's copy
 var room_key_of: Callable # main.gd's: (code) -> the join secret of that room on this device's relay ("" = none); the join QR carries it
 var room_code := "" # the room this host screen holds
 var _started := false # the game was started with that room: it is not to be released
@@ -519,7 +522,7 @@ static func prefill(links: Variant, gateway: String, last_server: String) -> Str
 	if g != "":
 		return "%s:%d" % [g, Portal.LOCAL_PORT]
 	var last := Portal.parse_server(last_server)
-	return last_server.strip_edges() if not last.has("error") and (Portal.is_private_ipv4(str(last.host)) or Portal.is_virtual_ipv4(str(last.host))) else ""
+	return last_server.strip_edges() if not last.has("error") and (Portal.is_private_ipv4(str(last.host)) or Portal.is_virtual_ipv4(str(last.host)) or Portal.is_unique_local_ipv6(str(last.host))) else ""
 
 
 # The plugin's Wi-Fi networks (LocalHotspot.wifi_links: a JSON array), null when it has no such call or its answer is not one
@@ -679,7 +682,7 @@ func _poll_still() -> void:
 
 # What the code search heard: into that game
 func _take_found() -> void:
-	var info := JoinGame.found("%s:%d" % [_find.found, _find.found_port], _code, _find.found_key, _find.found_pair, _find.found_name, _find.found_game, "", _find.found_gname, _find.found_find)
+	var info := JoinGame.found(Portal.join_address(_find.found, _find.found_port), _code, _find.found_key, _find.found_pair, _find.found_name, _find.found_game, "", _find.found_gname, _find.found_find, _find.found_own)
 	searching = false
 	_stop_finding()
 	_proceed(info)
@@ -699,7 +702,7 @@ func _found(at: String, port: int) -> void:
 	CrashLog.note("local game", "found the host on this Wi-Fi at %s (was %s)" % [at, _look_host.host if _look_host.host != "" else "none"])
 	_look_host.host = at
 	_look_host.port = port
-	_pair.server = "%s:%d" % [at, port]
+	_pair.server = Portal.join_address(at, port)
 	_probe = null # a look at the old address may still be running
 	_next_probe_ms = 0
 	_last_look = {}
@@ -714,7 +717,7 @@ func _take_key(at: String, port: int) -> void:
 	_look_host.key = _find.found_key
 	_pair.key = _find.found_key
 	_play_room = Portal.with_key(str(_look_host.room), _find.found_key)
-	_pair.server = "%s:%d" % [at, port]
+	_pair.server = Portal.join_address(at, port)
 	_probe = null
 	_next_probe_ms = 0
 	_last_look = {}
@@ -1122,7 +1125,7 @@ class Probe extends RefCounted:
 	var result := {} # empty while the look is running
 
 	func _init(host: String, port: int, room: String, timeout_ms: int, guest := "") -> void:
-		target = "%s:%d" % [host, port]
+		target = Portal.join_address(host, port)
 		var msg := {"t": "look", "room": room} # takes no seat: the host's game hears of nobody until the real join
 		if guest != "":
 			msg["name"] = guest # the host's relay keeps it for its slot
@@ -1166,7 +1169,7 @@ class Probe extends RefCounted:
 			peer.disconnect_from_host()
 
 	func _unreachable() -> Dictionary:
-		var host := target.get_slice(":", 0)
+		var host := str(Portal.parse_server(target).get("host", ""))
 		if host.begins_with(HOTSPOT_NET):
 			return {"state": "unreachable", "why": Lang.t("Looking for the host at %s. Check that this device is on the Wi-Fi of the other phone.") % target}
 		if Portal.far_address(host, IP.get_local_interfaces()):
@@ -1248,6 +1251,8 @@ func _search_code(code: String) -> void:
 			join_status.text = str(far.error)
 			return
 		_far_host = str(far.host) if str(far.host).is_valid_ip_address() else IP.resolve_hostname(str(far.host), IP.TYPE_IPV4)
+		if _far_host == "": # a name that has only an IPv6 address
+			_far_host = IP.resolve_hostname(str(far.host), IP.TYPE_IPV6)
 		if _far_host == "":
 			var bad := str(far.host)
 			cover.text(join_status, func(c: RefCounted) -> String: return Lang.t("%s is not a usable address. Copy it from the other device's screen.") % c.mask(bad))
@@ -1344,10 +1349,18 @@ func _proceed(info: Dictionary) -> void:
 	if continue_guest:
 		var game := str(info.get("game", ""))
 		var other_pair := JoinGame.clean_pair(str(info.get("pair", ""))) != "" and JoinGame.clean_pair(str(continue_plan.get("pair", ""))) != "" and JoinGame.clean_pair(str(info.pair)) != JoinGame.clean_pair(str(continue_plan.pair))
-		if other_pair or (game != "" and str(continue_plan.get("game", "")) != "" and game != str(continue_plan.game)):
+		var mismatch := game != "" and str(continue_plan.get("game", "")) != "" and game != str(continue_plan.game)
+		var pick := {}
+		if mismatch and not other_pair and language_pick.is_valid(): # Each player in their own language: this save file's copy may do
+			pick = language_pick.call(info, [str(continue_plan.game)])
+			if pick.has("sha1"):
+				info["game"] = str(pick.sha1)
+				mismatch = false
+		if other_pair or mismatch:
 			join_status.text = ""
 			wait_title.text = Lang.t("This code is for another game")
-			fail.show_steps([Lang.t("Ask your partner to show the code of the game you are continuing."), Lang.t("Scan the code of the game you are continuing.")])
+			var why := GameLanguage.why_text(str(pick.get("why", "")))
+			fail.show_steps([why] if why != "" else [Lang.t("Ask your partner to show the code of the game you are continuing."), Lang.t("Scan the code of the game you are continuing.")])
 			wait_dots.hide()
 			look_again.text = Lang.t("Try again")
 			look_again.show()
@@ -1356,6 +1369,8 @@ func _proceed(info: Dictionary) -> void:
 			main_box.hide()
 			_reach_first_button()
 			return
+		if game != "" and str(continue_plan.get("game", "")) != "":
+			info["card"] = true # the card's own copy: main.gd never chooses another
 		if str(continue_plan.get("partner", "")) != "":
 			info["name"] = str(continue_plan.partner) # the partner as this save file keeps it, so an older save is still matched by it
 		if str(info.get("pair", "")) == "":
@@ -1537,7 +1552,7 @@ func _on_hotspot_started(ssid: String, password: String) -> void:
 # What the host phone shows under its QR code. addrs: Portal.lan_addresses(), the hotspot's first; a phone that kept its home Wi-Fi
 # also has that one's, and a partner on the same home Wi-Fi joins there with nothing to type (the waiting screen finds the host).
 static func hotspot_lines(ssid: String, password: String, addrs: PackedStringArray) -> Array:
-	var server := "%s:%d" % [addrs[0] if addrs.size() else "?", Portal.own_port]
+	var server := Portal.join_address(addrs[0] if addrs.size() else "?", Portal.own_port)
 	# one numbered list: the other ways of a step are part of its line, not lines indented under it
 	var lines := [
 		Lang.t("1. The other player scans this code with the camera (Android or iPhone) to join this phone's Wi-Fi.") + " "
@@ -1548,7 +1563,7 @@ static func hotspot_lines(ssid: String, password: String, addrs: PackedStringArr
 	if addrs.size() > 1:
 		var home: PackedStringArray = []
 		for a in addrs.slice(1):
-			home.append("%s:%d" % [a, Portal.own_port])
+			home.append(Portal.join_address(a, Portal.own_port))
 		lines[1] += " " + (Lang.t("   Already on the same home Wi-Fi as this phone? Join with a code finds this game by its room code (address: %s).") % " / ".join(home)).strip_edges()
 	return lines
 

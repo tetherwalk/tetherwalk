@@ -24,12 +24,14 @@ export const title = 'FireRed lab: both pick at once in the field, the first to 
 export const LAB = PLACE.lab;
 const BOUND = 2400; // frames a whole pick may take (both played, the park released): 40 s; beyond it the wait is endless
 
+// the addresses of this emulator's game: its own where it runs another language (Duo.start romB)
+const at = (e) => e.syms?.A ?? A;
 export async function clearFlag(e, id) {
-  const p = await e.r32(A.gSaveBlock1Ptr);
+  const p = await e.r32(at(e).gSaveBlock1Ptr);
   const a = p + K.SB1_FLAGS + (id >> 3);
   await e.w8(a, (await e.r8(a)) & ~(1 << (id & 7)));
 }
-export const free = async (e) => (await inOverworld(e)) && (await e.r8(A.sGlobalScriptContextStatus)) === 2 && (await e.r8(A.sLockFieldControls)) === 0;
+export const free = async (e) => (await inOverworld(e)) && (await e.r8(at(e).sGlobalScriptContextStatus)) === 2 && (await e.r8(at(e).sLockFieldControls)) === 0;
 const lua = (e, x) => e.lua(`return tostring(${x})`);
 // the ball whose yes/no is open in this game ("nil" = none), and the stub's refusal byte
 export const confirming = (e) => lua(e, '(coop.client:_field_confirm())');
@@ -37,8 +39,8 @@ export const refusal = (e) => lua(e, 'coop.client.box:u8("PICK_REFUSE")').then(N
 // any script yes/no open (the nickname's, after the pick)
 const YESNO = sym('Task_HandleYesNoInput'); // FireRed's Task_YesNoMenu_HandleInput (pinned)
 export async function yesno(e) {
-  const b = await e.rr(A.gTasks, 16 * 0x28);
-  for (let i = 0; i < 16; i++) if ((b.readUInt32LE(i * 0x28) & ~1) === (YESNO & ~1) && b[i * 0x28 + 4]) return true;
+  const b = await e.rr(at(e).gTasks, 16 * 0x28), task = e.syms ? e.syms.sym('Task_HandleYesNoInput') : YESNO;
+  for (let i = 0; i < 16; i++) if ((b.readUInt32LE(i * 0x28) & ~1) === (task & ~1) && b[i * 0x28 + 4]) return true;
   return false;
 }
 const labVar = (e) => varGet(e, LAB.scene);
@@ -104,8 +106,8 @@ export async function toBall(d, e, i, side = 'below') {
 // a game's script state, for a failure's detail
 export async function st(e) {
   const h = (v) => '0x' + (v >>> 0).toString(16);
-  return `free ${await free(e)} status ${await e.r8(A.sGlobalScriptContextStatus)} lock ${await e.r8(A.sLockFieldControls)} ` +
-    `cb2 ${h(await e.r32(A.gMain + 4))} ptr ${h(await e.r32(A.sGlobalScriptContext + 8))} yes/no ${await yesno(e)}`;
+  return `free ${await free(e)} status ${await e.r8(at(e).sGlobalScriptContextStatus)} lock ${await e.r8(at(e).sLockFieldControls)} ` +
+    `cb2 ${h(await e.r32(at(e).gMain + 4))} ptr ${h(await e.r32(at(e).sGlobalScriptContext + 8))} yes/no ${await yesno(e)}`;
 }
 // Waits until each [game, ball] has that ball's yes/no open. Oak's question has a page break (\p) before it, which waits for A:
 // a game whose yes/no is not open yet gets one A after 300 quiet frames (never while a yes/no is open: that A would be YES).
@@ -190,7 +192,7 @@ const marks = (d) => [d.A.logs.length, d.B.logs.length];
 // The shared starter. The host picks first, the guest waits in the native box, the rival
 // takes the third ball in both games; VAR_COOP_RIVAL (R+1) carries the line and the rival's 30 compares are rewritten in memory
 export const isThird = (e) => lua(e, 'require("data.symbols").picks[1].rival').then((v) => v === 'third');
-async function thirdChecks(t, d, ia, ib, label) {
+export async function thirdChecks(t, d, ia, ib, label) {
   const want = 3 - ia - ib, line = ((want + 1) % 3) + 1; // R+1 for the rival's ball
   const ra = await varGet(d.A, K.VAR_COOP_RIVAL - 0x4000), rb = await varGet(d.B, K.VAR_COOP_RIVAL - 0x4000);
   t.check(`${label}: the rival takes the third ball (${LAB.names[want]}) in both games: VAR_COOP_RIVAL ${line} in both`, ra === line && rb === line, `A ${ra}; B ${rb}`);
@@ -213,12 +215,12 @@ export async function hostGives(d) {
 const RIVAL_LID = 8;
 export async function rivalObjs(e) {
   const p = await pos(e);
-  const b = await e.rr(A.gObjectEvents, 16 * 0x24);
-  const at = (o) => ({ x: o.readInt16LE(0x10), y: o.readInt16LE(0x12), px: o.readInt16LE(0x14), py: o.readInt16LE(0x16), face: o[0x18] & 15 });
-  const me = at(b.subarray((await e.r8(A.gPlayerAvatar + 5)) * 0x24));
+  const b = await e.rr(at(e).gObjectEvents, 16 * 0x24);
+  const tiles = (o) => ({ x: o.readInt16LE(0x10), y: o.readInt16LE(0x12), px: o.readInt16LE(0x14), py: o.readInt16LE(0x16), face: o[0x18] & 15 });
+  const me = tiles(b.subarray((await e.r8(at(e).gPlayerAvatar + 5)) * 0x24));
   for (let i = 0; i < 16; i++) {
     const o = b.subarray(i * 0x24, (i + 1) * 0x24);
-    if ((o[0] & 1) && o[8] === RIVAL_LID && o[9] === p.map && o[10] === p.group) return { me, rv: at(o) };
+    if ((o[0] & 1) && o[8] === RIVAL_LID && o[9] === p.map && o[10] === p.group) return { me, rv: tiles(o) };
   }
   return { me, rv: null };
 }

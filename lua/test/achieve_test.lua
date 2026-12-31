@@ -237,8 +237,9 @@ local function cases(w)
     chal("chal_randomlocke", "randomlocke", { rnd = true })
     chal("chal_soul_link_random", "soul_link_random", { rnd = true, room = true })
     case("story_national_dex", { yes = function(x)
-        x.m.poke8(SB2 + K.SB2_DEX_MAGIC, K.NAT_MAGIC); x:var(K.NAT_VAR, K.NAT_VALUE); x:flag(K.NAT_FLAG)
-      end, no = function(x) x:flag(K.NAT_FLAG) end })
+        x.m.poke8(SB2 + K.SB2_DEX_MAGIC, K.NAT_MAGIC); x:var(K.NAT_VAR, K.NAT_VALUE); x:flag(K.NAT_FLAG); x:clear()
+      end, no = function(x)
+        x.m.poke8(SB2 + K.SB2_DEX_MAGIC, K.NAT_MAGIC); x:var(K.NAT_VAR, K.NAT_VALUE); x:flag(K.NAT_FLAG) end })
     case("story_hm_all", { yes = function(x) for i = K.ITEM_HM01, K.ITEM_HM08 do x:bag(i) end end,
       no = function(x) for i = K.ITEM_HM01, K.ITEM_HM08 - 1 do x:bag(i) end end })
   end
@@ -814,22 +815,33 @@ function T.a_pair_event_survives_the_partner_dropping_before_the_look()
   end)
 end
 
--- Every leader the game can put in a pair battle needs its bit; one with no pairing (Radical Red's Giovanni) counts once beaten
+-- Every one of the eight has a pairing, so each can be beaten as a pair and each needs its bit
 function T.the_eight_leaders_can_be_reached_in_every_game()
   each_family(function(rec, w)
     local prs, K = require("data.pairs"), w.K
-    local bits, alone = 0, {}
-    for n = 1, 8 do
-      local id = K["GYM_LEADER_" .. n]
-      if prs[id] then bits = bits | 1 << (n - 1) else alone[#alone + 1] = id end
-    end
-    assert(#alone == (rec.fam == "rr41" and 1 or 0), rec.fam .. ": leaders without a pairing " .. #alone)
-    w:ledger({ leaders = bits })
+    for n = 1, 8 do assert(prs[K["GYM_LEADER_" .. n]], rec.fam .. ": leader " .. n .. " has no pairing") end
+    w:ledger({ leaders = 0x7F })
     w:tick({ room = true })
-    assert((w:has("coop_all_leaders_pair") ~= nil) == (#alone == 0), rec.fam .. ": only when none is left")
-    for _, id in ipairs(alone) do w:flag(K.TRAINER_FLAGS_START + id) end
+    assert(not w:has("coop_all_leaders_pair"), rec.fam .. ": seven are not eight")
+    w:ledger({ leaders = 0xFF })
     w:tick({ room = true })
     assert(w:has("coop_all_leaders_pair"), rec.fam .. ": all eight")
+  end)
+end
+
+-- Radical Red saves from before the mod knew Clair: the pair beat her beside her other row (38), which left no eighth bit but
+-- marked both rows. That pair of marks counts as the eighth; her own mark alone does not
+function T.rr41_an_older_pair_win_against_clair_still_counts()
+  each_family(function(rec, w)
+    local K = w.K
+    if rec.fam ~= "rr41" then return assert(K.LEADER_8_OLD_MATE == nil, rec.fam .. ": no older pairing") end
+    w:ledger({ leaders = 0x7F })
+    w:flag(K.TRAINER_FLAGS_START + K.GYM_LEADER_8)
+    w:tick({ room = true })
+    assert(not w:has("coop_all_leaders_pair"), "beaten alone is not beaten as a pair")
+    w:flag(K.TRAINER_FLAGS_START + K.LEADER_8_OLD_MATE)
+    w:tick({ room = true })
+    assert(w:has("coop_all_leaders_pair"), "both marks of the old pair battle")
   end)
 end
 

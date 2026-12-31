@@ -952,6 +952,70 @@ function T.mixed_siblings_force_nothing_and_say_the_line_once_both_genders_are_k
   assert(note == string.format(S("intro.gender_host"), "Player 2"):gsub("\n", " "), note)
 end
 
+-- One game in a field script of a shared scene, its own gender `mine` in the save block, the partners' `theirs`
+local function field(mixed, mine, theirs, depth_from)
+  local mem = F.mem()
+  mem.write32(A.gSaveBlock2Ptr, 0x02024000); mem.write8(0x02024000 + 8, mine)
+  mem.write32(A.gMain + 4, A.CB2_Overworld)
+  mem.write8(A.ctx_status, 0); mem.write8(A.ctx, 1); mem.write8(A.ctx + 1, 1)
+  mem.write32(A.ctx + 8, 0x08160020); mem.write32(A.ctx + 0xC, depth_from or 0x08160080); mem.write32(A.ctx + 0x64, 0x08412345)
+  printer(mem, 2)
+  local s = screen.new(mem)
+  s.shared, s.mode, s.mixed, s.peer_genders = true, "either", mixed, theirs
+  return s, mem
+end
+local function key_of(s) s:scene_tick(1, true); return s.last.key end
+
+function T.two_players_of_one_gender_have_the_keys_of_the_same_rule()
+  for _, g in ipairs({ 0, 1 }) do
+    local same = key_of((field(false, g, { g })))
+    assert(key_of((field(true, g, { g }))) == same, same)
+    assert(key_of((field(true, g, {}))) == same, "nobody's gender known yet: as same")
+    assert(key_of((field(true, g, { g, g }))) == same, "three of one gender")
+  end
+end
+
+-- Different genders: the two games run other branches (another call stack and message) and still name the wait alike
+function T.two_genders_pair_on_both_sides()
+  local a, b = field(true, 0, { 1 }, 0x08160080), field(true, 1, { 0 }, 0x08160090)
+  local ka = key_of(a)
+  assert(ka == key_of(b) and ka == "8160020:box:0", ka)
+  -- three players: one differs from the other two, and every one of them keys as mixed
+  for _, c in ipairs({ { 0, { 0, 1 } }, { 0, { 1, 0 } }, { 1, { 0, 0 } } }) do
+    assert(key_of((field(true, c[1], c[2]))) == "8160020:box:0")
+  end
+end
+
+-- Learned as a script starts: a gender that arrives under a wait renames nothing, the next script has it
+function T.a_gender_learned_under_a_script_waits_for_the_next_one()
+  local s, mem = field(true, 0, {})
+  local first = key_of(s)
+  s.peer_genders = { 1 }
+  s:scene_tick(2, true)
+  assert(s.last.key == first, "no key changes under a wait")
+  mem.write8(A.ctx_status, 2); printer(mem, nil); s:scene_tick(3, true)
+  mem.write8(A.ctx_status, 0); printer(mem, 2); s:scene_tick(4, true)
+  assert(s.last.key:match("^8160020:box"), s.last.key)
+end
+
+-- A partner of an older version ("ts" without sg) keys every wait as mixed under the rule "mixed": so does this game with them
+function T.a_partner_of_an_older_version_is_keyed_its_way()
+  local romselect = require("lib.romselect")
+  local saved = romselect.current
+  romselect.current = { gameCode = "BPRE" }
+  local s = field(true, 0, { 0 })
+  s:on_ts("game", true, nil, true)
+  assert(key_of(s) == "8160020:box:0")
+  s = field(true, 0, { 0 })
+  s:on_ts("game", true, nil, true, true)
+  assert(key_of(s):match("^8160020%.8160080"), "a partner of this version")
+  romselect.current = { gameCode = "BPEE" } -- Emerald: older versions never keyed it so
+  s = field(true, 0, { 0 })
+  s:on_ts("game", true, nil, true)
+  assert(key_of(s):match("^8160020%.8160080"))
+  romselect.current = saved
+end
+
 function T.mixed_siblings_need_a_fire_red_or_leaf_green_record()
   local romselect = require("lib.romselect")
   local saved = romselect.current

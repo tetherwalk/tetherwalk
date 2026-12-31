@@ -489,12 +489,22 @@ static func rules_call(rules: Dictionary) -> String:
 	return "coop.client.pair.rules = %s" % to_lua(rules)
 
 
+## Whom the player's screen was shared with the last time (settings.gd `screen_for`), told after the rules: anybody else finds it switched off
+static func screen_for_call(whom: String) -> String:
+	return "if coop.client.screen_for then coop.client:screen_for(%s) end" % to_lua(whom)
+
+
 ## The adapter for the engine side of Convenience, Cheats and free mode. Contract the
 ## portal offers: it assigns the plain table coop.client.options = { convenience = {...}, cheats = {...}, free_mode = bool }
 ## (the keys of settings.gd's catalog; cheats = {} unless cheat mode was activated). The 6b engine reads that table when it
 ## is wired; until then nothing reads it and the catalog marks those settings "live = false" (shown disabled).
 static func options_call(options: Dictionary) -> String:
 	return "coop.client.options = %s" % to_lua(options)
+
+
+## Settings > My game > Each player in their own language: told before host or join, and at once when it changes (Coop:set_own_language)
+static func own_language_call(on: bool) -> String:
+	return "coop.own_language(%s)" % ("true" if on else "false")
 
 
 ## The honor checklist of the applied named challenge (profiles.gd) for the OBS feed (Coop:set_honor). Each line keeps only plain
@@ -842,6 +852,8 @@ static func network_name(iface: Dictionary, address: String) -> String:
 	return "VPN"
 
 
+## An interface's usable addresses, the hotspot's first. IPv6 only for a tunnel that gives no usable IPv4 one (a virtual network set
+## to IPv6 alone): a network that has both is offered by its IPv4 address, which is shorter to type.
 static func _addresses_in(ifaces: Array) -> PackedStringArray:
 	var first: PackedStringArray = []
 	var rest: PackedStringArray = []
@@ -851,10 +863,24 @@ static func _addresses_in(ifaces: Array) -> PackedStringArray:
 			continue
 		var hotspot := name.begins_with("ap") or name.begins_with("swlan") or name.begins_with("softap") or name == "wlan1"
 		var tunnel := _is_tunnel(iface)
-		for a: String in iface.get("addresses", []):
-			if (is_private_ipv4(a) or (tunnel and is_virtual_ipv4(a))) and not a in first and not a in rest:
+		var all: Array = iface.get("addresses", [])
+		var usable := all.filter(func(a: String) -> bool: return is_private_ipv4(a) or (tunnel and is_virtual_ipv4(a)))
+		if usable.is_empty() and tunnel:
+			usable = all.filter(is_unique_local_ipv6)
+		for a: String in usable:
+			if not a in first and not a in rest:
 				(first if hotspot else rest).append(a)
 	return first + rest
+
+
+## A private IPv6 address (fc00::/7), the range virtual networks give; never a link-local or a public one
+static func is_unique_local_ipv6(a: String) -> bool:
+	return RegEx.create_from_string("^[Ff][CcDd][0-9A-Fa-f]{2}:").search(a) != null
+
+
+## "host:port" as it is shown, kept and read back by parse_server: an IPv6 host goes in brackets
+static func join_address(host: String, port: int) -> String:
+	return ("[%s]:%d" if ":" in host else "%s:%d") % [host, port]
 
 
 ## A private IPv4 address (10/8, 172.16/12, 192.168/16)
@@ -872,7 +898,7 @@ static func is_virtual_ipv4(a: String) -> bool:
 ## A virtual range says so itself; a private address (ZeroTier, WireGuard) does when this device has a virtual network and the
 ## address is on none of its own /24s.
 static func far_address(host: String, ifaces: Array) -> bool:
-	if is_virtual_ipv4(host):
+	if is_virtual_ipv4(host) or is_unique_local_ipv6(host): # no home network is offered by IPv6, so such an address is a virtual one
 		return true
 	if not is_private_ipv4(host):
 		return false
@@ -941,7 +967,8 @@ static func far_fail(host: String, seen: String, ifaces: Array, pair := false, b
 			Lang.t("Update the app on this device too."), again]}
 	# no address here in the host's range: the program is off, or another VPN is on in its place
 	var range_start := host.get_slice(".", 0) + "."
-	if is_virtual_ipv4(host) and not nets.any(func(n: Dictionary) -> bool: return Array(n.addresses).any(func(a: String) -> bool: return a.begins_with(range_start))):
+	var missing := is_virtual_ipv4(host) and not nets.any(func(n: Dictionary) -> bool: return Array(n.addresses).any(func(a: String) -> bool: return a.begins_with(range_start)))
+	if missing or (is_unique_local_ipv6(host) and nets.is_empty()):
 		var off := [Lang.t("Turn on %s on this device.") % name, again]
 		if not nets.is_empty():
 			off.insert(0, Lang.t("Turn off any other VPN on this device, if one is on."))

@@ -12,7 +12,7 @@ import { writeState, readState, createStateWriter, ID_JUMP } from './restart.mjs
 import { isUid, memory, remember, forget, promote, release } from './deliveries.mjs';
 import { askPairKey, isKey, pairOfKey, pairRoom } from './pairkeys.mjs';
 import net from 'node:net';
-import { randomInt, randomBytes } from 'node:crypto';
+import { createHash, randomInt, randomBytes } from 'node:crypto';
 
 export const MAX_LINE = 65536; // longest accepted line, in characters
 export const IDLE_MS = 120_000; // a connection that sends nothing for this long is closed
@@ -22,15 +22,22 @@ export const PROTO = 4; // the protocol version a current client names in create
 const STRIKE_MEMORY_MS = 24 * 3600_000; // how long an address that was locked out keeps its count of lockouts
 const MAX_GUESS_ENTRIES = 100_000; // addresses remembered for wrong codes; past it the oldest is forgotten
 const CLOSED_PAIR_MS = 24 * 3600_000; // how long a pair whose room the operator closed cannot have it made again by its key
+const NO_PAIR = '0'.repeat(64); // in the mark of a closed room that had no pair key
 export const ROOM_TTL_MS = 24 * 3600_000; // how long a room with no connected seat is kept for its players to come back
 const LATER_MAX = 4; // secrets one guest's seat keeps for who took it with the room code after its first holder
 const newSecret = () => randomBytes(12).toString('hex');
-const RELAY_ONLY = new Set(['joined', 'error', 'promoted', 'peer_joined', 'peer_left', 'trio', 'voice_peer', 'viewing', 'pong', 'removed', 'ga', 'looked']); // never forwarded
+const RELAY_ONLY = new Set(['joined', 'error', 'promoted', 'peer_joined', 'peer_left', 'trio', 'voice_peer', 'viewing', 'viewers', 'pong', 'removed', 'ga', 'got', 'looked']); // never forwarded
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O or 1/I
 
 export const FRAME_MS = 66; // the viewer channel: at most about 15 frames a second from one publisher
 export const MAX_VIEWS = 24; // viewer connections of one room
+export const MAX_PRIVATE_VIEWS = 4; // of a private picture, apart from those: viewers of one room, and publishers
 export const MAX_FRAME = 48 * 1024; // and 48 KB a frame (the encoded line)
+const MAX_SIDE = 512; // no game's picture is larger, on either side (battle_codec.gd)
+const isFrame = (m) => [m.w, m.h].every((n) => Number.isInteger(n) && n >= 1 && n <= MAX_SIDE) && typeof m.z === 'string' && m.z.length <= 16
+  && typeof m.d === 'string' && (m.i === undefined || isCount(m.i));
+const isCount = (n) => Number.isInteger(n) && n >= 1 && n <= 0x7fffffff;
+const pidOf = (key) => createHash('sha256').update(`pid ${key}`).digest('hex').slice(0, 16); // a seat's secret, named without giving it away
 
 // Public-server limits; each one can be set by an environment variable in index.mjs (see server/README.md).
 // 0 turns a limit off. A loopback address (127.x, ::1) is exempt from the per-address limits unless exemptLoopback is false.
@@ -95,16 +102,21 @@ export function addressKey(addr) {
  * Any key of LIMITS can also be passed to override it (0 turns a limit off).
  * @returns {{server: import('node:net').Server, rooms: Map, stats: object, report: () => void}}
  */
-export function createServer({ codeLength = 4, minProto = 0, requireViewKey = false, maintenance = false, log = () => {}, maxRooms = MAX_ROOMS, idleMs = IDLE_MS, seatSilentMs = SEAT_SILENT_MS, maxLine = MAX_LINE, roomTtlMs = ROOM_TTL_MS, frameMs = FRAME_MS, voice = null, exemptLoopback = true, ...limitOpts } = {}) {
+export function createServer({ codeLength = 4, minProto = 0, requireViewKey = false, maintenance = false, log = () => {}, maxRooms = MAX_ROOMS, idleMs = IDLE_MS, seatSilentMs = SEAT_SILENT_MS, maxLine = MAX_LINE, roomTtlMs = ROOM_TTL_MS, frameMs = FRAME_MS, closedPairMs = CLOSED_PAIR_MS, voice = null, exemptLoopback = true, ...limitOpts } = {}) {
   const L = { ...LIMITS, ...Object.fromEntries(Object.entries(limitOpts).filter(([, v]) => v !== undefined)) };
   const conns = new Map(); // address -> open connections
   const guesses = new Map(); // address -> { n: wrong codes in the window, since, until: refused until, strikes: lockouts so far }
   const allGuesses = { n: 0, since: 0 }; // wrong codes of all addresses in the current window
-  const closedPairs = new Map(); // hash of a pair key whose room the operator closed -> until when `meet` refuses it
+  // The rooms the operator closed, as the state file keeps them: [hash of the pair key (NO_PAIR without one), until when, room code].
+  // `meet` refuses the pair until then. A file that holds a room beside its mark does not bring it back, and no other room gets the code
+  let marks = [];
+  const closedPair = (pair) => marks.some(([p, until]) => p === pair && until > Date.now());
+  const closedCode = (code) => marks.some((m) => m[2] === code);
   let closedToNew = !!maintenance;
   // long codes or a required view key mean a public server: a proxy on this machine would hand every player a loopback address
   if (exemptLoopback && (codeLength > 4 || requireViewKey)) log('warning: loopback addresses are exempt from the per-address limits; on a public server set EXEMPT_LOOPBACK=0 (required behind a local proxy)');
   let writer = null; // keeps the state file, once persist() is called
+  let stale = false; // the file read holds something that was not taken back: persist() writes it again
   const changed = (urgent) => writer?.touch(urgent);
   let open = 0; // connections held
   const addrOf = (sock) => addressKey(sock.remoteAddress);
@@ -166,7 +178,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     for (;;) {
       let c = '';
       for (let i = 0; i < codeLength; i++) c += ALPHABET[randomInt(ALPHABET.length)];
-      if (!rooms.has(c) && ![...rooms.values()].some((r) => r.invite === c)) return c;
+      if (!rooms.has(c) && !closedCode(c) && ![...rooms.values()].some((r) => r.invite === c)) return c;
     }
   }
 
@@ -174,7 +186,8 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
   function sweep() {
     const now = Date.now();
     for (const [code, r] of rooms) if (r.empty && now - r.empty > roomTtlMs) { rooms.delete(code); changed(); log('a room expired'); }
-    for (const [pair, until] of closedPairs) if (until <= now) closedPairs.delete(pair);
+    const left = marks.filter(([, until]) => until > now);
+    if (left.length < marks.length) { marks = left; changed(); }
     for (const [ip, g] of guesses) if (g.until <= now && now - g.since > L.badJoinsWindowMs && (!g.strikes || now - g.until > STRIKE_MEMORY_MS)) guesses.delete(ip);
   }
 
@@ -292,6 +305,10 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     trioNews(r, quit ? 'quit' : 'left', seat);
   }
 
+  // Who holds a seat, as told to the other one of a pair: made from the seat's secret (which it does not give away), so it is the same after a
+  // reconnection with that secret and another one for anybody else and in every other room. Only between two that have a secret.
+  const pid = (to, of) => (to.key && of?.key ? { pid: pidOf(of.key) } : {});
+
   // `peer`: what `joined` would say, that another seat of the room is taken. No name, seat number or secret goes with it
   const looked = (sock, r, seat) => send(sock, { t: 'looked', peer: occupied(r).some((i) => i !== seat) });
 
@@ -324,8 +341,8 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
       return trioNews(r, 'joined', seat);
     }
     const other = r.seats[1 - seat];
-    send(sock, { t: 'joined', room: code, host: seat === 0, peer: !!other, saved: Math.min(...r.saved), ...key });
-    if (other) send(other, { t: 'peer_joined' });
+    send(sock, { t: 'joined', room: code, host: seat === 0, peer: !!other, saved: Math.min(...r.saved), ...key, ...pid(sock, other) });
+    if (other) send(other, { t: 'peer_joined', ...pid(other, sock) });
   }
 
   const lockedOut = (sock) => {
@@ -436,6 +453,11 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
 
   // The viewer channel: `view {room, seat, pub?}` on a connection of its own, which takes no seat. It receives the `fr` frames of
   // `seat`'s screen; with pub:true it is the connection that publishes them (its `fr {w,h,z,d}` goes out with from: seat).
+  // `private: true` is the partner's screen in a room of two: only who sits in `seat` now publishes it and only who sits in the other seat
+  // now receives it, each shown by their secret, which is always asked for. The answer says `private` too: an app shares no screen without it.
+  // A publisher is for one partner, fixed as it opens: the one it names in `to` (their `pid`), else whoever sits there then.
+  // A publisher that is not private is told how many plain viewers its seat has, `viewers` in its `viewing` and `viewers {n}` at each change:
+  // while nobody watches it need not send. Frames it sends all the same are passed on as before.
   function startView(sock, msg) {
     if (sock.room || sock.view) return fail(sock, 'already_in_room', 'you are already in a room');
     sweep();
@@ -446,12 +468,30 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     // the seat's own secret to publish its screen, any seat's of the room to watch
     const mine = typeof msg.k === 'string' && msg.k && (msg.pub === true ? seatOf(r, msg.k) === seat : seatOf(r, msg.k) >= 0);
     if (!mine && (msg.k !== undefined || requireViewKey)) return fail(sock, 'view_denied', 'this device is not a player of that room');
-    if (r.views.size >= MAX_VIEWS) return fail(sock, 'room_full', 'too many viewers in that room');
-    sock.view = { r, key: msg.k, seat, pub: msg.pub === true, last: 0, pending: null, timer: null, next: null };
+    const own = msg.private === true; // one's own seat to publish, the other's to watch; a seat whose player dropped is still theirs
+    const from = msg.pub === true ? seat : 1 - seat;
+    if (own && !(r.n === 2 && mine && seatOf(r, msg.k) === from && [undefined, msg.k].includes(r.seats[from]?.key))) {
+      return fail(sock, 'view_denied', 'this device is not a player of that room');
+    }
+    // the kinds are counted apart: plain viewers never take the place of the partner's
+    const alike = [...r.views].filter((w) => w.view.own === own && (!own || w.view.pub === (msg.pub === true))).length;
+    if (alike >= (own ? MAX_PRIVATE_VIEWS : MAX_VIEWS)) return fail(sock, 'room_full', 'too many viewers in that room');
+    const there = own && msg.pub === true ? r.seats[1 - seat]?.key : null;
+    const whom = own && msg.pub === true ? (typeof msg.to === 'string' && msg.to) || (there ? pidOf(there) : '') : '';
+    sock.view = { r, key: msg.k, seat, pub: msg.pub === true, own, whom, last: 0, pending: null, timer: null, next: null, due: 0, told: 0 };
     r.views.add(sock);
     const typed = String(msg.room).trim().toUpperCase();
     // the room's own code, as `joined` answers it, also when the invitation code was typed
-    send(sock, { t: 'viewing', room: rooms.get(typed) === r ? typed : doorOf(typed), seat, pub: sock.view.pub });
+    const counted = sock.view.pub && !own ? { viewers: watching(r, seat) } : {};
+    send(sock, { t: 'viewing', room: rooms.get(typed) === r ? typed : doorOf(typed), seat, pub: sock.view.pub, ...(own ? { private: true } : {}), ...counted });
+    if (!own && !sock.view.pub) tellWatched(r, seat);
+  }
+
+  // The plain viewers of a seat, and the word of it to who publishes that seat's plain picture
+  const watching = (r, seat) => [...r.views].filter((w) => !w.view.own && !w.view.pub && w.view.seat === seat).length;
+  function tellWatched(r, seat) {
+    const n = watching(r, seat);
+    for (const p of r.views) if (p.view.pub && !p.view.own && p.view.seat === seat) send(p, { t: 'viewers', n });
   }
 
   function stopView(sock) {
@@ -461,6 +501,20 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     sock.loose = Date.now();
     v.r.views.delete(sock);
     clearTimeout(v.timer);
+    if (v.own && v.pub) dropPictures(v);
+    if (!v.own && !v.pub) tellWatched(v.r, v.seat);
+  }
+
+  // A private publisher went: what waits for its viewers is dropped. A viewer that may still have a picture on the way (one not confirmed, or
+  // bytes not sent) is cut off, which empties this server's buffers for it; its app connects again if it still wants one
+  function dropPictures({ r, seat }) {
+    for (const w of [...r.views]) {
+      const v = w.view;
+      if (!v || v.pub || !v.own || v.seat !== seat || !(v.due || v.next || w.writableLength)) continue;
+      v.next = null;
+      stopView(w);
+      w.resetAndDestroy();
+    }
   }
 
   // A reader that is behind gets only the newest frame once it can take more
@@ -470,26 +524,52 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     sock.write(line);
   }
 
+  // What a frame may carry and nothing else. `i` (a private one, 1 and up): its number, for the viewer's `got`
   function publish(sock, msg) {
     const v = sock.view;
-    const line = JSON.stringify({ ...msg, from: v.seat }) + '\n';
+    if (!isFrame(msg)) return fail(sock, 'bad_message', `fr needs w and h (1 to ${MAX_SIDE}), z and d`);
+    const { w, h, z, d, i } = msg;
+    const line = JSON.stringify({ t: 'fr', w, h, z, d, ...(v.own && i ? { i } : {}), from: v.seat }) + '\n';
     if (line.length > MAX_FRAME) return fail(sock, 'frame_too_big', `a frame is at most ${MAX_FRAME} bytes`);
-    if (!Number.isInteger(msg.w) || !Number.isInteger(msg.h) || typeof msg.d !== 'string') return fail(sock, 'bad_message', 'fr needs w, h and d');
     const wait = v.last + frameMs - Date.now();
     if (wait > 0) { // too soon: only the newest frame is kept, and goes out when the cap allows
-      v.pending = line;
-      v.timer ??= setTimeout(() => { v.timer = null; if (v.pending) { const l = v.pending; v.pending = null; emit(sock, l); } }, wait);
+      v.pending = [line, i];
+      v.timer ??= setTimeout(() => { v.timer = null; if (v.pending) emit(sock, ...v.pending); }, wait);
       return;
     }
-    emit(sock, line);
+    emit(sock, line, i);
   }
 
-  function emit(sock, line) {
+  function emit(sock, line, i) {
     const v = sock.view;
     if (!v) return;
     v.last = Date.now();
     v.pending = null; // a newer frame went out first (a late timer): the held older one must not follow it
-    for (const w of v.r.views) if (w.view.seat === v.seat && !w.view.pub) deliver(w, line);
+    // a private one: from who sits there now to who sits in the other seat now, looked at for every frame, and only if that is whom it was
+    // opened for
+    if (v.own && (!v.key || v.r.seats[v.seat]?.key !== v.key)) return;
+    const there = v.own ? v.r.seats[1 - v.seat]?.key : null;
+    const to = there && pidOf(there) === v.whom ? there : null;
+    let seen = 0;
+    if (!v.own || to) for (const w of v.r.views) if (w.view.seat === v.seat && !w.view.pub && w.view.own === v.own && (!v.own || w.view.key === to)) { deliver(w, line); numbered(w.view, i ?? 0); seen++; }
+    if (v.own && i && !seen) send(sock, { t: 'got', i }); // nobody is there to say it: the publisher does not wait for them
+  }
+
+  // What a private viewer may confirm: above `told`, up to `due`, the last one it was sent
+  function numbered(v, i) {
+    if (!v.due || i <= v.due) v.told = i - 1; // nothing was owed, or another publisher counts from the start
+    v.due = i;
+  }
+
+  // A private viewer has the frame `i`: its publisher is told, once, and only while the two still sit there. Of a frame it was not sent, nothing
+  function got(sock, msg) {
+    const v = sock.view;
+    if (!isCount(msg.i) || msg.i <= v.told || msg.i > v.due) return;
+    v.told = msg.i; // a slow line may owe two
+    if (msg.i === v.due) v.due = 0;
+    const [to, by] = [v.r.seats[v.seat]?.key, v.r.seats[1 - v.seat]?.key];
+    if (!to || v.key !== by) return;
+    for (const p of v.r.views) if (p.view.pub && p.view.own && p.view.seat === v.seat && p.view.key === to) send(p, { t: 'got', i: msg.i });
   }
 
   function handle(sock, msg) {
@@ -499,10 +579,25 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     if (t === 'view') return startView(sock, msg);
     if (sock.view) {
       if (t === 'fr' && sock.view.pub) return publish(sock, msg);
+      if (t === 'got' && sock.view.own && !sock.view.pub) return got(sock, msg);
       return fail(sock, 'view_only', 'a viewer connection only watches');
     }
     if (t === 'fr') return fail(sock, 'bad_message', 'frames travel on a viewer connection (view)');
     if (t === 'remove') return removePlayer(sock, msg);
+    // `waiting`: is the other of a pair in its room now? Only the two hold the key, and its proof is enough: the key is not sent. Nothing is
+    // made and nothing is joined. The asker's own seat (a connection of theirs still held, another device) is not the other: `sk` and `seat`
+    // name it; a secret this room does not know has no seat in it, and its number may be the other's by now (they move to seat 0 when the
+    // first one leaves). Who sends neither cannot be told apart
+    if (t === 'waiting') {
+      if (sock.room) return fail(sock, 'already_in_room', 'you are already in a room');
+      if (!isKey(msg.have)) return fail(sock, 'bad_message', 'have must be 64 hex digits');
+      sweep();
+      const pair = createHash('sha256').update(msg.have.toLowerCase()).digest('hex'); // as pairkeys.mjs keeps it
+      const code = closedPair(pair) ? null : pairRoom(rooms, pair);
+      const r = code ? rooms.get(code) : null;
+      const own = typeof msg.sk === 'string' && msg.sk ? (r ? seatOf(r, msg.sk) : -1) : int(msg.seat);
+      return send(sock, { t: 'waiting', here: Boolean(r) && r.seats.some((s, i) => s && i !== own) });
+    }
     // `look` is a `join` that stops before the seat: the same answers to what is wrong, counted the same
     if (t === 'create' || t === 'join' || t === 'meet' || t === 'look') {
       if (t === 'meet' && rooms.get(sock.room)?.n === 3) return fail(sock, 'not_available', 'a room of three has no pair key');
@@ -519,7 +614,7 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
         if (!isKey(msg.k)) return fail(sock, 'bad_message', 'k must be 64 hex digits');
         pair = pairOfKey(msg.k);
         // a pair whose room the operator closed does not get it made again by the key
-        if (closedPairs.get(pair) > Date.now()) return fail(sock, 'no_such_room', 'no room with that code');
+        if (closedPair(pair)) return fail(sock, 'no_such_room', 'no room with that code');
         met = pairRoom(rooms, pair);
       }
       if (t === 'create' || (t === 'meet' && !met)) {
@@ -855,15 +950,23 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
   function saveState(file) {
     writer?.stop();
     const out = [...records()];
-    writeState(file, out);
+    writeState(file, out, { closed: marks });
     log(`${out.length} rooms saved for the next start`);
   }
 
   function loadState(file) {
     let n = 0;
-    const { rooms: kept, unplanned } = readState(file, log, roomTtlMs);
+    const { rooms: kept, unplanned, closed, expired } = readState(file, log, roomTtlMs);
+    stale = expired;
+    for (const [pair, until, code] of closed) {
+      if (code !== undefined) { marks.push([pair, until, code]); continue; }
+      // a mark that names no room (an older file) means the pair's rooms that this file holds, and from here on only those
+      const held = kept.filter((r) => r.pair === pair).map((r) => r.code);
+      for (const c of held.length ? held : ['']) marks.push([pair, until, c]);
+    }
     for (const { code, ...saved } of kept) {
       if (rooms.size >= maxRooms) break;
+      if (closedCode(code)) { stale = true; continue; } // closed while the file was being written: it holds both
       // a crash: ids given out after the last write may already be in a partner's game, which would drop them if given again
       if (unplanned) saved.next = saved.next.map((x) => x + ID_JUMP);
       for (const q of saved.q) for (const item of q) sizes.set(item, cost(JSON.stringify(item)));
@@ -875,10 +978,10 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
 
   // From here on the file follows the rooms. Rooms brought back are written at once, so another crash starts from their new ids.
   function persist(file, opts = {}) {
-    if (rooms.size) {
-      try { writeState(file, [...records()], { unplanned: true }); } catch (e) { log(`the rooms could not be saved (${e.code ?? e.name})`); }
+    if (rooms.size || stale) {
+      try { writeState(file, [...records()], { unplanned: true, closed: marks }); } catch (e) { log(`the rooms could not be saved (${e.code ?? e.name})`); }
     }
-    writer = createStateWriter({ file, records, log, ...opts });
+    writer = createStateWriter({ file, records, closed: () => marks, log, ...opts });
     return writer;
   }
 
@@ -887,16 +990,18 @@ export function createServer({ codeLength = 4, minProto = 0, requireViewKey = fa
     waiting: r.q.reduce((n, q) => n + q.length, 0), quiet_s: Math.max(0, Math.round((Date.now() - r.active) / 1000)) }));
 
   // Closes a room for good, by its code or its current invitation code: everybody in it is told and dropped, what waited in it is gone,
-  // and its pair key does not make it again for CLOSED_PAIR_MS (in memory: a restart forgets it). False when there is no such room.
-  function closeRoom(asked) {
+  // and for CLOSED_PAIR_MS its pair key makes no room again and its code is given to none (kept in the state file, when there is one). False
+  // when there is no such room.
+  // `onDisk` is called once a restart or a crash cannot bring the room back (at once without a state file; never if it cannot be written).
+  function closeRoom(asked, onDisk = () => {}) {
     const want = String(asked ?? '').trim().toUpperCase();
     const code = rooms.has(want) ? want : [...rooms].find(([, r]) => r.invite === want)?.[0];
     if (!code) return false;
     const r = rooms.get(code);
     const gone = [...r.seats, ...r.views].filter(Boolean);
-    if (r.pair) closedPairs.set(r.pair, Date.now() + CLOSED_PAIR_MS);
+    marks.push([r.pair ?? NO_PAIR, Date.now() + closedPairMs, code]);
     rooms.delete(code);
-    changed();
+    if (writer) writer.after(onDisk, true); else onDisk();
     log('a room was closed by the operator');
     for (const s of gone) {
       stopView(s);

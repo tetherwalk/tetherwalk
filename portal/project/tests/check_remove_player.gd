@@ -53,7 +53,13 @@ class Flow extends "res://screens/game_flow.gd":
 		quits += 1
 
 
+class Games extends RefCounted:
+	func _own_language() -> bool:
+		return false
+
+
 class Shell extends Control:
+	var games_ctl := Games.new() # the beacon's answer asks it (lobby_play.gd _hosted_answer)
 	var core := Core.new()
 	var connect_started := 5
 	var beacon: RefCounted

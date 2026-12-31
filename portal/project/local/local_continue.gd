@@ -87,7 +87,7 @@ func _address_row() -> Control:
 		if srv.has("error"):
 			scr.wait_note.text = str(srv.error)
 			return
-		scr.continue_plan["addr"] = "%s:%d" % [srv.host, srv.port]
+		scr.continue_plan["addr"] = Portal.join_address(srv.host, srv.port)
 		_begin_continue()
 	edit.text_submitted.connect(func(_t): go.call())
 	var field := UI.capped(edit, scr.TEXT_MAX)
@@ -112,7 +112,7 @@ func _poll_continue() -> void:
 	if scr._find != null:
 		var at = scr._find.poll(now)
 		if at != "":
-			_continue_found("%s:%d" % [at, scr._find.found_port], scr._find.found_room, scr._find.found_key, scr._find.found_gname, scr._find.found_find)
+			_continue_found(Portal.join_address(at, scr._find.found_port), scr._find.found_room, scr._find.found_key, scr._find.found_gname, scr._find.found_find)
 			return
 	# a long line is still answering: the question is out, so the search lasts until that ask ends (lan_find.gd)
 	if now - scr._search_ms > int(scr.find_limit_s * 1000.0) and not (scr._find != null and scr._find.answer_pending()):

@@ -9,6 +9,7 @@ import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { A, givePokemon, PLAYER_PARTY, MON } from '../lib/game.mjs';
 import { PLACE, SPECIES } from '../lib/addr.mjs';
+import { msgRe } from '../lib/msg.mjs';
 import { ACTION_CURSOR, CB2_PARTY_MENU, GROWL, TACKLE, strong, field, both, tap, waitTurn, startBattle, pickInMenu, chooseSwitch, fightToEnd, last } from './pair-battle-switches.mjs';
 
 export const title = 'shared team of 6: both pick the same reserve Pokémon, the later one is told why they choose again';
@@ -16,7 +17,7 @@ export const unlocked = true;
 
 const { TREECKO, GROVYLE, MUDKIP, MARSHTOMP } = SPECIES;
 const TWIN = [0xCE, 0xD1, 0xC3, 0xC8, 0xFF]; // the game's charset
-const TOLD = /already picked TWIN/;
+const TOLD = new RegExp(`(?=.*TWIN)${msgRe('note.switch_taken').source}`); // in the ROM's language
 
 async function openParty(d, e, b) {
   const c = await e.r8(ACTION_CURSOR + b);

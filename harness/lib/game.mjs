@@ -14,11 +14,14 @@ export const MAP_OFFSET = 7;
 // sWarpDestination (pret, reference only; the client does not use it, only the bench): { group u8, map u8, warpId u8, x s16, y s16 }
 const SWARP = sym('sWarpDestination');
 
-export const cb2 = (e) => e.r32(A.gMain + 4);
-export const inOverworld = async (e) => (await cb2(e)) === OVERWORLD_CB2;
+// An emulator that runs another language of the game carries its own addresses (`e.syms`, Duo.start romB)
+const at = (e) => e.syms?.A ?? A; // `sym` of a name is symAt
+const symAt = (e, name) => (e.syms ? e.syms.sym(name) : sym(name));
+export const cb2 = (e) => e.r32(at(e).gMain + 4);
+export const inOverworld = async (e) => (await cb2(e)) === (e.syms ? at(e).CB2_Overworld | 1 : OVERWORLD_CB2);
 
 async function sb1(e) {
-  const p = await e.r32(A.gSaveBlock1Ptr);
+  const p = await e.r32(at(e).gSaveBlock1Ptr);
   return p >= EWRAM && p < EWRAM_END ? p : null;
 }
 
@@ -60,7 +63,7 @@ export async function varGet(e, idx) {
 
 // Player name (SaveBlock2): text in the game's encoding
 export async function playerName(e) {
-  const p = await e.r32(A.gSaveBlock2Ptr);
+  const p = await e.r32(at(e).gSaveBlock2Ptr);
   const b = await e.rr(p, 8);
   let s = '';
   for (const c of b) {
@@ -120,10 +123,11 @@ export async function warpVia(e, group, map, x, y, { door = PLACE.door, key = 'U
   const p = await goTo(e, door[0], door[1], { maxSteps: 12 });
   if (p.x !== door[0] || p.y !== door[1]) throw new Error(`does not reach the door: ${posStr(p)}`);
   await e.keys(KEY[key]);
+  const swarp = e.syms ? e.syms.sym('sWarpDestination') : SWARP;
   for (let i = 0; i < maxFrames; i++) {
     await adv(1);
-    await e.w8(SWARP, group); await e.w8(SWARP + 1, map); await e.w8(SWARP + 2, 0xff);
-    await e.w16(SWARP + 4, x); await e.w16(SWARP + 6, y);
+    await e.w8(swarp, group); await e.w8(swarp + 1, map); await e.w8(swarp + 2, 0xff);
+    await e.w16(swarp + 4, x); await e.w16(swarp + 6, y);
     const q = await pos(e);
     if (q && q.group === group && q.map === map && (await inOverworld(e))) { await e.keys(0); await adv(30); return pos(e); }
   }
@@ -147,6 +151,7 @@ export async function setVar(e, idx, v) {
 // level 5 Treecko with Scratch and Growl in slot 0. Without a Pokémon the game does not allow entering a battle; the bench gives it one through
 // memory (gPlayerParty and gPlayerPartyCount, pret). stat = the five non-HP stats; moves = [[id, PP], ...].
 export const PLAYER_PARTY = sym('gPlayerParty'), PLAYER_PARTY_COUNT = sym('gPlayerPartyCount');
+const partyOf = (e) => (e.syms ? e.syms.sym('gPlayerParty') : PLAYER_PARTY);
 // The experience must lie in its level's band by the game's own growth rate: a hack may move a species to another rate
 // (a rebuilt game's Treecko is Medium Fast, 125,000 at level 50, not Medium Slow's 117,360), and below the band 1.9.4's experience
 // bar never finishes after a won battle. Where the data name the species row (expansion records: K.INFO_ROW,
@@ -156,7 +161,8 @@ const symOr = (n) => { try { return sym(n); } catch { return undefined; } };
 const SPECIES_INFO = K.INFO_ROW && K.INFO_GROWTH !== undefined ? symOr('gSpeciesInfo') : undefined, EXP_TABLES = symOr('gExperienceTables');
 async function expInBand(e, species, level, exp) {
   if (SPECIES_INFO === undefined || EXP_TABLES === undefined || level < 1 || level >= 100) return exp;
-  const rate = await e.r8(SPECIES_INFO + species * K.INFO_ROW + K.INFO_GROWTH), row = EXP_TABLES + rate * 101 * 4;
+  const info = e.syms ? symAt(e, 'gSpeciesInfo') : SPECIES_INFO, tables = e.syms ? symAt(e, 'gExperienceTables') : EXP_TABLES;
+  const rate = await e.r8(info + species * K.INFO_ROW + K.INFO_GROWTH), row = tables + rate * 101 * 4;
   const lo = await e.r32(row + level * 4), hi = await e.r32(row + (level + 1) * 4);
   return exp >= lo && exp < hi ? exp : lo;
 }
@@ -179,11 +185,11 @@ export function flatMon({ species, level, exp, hp, stat, moves, item, friendship
 }
 // `base`: another party (gEnemyParty): the party count is then left alone
 export async function givePokemon(e, { species = SPECIES.TREECKO, level = 5, exp = 135, hp = 20, stat = 10, moves = [[10, 35], [45, 40]],
-  slot = 0, count = slot + 1, item = 0, friendship = 70, base = PLAYER_PARTY } = {}) {
+  slot = 0, count = slot + 1, item = 0, friendship = 70, base = partyOf(e) } = {}) {
   if (MON.flat) {
     const mon = flatMon({ species, level, exp: await expInBand(e, species, level, exp), hp, stat, moves, item, friendship });
     for (let i = 0; i < MON.bytes; i += 4) await e.w32(base + slot * MON.bytes + i, mon.readUInt32LE(i));
-    if (base === PLAYER_PARTY) await e.w8(PLAYER_PARTY_COUNT, count);
+    if (base === partyOf(e)) await e.w8(symAt(e, 'gPlayerPartyCount'), count);
     return species;
   }
   const mon = Buffer.alloc(100);
@@ -198,7 +204,7 @@ export async function givePokemon(e, { species = SPECIES.TREECKO, level = 5, exp
   mon[84] = level; mon.writeUInt16LE(hp, 86); mon.writeUInt16LE(hp, 88);
   for (let i = 0; i < 5; i++) mon.writeUInt16LE(stat, 90 + i * 2);
   for (let i = 0; i < 100; i += 4) await e.w32(base + slot * 100 + i, mon.readUInt32LE(i));
-  if (base === PLAYER_PARTY) await e.w8(PLAYER_PARTY_COUNT, count);
+  if (base === partyOf(e)) await e.w8(symAt(e, 'gPlayerPartyCount'), count);
   return species;
 }
 
@@ -210,14 +216,14 @@ export async function givePokemon(e, { species = SPECIES.TREECKO, level = 5, exp
 // the credits divide by the caught count (an empty Pokédex corrupts EWRAM and freezes the credits).
 export async function giveOwn(e, mon) {
   await registerCaught(e, await givePokemon(e, mon));
-  const slot = mon.slot ?? 0, at = PLAYER_PARTY + slot * MON.bytes;
-  const sb2 = await e.r32(A.gSaveBlock2Ptr), id = Buffer.from(await e.rr(sb2 + 10, 4)).readUInt32LE(0), name = await e.rr(sb2, 7);
-  if (MON.flat) { await e.w32(at + 4, id); for (let i = 0; i < 7; i++) await e.w8(at + 31 + i, name[i]); return; } // nothing encrypted
-  const m = Buffer.from(await e.rr(at, 100));
+  const slot = mon.slot ?? 0, addr = partyOf(e) + slot * MON.bytes;
+  const sb2 = await e.r32(at(e).gSaveBlock2Ptr), id = Buffer.from(await e.rr(sb2 + 10, 4)).readUInt32LE(0), name = await e.rr(sb2, 7);
+  if (MON.flat) { await e.w32(addr + 4, id); for (let i = 0; i < 7; i++) await e.w8(addr + 31 + i, name[i]); return; } // nothing encrypted
+  const m = Buffer.from(await e.rr(addr, 100));
   // CFRU stores the substructures in the clear (PLACE.monPlain, K.MON_PLAIN): XOR-ing them with the id would scramble species and moves
   if (!PLACE.monPlain && !K.MON_PLAIN) for (let o = 32; o < 80; o += 4) m.writeUInt32LE((m.readUInt32LE(o) ^ id) >>> 0, o);
   m.writeUInt32LE(id, 4); name.copy(m, 20);
-  for (let i = 0; i < 100; i += 4) await e.w32(at + i, m.readUInt32LE(i));
+  for (let i = 0; i < 100; i += 4) await e.w32(addr + i, m.readUInt32LE(i));
 }
 
 // Battle (bench only): gBattleMons[4] (struct BattlePokemon, pret's 0x58 bytes: species +0, moves +0x0C, stages +0x18, PP +0x24,
@@ -249,11 +255,13 @@ export async function walkIntoBattle(e, { maxLegs = 80, dir = ['RIGHT', 'LEFT'],
 const CTRL_FUNCS = symOr('gBattlerControllerFuncs'), CHOOSE_ACTION = symOr('HandleInputChooseAction#1');
 const ACTION_CURSOR = symOr('gActionSelectionCursor');
 export async function runFromBattle(e, { maxRounds = 40, battler = 0 } = {}) {
+  const funcs = e.syms ? symAt(e, 'gBattlerControllerFuncs') : CTRL_FUNCS, choose = e.syms ? symAt(e, 'HandleInputChooseAction#1') : CHOOSE_ACTION;
+  const cursor = e.syms ? symAt(e, 'gActionSelectionCursor') : ACTION_CURSOR;
   for (let k = 0; k < maxRounds * 4; k++) {
     if (await inOverworld(e)) { await e.frames(60); return true; }
-    if (((await e.r32(CTRL_FUNCS + battler * 4)) & ~1) !== CHOOSE_ACTION) { await e.press(KEY.B, 4, 20); continue; }
+    if (((await e.r32(funcs + battler * 4)) & ~1) !== choose) { await e.press(KEY.B, 4, 20); continue; }
     // the menu's layout: PLACE.actionMenu where the game has its own (a rebuilt game: no BAG, RUN 2), else pret's 2x2
-    const c = await e.r8(ACTION_CURSOR + battler), menu = PLACE?.actionMenu ?? { run: 3, top: [0, 1] };
+    const c = await e.r8(cursor + battler), menu = PLACE?.actionMenu ?? { run: 3, top: [0, 1] };
     if (c === menu.run) await e.press(KEY.A, 4, 60);
     else await e.press(menu.top.includes(c) ? KEY.DOWN : KEY.RIGHT, 4, 12);
   }
@@ -272,7 +280,7 @@ export async function bagAt(e, pocket = 'items') {
   return (await sb1(e)) + K.SB1_BAG + PLACE.bag.pockets[pocket][0];
 }
 export const bagSlots = (pocket = 'items') => BAG_SLOTS[pocket];
-async function bagKey(e) { return (await e.r32((await e.r32(A.gSaveBlock2Ptr)) + K.SB2_KEY)) & 0xffff; }
+async function bagKey(e) { return (await e.r32((await e.r32(at(e).gSaveBlock2Ptr)) + K.SB2_KEY)) & 0xffff; }
 // every slot of every pocket that holds something, as [pocket, item id, quantity]
 export async function bagAll(e) {
   const key = await bagKey(e), out = [];
@@ -312,14 +320,14 @@ export async function giveItem(e, id, n = 1, pocket0 = null) {
 // The layout facts of the game's own data (tools/games/*.mjs; pret's values by default): the Pokédex flags are in SaveBlock2 unless the
 // data say DEX_IN_SB1 (1.9.2), each array is DEX_BYTES long, and the solo home (K.SB1_UNUSED) is in SaveBlock1 unless HOME_SB2
 export const DEX_BYTES = K.DEX_BYTES ?? 52;
-export async function dexBase(e) { return e.r32(K.DEX_IN_SB1 ? A.gSaveBlock1Ptr : A.gSaveBlock2Ptr); }
-export async function homeBase(e) { return (await e.r32(K.HOME_SB2 ? A.gSaveBlock2Ptr : A.gSaveBlock1Ptr)) + K.SB1_UNUSED; }
+export async function dexBase(e) { return e.r32(K.DEX_IN_SB1 ? at(e).gSaveBlock1Ptr : at(e).gSaveBlock2Ptr); }
+export async function homeBase(e) { return (await e.r32(K.HOME_SB2 ? at(e).gSaveBlock2Ptr : at(e).gSaveBlock1Ptr)) + K.SB1_UNUSED; }
 // The national number of a species (internal id): sSpeciesToNationalPokedexNum on pret's layout, gSpeciesInfo's row where the data
 // give INFO_NATDEX (1.9.2 has no such table); 0 when the game has neither
 let SPECIES_TO_NATIONAL;
 export async function nationalOf(e, species) {
   if (K.SB2_DEX_OWNED == null || K.SB2_DEX_OWNED === false) return 0; // a record whose Pokédex is not found yet (CFRU until placed): the scenarios note it (PLACE.dexWhy)
-  if (K.INFO_NATDEX !== undefined) return e.r16(A.gSpeciesInfo + species * K.INFO_BYTES + K.INFO_NATDEX);
+  if (K.INFO_NATDEX !== undefined) return e.r16(at(e).gSpeciesInfo + species * K.INFO_BYTES + K.INFO_NATDEX);
   if (K.NAT_DEX_COUNT !== undefined && species > K.NAT_DEX_COUNT) return 0; // a rebuilt game: a form, past the table
   SPECIES_TO_NATIONAL ??= sym('sSpeciesToNationalPokedexNum');
   return e.r16(SPECIES_TO_NATIONAL + (species - 1) * 2);
@@ -354,10 +362,10 @@ export async function registerCaught(e, species) {
 // A decrypted party Pokémon: personality, id and name (bytes) of the original trainer, and species. Key = id ^ personality;
 // the order of the 4 substructures comes from personality % 24 (pret, reference only); the species is the first u16 of Growth
 // (its low K.MON_SPECIES_MASK bits: 11 in 1.9.2's packed layout, lua/lib/mon.lua).
-const SUB_ORDER = ['GAEM', 'GAME', 'GEAM', 'GEMA', 'GMAE', 'GMEA', 'AGEM', 'AGME', 'AEGM', 'AEMG', 'AMGE', 'AMEG',
+export const SUB_ORDER = ['GAEM', 'GAME', 'GEAM', 'GEMA', 'GMAE', 'GMEA', 'AGEM', 'AGME', 'AEGM', 'AEMG', 'AMGE', 'AMEG',
   'EGAM', 'EGMA', 'EAGM', 'EAMG', 'EMGA', 'EMAG', 'MGAE', 'MGEA', 'MAGE', 'MAEG', 'MEGA', 'MEAG'];
 // `base`: another party (gEnemyParty); exp is Growth's second word (pret's layout), level the plain +84
-export async function partyMon(e, slot, base = PLAYER_PARTY) {
+export async function partyMon(e, slot, base = partyOf(e)) {
   if (MON.flat) {
     const f = await e.rr(base + slot * MON.bytes, MON.bytes);
     return { pid: f.readUInt32LE(0), ot: f.readUInt32LE(4), otName: f.subarray(31, 38).toString('hex'), species: f.readUInt16LE(16),
@@ -371,11 +379,12 @@ export async function partyMon(e, slot, base = PLAYER_PARTY) {
   const species = (b.readUInt32LE(32 + g) ^ key) & (K.MON_SPECIES_MASK ?? 0xffff);
   const exp = ((b.readUInt32LE(36 + g) ^ key) & (K.MON_EXP_MASK ?? 0xffffffff)) >>> 0;
   const item = ((b.readUInt32LE(32 + g) ^ key) >>> 16) & 0xffff;
-  return { pid, ot, otName: b.subarray(20, 27).toString('hex'), species, exp, level: b[84], item, hp: b.readUInt16LE(86) };
+  return { pid, ot, otName: b.subarray(20, 27).toString('hex'), species, exp, level: b[84], item, hp: b.readUInt16LE(86),
+    ...(K.MON_PLAIN && { effort: b.subarray(56, 62).reduce((sum, n) => sum + n, 0) }) };
 }
 // Trainer id (SaveBlock2+0x0A) and name (+0, 7 bytes, in hex) of this game's player
 export async function trainer(e) {
-  const p = await e.r32(A.gSaveBlock2Ptr);
+  const p = await e.r32(at(e).gSaveBlock2Ptr);
   return { id: (await e.rr(p + 0x0A, 4)).readUInt32LE(0), name: (await e.rr(p, 7)).toString('hex') }; // +0x0A is not aligned
 }
 // Pokédex "caught" (SaveBlock2 + K.SB2_DEX_OWNED, SaveBlock1 where the data say DEX_IN_SB1; bit of the game's number - 1)
@@ -390,7 +399,7 @@ export const dexT = (t, name, ok, detail) => (PLACE.dexWhy ? t.note(`${name}: Po
 // Is object `localId` of the current map on screen? (gObjectEvents: active bit 0, localId +8, map +9, group +10)
 export async function objActive(e, localId) {
   const p = await pos(e);
-  const b = await e.rr(A.gObjectEvents, 16 * 0x24);
+  const b = await e.rr(at(e).gObjectEvents, 16 * 0x24);
   for (let i = 0; i < 16; i++) {
     const o = i * 0x24;
     if ((b[o] & 1) && b[o + 8] === localId && b[o + 9] === p.map && b[o + 10] === p.group) return true;
@@ -402,7 +411,7 @@ export async function objActive(e, localId) {
 // gObjectEvents: flags +0 (bit 0 active), localId +8, currentCoords +0x10/+0x12 (s16, map coordinates + MAP_OFFSET),
 // previousCoords +0x14/+0x16 (equal to the current ones when it is not moving).
 export async function npcBeside(e) {
-  const b = await e.rr(A.gObjectEvents, 16 * 0x24), me = b.subarray((await e.r8(A.gPlayerAvatar + 5)) * 0x24);
+  const b = await e.rr(at(e).gObjectEvents, 16 * 0x24), me = b.subarray((await e.r8(at(e).gPlayerAvatar + 5)) * 0x24);
   const px = me.readInt16LE(0x10), py = me.readInt16LE(0x12);
   for (let i = 0; i < 16; i++) {
     const o = b.subarray(i * 0x24, (i + 1) * 0x24), lid = o[8];
@@ -438,7 +447,7 @@ export async function faceNpc(d, e, max = 1200) {
 export async function runScript(d, e, { key = async () => KEY.A, max = 200, also = null, wait = null } = {}) {
   let started = false;
   for (let i = 0; i < max; i++) {
-    const busy = !(await inOverworld(e)) || (await e.r8(A.sGlobalScriptContextStatus)) !== 2 || (await e.r8(A.sLockFieldControls)) !== 0;
+    const busy = !(await inOverworld(e)) || (await e.r8(at(e).sGlobalScriptContextStatus)) !== 2 || (await e.r8(at(e).sLockFieldControls)) !== 0;
     if (busy && (!wait || (await wait()))) started = true;
     else if (started) return i;
     const k = await key();
@@ -451,7 +460,7 @@ export async function runScript(d, e, { key = async () => KEY.A, max = 200, also
 // Pointers of the save blocks as they are now in memory: e.g. "SaveBlock1 0x02025A74  SaveBlock2 0x02024AC8" (BPEE)
 export async function pointers(e) {
   const h = async (a) => `0x${(await e.r32(a)).toString(16).toUpperCase().padStart(8, '0')}`;
-  return `SaveBlock1 ${await h(A.gSaveBlock1Ptr)}  SaveBlock2 ${await h(A.gSaveBlock2Ptr)}`;
+  return `SaveBlock1 ${await h(at(e).gSaveBlock1Ptr)}  SaveBlock2 ${await h(at(e).gSaveBlock2Ptr)}`;
 }
 
 // Sets rule k on the host (A) and waits until B sees it. The same as wild-exp-money-settings's own `rule`, here so a scenario can set a rule without
@@ -469,5 +478,5 @@ export async function setRule(d, k, v) {
 export async function benchOptions(d) {
   if (!K.SB2_AUTO_EXP_GAIN) return;
   const mask = K.SB2_AUTO_EXP_GAIN_MASK | (K.SB2_EVOLUTIONS_MASK ?? 0);
-  for (const e of [d.A, d.B]) { const at = (await e.r32(A.gSaveBlock2Ptr)) + K.SB2_AUTO_EXP_GAIN; await e.w8(at, (await e.r8(at)) | mask); }
+  for (const e of [d.A, d.B]) { const opt = (await e.r32(at(e).gSaveBlock2Ptr)) + K.SB2_AUTO_EXP_GAIN; await e.w8(opt, (await e.r8(opt)) | mask); }
 }

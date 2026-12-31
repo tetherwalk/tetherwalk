@@ -18,20 +18,28 @@
 // such as Norman's, are too small to get away in).
 // Invented memory setup (it does not exist in the game): both warped into each gym with every trainer beaten and that
 // leader's badge already given (the state right after the battle, so the leader's next words are the TM).
+// Radical Red is another case: its leaders give the TM only in the script that runs as the battle is won (spoken to again,
+// none comes), four of them give another TM than FireRed's, and the eighth is Clair, not Giovanni. There the badge is not
+// given beforehand, and the talk is that script, found in the leader's own trainerbattle and run in the talker's game as the
+// battle's end would (as shared-hm-tm-key-items does for Brock). Normal difficulty only: in Hardcore, Sabrina gives another
+// TM. The cases that need the rule leader_tm_late or a leader who gives the TM when spoken to again do not exist there.
 import { readFileSync } from 'node:fs';
 import { bothAt } from './shared-hm-tm-key-items.mjs';
 import { Duo } from '../lib/duo.mjs';
 import { KEY } from '../lib/emu.mjs';
 import { FAMILY, K, sym, dataFile } from '../lib/addr.mjs';
-import { A, bagCount, bagAt, bagSlots, giveItem, pos, posStr, runScript, setFlag, setVar, flag, warpVia } from '../lib/game.mjs';
+import { A, bagAll, bagCount, bagAt, bagSlots, giveItem, pos, posStr, runScript, setFlag, setVar, flag, warpVia } from '../lib/game.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const title = 'every gym leader\'s TM reaches a partner who walks out or drops during the speech';
 export const unlocked = true;
 
-const FRLG = FAMILY === 'frlg';
-const LEADERS = FRLG ? ['Brock', 'Misty', 'LtSurge', 'Erika', 'Koga', 'Sabrina', 'Blaine', 'Giovanni']
+const FRLG = FAMILY === 'frlg', RR = Boolean(K.CFRU_EXT_FLAGS); // Radical Red is of the FireRed family too
+const LEADERS = FRLG ? ['Brock', 'Misty', 'LtSurge', 'Erika', 'Koga', 'Sabrina', 'Blaine', RR ? 'Clair' : 'Giovanni']
   : ['Roxanne', 'Brawly', 'Wattson', 'Flannery', 'Norman', 'Winona', 'TateAndLiza', 'Juan'];
-const TMS = FRLG ? [327, 291, 322, 307, 294, 292, 326, 314] : [327, 296, 322, 338, 330, 328, 292, 291];
+// each leader's TM (item ids, per game), in the order of LEADERS
+const TMS = RR ? [327, 291, 417, 307, 324, 441, 326, 444]
+  : FRLG ? [327, 291, 322, 307, 294, 292, 326, 314] : [327, 296, 322, 338, 330, 328, 292, 291];
 const BADGE1 = FRLG ? 0x820 : 0x867, ALL_TRAINERS = FRLG ? 743 : 855;
 
 // Emerald's gym leader rematch parties: with the second one marked as fought, the leader offers a rematch instead of the TM
@@ -42,9 +50,20 @@ const cutTrees = async (e) => { for (let i = 0; FRLG && i < 16; i++) { const o =
 // Emerald: Norman gives his TM once the gym's own state says the battle is over (VAR_PETALBURG_GYM_STATE, 0x4085, at 7)
 const GYM_STATE = FRLG ? {} : { Norman: [0x85, 7] };
 const data = (file) => readFileSync(dataFile(file), 'utf8');
+// Radical Red: what a player has already done on the way up to these leaders, without which a partner cannot walk back out
+// (the bench warps past it). Pewter: the aide on the mat, who holds back whoever has not heard him. Vermilion: the two
+// switches that open the beams.
+const PASSED = RR ? { Brock: { vars: [[0x5101, 1]] }, LtSurge: { flags: [0x264, 0x10bd] } } : {};
 
-// the leader's script address and the gym's map, from the generated game data
+const CITY = { Brock: 'PewterCity', Misty: 'CeruleanCity', LtSurge: 'VermilionCity', Erika: 'CeladonCity', Koga: 'FuchsiaCity',
+  Sabrina: 'SaffronCity', Blaine: 'CinnabarIsland', Giovanni: 'ViridianCity', Clair: 'ViridianCity' };
+
+// the gym's map and how to find its leader (the script address, or in Radical Red the trainer id), from the generated game data
 function gymOf(name) {
+  if (RR) {
+    const m = data('storyscan.lua').match(new RegExp(`\\["(\\d+)\\.(\\d+)"\\] = "${CITY[name]}_Gym",`));
+    return { trainer: K[`GYM_LEADER_${LEADERS.indexOf(name) + 1}`], group: Number(m[1]), map: Number(m[2]) };
+  }
   const s = data('onetime.lua').match(new RegExp(`\\{ (0x[0-9A-F]+), 0x[0-9A-F]+, \\d \\}, -- (\\w+?_Gym(?:_1F)?)_EventScript_${name}\\n`));
   if (!s) throw new Error(`no script for ${name}`);
   const m = data('storyscan.lua').match(new RegExp(`\\["(\\d+)\\.(\\d+)"\\] = "${s[2]}",`));
@@ -60,6 +79,21 @@ async function leaderObject(e, script) {
   }
   throw new Error('the leader is not an object of this map');
 }
+// the object of this map that fights this trainer, and where its script goes on once the battle is won (`win`): the pointer of
+// a trainerbattle (0x5C) of type 1 or 2, or the command after one of type 3
+async function leaderByTrainer(e, trainer) {
+  const ev = await events(e), n = await e.r8(ev), list = await e.r32(ev + 4);
+  for (let i = 0; i < n; i++) {
+    const o = list + 24 * i, script = await e.r32(o + 16);
+    if (script < 0x08000000 || script >= 0x0a000000) continue;
+    const b = await e.rr(script, 128);
+    for (let k = 0; k + 18 <= b.length; k++) {
+      if (b[k] !== 0x5c || b[k + 1] < 1 || b[k + 1] > 3 || b.readUInt16LE(k + 2) !== trainer || b.readUInt16LE(k + 4)) continue;
+      return { x: await e.r16(o + 4), y: await e.r16(o + 6), hide: await e.r16(o + 20), win: b[k + 1] === 3 ? script + k + 10 : b.readUInt32LE(k + 14) };
+    }
+  }
+  throw new Error(`no object of this map fights trainer ${trainer}`);
+}
 // the way out: the lowest warp of the gym
 async function exitWarp(e) {
   const ev = await events(e), n = await e.r8(ev + 1), list = await e.r32(ev + 8);
@@ -72,6 +106,7 @@ async function exitWarp(e) {
 }
 
 const tms = async (e) => { const out = []; for (const id of TMS) out.push(await bagCount(e, id)); return out; };
+const tmPocket = async (e) => (await bagAll(e)).filter((r) => r[0] === 'tms').map((r) => `${r[1]}x${r[2]}`).join(' ');
 const badges = async (e) => { const out = []; for (let i = 0; i < 8; i++) if (await flag(e, BADGE1 + i)) out.push(i + 1); return out.join(','); };
 const tap = async (d, e, k, after = 30) => { await e.keys(k); await d.step(4); await e.keys(0); await d.step(after); };
 
@@ -93,7 +128,7 @@ async function survey(states, g) {
   const d = await Duo.start({ stateA: states.littleroot, stateB: states.littleroot, scripts: [] });
   try {
     await warpVia(d.A, g.group, g.map, 1, 1, { adv: (n) => d.step(n) });
-    return { leader: await leaderObject(d.A, g.script), exit: await exitWarp(d.A), open: await loadFlags(d.A) };
+    return { leader: g.trainer ? await leaderByTrainer(d.A, g.trainer) : await leaderObject(d.A, g.script), exit: await exitWarp(d.A), open: await loadFlags(d.A) };
   } finally { await d.close(); }
 }
 
@@ -120,13 +155,16 @@ async function walkOff(d, to, apart) {
 }
 
 async function one(t, states, name, g, at, how) {
-  const i = LEADERS.indexOf(name), again = how === 'restarts' || how === 'returns';
+  const i = LEADERS.indexOf(name), again = how === 'restarts' || how === 'returns', win = at.leader.win;
   const before = async (x) => {
     for (const e of [x.A, x.B]) {
       await beatAll(e);
-      await setFlag(e, BADGE1 + i);
+      if (!win) await setFlag(e, BADGE1 + i); // the script of a battle just won gives the badge itself
       for (const id of at.open) await setFlag(e, id);
       if (GYM_STATE[name]) await setVar(e, ...GYM_STATE[name]);
+      for (const id of PASSED[name]?.flags ?? []) await setFlag(e, id);
+      // CFRU keeps the vars from 0x5000 in an array of its own
+      for (const [v, value] of PASSED[name]?.vars ?? []) await e.w16(K.CFRU_EXT_VARS + 2 * (v - 0x5000), value);
     }
     if (again) await x.A.lua('return tostring((coop.client:set_rule("leader_tm_late", true)))');
   };
@@ -143,7 +181,11 @@ async function one(t, states, name, g, at, how) {
     }
     const apart = async () => (await d.A.lua('return tostring(coop.client.real_gate)')) === '1';
     await tap(d, d.A, KEY.UP, 16);
-    await tap(d, d.A, KEY.A, 40);
+    if (!win) await tap(d, d.A, KEY.A, 40);
+    else {
+      await d.A.lua(`local mb = require("lib.mailbox"); coop.client.box:send({ cmd = mb.CMD.SCENE, go = ${win} }); return "ok"`);
+      await d.step(40);
+    }
     const talking = (await d.A.r8(A.sGlobalScriptContextStatus)) !== 2, early = (await tms(d.A)).join() !== start[0].join();
     if (how === 'walks') await walkOff(d, at.exit, apart);
     else { d.net.down(d.B); await d.step(400); }
@@ -159,7 +201,7 @@ async function one(t, states, name, g, at, how) {
     // a leader whose words are a shared scene (Norman): the drop takes both games back to before it, the TM included
     // a partner that closed without saving: both games are back at the autosave from before the talk
     const loaded = [d.A, d.B].some((e) => e.hasLog(/checkpoint: both games load/));
-    const undone = loaded || d.A.logs.some((l) => /back to before/.test(l));
+    const undone = loaded || d.A.logs.some((l) => msgAny(['note.scene_back', 'note.scene_back_fail']).test(l));
     const back = loaded ? `${await gained(d.A, start[0])} / ${await gained(d.B, start[1])}` : '';
     if (undone) {
       await tap(d, d.A, KEY.UP, 16);
@@ -170,8 +212,9 @@ async function one(t, states, name, g, at, how) {
     }
     const got = [await gained(d.A, start[0]), await gained(d.B, start[1])], b1 = [await badges(d.A), await badges(d.B)];
     const one1 = got[0].reduce((s, n) => s + n, 0) === 1 && got[0].join() === got[1].join() && got[0][i] === 1;
-    t.check(`(${how}) ${name}: the TM once in each bag, the badge not doubled`, talking && (gone || early) && one1 && loaded === (how === 'returns') && b1.join(';') === b0.join(';') && b1[0] === `${i + 1}` && b1[1] === b1[0],
-      `TM ${TMS[i]}; A +${got[0].join('')} B +${got[1].join('')}; badges A ${b1[0]} B ${b1[1]}; B gone ${gone} (${posStr(await pos(d.B))})${early ? '; given before the speech' : ''}${loaded ? `; both went back to the joint save (TMs there ${back}), given on speaking again` : undone ? '; the scene was undone by the drop, given on speaking again' : ''}`);
+    const had = win ? '' : `${i + 1}`; // the badges before the talk
+    t.check(`(${how}) ${name}: the TM once in each bag, the badge not doubled`, talking && (gone || early) && one1 && loaded === (how === 'returns') && b0.join(';') === `${had};${had}` && b1[0] === `${i + 1}` && b1[1] === b1[0],
+      `TM ${TMS[i]}; A +${got[0].join('')} B +${got[1].join('')}${win ? ` (TM pockets: A [${await tmPocket(d.A)}] B [${await tmPocket(d.B)}])` : ''}; badges A ${b1[0]} B ${b1[1]}; B gone ${gone} (${posStr(await pos(d.B))})${early ? '; given before the speech' : ''}${loaded ? `; both went back to the joint save (TMs there ${back}), given on speaking again` : undone ? '; the scene was undone by the drop, given on speaking again' : ''}`);
   } finally { await d.close(); }
 }
 
@@ -229,6 +272,7 @@ async function edge(t, states, name, g, at, how) {
 
 export default async function (t, states) {
   const edges = ['fullA', 'fullB', 'alone', 'late', 'missed'].filter((c) => (process.env.COOP_CASE ?? '').split(',').includes(c));
+  if (edges.length && RR) return t.note('SKIP: these cases talk to a leader again for the TM, which Radical Red\'s leaders do not give');
   if (edges.length) {
     const name = LEADERS[0], g = gymOf(name), at = await survey(states, g);
     for (const how of edges) { try { await edge(t, states, name, g, at, how); } catch (x) { t.check(`(${how}) ${name}`, false, x.message); } }
@@ -236,12 +280,13 @@ export default async function (t, states) {
   }
   const want = process.env.COOP_GYMS;
   const names = want === 'all' ? LEADERS : want ? want.split(',') : LEADERS.slice(0, 2);
-  t.note('invented setup: warp into each gym, its trainers beaten and its badge already given');
+  t.note(`invented setup: warp into each gym, its trainers beaten${RR ? '; the leader\'s own script of a battle just won, run in A\'s game' : ' and its badge already given'}`);
   for (const name of names) {
     try {
       const g = gymOf(name), at = await survey(states, g);
       for (const how of ['walks', 'drops', 'restarts', 'returns']) {
         if (process.env.COOP_CASE ? !process.env.COOP_CASE.split(',').includes(how) : how === 'restarts' || how === 'returns') continue;
+        if (RR && (how === 'restarts' || how === 'returns')) { t.note(`(${how}) ${name}: SKIP, the rule leader_tm_late does not reach Radical Red`); continue; }
         try { await one(t, states, name, g, at, how); } catch (x) { t.check(`(${how}) ${name}`, false, x.message); }
       }
     } catch (x) { t.check(`${name}: survey`, false, x.message); }

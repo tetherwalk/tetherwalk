@@ -41,6 +41,15 @@ class AndroidExport extends EditorExportPlugin:
 	<category android:name="android.intent.category.BROWSABLE" />
 	<data android:scheme="tetherwalk" android:host="join" />
 </intent-filter>
+<intent-filter android:autoVerify="true">
+	<action android:name="android.intent.action.VIEW" />
+	<category android:name="android.intent.category.DEFAULT" />
+	<category android:name="android.intent.category.BROWSABLE" />
+	<data android:scheme="https" />
+	<data android:host="tetherwalk.com" />
+	<data android:path="/join" />
+	<data android:path="/join/" />
+</intent-filter>
 """
 
 	func _export_begin(features: PackedStringArray, _is_debug: bool, _path: String, _flags: int) -> void:

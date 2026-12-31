@@ -14,7 +14,7 @@ import { literals } from './gdlex.mjs';
 
 const PROJECT = join(resolve(dirname(fileURLToPath(import.meta.url))), 'project');
 export const LANG_DIR = join(PROJECT, 'lang');
-export const CODES = ['es', 'fr', 'de', 'it', 'ru', 'pt', 'pl', 'tr', 'id']; // every language but English, as lang.gd's CODES
+export const CODES = ['es', 'fr', 'de', 'it', 'ru', 'pt', 'pl', 'tr', 'id', 'ko']; // every language but English, as lang.gd's CODES
 
 // Files that are not shipped UI: checks, benches, tools
 const SKIP = /^(check_|bench_|dump_|reach_probe|relay)/;
@@ -157,19 +157,20 @@ export function fontGlyphs() {
   return out;
 }
 
-// Characters a translation uses that the pixel font cannot draw (the engine's default font would draw them, in another style),
-// and glyphs with ragged rows: [{kind, key, detail}]
+// Characters a translation uses that neither the pixel font nor the Korean fallback behind it (ui_theme.gd) can draw (the engine's
+// default font would draw them, in another style), and glyphs with ragged rows: [{kind, key, detail}]
 export function fontProblems(code, table) {
   const glyphs = fontGlyphs();
+  const hangul = ttfChars('NotoSansHangul-Regular.otf');
   const out = [];
   const seen = new Map();
-  for (const v of Object.values(table ?? {})) for (const ch of v) if (ch !== '\n' && !(ch in glyphs)) seen.set(ch, (seen.get(ch) ?? 0) + 1);
+  for (const v of Object.values(table ?? {})) for (const ch of v) if (ch !== '\n' && !(ch in glyphs) && !hangul.has(ch)) seen.set(ch, (seen.get(ch) ?? 0) + 1);
   for (const [ch, n] of seen) out.push({ kind: 'font', key: ch, detail: `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} used ${n}x has no pixel glyph` });
   return out;
 }
 
-// The reading face: each weight of Atkinson and its Cyrillic fallback (ui_theme.gd). The characters a .ttf has, from its cmap
-// (the format 4 Unicode subtable, which all four carry).
+// The reading face: each weight of Atkinson and its Cyrillic and Korean fallbacks (ui_theme.gd). The characters a font file has, from
+// its cmap (the format 4 Unicode subtable, which all of them carry).
 export function ttfChars(name) {
   const d = readFileSync(join(PROJECT, 'fonts', name));
   let cmap = 0;
@@ -201,12 +202,12 @@ export function ttfLine(name) {
   return null;
 }
 
-// Characters a table (or a language's own name) uses that neither Atkinson nor its fallback has, in either weight
+// Characters a table (or a language's own name) uses that neither Atkinson nor its fallbacks have, in either weight
 export function readingFontProblems(table) {
   const out = [];
   const used = new Set(Object.values(table ?? {}).join('').replace(/\n/g, ''));
   for (const weight of ['Regular', 'Bold']) {
-    const have = new Set([...ttfChars(`AtkinsonHyperlegibleNext-${weight}.ttf`), ...ttfChars(`NotoSansCyrillic-${weight}.ttf`)]);
+    const have = new Set([...ttfChars(`AtkinsonHyperlegibleNext-${weight}.ttf`), ...ttfChars(`NotoSansCyrillic-${weight}.ttf`), ...ttfChars(`NotoSansHangul-${weight}.otf`)]);
     for (const ch of used) if (!have.has(ch)) out.push({ kind: 'reading-font', key: ch, detail: `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')} is not in the ${weight} reading face` });
   }
   return out;

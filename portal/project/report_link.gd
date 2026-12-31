@@ -18,7 +18,7 @@ const CONTACT_URL := "https://tetherwalk.com/about/"
 const FORM := "translation.yml"
 const BUG_FORM := "bug_report.yml" # the public report (report_public.gd) is pasted into this form
 const LANGUAGE_NAMES := {"es": "Spanish (es)", "fr": "French (fr)", "de": "German (de)", "it": "Italian (it)",
-	"ru": "Russian (ru)", "pt": "Portuguese (Brazil) (pt)", "pl": "Polish (pl)", "tr": "Turkish (tr)", "id": "Indonesian (id)"}
+	"ru": "Russian (ru)", "pt": "Portuguese (Brazil) (pt)", "pl": "Polish (pl)", "tr": "Turkish (tr)", "id": "Indonesian (id)", "ko": "Korean (ko)"}
 
 # What the bug form (bug_report.yml) can be opened with. A dropdown is filled only with the exact text of one of its options
 # (portal/bug-form.test.mjs pins these tables to the form file). A game is known by the first three letters of its ROM code (a hack by

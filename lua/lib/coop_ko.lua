@@ -14,8 +14,9 @@
 --   * a pair request reaching such a game is refused ("no_mons", Coop:_on_pair_request) and the asker battles alone, told why;
 --     such a game asks for none (Coop:_on_wild_battle, Coop:_on_trainer_battle);
 --   * mid pair battle the stub (patches/coop.c, pool_count) gives a fainted battler no replacement when its player has none of
---     their own left, and with the last-Pokémon-in-turns rule off by default (lib/rules.lua last_mon_turns) that player only
---     watches: the partner chooses for its own Pokémon every turn.
+--     their own left standing, and with the last-Pokémon-in-turns rule off by default (lib/rules.lua last_mon_turns) that player
+--     only watches: the partner chooses for its own Pokémon every turn. While the partner is using this player's last one, this
+--     player sends out one of the partner's instead (pool_mine).
 -- A Pokémon marked fallen (permadeath, lib/challenge.lua) that still has HP (Soul Link's linked one, kept as the last)
 -- fights alone as the game has it, so no whiteout; it never joins a pair battle. With 0 HP it is one more fainted one.
 -- State (self.ko): nil, or { state = "white" | "whiting" | "heal" | "healing", wf = the routine's first frame, money0, bld }.

@@ -15,7 +15,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PROJECT = join(ROOT, 'portal', 'project');
 const GODOT = findGodot();
 const OUT = resolve(process.argv[2] ?? join(ROOT, '.local', 'watch-shots'));
-const SIZES = [{ screen: 'upright', w: 412, h: 915 }, { screen: 'lying', w: 915, h: 412 }, { screen: 'tablet', w: 1024, h: 768 },
+const SIZES = [{ screen: 'upright', w: 412, h: 915 }, { screen: 'lying', w: 915, h: 412 }, { screen: 'upright360', w: 360, h: 800 }, { screen: 'lying360', w: 800, h: 360 }, { screen: 'tablet', w: 1024, h: 768 },
   { screen: 'desk720', w: 1280, h: 720 }, { screen: 'desk1080', w: 1920, h: 1080 }];
 mkdirSync(OUT, { recursive: true });
 for (const lang of (process.argv[3] ?? 'en,de').split(',')) {

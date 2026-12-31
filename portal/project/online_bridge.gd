@@ -65,6 +65,23 @@ class Link: # compared by reference
 	var why := "" # set in "closing"
 
 
+## An IPv6 address written out: hex groups, at most one "::", no zone. String.is_valid_ip_address takes "1:2:3" too.
+static func is_ipv6(text: String) -> bool:
+	var halves := text.split("::")
+	if halves.size() > 2:
+		return false
+	var groups := 0
+	var group := RegEx.create_from_string("^[0-9A-Fa-f]{1,4}$")
+	for half in halves:
+		if half == "":
+			continue
+		for g in half.split(":"):
+			if group.search(g) == null:
+				return false
+			groups += 1
+	return groups == 8 if halves.size() == 1 else groups <= 7
+
+
 ## "tls://host[:port]" (port 443) says the server is reached over TLS; "host[:port]" (port 7777) is plain TCP, as before.
 ## -> {host, port, tls}, or {error}. The same characters and messages as Portal.parse_server.
 static func parse_address(text: String) -> Dictionary:
@@ -73,9 +90,21 @@ static func parse_address(text: String) -> Dictionary:
 	if secure:
 		rest = rest.substr(TLS_PREFIX.length())
 	var parts := rest.split(":")
+	var v6 := false
+	# IPv6: "[address]" or "[address]:port" (the port's colon must not be one of the address's), or the address alone
+	if rest.begins_with("["):
+		var end := rest.find("]")
+		var tail := rest.substr(end + 1)
+		v6 = end > 0 and is_ipv6(rest.substr(1, end - 1)) and (tail == "" or tail.begins_with(":"))
+		parts = PackedStringArray([rest.substr(1, end - 1)])
+		if tail != "":
+			parts.append(tail.substr(1))
+	elif is_ipv6(rest):
+		v6 = true
+		parts = PackedStringArray([rest])
 	var host := parts[0]
 	var port := DEFAULT_TLS_PORT if secure else DEFAULT_PORT
-	if parts.size() > 2 or not RegEx.create_from_string("^[A-Za-z0-9.-]+$").search(host):
+	if parts.size() > 2 or not (v6 or (not rest.begins_with("[") and RegEx.create_from_string("^[A-Za-z0-9.-]+$").search(host))):
 		return {"error": Lang.t("That is not an address. It looks like 192.168.1.20:7777.")}
 	if parts.size() == 2:
 		if not parts[1].is_valid_int() or int(parts[1]) < 1 or int(parts[1]) > 65535:

@@ -7,6 +7,7 @@ local Save = require("lib.save")
 local mailbox = require("lib.mailbox")
 local loader = require("lib.loader")
 local gifts = require("lib.gifts")
+local guide = require("lib.guide")
 local marks = require("lib.coop.continue_marks")
 local policy = require("lib.flagpolicy")
 local story = require("lib.story")
@@ -23,18 +24,28 @@ local say, LAST_TALKED, Coop, STARTER_VAR, RIVAL_OWN, starter_name = C.say, C.LA
 
 local LATE_EVERY = 600 -- frames between two tries of an item a full bag had no room for
 
+-- The map this player is on, as one number; nil when no game is loaded
+function Coop:_map_key()
+  local p = self.save:position()
+  return p and p.group << 8 | p.map
+end
+
 --- What a script in this game gave or took away (gift_* hooks). In "together" the story happens in both games at once (shared
 --- scenes: each game's own script gives its own), so a delivery for both only goes to a partner who was with us when the script began (or is now),
 --- when their game did not run the script (it was
 --- busy and declined the scene, never answered, or the script is not a shared scene, like a Gym Leader's TM after the pair
 --- battle). In "individual" and alone nothing is delivered: each player gets their own in their own game.
 function Coop:_gifts_out()
-  if self.story_late[1] and #self.gift_q == 0 and self.frame % LATE_EVERY == 0 then -- there may be room by now
+  self:_mon_got_tick()
+  self:_won_now()
+  if self.story_late[1] and #self.gift_q == 0 and (self.late_now or self.frame % LATE_EVERY == 0) then -- there may be room by now
     self.gift_q, self.story_late = self.story_late, {}
   end
+  self.late_now = nil
   local s = self.scene
   local own -- the randomized starters are each player's own pick (built once, when a Pokemon gift shows up)
   for _, e in ipairs(self.box:gift_take()) do
+    if e.kind == mailbox.GIFT.ADD then self.got_at[e.id] = self:_map_key() end
     if own == nil and (e.kind == mailbox.GIFT.MON or e.kind == mailbox.GIFT.CUSTOM) then
       own = rnd.starter_gifts(self.tweaks:_rnd_plan(self:_rules()))
       -- the species its own starter sites hold (a hack's region sets, story.site_species): each player's own pick too
@@ -44,8 +55,12 @@ function Coop:_gifts_out()
       if f and f.species then own[f.species] = true end
     end
     local sb1 = self.save:sb1()
-    local once = sb1 and gifts.once_at(self.env.mem.read8(sb1 + Save.SB1_LOCATION), self.env.mem.read8(sb1 + Save.SB1_LOCATION + 1))
-    local m = gifts.share(e, own, once)
+    local g, mp
+    if sb1 then g, mp = self.env.mem.read8(sb1 + Save.SB1_LOCATION), self.env.mem.read8(sb1 + Save.SB1_LOCATION + 1) end
+    local once = sb1 and gifts.once_at(g, mp)
+    local sold = e.kind == mailbox.GIFT.MON and sb1 and guide.sold_again(self.env.mem, g, mp, e.id, e.n)
+    local m = gifts.share(e, own, once, sold, self.won_script == "on")
+    if sold and not m then self.env.log(string.format("bought, the buyer's alone: type %d, %d", e.kind, e.id)) end
     self:_own_gift(m)
     if m and s then
       self.env.log(string.format("shared scene: the partner's game gives its own (type %d, %d)", m.k, m.i))
@@ -59,6 +74,7 @@ function Coop:_gifts_out()
       self.env.log(string.format("not delivered (each player gets their own): type %d, %d", m.k, m.i))
     end
   end
+  if self.won_script == "on" and not self:_script_on() then self.won_script = "over" end
 end
 
 -- What the story owes. A giver's script (a Leader's TM, an HM, a key item) gives the item first and sets its flag, the "mark", only once
@@ -69,13 +85,71 @@ end
 -- sent again or this game's own giver brings it. Until then the mark is owed too (Coop:_with_owed): this game's story is as far on as the
 -- partner's, and is weighed so.
 
+--- What a trainer hands over after a battle both players won is both players': the trainer's flag reaches the partner and the giver
+--- leaves, and only the game of the one who talked runs the script. `won_script` changes with every pair battle that ends: "on" while the
+--- script of this game that waited for it goes on, "over" once it ended, nil for the one who only helped and after any other result. Read
+--- from the battle's result as soon as it is there: the pair engine closes it later, when the player is free, and the script has given by then.
+function Coop:_won_now()
+  local r = self.pair.r
+  if r and r ~= self.won_seen then
+    self.won_seen, self.won_script = r, nil
+    local o = self.pair.o
+    if r.outcome == 1 and not r.duel and not (o and o.wild) and self:_script_on() then self.won_script = "on" end -- 1: B_OUTCOME_WON
+  end
+end
+
+function Coop:_script_on() return self.env.mem.read8(A.sGlobalScriptContextStatus) ~= 2 end
+
+local BOTH_WAIT = 300 -- frames a partner may be seen free and still be in the same scene (between a battle and the words after it)
+local function is_mon(m) return m.k == mailbox.GIFT.MON or m.k == mailbox.GIFT.EGG end
+-- the same gift: an Egg's species may be drawn by each game
+local function same_mon(a, b) return a.k == b.k and (a.k == mailbox.GIFT.EGG or a.i == b.i) end
+
+--- A script of this game has just given a Pokemon. When both players had the giver's scene at once, each game gives its own and tells
+--- the other of it: the partner's waiting here is that same gift, and one still to come from a scene they are in is too (_both_mon).
+---@param m table the delivery
+function Coop:_own_mon(m)
+  for _, g in ipairs(self.gift_q) do if g.msg and same_mon(m, g.msg) then g.msg.had = true return end end
+  self.mon_got = { k = m.k, i = m.i, free = nil }
+  self.mon_got.free = self:_free_seat() and self.frame or nil
+end
+
+--- Whether a partner says they are in nothing now; a version that never says it counts as free.
+---@return boolean
+function Coop:_free_seat()
+  local says = self.bz_says and next(self.bz_says)
+  if not says then return true end
+  for seat in pairs(self.bz_says) do if self.bz_free and self.bz_free[seat] then return true end end
+  return false
+end
+
+--- Every frame: how long the partner has been out of the scene they were in when this game was given its Pokemon.
+function Coop:_mon_got_tick()
+  local g = self.mon_got
+  if not g then return end
+  if g.free and self.frame - g.free > BOTH_WAIT then self.mon_got = nil
+  elseif not self:_free_seat() then g.free = nil
+  else g.free = g.free or self.frame end
+end
+
+--- Whether a delivery of a Pokemon is the one this game's own script gave a moment ago, in the scene both had at once. Once each.
+---@param msg table
+---@return boolean
+function Coop:_both_mon(msg)
+  if not is_mon(msg) or not self.mon_got or not same_mon(self.mon_got, msg) then return false end
+  self.mon_got = nil
+  return true
+end
+
 --- A script of this game has just given an item: its mark may still come from the partner, and finds the item here. With the rule
 --- leader_tm_late the delivery of a Leader's TM says whose it is. `tm` true: the Leader's own, whose mark goes in with it; false: the same TM
 --- from somewhere else (a randomized item), always given. The badge comes before the TM: without it, or with the mark set, it is no
 --- Leader's.
 ---@param m table? the delivery
 function Coop:_own_gift(m)
-  if not m or m.k ~= mailbox.GIFT.ADD then return end
+  if not m or m.w then return end
+  if is_mon(m) then return self:_own_mon(m) end
+  if m.k ~= mailbox.GIFT.ADD then return end
   local flag, gym = nil, nil
   -- with the rule off too: a partner who has their own from the Leader is not given a second one. An older version reads it as the rule's
   if gifts.leader_tm(m) then flag, gym = reunite.leader_flag(m.i, not self:_other_build()) end
@@ -88,7 +162,9 @@ end
 function Coop:_gift_in(msg)
   msg.story, msg.mark = nil, nil
   if type(msg.tm) ~= "boolean" or not gifts.leader_tm(msg) then msg.tm = nil end
-  msg.had = self:_gift_had(msg) -- asked now: by the time it is given, the partner's mark is here too and would read as this player's own
+  if msg.w ~= true then msg.w = nil end
+  -- a prize of the battle won together, when this game's own script gives it too (a scene both had): not twice
+  msg.had = self:_gift_had(msg) or self:_both_mon(msg) or msg.w and self.won_script ~= nil -- asked now: by the time it is given, the partner's mark is here too and would read as this player's own
   if msg.k ~= mailbox.GIFT.ADD or msg.tm == false then return end
   for flag in pairs(self.mark_wait) do -- the item a mark waits for
     local item = reunite.mark_item(flag)
@@ -159,7 +235,7 @@ function Coop:_item_in(msg, result)
   local flag, only = self:_gift_mark(msg)
   if result == 1 then
     if msg.mark then self.mark_wait[msg.mark] = true end
-    if msg.story and (policy.individual or msg.late) then -- a Reunite's: nobody sends it again, so it is asked again here
+    if msg.mark or msg.w or msg.story and (policy.individual or msg.late) then -- nobody sends it again in this life, so it is asked again here
       msg.late = (msg.late or 0) + 1
       self.story_late[#self.story_late + 1] = { c = gifts.command(msg), msg = msg }
     end
@@ -204,16 +280,19 @@ end
 --- Takes out of a story write of the partner's the marks whose item is not here, and sees that each item is on its way: the delivery that
 --- waits in the queue brings the mark, or the item is queued with it. A mark goes in alone when its item came before it, when the story
 --- has used the item up, and a Leader's with the rule off and no delivery waiting (each player got their own, or missed it).
+--- Live, also the marks of what each player collects from the giver (marks.live): a scene both played gave nothing to a full bag, and that
+--- player goes back for it, as in a game played alone. A join has taken those out by itself (marks.apart).
 ---@param fch any flag changes { flag, value }
+---@param live boolean? the partner wrote it just now; not a merge
 ---@return table[] fch without the owed marks
-function Coop:_owe(fch)
+function Coop:_owe(fch, live)
   local out, set = {}, {}
   for _, c in ipairs(type(fch) == "table" and fch or {}) do
     if type(c) == "table" and c[2] == 1 and math.type(c[1]) == "integer" then set[c[1]] = true end
   end
   for _, c in ipairs(type(fch) == "table" and fch or {}) do
     local flag = type(c) == "table" and set[c[1]] and c[2] == 1 and c[1]
-    if not (flag and policy.flag(flag) ~= 0 and self.save:flag(flag) == 0 and self:_owed(flag, set)) then out[#out + 1] = c end
+    if not (flag and policy.flag(flag) ~= 0 and self.save:flag(flag) == 0 and self:_owed(flag, set, false, live)) then out[#out + 1] = c end
   end
   return out
 end
@@ -223,10 +302,18 @@ end
 ---@param flag integer a mark, clear here
 ---@param set table<integer, boolean> the flags the same write sets
 ---@param join boolean? a merge or a reunite, not a live write
+---@param live boolean? the partner wrote it just now
 ---@return boolean owed
-function Coop:_owed(flag, set, join)
+function Coop:_owed(flag, set, join, live)
   local item, ends, leader = reunite.mark_item(flag)
+  local n
+  if not item and live then
+    local own, thing = marks.live(flag, function(i) return self.save:var(i) end)
+    if own then return true end
+    if thing then item, ends, n = thing.item, thing.ends, thing.n end
+  end
   if not item then return false end
+  for _, g in ipairs(self.story_late) do if g.msg.mark == flag then self.late_now = true; return true end end -- there may be room by now
   local other = gifts.other_choice(item)
   self.mark_wait[flag] = nil
   for _, g in ipairs(self.gift_q) do
@@ -237,7 +324,7 @@ function Coop:_owed(flag, set, join)
     end
   end
   if self.item_got[item] or other and self.item_got[other] or ends and (set[ends] or self:_over(ends)) or leader and not reunite.leader_flag(item) then return false end
-  if other and not join then self.mark_wait[flag] = true else self:_story_gift(item, flag) end
+  if other and not join then self.mark_wait[flag] = true else self:_story_gift(item, flag, n) end
   return true
 end
 
@@ -246,7 +333,7 @@ end
 ---@param mark integer?
 ---@param n integer? how many of a thing one can have many of; none: one, and not with one in the bag
 function Coop:_story_gift(item, mark, n)
-  local msg = { t = "gf", k = mailbox.GIFT.ADD, i = item, n = n or 1, u = not n or nil, story = true, mark = mark }
+  local msg = { t = "gf", k = mailbox.GIFT.ADD, i = item, n = n or 1, u = not n or nil, story = true, mark = mark, late = 0 }
   -- a clear mark says this game never got the Leader's TM: one in the bag is from elsewhere. An older partner's delivery left no mark
   if mark and gifts.leader_tm(msg) and not self:_other_build() then msg.u = nil end
   self.gift_q[#self.gift_q + 1] = { c = gifts.command(msg), msg = msg }
@@ -260,7 +347,6 @@ function Coop:_story_owes(g)
     for _, e in ipairs(q) do if g.mark and e.msg and e.msg.mark == g.mark then return end end
   end
   self:_story_gift(g.item, g.mark, g.n)
-  self.gift_q[#self.gift_q].msg.late = 0
 end
 
 --- Another story is about to be taken whole: the marks this game still owed were of the one it leaves, and what the new one owes is
@@ -278,10 +364,16 @@ end
 --- writes the whole story and asks Coop:_story_items first).
 ---@param fch any flag changes { flag, value }
 ---@param vch any var changes { index, value }
+---@param live boolean? the partner wrote it just now; not a merge
 ---@return integer n how many were written
-function Coop:_story_write(fch, vch)
-  fch = self:_owe(fch)
+function Coop:_story_write(fch, vch, live)
+  fch = self:_owe(fch, live)
+  local function var(i) return self.save:var(i) end
+  local over = live and marks.scenes_over(type(vch) == "table" and vch or {}, var) or {}
   local n = self.sync:apply(fch, vch, self:_io())
+  for _, s in ipairs(over) do -- not what this game's own script gave on this map: its var is about to follow
+    if var(s.var) >= s.value and self.got_at[s.item] ~= self:_map_key() then self:_story_gift(s.item, nil, s.n) end
+  end
   self:_take_objects(fch) -- a gift ball or a "thrower" legendary the partner took, still on this map
   return n
 end

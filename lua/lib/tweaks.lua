@@ -478,6 +478,22 @@ function T:_bytes(r)
   end
 end
 
+-- The National Pokedex during a first playthrough (FireRed family). On a yes to IsNationalPokedexEnabled before the Hall of
+-- Fame the map scripts move a guard before the Elite Four's door, open Celio's quest in the middle of Bill's trip and skip
+-- Oak's scene. While r.first_run (lib/gamerules.lua) the special's slot in gSpecials holds a special that only answers FALSE, as the untouched
+-- game would there. The game's own code calls the function directly, so evolutions and the Pokedex screen keep the dex.
+M.STORY = X and X.dexStory
+function T:_story(r)
+  local d = M.STORY
+  if not d then return end
+  local m = self.env.mem
+  local orig, none = string.pack("<I4", d.orig), m.readRange(d.none, 4)
+  local cur, want = m.readRange(d.slot, 4), r.first_run and none or orig
+  if cur == want then return end
+  if cur ~= orig and cur ~= none then return self:_refuse("first_run") end
+  for i = 1, 4 do self:_w8(d.slot + i - 1, want:byte(i)) end
+end
+
 function T:_addrs(d)
   local key = d[1]
   if not self.addrs[key] then self.addrs[key], self.groups[key] = d[5](self.env.mem) end
@@ -527,7 +543,7 @@ end
 
 M.KEYS = { "encounter_rate", "wild_even", "exp_share", "evs", "trade_evo", "catch_mult", "catch_min", "money_mult", "shop_price", "wild_level",
   "tm_reusable", "hm_forget", "clause_ohko", "clause_evasion", "trainer_level", "level_scale", "wild_scaled", "trainer_ai",
-  "own_indoors", "own_autorun", "egg_hatch", "egg_rate", "safari_balls", "safari_steps", "nickname", "candy_cap", "rnd_seed",
+  "first_run", "own_indoors", "own_autorun", "egg_hatch", "egg_rate", "safari_balls", "safari_steps", "nickname", "candy_cap", "rnd_seed",
   "rnd_room", "ai_level", "ai_cat_route", "ai_cat_gym", "ai_cat_leader", "ai_cat_rival", "ai_cat_evil", "ai_cat_elite", "ai_cat_post" }
 for _, k in ipairs(rnd.KEYS) do M.KEYS[#M.KEYS + 1] = k end
 for _, k in ipairs(rnd.PICKS) do M.KEYS[#M.KEYS + 1] = k end
@@ -547,6 +563,7 @@ function T:apply(r, ctx)
   if TABLE_IGNORED then rc = setmetatable({ ai_table = ai_value(r) ~= "original" and "on" or "off" }, { __index = r }) end
   self:_code(rc)
   self:_bytes(r)
+  self:_story(r)
   for _, d in ipairs(M.DATA) do
     local v
     if d[7] then v = d[7](r, ctx, self) else v = r[d[1]] end

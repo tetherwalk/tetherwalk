@@ -9,6 +9,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { Duo } from '../lib/duo.mjs';
 import { Emu, LUA_MAIN } from '../lib/emu.mjs';
+import { msgRe } from '../lib/msg.mjs';
 
 export const title = 'an app closed and opened again at once gets its own seat back, and a stranger is told the room is full';
 export const unlocked = true;
@@ -49,7 +50,7 @@ export default async function (t, states) {
     const r = await during(d, 40, async () => (await present(d.A)) && (await present(again)));
     t.check('the old seat was still taken when the new app asked (precondition)', r.full >= 1, `told "full" ${r.full} times`);
     t.check('the app opened again at once is back in its room by itself', r.ok, `${r.secs.toFixed(1)} s; room ${await again.lua('return tostring(coop.client.room)')}`);
-    const said = again.logs.map(String).filter((l) => /room is full/.test(l));
+    const said = again.logs.map(String).filter((l) => msgRe('note.server_full').test(l));
     t.check('and is never told that its room is full', said.length === 0, said[0] ?? '-');
 
     const third = d.last = await spare(d, 'X', states.littleroot);

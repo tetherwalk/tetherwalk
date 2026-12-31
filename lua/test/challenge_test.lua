@@ -12,6 +12,7 @@ local pair = require("lib.pair")
 local rules = require("lib.rules")
 local save = require("lib.save")
 local screen = require("lib.screen")
+local strings = require("lib.strings")
 local tweaks = require("lib.tweaks")
 local syms = require("data.symbols")
 local A, K = syms.addr, syms.const
@@ -24,7 +25,7 @@ local LAST_BOX = STORAGE + 4 + 13 * 30 * 80 -- box 14, slot 0
 -- A party Pokémon: o = { species, hp, egg, met, lvl (met level), otid }
 local function mon(pid, o)
   o = o or {}
-  local subs = { G = string.pack("<I2I2I4I4", o.species or 25, 0, 100, 0), A = ("\0"):rep(12), E = ("\0"):rep(12),
+  local subs = { G = string.pack("<I2I2I4I4", o.species or 25, o.item or 0, 100, 0), A = ("\0"):rep(12), E = ("\0"):rep(12),
     M = "\0" .. string.char(o.met or 0x10) .. string.pack("<I2", o.lvl or 0) .. ("\0"):rep(8) }
   local base = ("\0"):rep(19) .. string.char(2 | (o.egg and 4 or 0)) .. ("\0"):rep(64) .. string.char(5) .. "\0"
     .. string.pack("<I2", o.hp or 20) .. ("\0"):rep(12)
@@ -949,6 +950,146 @@ function T.a_fallen_one_with_no_hp_does_not_stop_the_whiteout()
   assert(not c:_ko_none() and c:_none_to_pair(), "but never in a pair battle")
   m.write16(A.gPlayerParty + 186, 20) -- a healthy one beside it
   assert(not c:_none_to_pair())
+end
+
+-- no_held_items: a held item goes back to the bag through the game's own AddBagItem (the stub's gift command), and only
+-- leaves the Pokemon once the game says the bag took it
+local function held(m, slot) return mon_lib.item(m.readRange(A.gPlayerParty + slot * 100, 100)) end
+local function held_world(list)
+  local env, c, s = world(list)
+  c.orders = extras.new(s, function() return rules.merge({}) end)
+  return env.mem, c, c.orders
+end
+local function answer(ex, result) return ex:done(table.remove(ex.q, 1), result, 16) end
+
+function T.no_held_items_sends_a_held_item_to_the_bag()
+  local m, c, ex = held_world({ mon(1), mon(2, { item = 200 }) })
+  local r = rules.merge({ no_held_items = true })
+  c:tick(r, true, true, 8)
+  assert(#ex.q == 1 and ex.q[1].arg == mailbox.GIFT.ADD and ex.q[1].x == 200 and ex.q[1].obj == 1, "one of it into the bag")
+  assert(held(m, 1) == 200, "still held until the bag took it")
+  c:tick(r, true, true, 16)
+  assert(#ex.q == 1, "asked once")
+  assert(answer(ex, 0) == strings.get("note.held_off"))
+  assert(held(m, 1) == 0 and mon_lib.valid(m.readRange(A.gPlayerParty + 100, 100)), "taken off, the Pokemon still whole")
+end
+
+function T.no_held_items_keeps_the_item_when_the_bag_is_full()
+  local m, c, ex = held_world({ mon(1, { item = 200 }) })
+  local r = rules.merge({ no_held_items = true })
+  c:tick(r, true, true, 8)
+  assert(answer(ex, 1) == strings.get("note.bag_full"))
+  assert(held(m, 0) == 200)
+  c:tick(r, true, true, 16)
+  assert(#ex.q == 0, "not asked again at once")
+  c:tick(r, true, true, 8 + challenge.HELD_RETRY + 8)
+  assert(#ex.q == 1, "asked again later")
+end
+
+-- The order leaves the queue while the game runs it: the next look (every 8 frames) must not ask for the same item again
+function T.no_held_items_asks_once_while_the_order_is_with_the_game()
+  local m, c, ex = held_world({ mon(1, { item = 200 }) })
+  local r = rules.merge({ no_held_items = true })
+  c:tick(r, true, true, 8)
+  local order = table.remove(ex.q, 1) -- sent to the stub, not answered yet
+  c:tick(r, true, true, 16)
+  assert(#ex.q == 0, "not asked twice")
+  assert(ex:done(order, 0, 24) == strings.get("note.held_off"), "the player is told")
+  assert(held(m, 0) == 0)
+  c:tick(r, true, true, 32)
+  assert(#ex.q == 0, "nothing left to ask, nothing said again")
+end
+
+function T.no_held_items_asks_again_after_the_order_was_dropped()
+  for _, drop in ipairs({ "dropped", "forget_orders" }) do
+    local _, c, ex = held_world({ mon(1, { item = 200 }) })
+    local r = rules.merge({ no_held_items = true })
+    c:tick(r, true, true, 8)
+    table.remove(ex.q, 1)
+    ex[drop](ex)
+    c:tick(r, true, true, 16)
+    assert(#ex.q == 1, "asked again after " .. drop)
+  end
+end
+
+function T.no_held_items_a_full_pocket_does_not_hold_back_the_other_items()
+  local m, c, ex = held_world({ mon(1, { item = 200 }), mon(2, { item = 139 }) })
+  local r = rules.merge({ no_held_items = true })
+  c:tick(r, true, true, 8)
+  assert(answer(ex, 1) == strings.get("note.bag_full"))
+  c:tick(r, true, true, 24)
+  assert(#ex.q == 1 and ex.q[1].x == 139, "the other one is still offered to the bag")
+  answer(ex, 0)
+  assert(held(m, 0) == 200 and held(m, 1) == 0)
+end
+
+function T.no_held_items_takes_its_copy_back_when_the_item_moved()
+  local m, c, ex = held_world({ mon(1, { item = 200 }) })
+  c:tick(rules.merge({ no_held_items = true }), true, true, 8)
+  put(m, A.gPlayerParty, mon(1))
+  answer(ex, 0)
+  assert(#ex.q == 1 and ex.q[1].arg == mailbox.GIFT.REMOVE and ex.q[1].x == 200, "the bag's extra one goes")
+end
+
+-- Radical Red (CFRU): AddBagItem says yes on a full pocket and the item is gone, so the pocket is looked at first
+function T.no_held_items_never_asks_a_full_cfru_pocket()
+  local m, c, ex = held_world({ mon(1, { item = 200 }) })
+  local Save = require("lib.save")
+  local was, rows, slots = Save.BAG_PTR, 0x02030000, 0x02030100
+  Save.BAG_PTR = rows
+  m.write8(A.gItems + 200 * 44 + 26, 1) -- the item goes in the first pocket
+  m.write8(A.gItems + 14 * 44 + 26, 1) -- and so does the one that fills it
+  m.write32(rows, slots); m.write16(rows + 4, 2)
+  local key = m.read32(m.read32(A.gSaveBlock2Ptr) + Save.SB2_KEY) & 0xFFFF
+  local function slot(i, id, q) m.write16(slots + 4 * i, id); m.write16(slots + 4 * i + 2, q ~ key) end
+  slot(0, 14, 99); slot(1, 15, 99)
+  local r = rules.merge({ no_held_items = true })
+  local ok, err = pcall(function()
+    local save = c.save
+    assert(not save:bag_room(200) and save:bag_room(14, 900) and not save:bag_room(14, 901), "a stack takes up to 999")
+    assert(c:tick(r, true, true, 8) == strings.get("note.bag_full"), "told")
+    assert(#ex.q == 0 and held(m, 0) == 200, "never asked, still held")
+    assert(c:tick(r, true, true, 16) == nil, "told once")
+    slot(1, 200, 999) -- a full stack of the same one is no room either
+    assert(c:tick(r, true, true, 8 + challenge.HELD_RETRY) == strings.get("note.bag_full") and #ex.q == 0)
+    slot(1, 0, 0)
+    c:tick(r, true, true, 16 + 2 * challenge.HELD_RETRY)
+    assert(#ex.q == 1 and ex.q[1].x == 200, "a free slot: it is asked")
+  end)
+  Save.BAG_PTR = was
+  assert(ok, err)
+end
+
+-- FireRed and LeafGreen's recap plays on CONTINUE with a bag and a party that are not the player's: nothing is moved then
+function T.no_held_items_waits_for_the_recap_to_end()
+  local m, c, ex = held_world({ mon(1, { item = 200 }) })
+  local r = rules.merge({ no_held_items = true })
+  c.recap = true
+  c:tick(r, true, true, 8)
+  assert(#ex.q == 0 and held(m, 0) == 200)
+  c.recap = false
+  c:tick(r, true, true, 16)
+  assert(#ex.q == 1)
+end
+
+function T.no_held_items_off_mail_and_battle_leave_the_item()
+  local m, c, ex = held_world({ mon(1, { item = 200 }), mon(2, { item = 121 }) })
+  c:tick(rules.merge({}), true, true, 8)
+  assert(#ex.q == 0 and held(m, 0) == 200, "off: nothing")
+  local r = rules.merge({ no_held_items = true })
+  c:tick(r, false, true, 16)
+  assert(#ex.q == 0, "not while the player is busy")
+  battle(m, true, true); c:tick(r, false, true, 24)
+  assert(#ex.q == 0, "never in a battle")
+  battle(m, false); put(m, A.gPlayerParty, mon(1))
+  c:tick(r, true, true, 32)
+  assert(#ex.q == 0, "Mail stays with its Pokemon")
+end
+
+function T.no_held_items_is_a_shared_locked_rule_off_by_default_and_wired()
+  assert(rules.defaults.no_held_items == false and rules.is_shared("no_held_items") and rules.is_locked("no_held_items"))
+  local c = client(world({ mon(1) }))
+  assert(c.challenge.orders == c.extras, "the client gives the rules the bag orders")
 end
 
 return T

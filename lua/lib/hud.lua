@@ -13,13 +13,30 @@ M.GAME_CLEAR = require("data.flags").named.FLAG_SYS_GAME_CLEAR
 -- The map section of the city of Gym 1..8, by the game's badges (K.BADGE_SET: 0 Hoenn, 1 Kanto): the ROM has its name, in its language
 M.GYM_SECTIONS = { [0] = { 10, 2, 9, 3, 7, 11, 13, 14 }, [1] = { 90, 91, 93, 94, 95, 98, 96, 89 } }
 
+--- The words of a milestone given as its number (0 the first Pokémon, 1..8 the Gym of that badge, 9 the Elite Four, 10 the story done),
+--- in English around the names of this game's ROM (the portal translates it: extras_overlay.gd `milestone`). Between two languages
+--- only the number travels and each game says it with its own names. nil for any other number.
+---@param step integer?
+---@param names? table lib/obs.lua object: the names of the Gym Leader and of the city, read from the ROM
+---@return string?
+function M.milestone(step, names)
+  if math.type(step) ~= "integer" or step < 0 or step > 10 then return nil end
+  if step == 0 then return "Choose a starter" end
+  if step == 9 then return "The Elite Four" end
+  if step == 10 then return "The story is done" end
+  local who = names and names:leader_name(step)
+  local at = names and M.GYM_SECTIONS[K.BADGE_SET]
+  local city = at and names:area_name(at[step]) or ""
+  return "Badge " .. step .. (who and ": " .. who .. (city ~= "" and " in " .. city or "") or "")
+end
+
 --- Story progress: 5 for the first Pokémon, 10 per Gym badge, 15 for the Champion's victory (FLAG_SYS_GAME_CLEAR): 0..100.
---- The next milestone is the text of the first step not done yet, in English around the names of the ROM (the portal translates it:
---- extras_overlay.gd `milestone`). Returns percent, milestone (nil without a loaded game).
+--- Returns percent, the words of the first step not done yet (M.milestone) and its number; nil without a loaded game.
 ---@param save table lib/save.lua object
 ---@param names? table lib/obs.lua object: the names of the Gym Leader and of the city, read from the ROM
 ---@return integer percent
 ---@return string? milestone
+---@return integer? step
 function M.progress(save, names)
   local first, clear = save:flag(K.FLAG_SYS_POKEMON_GET), save:flag(M.GAME_CLEAR)
   if first == nil or clear == nil then return nil end
@@ -31,16 +48,8 @@ function M.progress(save, names)
     if won == 0 then n = n or i + 1 end
   end
   local pct = 5 * first + 10 * badges + 15 * clear
-  local ms
-  if first == 0 then ms = "Choose a starter"
-  elseif n then
-    local who = names and names:leader_name(n)
-    local at = names and M.GYM_SECTIONS[K.BADGE_SET]
-    local city = at and names:area_name(at[n]) or ""
-    ms = "Badge " .. n .. (who and ": " .. who .. (city ~= "" and " in " .. city or "") or "")
-  elseif clear == 0 then ms = "The Elite Four"
-  else ms = "The story is done" end
-  return pct, ms
+  local step = first == 0 and 0 or n or (clear == 0 and 9 or 10)
+  return pct, M.milestone(step, names), step
 end
 
 --- The party's HP as a flat list { hp1, max1, hp2, max2, ... } (eggs and empty slots left out), or nil without a party

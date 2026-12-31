@@ -41,7 +41,7 @@ export const REFS = {
     // EWRAM our mailbox lives in (patches/mailbox.h MB_ADDR 0x0203CF80): no word of the ROM may point into it (porting-gen3 3.3)
     ewram: [0x0203CF64, 0x02040000],
     // Our own memory map, not game data: kept as is (the free-ROM check and.md 3.3 cover them)
-    layout: [0x08000000, 0x02000000, 0x0203CF64, 0x0203FFFF, 0x0203CF80, 0x08E43000, 0x08FF0000],
+    layout: [0x08000000, 0x02000000, 0x0203CF64, 0x0203FFFF, 0x0203CF80, 0x08E43000, 0x08FF0000, 0x03007FF0],
     // u16 values a table must start with: the three starters
     invariants: { sStarterMon: [277, 280, 283] }, // internal species ids of Treecko, Torchic, Mudkip (national 252/255/258)
   },
@@ -53,7 +53,7 @@ export const REFS = {
     copy: ['flags.lua', 'npc.lua', 'storyscan.lua', 'trainer_cats.lua'],
     // FireRed's mailbox and the free EWRAM above its saveblocks (tools/games/bpre.mjs MAILBOX / FREE_EWRAM)
     ewram: [0x0203F780, 0x02040000],
-    layout: [0x08000000, 0x02000000, 0x0203F780, 0x0203FFFF],
+    layout: [0x08000000, 0x02000000, 0x0203F780, 0x0203FFFF, 0x03007FF0],
     // the record's fields besides the identity (lua/data/roms.lua): FireRed rows carry the language and what the game lacks
     record: (I) => `lang = "${LANG_TAG[I.gameCode[3]] ?? '?'}", lacks = { "both_bikes" }, `,
     // Oak's lab has no sStarterMon: each ball's script holds its species (tweaks.lua rnd.starters); national = internal 1, 7, 4

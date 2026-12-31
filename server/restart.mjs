@@ -11,15 +11,17 @@ export const ID_JUMP = 1000; // delivery ids skipped after an unplanned stop: th
 const SLICE_MS = 4; // the longest stretch of serialising before the event loop gets a turn
 const SLICE_CHARS = 64 * 1024;
 
+// The rooms, then the pairs whose room the operator closed: [pair hash, until when]
+const tail = (closed) => (closed.length ? `],"closed":${JSON.stringify(closed)}}` : ']}');
 const head = (unplanned) => `{"v":1,${unplanned ? '"unplanned":true,' : ''}"at":${Date.now()},"rooms":[`;
 
-/** Writes `rooms` (plain objects) to `file` at once: all of it or nothing, mode 0600. `unplanned`: the relay is still running. */
-export function writeState(file, rooms, { unplanned = false } = {}) {
+/** Writes `rooms` (plain objects) to `file` at once: all of it or nothing, mode 0600. `unplanned`: the relay is still running. `closed`: tail(). */
+export function writeState(file, rooms, { unplanned = false, closed = [] } = {}) {
   const tmp = `${file}.tmp`;
   const fd = openSync(tmp, 'w', 0o600);
   try {
     fchmodSync(fd, 0o600); // a leftover file keeps its old mode
-    writeSync(fd, `${head(unplanned)}${rooms.map((r) => JSON.stringify(r)).join(',')}]}`);
+    writeSync(fd, `${head(unplanned)}${rooms.map((r) => JSON.stringify(r)).join(',')}${tail(closed)}`);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
@@ -33,13 +35,14 @@ export function writeState(file, rooms, { unplanned = false } = {}) {
  * @param {object} opts
  * @param {string} opts.file
  * @param {() => Iterable<object>} opts.records the rooms as plain objects, read while writing (each one is a consistent moment of its room).
+ * @param {() => [string, number][]} [opts.closed] the closed pairs, read at the end of each write.
  * @param {(line: string) => void} [opts.log]
  * @param {number} [opts.urgentMs]
  * @param {number} [opts.slowMs]
- * `after(fn)` calls `fn` once everything that is in the rooms now has been written.
- * @returns {{after: (fn: () => void) => void, touch: (urgent?: boolean) => void, stop: () => void, stats: {writes: number, maxSliceMs: number}}}
+ * `after(fn, hurry)` calls `fn` once everything that is in the rooms now has been written.
+ * @returns {{after: (fn: () => void, hurry?: boolean) => void, touch: (urgent?: boolean, hurry?: boolean) => void, stop: () => void, stats: {writes: number, maxSliceMs: number}}}
  */
-export function createStateWriter({ file, records, log = () => {}, urgentMs = STATE_URGENT_MS, slowMs = STATE_SLOW_MS }) {
+export function createStateWriter({ file, records, closed = () => [], log = () => {}, urgentMs = STATE_URGENT_MS, slowMs = STATE_SLOW_MS }) {
   const tmp = `${file}.new`; // not writeState's name: the last orderly write may come while one of these is half way
   const stats = { writes: 0, maxSliceMs: 0 };
   let wanted = 0; // when the next write is due (0: nothing changed)
@@ -78,7 +81,7 @@ export function createStateWriter({ file, records, log = () => {}, urgentMs = ST
         since = performance.now();
       }
       measure();
-      await out.writeFile(`${part}]}`);
+      await out.writeFile(`${part}${tail(closed())}`);
       restUntil = Date.now() + (await out.stat()).size / 4000;
       await out.sync();
     } finally {
@@ -111,13 +114,14 @@ export function createStateWriter({ file, records, log = () => {}, urgentMs = ST
 
   return {
     stats,
-    after(fn) {
+    after(fn, hurry = false) {
       waiting.push(fn);
-      this.touch(true);
+      this.touch(true, hurry);
     },
-    touch(urgent = false) {
+    // `hurry`: written at once, without the rest a large state takes between writes
+    touch(urgent = false, hurry = false) {
       if (stopped) return;
-      const at = Math.max(restUntil, Date.now() + (urgent ? urgentMs : slowMs));
+      const at = hurry ? Date.now() : Math.max(restUntil, Date.now() + (urgent ? urgentMs : slowMs));
       if (!wanted || at < wanted) wanted = at;
       arm();
     },
@@ -140,11 +144,11 @@ const sound = (r) => r && typeof r.code === 'string' && (r.n === 2 || r.n === 3)
 
 /**
  * The rooms saved in `file`, which stays. None when there is no file, it is damaged or too old. `unplanned`: the relay did not stop in
- * order, so what happened after the last write is unknown.
- * @returns {{rooms: object[], unplanned: boolean}}
+ * order, so what happened after the last write is unknown. `closed` carries its own end times, so an old file still gives it.
+ * @returns {{rooms: object[], unplanned: boolean, closed: [string, number][], expired: boolean}}
  */
 export function readState(file, log = () => {}, maxAgeMs = STATE_MAX_AGE_MS) {
-  const none = { rooms: [], unplanned: false };
+  const none = { rooms: [], unplanned: false, closed: [], expired: false };
   let text;
   try { text = readFileSync(file, 'utf8'); } catch (e) {
     if (e.code !== 'ENOENT') log(`the saved rooms could not be read (${e.code})`);
@@ -153,8 +157,11 @@ export function readState(file, log = () => {}, maxAgeMs = STATE_MAX_AGE_MS) {
   let state = null;
   try { state = JSON.parse(text); } catch { /* reported below */ }
   if (state?.v !== 1 || !Array.isArray(state.rooms) || (state.rooms.length && !state.rooms.some(sound))) { log('the saved rooms were damaged: ignored'); return none; }
-  if (!(Date.now() - state.at <= maxAgeMs)) { log('the saved rooms were too old: ignored'); return none; }
+  const marks = Array.isArray(state.closed) ? state.closed : [];
+  const closed = marks.filter((c) => Array.isArray(c) && /^[0-9a-f]{64}$/.test(c[0]) && c[1] > Date.now());
+  const expired = closed.length < marks.length; // the file holds marks that are over: it is written again
+  if (!(Date.now() - state.at <= maxAgeMs)) { log('the saved rooms were too old: ignored'); return { ...none, closed, expired }; }
   const good = state.rooms.filter(sound);
   if (good.length < state.rooms.length) log(`${state.rooms.length - good.length} saved rooms were damaged: ignored`);
-  return { rooms: good, unplanned: state.unplanned === true };
+  return { rooms: good, unplanned: state.unplanned === true, closed, expired };
 }

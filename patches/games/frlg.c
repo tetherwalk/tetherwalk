@@ -52,6 +52,12 @@ void intro_mons(void);
 #else
 #define FR_SPIKES_HOOK(X)
 #endif
+/* CFRU's check of a used Mega Evolution or Ultra Burst (GAME_CFRU_MEGA_USED, Radical Red): one per player in the pair battle */
+#if defined(GAME_CFRU_MEGA_USED) && defined(GAME_CFRU_MEGA_USED_R6) && defined(GAME_CFRU_BT_PARTNER)
+#define FR_MEGA_HOOK(X) X(mega_used)
+#else
+#define FR_MEGA_HOOK(X)
+#endif
 /* CFRU's own hooks (GAME_CFRU), after every vanilla one */
 /* CFRU getexp's EXP update transfer (GAME_CFRU_EXP_XFER, Radical Red): a build whose config locates it sends it to battler 0 */
 #ifdef GAME_CFRU_EXP_XFER
@@ -85,6 +91,13 @@ const u8 *ally_name(void);
 #else
 #define FR_ALLY_HOOKS(X)
 #endif
+/* CFRU's faint handling asks its own "nobody left?" (GAME_CFRU_FAINT_NONE_BL), past pool_has_no_mons (Radical Red) */
+#if defined(GAME_CFRU_FAINT_NONE_BL) && defined(GAME_CFRU_FAINT_AGAIN) && defined(GAME_CFRU_HIT_MARKER)
+#define FR_FAINT_HOOK(X) X(faint_none)
+u8 faint_none(u8 battler);
+#else
+#define FR_FAINT_HOOK(X)
+#endif
 /* CFRU's thunks on the way into a doubles fight (GAME_CFRU_INTRO_TAG_BL, _SENDOUT_TAG_BL): a wild pair is no tag battle to it */
 #if defined(GAME_CFRU_INTRO_TAG_BL) && defined(GAME_CFRU_SENDOUT_TAG_BL)
 #define FR_THROW_HOOKS(X) X(intro_tag) X(sendout_tag)
@@ -106,7 +119,7 @@ u8 sendout_tag(void);
 #define FR_POP_HOOK(X)
 #endif
 #ifdef GAME_CFRU
-#define FR_CFRU_HOOKS(X) X(link_opp_exec_completed) X(exp_getter_bank) X(lp_set_mon) FR_RANGE_HOOK(X) FR_SPIKES_HOOK(X) FR_EXP_XFER_HOOK(X) FR_SHARE_HOOKS(X) FR_EXPRULE_HOOKS(X) FR_ITEMS_HOOKS(X) FR_LINK_SLIDE_HOOK(X) FR_POP_HOOK(X) FR_ALLY_HOOKS(X) FR_THROW_HOOKS(X)
+#define FR_CFRU_HOOKS(X) X(link_opp_exec_completed) X(exp_getter_bank) X(lp_set_mon) FR_RANGE_HOOK(X) FR_SPIKES_HOOK(X) FR_EXP_XFER_HOOK(X) FR_SHARE_HOOKS(X) FR_EXPRULE_HOOKS(X) FR_ITEMS_HOOKS(X) FR_LINK_SLIDE_HOOK(X) FR_POP_HOOK(X) FR_ALLY_HOOKS(X) FR_THROW_HOOKS(X) FR_MEGA_HOOK(X) FR_FAINT_HOOK(X)
 #else
 #define FR_CFRU_HOOKS(X)
 #endif
@@ -209,6 +222,9 @@ void link_opp_slide(void);
 #ifdef GAME_CFRU_PARTY_RANGE
 void *party_range(u8 battler, u8 *first, u8 *last);
 void tryspikes_guard(void);
+#endif
+#ifdef GAME_CFRU_MEGA_USED
+u8 mega_used(u8 battler, u8 ultra);
 #endif
 #ifdef GAME_RR_CreateNPCTrainerParty
 void bs_pop(void);
@@ -344,7 +360,9 @@ __attribute__((naked)) static void orig_force_switch(void)
 #define FR_TXT_TRAINER1_NAME      0x1D
 #define FR_TXT_LINK_OPPONENT1_NAME 0x20
 #define FR_TXT_LINK_OPPONENT2_NAME 0x21
-#define FR_STRINGID_BATTLEEND     5 /* pret include/constants/battle_string_ids.h */
+#define FR_STRINGID_RETURNMON        2 /* pret include/constants/battle_string_ids.h */
+#define FR_STRINGID_BATTLEEND        5
+#define FR_STRINGID_TRAINER1USEDITEM 343
 
 typedef u32 (*ExpandFn)(const u8 *, u8 *);
 
@@ -391,10 +409,103 @@ static void intro_classes(void)
     dst[n] = TEXT_EOS;
 }
 
+/* The lines take the opponents' names from their link players (2 and 3, set_virtual_player), which hold 7 letters, and a
+ * trainer's name has up to 10. While a line is buffered each of the two link names is a mark and the player's number; each
+ * mark in the line then becomes the trainer's name as the game itself prints it (the rival's: the one the player gave). */
+#define FR_CH_NAME_MARK  0xF7 /* pret charmap: the dynamic placeholder, which no battle text holds */
+#define FR_STRING_BYTES  300  /* pret: gDisplayedStringBattle */
+
+/* The two link names <-> `kept` (16 bytes): the marks go in, then the names come back */
+static void swap_foe_names(volatile u8 *kept)
+{
+    u32 i;
+    u8 t;
+
+    for (i = 0; i < 16; i++) {
+        volatile u8 *name = (volatile u8 *)(FR_LP(2 + i / 8) + 8 + i % 8);
+        t = *name;
+        *name = kept[i];
+        kept[i] = t;
+    }
+}
+
+static void write_foe_names(void)
+{
+    static const u8 tmpl[] = { FR_CH_PLACEHOLDER, FR_TXT_TRAINER1_NAME, TEXT_EOS };
+    volatile u8 *s = (volatile u8 *)ADDR_gDisplayedStringBattle;
+    u16 saved = FR_OPP_A;
+    u8 name[32];
+    u32 i, j, n, end = 0;
+
+    while (s[end] != TEXT_EOS)
+        end++;
+    for (i = 0; i + 1 < end; i++) {
+        if (s[i] != FR_CH_NAME_MARK || (u8)(s[i + 1] - 2) > 1)
+            continue;
+        FR_OPP_A = s[i + 1] == 2 ? FR_SHOW_B : FR_SHOW_A; /* player 2 is trainer B, 3 trainer A */
+        n = ((ExpandFn)ADDR_BattleStringExpandPlaceholders)(tmpl, name) - 1;
+        if (end + n - 2 >= FR_STRING_BYTES)
+            break;
+        if (n > 2) /* the rest of the line, its end included, moves to where the name will end */
+            for (j = end + 1; j-- > i + 2;)
+                s[j + n - 2] = s[j];
+        else
+            for (j = i + 2; j <= end; j++)
+                s[j + n - 2] = s[j];
+        for (j = 0; j < n; j++)
+            s[i + j] = name[j];
+        end += n - 2;
+        i += n - 1;
+    }
+    FR_OPP_A = saved;
+}
+
+#ifdef FR_RADICAL_RED
+/* CFRU prints its own lines ("X went back to TRAINER!" after U-turn, "TRAINER's Mega Ring") under one string id for hundreds of texts,
+ * and the text travels in the command itself. Placeholder 0x39 is the trainer of gBattleScripting.battler, for which CFRU takes the
+ * reader for the left player: gLinkPlayers[me] for the battler on the left, id ^ 2 on the right, id ^ 1 and id ^ 3 for the opponents.
+ * So the master (id 0) crosses the two opponents and the slave (id 2) crosses the two players. */
+#define RR_STRINGID_CUSTOM  0x184
+#define RR_TXT_SCR_TRAINER  0x39
+#define RR_CMD_SCR_BATTLER  11   /* in the PrintString command: gBattleScripting.battler */
+#define RR_CMD_TEXT         0x46 /* the text, 150 letters at most */
+#define RR_CMD_TEXT_BYTES   150
+
+/* The battler whose trainer the line names; none (0xFF) for every other text of that id */
+static u8 custom_line_battler(u16 id)
+{
+    volatile u8 *cmd = BATTLE_BUFFER_A(FR_ACTIVE), *t = cmd + RR_CMD_TEXT;
+    u32 i;
+
+    if (id == RR_STRINGID_CUSTOM && FR_PAIR_BATTLE)
+        for (i = 0; i < RR_CMD_TEXT_BYTES && t[i] != TEXT_EOS; i++)
+            if (t[i] == FR_CH_PLACEHOLDER && t[i + 1] == RR_TXT_SCR_TRAINER)
+                return cmd[RR_CMD_SCR_BATTLER];
+    return 0xFF;
+}
+
+static void swap_link_names(void)
+{
+    volatile u8 *a = (volatile u8 *)(FR_LP(0) + 8), *b = (volatile u8 *)(FR_LP(1) + 8);
+    u32 i;
+    u8 t;
+
+    for (i = 0; i < 8; i++) {
+        t = a[i];
+        a[i] = b[i];
+        b[i] = t;
+    }
+}
+#endif
+
 /* Hook of BufferStringBattle (same prologue as Emerald's, orig_buffer_string is shared):
  *  - "{B_PLAYER_NAME} used X" names the player of the battler (swap_player_name, as Emerald);
  *  - a lone trainer (PB_LONE) is introduced as a normal double battle against one trainer;
  *  - a lone trainer's end line is the link battle's one-opponent one ("Player defeated X!"), not "Player beat X and X!";
+ *  - "TRAINER withdrew X!" and "TRAINER used Y!" are the single trainer's lines (gTrainerBattleOpponent_A's), printed for the
+ *    battler that acts: the variable names that battler's trainer while they are buffered, as in ai_setup and draw_as_trainer;
+ *  - Radical Red's "X went back to TRAINER!" names the battler's own trainer (custom_line_battler): the master reads the opponents as
+ *    the slave does, and on the slave the two players' names change places while the line is buffered;
  *  - one intro order on both machines: the master reads the opponents as the slave does (trainer A first). The game takes
  *    "opponent 1" from gLinkPlayers[me].id ^ 1, so the master's id reads as the slave's (2) while the two texts are formatted.
  *    The end text ("Player beat A and B!") takes the same order. The wild pair battle has no trainers: its texts stay native. */
@@ -411,6 +522,26 @@ void show_intro_text(u16 id)
     u8 empty = 0;
     u16 kept = 0;
     u8 end = FR_PAIR_BATTLE && id == FR_STRINGID_BATTLEEND;
+    u8 whole = FR_PAIR_BATTLE && !MB8(MB_OFF_PB_WILD); /* the wild pair's link names are its Pokemon's */
+    volatile u8 marks[16]; /* volatile: see intro_classes */
+    u16 saved_opp = FR_OPP_A;
+    u8 acts = whole && (b & 1) && (id == FR_STRINGID_RETURNMON || id == FR_STRINGID_TRAINER1USEDITEM);
+    u32 k;
+#ifdef FR_RADICAL_RED
+    u8 slave = MB8(MB_OFF_VL_ID) & 1, of = custom_line_battler(id);
+    u8 cross = of != 0xFF && slave && !(of & 1);
+
+    if (of != 0xFF && !slave && (of & 1))
+        *my_id = 2;
+    if (cross)
+        swap_link_names();
+#endif
+
+    for (k = 0; k < 16; k++)
+        marks[k] = TEXT_EOS;
+    marks[0] = marks[8] = FR_CH_NAME_MARK;
+    marks[1] = 2;
+    marks[9] = 3;
 
     if (opp && MB8(MB_OFF_PB_LONE)) {
         FR_FLAGS = saved & ~(GAME_BT_LINK | GAME_BT_MULTI);
@@ -425,13 +556,26 @@ void show_intro_text(u16 id)
         FR_FLAGS = saved & ~GAME_BT_MULTI;
     if (swap)
         swap_player_name(who);
+    if (whole)
+        swap_foe_names(marks);
+    if (acts)
+        FR_OPP_A = b == 3 ? FR_SHOW_A : FR_SHOW_B;
     orig_buffer_string(id);
+    FR_OPP_A = saved_opp;
+    if (whole)
+        swap_foe_names(marks);
     if (swap)
         swap_player_name(who);
+#ifdef FR_RADICAL_RED
+    if (cross)
+        swap_link_names();
+#endif
     if (empty)
         idx[empty] = kept;
     *my_id = saved_id;
     FR_FLAGS = saved;
+    if (whole)
+        write_foe_names();
     if (opp && !MB8(MB_OFF_PB_LONE) && id == GAME_STRINGID_INTROMSG)
         intro_classes();
 }
@@ -1359,6 +1503,43 @@ const u8 *ally_name(void)
 }
 #endif
 
+#if defined(GAME_CFRU_FAINT_NONE_BL) && defined(GAME_CFRU_FAINT_AGAIN) && defined(GAME_CFRU_HIT_MARKER)
+/* A faint is handled in two steps. First every absent battler with a Pokemon left gets its place back: FireRed asks HasNoMonsToSwitch's
+ * entry, where pool_has_no_mons answers, but CFRU calls its own function, which counts the shared six (party_range).
+ * Then the fainted-mon script runs once per battler at 0 HP: FireRed's skips the absent ones, CFRU's goes on with those it noted when they fell (GAME_CFRU_FAINT_AGAIN), so a side with nobody left got a pass of its own at
+ * every later faint. With two more faints in that turn the pass took the link path, fetched the partner's pick (pool_defer) and sent
+ * out an empty Pokemon. This bl hook gives the first step the pair's rule and takes a battler with nobody left out of that note: no pass,
+ * as in FireRed. One that does get its place back (a Revive gave it somebody) is marked as fainted now: the link path asks
+ * only the marked ones for a replacement (a wild pair's link path too). CFRU's call sets the battler alone.
+ * The note stays when the battler's whole side is down. A Pokemon felled as it comes in (spikes, Stealth Rock) skips the fainted-mon
+ * script: CFRU marks it absent and starts the faint handling again, where the note alone gives it that script, whose first
+ * command (checkteamslost) is the only one that ends the battle. Without it the battle went on with nobody on that side. */
+static u8 side_stands(u8 battler)
+{
+    volatile u8 *m = (volatile u8 *)(battler & 1 ? ADDR_gEnemyParty : ADDR_gPlayerParty);
+    u8 i;
+
+    for (i = 0; i < PARTY_SIZE; i++, m += POKEMON_SIZE)
+        if (GAME_MON_LIVE(m))
+            return 1;
+    return 0;
+}
+
+u8 faint_none(u8 battler)
+{
+    if (!PAIR_ON)
+        return orig_has_no_mons(battler, PARTY_SIZE, PARTY_SIZE);
+    if (pool_has_no_mons(battler, PARTY_SIZE, PARTY_SIZE)) {
+        if (side_stands(battler))
+            *(volatile u8 *)(*(volatile u32 *)GAME_CFRU_NEW_BS + GAME_CFRU_FAINT_AGAIN) &= ~(1 << battler);
+        return 1;
+    }
+    if (battler_hp_zero(battler))
+        *(volatile u32 *)GAME_CFRU_HIT_MARKER |= HITMARKER_FAINTED(battler);
+    return 0;
+}
+#endif
+
 #if defined(GAME_CFRU_INTRO_TAG_BL) && defined(GAME_CFRU_SENDOUT_TAG_BL)
 /* FireRed asks "multi?" before the second player throws and before a ball sends a Pokemon out; CFRU asks "tag battle?" instead, and
  * a wild pair has no trainer (tools/games/rr41.mjs cfruTagThunk). Both bl hooks answer yes in the pair battle. */
@@ -1437,6 +1618,33 @@ void tryspikes_guard(void)
     orig_tryspikes();
     if ((const volatile u8 *)*pc == at && at[0] == 0xB0)
         *pc = at[1] | (at[2] << 8) | (at[3] << 16) | ((u32)at[4] << 24);
+}
+#endif
+
+#if defined(GAME_CFRU_MEGA_USED) && defined(GAME_CFRU_MEGA_USED_R6) && defined(GAME_CFRU_BT_PARTNER)
+/* Wraps CFRU's "has this side used its Mega Evolution / Ultra Burst" (entry hook, tools/games/rr41.mjs CFRU_MEGA_USED), which the move
+ * request asks before it offers either. With one trainer on the side, a mark of either battler closes both; in CFRU's own battle
+ * beside a partner each battler answers for its own. It knows that battle by its flag only, though the code that performs the Mega
+ * Evolution leaves the partner's mark alone in a link multi battle too: once one player had used theirs, the other was never offered
+ * it. The pair battle asks it as the partner battle. */
+/* push {r3-r7, lr}; ldr r6, [pc, #136] (CFRU_MEGA_USED_R6); movs r5, r0; movs r4, r1. r3 is free: the function saves it and loads it */
+__attribute__((naked)) static u32 orig_mega_used(__attribute__((unused)) u32 battler, __attribute__((unused)) u32 ultra)
+{
+    asm volatile("push {r3, r4, r5, r6, r7, lr}\n\tldr r6, =%c0\n\tmovs r5, r0\n\tmovs r4, r1\n\t"
+                 "ldr r3, =%c1\n\tbx r3\n\t.ltorg"
+                 : : "i"(GAME_CFRU_MEGA_USED_R6), "i"((GAME_CFRU_MEGA_USED + 8) | 1));
+}
+
+u8 mega_used(u8 battler, u8 ultra)
+{
+    u32 flags = FR_FLAGS;
+    u8 used;
+
+    if (FR_PAIR_BATTLE)
+        FR_FLAGS = flags | GAME_CFRU_BT_PARTNER;
+    used = (u8)orig_mega_used(battler, ultra);
+    FR_FLAGS = flags;
+    return used;
 }
 #endif
 

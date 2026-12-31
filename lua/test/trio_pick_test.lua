@@ -556,6 +556,55 @@ function T.a_loss_whites_the_reserve_out()
   assert(m.read16(0x04000054) == 0, "the fade is cleared")
 end
 
+-- The reserve whites out alone in a League's second room: the game's own reset puts the League back for the three, and the two
+-- still inside are brought out to it, each by its own game (lib/coop/leash.lua, Coop:_put_back_tick)
+local function reserve_whited_out(ask)
+  local STATE = 0x92 -- a shared story var
+  local w = lend_trio()
+  local a, c = w.c[1], w.c[3]
+  local m = w.env[3].mem
+  for i = 1, 3 do
+    F.world(w.env[i]); F.league(w.env[i], STATE, true); F.set_var(w.env[i], STATE, 3)
+    F.place_player(w.env[i], 1, 3, 2 + i, 3, 2)
+  end
+  a.pair.lend_back = { mons = { hex(C1), hex(C2) }, share = 0, lost = true, ml = 50, won = false }
+  w.frames(5)
+  a:send({ t = "br", s = 0, won = false, echo = true })
+  w.frames(c.WHITEOUT_FRAMES + 7)
+  assert(c.lend.state == "whiting", "the routine runs")
+  w.c[1].pair.state, w.c[2].pair.state = nil, nil -- the fighters' battle, which this world does not play, is over
+  w.frames(120)
+  assert(not (w.c[1].follow_in or w.c[1].follow or w.c[2].follow_in or w.c[2].follow), "nobody moves before the reset")
+  if ask then for i = 1, 3 do w.c[i]:_rules().story_follow = "ask" end end
+  F.set_var(w.env[3], STATE, 1); F.place_player(w.env[3], 0, 9, 4, 18, 2) -- the reset, and the heal place
+  m.write32(A.gMain + 4, A.CB2_Overworld | 1)
+  local to = {}
+  for _ = 1, 200 do
+    w.frames(1)
+    for i = 1, 3 do local f = w.c[i].follow_in or w.c[i].follow; to[i] = to[i] or f and f.g .. ":" .. f.m end
+  end
+  assert(F.var(w.env[1], STATE) == 1 and F.var(w.env[2], STATE) == 1, "the reset reached the two inside")
+  return w, to
+end
+
+function T.a_reserve_whited_out_of_a_league_brings_the_other_two_out()
+  local _, to = reserve_whited_out(false)
+  assert(to[1] == "0:9" and to[2] == "0:9" and not to[3], tostring(to[1]) .. " " .. tostring(to[2]) .. " " .. tostring(to[3]))
+end
+
+-- Under "ask" the two inside are offered it, and it takes each to the one outside, never to the other one inside
+function T.a_reserve_whited_out_under_ask_the_other_two_are_offered_the_way_out()
+  local w, to = reserve_whited_out(true)
+  assert(not (to[1] or to[2] or to[3]), "nobody is moved")
+  assert(w.c[1]:leash_view().far and w.c[2]:leash_view().far and not w.c[3]:leash_view(), "offered to the two inside")
+  for i = 1, 2 do
+    assert(w.c[i]:go_partner(), "pressed " .. i)
+    local f
+    for _ = 1, 60 do f = w.c[i].follow or w.c[i].follow_in; if f then break end w.frames(1) end
+    assert(f and f.g == 0 and f.m == 9, "to the one outside")
+  end
+end
+
 -- The first fighter leaves after it returned the lent Pokémon and before its result closes the order: nothing more is owed, the
 -- order goes and the whiteout still runs (the lend names no fighters by then: this was an error on every frame)
 function T.the_first_fighter_leaving_after_the_return_closes_the_order()
@@ -719,6 +768,115 @@ function T.a_choice_from_an_old_session_is_not_announced()
   assert(said == 0, "announced " .. said)
   c:_handle({ t = "ps", sel = { 1, 2 }, sp = { 283, 286 }, s = c.pair.o.sid, from = 1 })
   assert(said == 1, "this session's choice is announced: " .. said)
+end
+
+-- The last battle of a League won by `inside` (seats from 0) with the others' teams fallen: they are at the heal place, the story put
+-- back; each winner's Hall of Fame script is in the fade before the special. Three games at joint save 3
+local names = require("lib.names")
+local CTX, STAND, SCENE = names("sGlobalScriptContext"), mailbox.ADDR + mailbox.OFF.UI_SCRIPT, 0x08F18940
+local STATUS, LOCK, CLEAR = A.sGlobalScriptContextStatus, A.sLockFieldControls, require("data.flags").named.FLAG_SYS_GAME_CLEAR
+local function title_won_by(inside)
+  local STATE, w = 0x92, trio()
+  for i = 1, 3 do
+    local env = w.env[i]
+    F.world(env); F.league(env, STATE); F.set_var(env, STATE, 1); F.set_var(env, Coop.SAVE_VAR, 3)
+    F.place_player(env, 0, 9, 4, 14 + 2 * i, 2)
+  end
+  for _, s in ipairs(inside) do
+    local env, m = w.env[s + 1], w.env[s + 1].mem
+    m.write32(names("gSpecials") + 3 * 4, names("GameClear") | 1)
+    for k, b in ipairs({ 0x25, 0x03, 0x00, 0x02 }) do m.write8(SCENE + k - 1, b) end -- special 3; end
+    m.write8(0x08F18490, 2); m.write16(0x08F184A0, 0x4001); m.write16(0x08F184A2, 0); m.write32(0x08F184A4, SCENE)
+    m.write8(STATUS, 1)
+    F.place_player(env, 1, 3, 3 + s, 3, 2)
+  end
+  w.frames(6)
+  for _, s in ipairs(inside) do F.place_player(w.env[s + 1], 1, 4, 3 + s, 3, 2) end
+  w.frames(6)
+  for _, s in ipairs(inside) do w.env[s + 1].mem.write8(STATUS, 2) end
+  w.frames(200)
+  for _, s in ipairs(inside) do
+    local m = w.env[s + 1].mem
+    assert(w.c[s + 1].at_map.alone, "its scene plays alone")
+    m.write32(CTX + 8, SCENE); m.write8(STATUS, 0); m.write8(LOCK, 1)
+  end
+  w.frames(1)
+  for _, s in ipairs(inside) do
+    local m = w.env[s + 1].mem
+    assert(m.read32(CTX + 8) == STAND, "parked")
+    m.write32(CTX + 8, STAND + 1); m.write8(STATUS, 1)
+  end
+  return w
+end
+
+local function joint_numbers(w)
+  local t = {}
+  for i = 1, 3 do t[i] = F.var(w.env[i], Coop.SAVE_VAR) end
+  return table.concat(t, ",")
+end
+
+-- Whoever wins, alone or two of them, ends in one joint save of the three, and the ones outside save with the title in
+function T.a_title_won_by_one_or_two_of_three_is_one_joint_save_of_all()
+  for _, inside in ipairs({ { 0 }, { 1 }, { 2 }, { 0, 1 }, { 1, 2 }, { 0, 2 } }) do
+    local w, won, who = title_won_by(inside), {}, "won by " .. table.concat(inside, ",")
+    for _, s in ipairs(inside) do won[s + 1] = true end
+    w.frames(900)
+    assert(joint_numbers(w) == "4,4,4", who .. ": " .. joint_numbers(w))
+    for i = 1, 3 do
+      local c, env = w.c[i], w.env[i]
+      assert(not c.lone_end and not c.must_reload and not c.native_save, who .. ": nobody left waiting")
+      if won[i] then assert(env.mem.read8(STATUS) == 0, who .. ": the winner's scene goes on")
+      else assert(env.saves == 1 and F.flag(env, CLEAR) == 1, who .. ": saved once, with the title") end
+    end
+  end
+end
+
+function T.a_title_won_by_one_of_three_waits_for_the_busy_one_and_not_for_the_one_who_left()
+  local w = title_won_by({ 0 })
+  local m = w.env[3].mem
+  m.write8(LOCK, 1); m.write8(STATUS, 1) -- in a menu
+  w.frames(600)
+  assert(joint_numbers(w) == "3,3,3" and w.c[1].lone_end, "waited for: " .. joint_numbers(w))
+  m.write8(LOCK, 0); m.write8(STATUS, 2); w.frames(300)
+  assert(joint_numbers(w) == "4,4,4" and not w.c[1].lone_end, "free again: " .. joint_numbers(w))
+  w = title_won_by({ 1 })
+  w.relay.drop(w.c[3].sock); w.c[3]:disconnect(); w.frames(900)
+  assert(joint_numbers(w) == "4,4,3" and not w.c[2].lone_end, "the two who are there: " .. joint_numbers(w))
+end
+
+-- One wins, another is busy for over a minute: whoever played on stays when the winner is back, and the three save together
+function T.a_title_saved_alone_by_one_of_three_takes_nobody_back()
+  local w = title_won_by({ 0 })
+  local m, mw = w.env[3].mem, w.env[1].mem
+  m.write8(LOCK, 1); m.write8(STATUS, 1)
+  w.frames(4200)
+  assert(joint_numbers(w) == "4,3,3" and not w.c[1].lone_end, "alone: " .. joint_numbers(w))
+  mw.write32(A.gMain + 4, 0x08000001); mw.write16(A.gSaveAttemptStatus, 1); w.frames(300) -- saved; the credits
+  local magic = mailbox.ADDR + mailbox.OFF.MAGIC
+  mw.write32(magic, 0); mw.write8(mailbox.ADDR + mailbox.OFF.TR_ACTIVE, 0)
+  mw.write32(A.gMain, A.CB1_Overworld | 1); mw.write8(LOCK, 0); mw.write32(A.gMain + 4, 0); w.frames(60)
+  F.place_player(w.env[1], 3, 1, 5, 5, 2)
+  mw.write32(A.gMain + 4, A.CB2_Overworld | 1); mw.write8(STATUS, 2); w.frames(300)
+  assert(not w.c[2].must_reload and not w.c[3].must_reload, "nobody goes back")
+  m.write8(LOCK, 0); m.write8(STATUS, 2); w.frames(2500)
+  local a, b, c = joint_numbers(w):match("(%d+),(%d+),(%d+)")
+  assert(a == b and b == c and tonumber(a) > 4, "one joint save of the three: " .. joint_numbers(w))
+  for i = 1, 3 do assert(not w.c[i].must_reload and w.c[i].trade.owed == nil) end
+end
+
+-- The winner drops during the credits and the other two save together meanwhile: their save is not the winner's
+function T.a_save_of_the_other_two_never_takes_the_number_of_a_title_saved_alone()
+  local w = title_won_by({ 0 })
+  local m, mw = w.env[3].mem, w.env[1].mem
+  m.write8(LOCK, 1); m.write8(STATUS, 1)
+  w.frames(4200)
+  assert(joint_numbers(w) == "4,3,3", "alone: " .. joint_numbers(w))
+  mw.write32(A.gMain + 4, 0x08000001); mw.write16(A.gSaveAttemptStatus, 1); w.frames(300)
+  w.relay.drop(w.c[1].sock); w.c[1]:disconnect(); w.c[1].reconnect_at = nil
+  m.write8(LOCK, 0); m.write8(STATUS, 2); w.frames(60)
+  w.env[2].mem.write8(mailbox.ADDR + mailbox.OFF.SV_STATE, mailbox.SV.ASK); w.frames(600)
+  local a, b, c = joint_numbers(w):match("(%d+),(%d+),(%d+)")
+  assert(a == "4" and b == c and tonumber(b) > 4, "the two saved under another number: " .. joint_numbers(w))
 end
 
 return T

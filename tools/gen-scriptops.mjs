@@ -26,7 +26,9 @@ export const NAMES = ['end', 'return', 'endram', 'returnram', 'call', 'goto', 'g
   'warpdoor', 'warphole', 'warpteleport', 'gotopostbattlescript', 'gotobeatenscript',
   // script vars, decoration shops, the Battle Frontier point counters, flags cleared, the player's gender, coins
   'addvar', 'subvar', 'waitstate', 'special', 'adddecoration', 'pokemartdecoration', 'pokemartdecoration2', 'clearflag', 'checkplayergender',
-  'checkcoins'];
+  'checkcoins',
+  // what tells a Pokemon bought again and again (lib/guide.lua sold_again): the payments, and the object a script removes
+  'removeitem', 'removemoney', 'removecoins', 'removeobject'];
 
 // The Lua text for one storyscan.lua text
 export function render(storyText, label) {

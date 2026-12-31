@@ -309,6 +309,9 @@ func _ask_host(id: String, v: Variant) -> void:
 # (own_text_speed, own_text_auto, ...: group "rules" but not shared; it must also reach the options table, which does not
 # carry it, so a change made during the game did nothing until the next load); the rest go through the options table
 func _apply_change(id: String, v: Variant) -> void:
+	if id == "own_language": # not a rule nor an option of the client's table
+		shell.core.run_lua(Portal.own_language_call(v == true))
+		return
 	var e: Dictionary = shell.settings.entry(id) if id != "" else {}
 	if id != "" and (shell.settings.is_shared(id) or (e.get("group", "") == "rules" and e.get("live", false))):
 		shell.core.run_lua("coop.client:set_rule(%s, %s)" % [Portal.to_lua(id), Portal.to_lua(shell.settings.level_gets(id, v))])

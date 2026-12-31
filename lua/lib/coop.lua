@@ -16,6 +16,7 @@ local syms = require("data.symbols")
 local rules = require("lib.rules")
 local framing = require("lib.framing")
 local flagsync = require("lib.flagsync")
+local puzzle = require("lib.coop.puzzle")
 local partner = require("lib.partner")
 local mailbox = require("lib.mailbox")
 local save = require("lib.save")
@@ -40,6 +41,7 @@ local tweaks = require("lib.tweaks")
 local skin = require("lib.skin")
 local gamerules = require("lib.gamerules")
 local challenge = require("lib.challenge")
+local cage = require("lib.cage")
 local guide = require("lib.guide")
 local rnd = require("lib.randomizer")
 local peers = require("lib.peers")
@@ -61,7 +63,7 @@ function M.new(env)
     last_gate = nil, blocked_seen = 0, last_notice = -1000, pending_state = nil,
     last_hb = nil, last_hb_frame = 0, hb_still = 0, hb_warned = false, want_stub = false, install_err = nil,
     spawn_failures = 0, pb_request = nil, pb_retry_at = nil, ask_held = false, pb_fallback = false, pb_release = false, pb_continue = false, flags_held = {}, ql_held = {}, last_peer = 0,
-    gift_q = {}, item_got = {}, mark_wait = {}, story_late = {}, fx_q = {}, host_rules = nil, sent_ru = nil, outq = "",
+    gift_q = {}, item_got = {}, got_at = {}, mark_wait = {}, story_late = {}, fx_q = {}, host_rules = nil, sent_ru = nil, outq = "",
     ob = { items = {}, count = 0, on = false }, -- deliveries not yet answered `ga` (coop/outbox.lua)
     peer_sc = nil, sent_sc = nil,
     -- the exclusive pick (story.claim): the host's claim table ({ h, g }; the guest's copy of it), this game's pick screen
@@ -92,7 +94,7 @@ function M.new(env)
     -- button's cancel, whether this client holds the controls, the story list's key and next reading, where a story start
     -- continues the last one (no new Go)
     scene = nil, scene_seq = nil, ls_out = nil, ls_in = nil, ls_n = 0, ls_again = nil, cancel_ls = false, holding = false,
-    list_key = nil, list_at = 0, cont = nil,
+    list_key = nil, list_at = 0, list = {}, list_out = nil, cont = nil,
     -- a stopped story trigger: the step back off its tile still to be made ({ dir, x, y })
     back = nil,
     -- story mode "individual": this game's story digest last sent ("rd"), the partner's ({ h, p }),
@@ -129,6 +131,7 @@ function M.new(env)
     -- this game's run digest once it started ({ value, hack, late }, Coop:_run_tick) and the partner's from its "hi" (dg, dl);
     -- how many "ru" this guest took from its host (the status line's settings.host_cfg.n)
     my_dg = nil, peer_dg = nil, ru_n = 0,
+    onward = nil, -- "Continue from my game": what was written here and no save has yet (lib/coop/continue.lua)
     build_key = nil, -- this client's build key when not lib/build.lua's (the tests: two builds in one Lua)
     wipe_n = 0, wipe_due = nil, -- (Coop:_wipe_tick)
     x = M.x_new(), -- the extras (Coop:set_extras): wants, the partner's data, counters, signals, fast-forward
@@ -152,6 +155,9 @@ function M.new(env)
   end)
   self.gamerules = gamerules.new(env.mem, self.save, self.extras)
   self.challenge = challenge.new(env.mem, self.save)
+  self.challenge.cage_agreed = function() return not self.trio and not cage.OFF and cage.agreed(self.save) end
+  self.challenge.cage_lost = function(pid) return cage.lost(self.save, pid) end
+  self.challenge.orders = self.extras -- no_held_items puts items in the bag through the extras' queue
   self.pair = pair.new(env, function(msg) self:send(msg) end, self.save)
   self.pair.partner_name = function() return self:_partner_name() end
   self.pair.party_back = function() self.challenge:faints(self:_rules()) end
@@ -182,6 +188,10 @@ function M.new(env)
     refused_build = function() self:notify(say("note.peer_build")) end,
     duel_go = function(f, c) duel.set_crown(self.save, c); self.duel_go = { f = f, till = self.frame + M.DUEL_GO_TIMEOUT } end,
     duel_allow = function(f, c) duel.set_crown(self.save, c); self:duel_allow(f) end,
+    cage = function() return self:_cage_view() end,
+    cage_no = function() self:_cage_later(M.CAGE_NO_WAIT) end,
+    cage_go = function(pid) self.duel_go = { f = duel.SINGLE, till = self.frame + M.DUEL_GO_TIMEOUT, cage = pid } end,
+    cage_allow = function(pid) self:duel_allow(duel.SINGLE, pid) end,
     reunite = function(any) return self:_reunite_view(any) end,
     reunite_state = function()
       if self:_ql_replaying() then return end -- the recap's replayed values are not this story
@@ -190,6 +200,16 @@ function M.new(env)
       if f and v then return flagsync.hex(self:_with_owed(f, true)), flagsync.hex(v) end -- what this game still waits for is its story too
     end,
     reunite_apply = function(f, v) return self:_reunite_apply(f, v) end,
+    continue = { -- "Continue from my game" (lib/coop/continue.lua)
+      ok = function() return self:_continue_ok() end,
+      here = function() return self:_continue_here() end,
+      state = function() return self:_continue_state() end,
+      keep = function() return self:_continue_keep() end,
+      plan = function(msg) return self:_continue_plan(msg) end,
+      write = function() return self:_continue_write() end,
+      undo = function() self:_continue_undo() end,
+      saved = function() self:_continue_saved() end,
+    },
   })
   self.sib = sibtext.new(env, sibtext.load()) -- the siblings' pages at the story beats (nil on a game without the data)
   self.rival = M.rival_line(env) -- the shared starter's redirect of the rival's compares (nil on a game without the rule)
@@ -328,6 +348,7 @@ end
 --- Call once per frame (callbacks:add("frame", ...)).
 ---@return boolean? ran false when the frame was let pass (the save blocks were on the move)
 function Coop:on_frame()
+  self:_sound_tick() -- first of all: also while the save moves or the mod is off
   self:_slot_tick()
   if self:_blocks_moving() then self.moving_n = (self.moving_n or 0) + 1; return false end
   if self.moving_n and not self.save:moving() then self.moving_n = nil end
@@ -370,6 +391,11 @@ function Coop:_frame()
   self:_rc_tick() -- the reserve replaces a beaten fighter (lib/coop_reserve.lua); its claim goes before the cable's command
   self:_ask_hold_tick()
   self:_pump_pair() -- also in battle: it is the cable
+  -- also in battle and in a menu: the partner may load its save or come back meanwhile, and waits for this game's word
+  if self.frame % M.CAGE_EVERY == 0 and self.partner_present then
+    self.cage_on = self:_rules().cage_match and not self.trio and not cage.OFF
+  end
+  if self.cage_on then self:_cage_tick() end
   self:_lend_tick() -- the reserve's part of a trio battle (lib/coop_pick.lua), also in its whiteout
   self:_ko_tick() -- no Pokémon that can fight in the field: the whiteout (lib/coop_ko.lua)
   self:_aiplus_tick() -- Extreme+: the AI battlers of a pair battle, once a frame
@@ -413,6 +439,10 @@ function Coop:_frame()
   self:_fourth_tick() -- the third player's fourth starter (a trio's seat 2 only)
   self:_field_park_tick()
   self:_sib_tick()
+  -- Emerald: who is played and whose home the story takes are two things (lib/story_side.lua); in a room and alone
+  local host = self.peers and self.peers[require("lib.peers").HOST_SEAT]
+  local told = not self.is_host and self.partner_present and (host and host.remote or not host and self.remote) or nil
+  require("lib.story_side").tick(self.env, self.save, self.save:overworld(), told and told.side)
   local partner = self:_partner_ok()
   self.screen.host = self.is_host -- the main menu's pick (lib/screen.lua _menu_gate) needs it before the overworld sets it
   local tm, note = self.screen:title_tick(self.frame, partner)
@@ -420,7 +450,7 @@ function Coop:_frame()
   if note then self:notify(note) end
   if partner and self.screen.where ~= self.ts_sent then
     self.ts_sent = self.screen.where
-    self:send({ t = "ts", s = self.ts_sent, lm = true }) -- lm: this client waits at list menus (screen.lua)
+    self:send({ t = "ts", s = self.ts_sent, lm = true, sg = true }) -- lm: this client waits at list menus; sg: _keys_mixed (screen.lua)
   end
   if self.screen.stage == 5 then -- a new game's intro: its boxes, its text speed and the boy/girl choice in lock-step
     self:_scene_tick(true)
@@ -456,6 +486,8 @@ function Coop:_frame()
   pos.k = tone and tone.k -- this player's skin tone (lib/skin.lua); nil: the game's own
   local hue = skin.hue(self:_rules().own_clothes)
   pos.c = hue and hue.k -- and clothes colour
+  local hair = skin.hair(self:_rules().own_hair)
+  pos.h = hair and hair.k -- and hair colour
   -- a CFRU following Pokemon travels on `pos` as `f` (its graphics id); the partner's game draws it behind the ghost
   -- (in a trio too, each other game behind this seat's ghost)
   pos.f = require("lib.npcs").follower_gfx(self.env.mem) or nil
@@ -463,7 +495,8 @@ function Coop:_frame()
   self.step_w = self.step_w or {}
   -- (`partner` is a local here); a step across a map connection is carried onto the new map (Geo:rel)
   pos.ma = require("lib.partner").step_watch(self.step_w, self.save:object(self.save:player_object_id()), pos, self.geo_rel)
-  self.last_ow_pos = { group = pos.group, map = pos.map, x = pos.x, y = pos.y, dir = pos.dir, elev = pos.elev, gender = pos.gender, v = pos.v, f = pos.f, k = pos.k, c = pos.c }
+  self.last_ow_pos = { group = pos.group, map = pos.map, x = pos.x, y = pos.y, dir = pos.dir, elev = pos.elev, gender = pos.gender, v = pos.v, f = pos.f, k = pos.k, c = pos.c, h = pos.h }
+  self:_frame_tick(pos)
   self:_scene_tick()
   -- the game of this life is gone (a reset) and the loaded one has no patch, or plays its recap: its map is no crossing yet
   if self.ingame or not self.life then
@@ -481,8 +514,14 @@ function Coop:_frame()
     if f and v then
       -- What was written with no partner in the room (a dropped connection) is told by the snapshot alone, and weighed there with
       -- the partner's own. What was written with one goes first as the live write it is: a snapshot cannot tell of a cleared flag.
-      if self.story_apart then self.sync:scan(f, v); self.story_apart = nil else self:_story_scan(f, v) end
+      if self.story_apart then
+        local _, vch = self.sync:scan(f, v)
+        self:_league_fell(vch)
+        self.story_apart = nil
+      else self:_story_scan(f, v) end
+      self:_league_tell() -- the one thing written alone that no snapshot tells
       local msg = flagsync.snapshot_message(self:_with_owed(f), v)
+      msg.pz = 1 -- this build sends its puzzle pieces as they change in "individual" too (lib/coop/puzzle.lua)
       msg.zb, self.state_zb = self.state_zb, nil -- the answer to the partner's "zb"
       self.told_again = self.tell_again and self.told_again + 1 or 0
       msg.r = self.told_again
@@ -490,9 +529,18 @@ function Coop:_frame()
       msg.sp = self.trio and not self.is_host and solo.mode(self.save) == 2 and self.life or nil
       -- the story mode in force goes before the story it says how to merge (a host that just loaded its game may hold it apart)
       if self.is_host and not (self.sent_ru and self:_rules().free_mode == self.sent_ru.free_mode) then self:_send_rules() end
+      msg.rzb, self.state_rzb = self.state_rzb, nil -- the same between two languages
       self:send(msg)
       self.state_due, self.tell_again = false, nil
     end
+  end
+
+  -- where the map holds puzzle pieces, this game's writes go out before the position they are for: a partner that comes here
+  -- takes them (lib/coop/puzzle.lua)
+  if self.in_room and self.partner_present and puzzle.on(pos.group .. "." .. pos.map) and pos_changed(self.last_sent, pos)
+      and not ql and not restarted then
+    local f, v = self.save:flags_raw(), self.save:vars_raw()
+    if f and v then self:_story_scan(f, v) end
   end
 
   if self.in_room and self.partner_present and (pos.ma or pos_changed(self.last_sent, pos)
@@ -526,9 +574,13 @@ function Coop:_frame()
       end
     end
     self:_dex_tick()
+    self.cage_on = false
     if self.partner_present then
-      local cl = self.challenge:message(self:_rules(), self.life)
+      local r = self:_rules()
+      local cl = self.challenge:message(r, self.life)
       if cl then self:send(cl) end
+      self.cage_on = r.cage_match and not self.trio and not cage.OFF -- the cage match is for two
+      if self.cage_on and not ql then self:_cage_send() end
     end
   end
 
@@ -572,7 +624,9 @@ require("lib.coop.net")
 require("lib.coop.outbox")
 require("lib.coop.messages")
 require("lib.coop.pair_battle")
+require("lib.coop.cage")
 require("lib.coop.own")
+require("lib.coop.continue")
 require("lib.coop.rules")
 require("lib.coop.starters")
 require("lib.coop.save")
@@ -580,6 +634,7 @@ require("lib.coop.checkpoint")
 require("lib.coop.pairproof")
 require("lib.coop.pairback")
 require("lib.coop.extras")
+require("lib.coop.langs")
 require("lib.coop.frame")
 require("lib.coop.doors")
 require("lib.coop.ghost")

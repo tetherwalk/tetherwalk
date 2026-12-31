@@ -165,7 +165,7 @@ func _build_far() -> void:
 	box.add_child(UI.centred(scr.far_edit, scr.TEXT_MAX))
 	scr.cover.secret(scr.far_edit)
 	var last := Portal.parse_server(scr.server_edit.text)
-	box.visible = not last.has("error") and Portal.is_virtual_ipv4(str(last.host))
+	box.visible = not last.has("error") and (Portal.is_virtual_ipv4(str(last.host)) or Portal.is_unique_local_ipv6(str(last.host)))
 	if box.visible:
 		scr.far_edit.text = scr.server_edit.text
 	var fold := UI.button(Lang.t("Playing from another home?"), func(): box.visible = not box.visible)

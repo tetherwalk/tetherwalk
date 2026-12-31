@@ -95,11 +95,13 @@ static func first_free(rows: Array) -> int:
 ## {server "host:port", room, key (the room's current join secret), pair, name (the host's profile name), game, ssid, gname (the host's name for
 ## the game, "" from an older host), find (the host's find word, "" = it has none)}. The pair, the word and the names are cleaned here. `find`
 ## is only there when the host said something of it (null = nothing came from it, so what the save file keeps stays).
-static func found(server: String, room: String, key: String, pair: String, partner: String, game: String, ssid := "", gname := "", find: Variant = null) -> Dictionary:
+static func found(server: String, room: String, key: String, pair: String, partner: String, game: String, ssid := "", gname := "", find: Variant = null, own := false) -> Dictionary:
 	var out := {"server": server, "room": room, "key": key, "pair": clean_pair(pair), "name": SlotStore.clean_name(partner), "game": game, "ssid": ssid,
 		"gname": SlotStore.clean_name(gname)}
 	if find != null:
 		out["find"] = clean_pair(str(find))
+	if own: # the host has Each player in their own language on
+		out["own"] = true
 	return out
 
 

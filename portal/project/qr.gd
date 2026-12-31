@@ -37,14 +37,23 @@ const JOIN_VERSION := 1
 const MAX_BYTES := 213 # version 10, level M
 
 
+# `O:` (own) is the last field added and the first to go: it is said only when it fits once the others are settled, so it never costs a
+# name. A reader without it takes the host's switch for off.
 static func join_text(info: Dictionary) -> String:
+	var own: bool = info.get("own", false) == true
+	info = info.duplicate()
+	info["own"] = false
 	var text := _join_text(info)
 	for drop in ["gname", "name", "game"]:
 		if text.to_utf8_buffer().size() <= MAX_BYTES:
 			break
-		info = info.duplicate()
 		info[drop] = ""
 		text = _join_text(info)
+	if own:
+		info["own"] = true
+		var said := _join_text(info)
+		if said.to_utf8_buffer().size() <= MAX_BYTES:
+			return said
 	return text
 
 
@@ -52,6 +61,8 @@ static func _join_text(info: Dictionary) -> String:
 	var ssid := str(info.get("ssid", ""))
 	var out := wifi_text(ssid, str(info.get("password", ""))).left(-1) if ssid != "" else "COOP:" # the Wi-Fi record minus the ";" that closes it
 	out += "V:%d;" % JOIN_VERSION
+	if info.get("own", false) == true: # Each player in their own language; an older app leaves the letter unread
+		out += "O:1;"
 	for f in [["A", "server"], ["R", "room"], ["K", "key"], ["I", "pair"], ["F", "find"], ["G", "game"], ["N", "name"], ["L", "gname"]]:
 		var v := str(info.get(f[1], ""))
 		if v != "":
@@ -94,6 +105,8 @@ static func join_parse(text: String) -> Dictionary:
 		out.game = str(fields.get("G", ""))
 		out.name = str(fields.get("N", ""))
 		out.gname = str(fields.get("L", ""))
+		if str(fields.get("O", "")) == "1":
+			out["own"] = true
 	if upper.begins_with("COOP:") and out.server == "" and out.room == "":
 		return {"error": Lang.t("That QR code is not a game code. Scan the one on the other phone's screen.")}
 	return out

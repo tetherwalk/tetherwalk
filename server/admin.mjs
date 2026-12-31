@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 const MAX_ASK = 200;
 
 /** Resolves with the listening server once the socket is there. `relay` is what createServer returned. */
-export function serveAdmin(relay, path, log = () => {}) {
+export function serveAdmin(relay, path, log = () => {}, { saveWaitMs = 8_000 } = {}) { // under the 10 s either side waits
   const server = net.createServer((sock) => {
     sock.setEncoding('utf8');
     sock.setTimeout(10_000, () => sock.destroy());
@@ -26,7 +26,16 @@ export function serveAdmin(relay, path, log = () => {}) {
       try {
         const ask = JSON.parse(buf.slice(0, buf.indexOf('\n')));
         if (ask.cmd === 'list') answer = { rooms: relay.list() };
-        else if (ask.cmd === 'close') answer = relay.closeRoom(ask.room) ? { closed: true } : { error: 'no such room' };
+        else if (ask.cmd === 'close') {
+          let late = null;
+          const say = (a) => { clearTimeout(late); if (!sock.writableEnded) sock.end(JSON.stringify(a) + '\n'); };
+          // "closed" waits for the state file: before that a crash brings the room back, and the operator is told so if it takes too long
+          if (relay.closeRoom(ask.room, () => say({ closed: true }))) {
+            if (!sock.writableEnded) late = setTimeout(say, saveWaitMs, { closed: true, saved: false });
+            return;
+          }
+          answer = { error: 'no such room' };
+        }
         else answer = { error: 'unknown command' };
       } catch { answer = { error: 'bad request' }; }
       sock.end(JSON.stringify(answer) + '\n');
@@ -69,7 +78,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     if (!path || !(cmd === 'list' || (cmd === 'close' && room))) throw new Error(usage);
     const answer = await ask(path, { cmd, room });
     if (answer.error) throw new Error(answer.error);
-    console.log(cmd === 'list' ? table(answer.rooms) : 'closed: its players were told and dropped');
+    console.log(cmd === 'list' ? table(answer.rooms) : `closed: its players were told and dropped${answer.saved === false ? '. NOT saved to disk yet: a crash now would bring the room back (see the log)' : ''}`);
   } catch (e) {
     console.error(e.message);
     process.exitCode = 1;

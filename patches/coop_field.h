@@ -440,6 +440,27 @@ static const volatile u8 *npc_busy_entry(struct ObjectEvent *o)
     return NULL;
 }
 
+/* Movement types 0x1D-0x34 (MOVEMENT_TYPE_WALK_SEQUENCE_*, the same numbers in every game) walk a route of four legs from the home
+ * tile; ObjectEvent.directionSequenceIndex says which leg. The engine never checks it: a walker put on another tile with an old leg
+ * runs past the fourth one, takes its next direction from outside the route and the game hangs. From any tile inside its range the
+ * first leg always leads home, so the route starts again there; outside the range no leg does, so the tile becomes its home until
+ * the object is built again. */
+#define ROUTE_FIRST 0x1D
+#define ROUTE_TYPES 24
+static void npc_route_restart(struct ObjectEvent *o)
+{
+    s16 dx = o->curX - o->initX, dy = o->curY - o->initY;
+    u8 rx = o->range & 0xF, ry = o->range >> 4;
+
+    if ((u8)(o->movementType - ROUTE_FIRST) >= ROUTE_TYPES)
+        return;
+    o->directionSequenceIndex = 0;
+    if (rx && (dx > rx || dx < -rx))
+        o->initX = o->curX;
+    if (ry && (dy > ry || dy < -ry))
+        o->initY = o->curY;
+}
+
 /* Re-asserts the hold of every busy NPC each frame: a release/releaseall in this game would otherwise unfreeze it, and its
  * own movement type would walk it away. SetTrainerMovementType also resets the sprite state, so it is done once per change. */
 static void npc_hold(void)
@@ -528,6 +549,7 @@ static void npc_apply(void)
         } else {
             ((SetTypeFn)ADDR_SetTrainerMovementType)(o, e[2]);
         }
+        npc_route_restart(o);
         MB16(MB_OFF_NPC_APPLIED) = MB16(MB_OFF_NPC_APPLIED) + 1;
         e[3] = flags | NPC_DONE;
     }

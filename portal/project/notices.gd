@@ -219,7 +219,9 @@ static func refused_text(code: String, name: String) -> String:
 		"rnd_fixed":
 			return Lang.t("The randomizer options are closed once the game has started.")
 		"reunite_first":
-			return Lang.t("Meet your partner in the game first.")
+			return Lang.t("Your stories are different. Talk to your partner in the game and pick Reunite, then choose Together.")
+		"new_partner":
+			return Lang.t("Screen sharing is off. Turn it on while your partner is in your game: it only stays on for the partner you turned it on for.")
 	return ""
 
 

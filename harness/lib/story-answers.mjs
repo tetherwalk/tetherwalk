@@ -92,8 +92,8 @@ export const ANSWERS = [
   // the gym (31,33), off the screen of his template tile: stage 1 loads the map next to him.
   { match: 'SootopolisCity_EventScript_Wallace', vars: { 0x405E: 5 }, stage1: [30, 34] },
   // Norman: VAR_PETALBURG_GYM_STATE 6 (four badges) is the battle; the solver's plan leaves the var at what the chain's gym scripts
-  // added up to, and below 6 OnTransition parks him at the entrance (4,107), outside the window stage 1 reads
-  { match: 'PetalburgCity_Gym_EventScript_Norman', stage1: [4, 3], vars: { 0x4085: 6 }, outcome: { kind: 'flag', id: 0x86B, value: 1 } }, // VAR_PETALBURG_GYM_STATE 6: four badges, Norman waits at his template tile
+  // added up to, and below 6 OnTransition parks him at the entrance (4,107), outside the window stage 1 reads. The badges too: without them the client takes the var back (lua/lib/gamerules.lua _fifth_gym)
+  { match: 'PetalburgCity_Gym_EventScript_Norman', stage1: [4, 3], vars: { 0x4085: 6 }, flags: [0x867, 0x868, 0x869, 0x86A], outcome: { kind: 'flag', id: 0x86B, value: 1 } }, // VAR_PETALBURG_GYM_STATE 6: four badges, Norman waits at his template tile
   // "Where is Rayquaza?": only the third item (Sky Pillar) leaves the question; the others ask it again for ever
   { match: 'CaveOfOrigin_B1F_EventScript_Wallace', A: [2] },
   // the museum's second floor walks the player through the exhibit hall on the first visit (VAR_LILYCOVE_MUSEUM_2F_STATE 0)
@@ -114,12 +114,12 @@ export const ANSWERS = [
   { match: /^LilycoveCity_ContestLobby_EventScript_TryDo(Link)?ContestArtist$/, copy: { sb1: WINNERS, len: 32, to: () => sym('gCurContestWinner') }, outcome: { kind: 'flag', id: 0xA0, value: 1 }, flags: [0x307] },
   // scenes that start when the map loads (a temp var, cleared on every load): both players arrive through the map's first warp
   // (the Hall of Fame then runs to the end: its screen, the credits, the reset, the title and CONTINUE: about 20000 frames)
-  { match: /^EverGrandeCity_(ChampionsRoom|HallOfFame)_EventScript_Enter/, door: 0, budget: 40000 },
+  { match: /^EverGrandeCity_(ChampionsRoom|HallOfFame)_EventScript_Enter/, door: 0, budget: 40000, vars: { 0x409C: 4 } }, // past the four members: at 0 it is a League put back by a whiteout
   // the FireRed family's League rooms (Champion's room 1.79, Hall of Fame 1.80): the scene ends in `special GameClear`, which saves and
   // resets, so the script's own closing setvar never runs in a game that played to its end. The outcome is the game-clear flag the
   // special sets (found by name); the case runs on through FireRed's Hall of Fame screen, the credits, the reset and CONTINUE
   ...(/^(rr41|bp[rg])/.test(REC.id) ? [
-    { match: /^PokemonLeague_(ChampionsRoom|HallOfFame)_EventScript_Enter|^0x[0-9a-f]+@1\.(79|80)$/, budget: 90000, outcome: { kind: 'flag', id: flagId('FLAG_SYS_GAME_CLEAR'), value: 1 } },
+    { match: /^PokemonLeague_(ChampionsRoom|HallOfFame)_EventScript_Enter|^0x[0-9a-f]+@1\.(79|80)$/, budget: 90000, outcome: { kind: 'flag', id: flagId('FLAG_SYS_GAME_CLEAR'), value: 1 }, vars: { 0x4068: 4 } },
     // the Hall of Fame room's frame script: a (0,0) teleport lands on a wall tile there, so both players arrive through the room's warp
     { match: /^PokemonLeague_(ChampionsRoom|HallOfFame)_EventScript_Enter|^0x[0-9a-f]+@1\.80$/, door: 0 },
   ] : []),

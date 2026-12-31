@@ -177,6 +177,7 @@
 #define XF_TRIO              16    /* a trio pick battle with a reserve */
 #define XF_RC                32    /* the reserve is there and answers for a beaten fighter (reserve_ctrl); off = the fighter commands */
 #define XF_SHARE_B           8     /* Radical Red: the pair battle partner's Exp. Share is on (patches/games/frlg.c share_flag, share_mon) */
+#define XF_LENT              64    /* the pair battle partner's build knows pool_mine's lent rule (patches/coop_pair_battle.h) */
 /* NPC sync. Inert until Lua writes a ring entry or a busy entry. */
 #define MB_OFF_NPC_HEAD      0x728 /* u8   Lua: next free ring slot (index modulo NPC_RING) */
 #define MB_OFF_NPC_TAIL      0x729 /* u8   stub: oldest entry not yet applied */

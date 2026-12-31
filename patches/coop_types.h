@@ -30,10 +30,13 @@ struct ObjectEvent {
     u8 fieldEffectSpriteId, warpArrowSpriteId; /* 0x1A, 0x1B */
     u8 movementActionId;        /* 0x1C */
     u8 trainerRange;            /* 0x1D */
-    u8 rest[6];         /* 0x1E..0x23 */
+    u8 rest[3];         /* 0x1E..0x20 */
+    u8 directionSequenceIndex;  /* 0x21 */
+    u8 rest2[2];        /* 0x22, 0x23 */
 };
 typedef char assert_objectevent_size[(sizeof(struct ObjectEvent) == 0x24) ? 1 : -1];
 typedef char assert_objectevent_curx[(__builtin_offsetof(struct ObjectEvent, curX) == 0x10) ? 1 : -1];
+typedef char assert_objectevent_seq[(__builtin_offsetof(struct ObjectEvent, directionSequenceIndex) == 0x21) ? 1 : -1];
 typedef char assert_objectevent_trange[(__builtin_offsetof(struct ObjectEvent, trainerRange) == 0x1D) ? 1 : -1];
 
 struct ScriptContext { /* script.h */

@@ -21,8 +21,10 @@ const CATALOG: Array[Dictionary] = [
 	{"id": "alerts", "kind": "choice", "default": "off", "label": "Partner alerts", "desc": "When your partner reaches a story moment or invites you, disconnects, reconnects or has a Pokémon faint.",
 		"values": [["off", "Off"], ["sound", "A short sound"], ["vibration", "Vibration (Android)"], ["both", "Sound and vibration"]]},
 	{"id": "fast_forward", "kind": "choice", "default": 1, "page": "My game", "heading": "Speed", "label": "Game speed (fast-forward)",
-		"desc": "Only your game runs faster. It goes back to normal by itself in a shared scene, in a pair battle or when your partner waits for you. While you can see each other, both play at the slower speed.",
+		"desc": "Only your game runs faster, and players who can see each other run at the slowest speed among them. It goes back to normal when a partner waits for you; pair battles and shared scenes stay at normal speed unless every player fast-forwards (shared scenes also need \"Speed up shared scenes\" on for all).",
 		"values": [[1, "Off"], [2, "x2"], [3, "x3"], [4, "x4"], [8, "x8"]]},
+	{"id": "fast_scenes", "kind": "bool", "default": false, "page": "My game", "label": "Speed up shared scenes",
+		"desc": "When every player fast-forwards and has this on, shared story scenes play faster. Nothing is skipped."},
 ]
 
 # The quick signals, in the order of lua/lib/hud.lua SIGNALS (a check compares the two)
@@ -65,9 +67,11 @@ func any_on() -> bool:
 ## ob: the OBS view is on (obs_control.gd): the game also produces the snapshot it draws (lib/obs.lua)
 ## rg: the route guide page is open or the OBS view runs (main.gd): the game reads the guide of the current map (lib/guide.lua)
 ## ac: the achievements are on (achievements_store.gd; main.gd): the game looks for them (lib/achieve.lua) and the pair exchanges its cheat bit
+## fs: shared scenes run at the fast-forward speed too, while every player in one asks for it
 func lua_call(ob := false, rg := false, ac := false) -> String:
-	return "coop.extras({hp=%s,pr=%s,st=%s,ff=%d%s%s%s})" % [str(values.party_hp or alerts_on()).to_lower(), str(values.progress != "off").to_lower(),
-		str(values.stats).to_lower(), values.fast_forward, ",ob=true" if ob else "", ",rg=true" if rg else "", ",ac=true" if ac else ""]
+	return "coop.extras({hp=%s,pr=%s,st=%s,ff=%d%s%s%s%s})" % [str(values.party_hp or alerts_on()).to_lower(), str(values.progress != "off").to_lower(),
+		str(values.stats).to_lower(), values.fast_forward, ",fs=true" if values.fast_scenes else "", ",ob=true" if ob else "", ",rg=true" if rg else "",
+		",ac=true" if ac else ""]
 
 
 ## The lines of the pair statistics section of the Menu, from the status line's x.st (the client's counters of this pair)

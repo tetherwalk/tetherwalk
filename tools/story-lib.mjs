@@ -307,12 +307,13 @@ export const policyOfVar = (g, id) => (id >= VARS_START && id < SPECIAL_VARS ? N
 
 // Reads every command reachable from `root` through goto, call, goto_if, call_if and the continuation script of trainerbattle (so
 // through the compare + goto_if chains that switch/case compile to), to `maxDepth` hops. Every branch is taken: this is "what
-// can this script do", not "what does it do now". Returns the features of the script:
+// can this script do", not "what does it do now". wall(addr) true: the walk does not go past that command (what is left
+// unreached is behind it). Returns the features of the script:
 //   wFlags / wVars: ids written (any policy); cFlags: the flags among them some clearflag clears; finds: ground-item pickups (std FIND_ITEM); rFlags / rVars: ids checked; ops: Map command name -> count;
 //   specials: Map special index -> count; uiSpecials: specials directly followed by waitstate;
 //   trainers: Set of trainer ids (rematch types left out); menus: [{ addr, kind: 'yesno'|'multi' }];
 //   warps: Set; unknown: opcodes met that the table does not know (the way they were on ends there)
-export function analyse(g, rootAddr, maxDepth = 8) {
+export function analyse(g, rootAddr, maxDepth = 8, wall = null) {
   const cmds = g.data.cmds;
   const f = {
     wFlags: new Set(), cFlags: new Set(), finds: 0, wVars: new Set(), rFlags: new Set(), rVars: new Set(), ops: new Map(), specials: new Map(),
@@ -327,7 +328,7 @@ export function analyse(g, rootAddr, maxDepth = 8) {
     if (depth > maxDepth) continue;
     let a = start;
     for (let steps = 0; steps < 5000; steps++) {
-      if (seen.has(a) || !g.ok(a)) break;
+      if (seen.has(a) || !g.ok(a) || wall?.(a)) break;
       seen.add(a);
       const c = cmds[g.r8(a)];
       if (!c) { f.unknown.add(g.r8(a)); f.unknownAt.push(a); break; }

@@ -6,11 +6,12 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createServer } from './server.mjs';
 
@@ -137,4 +138,185 @@ test('the operator lists the rooms with nothing that tells who is in them, and c
 
   await assert.rejects(run(process.execPath, [cli, 'close', 'NOSUCH'], { env }), /no such room/);
   await s.stop();
+});
+
+for (const how of ['an orderly stop', 'a crash']) {
+  test(`the operator's closed mark of a pair is still there after ${how}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'relay-closed-'));
+    const file = join(dir, 'rooms.json');
+    const s = await start();
+    if (how === 'a crash') s.persist(file, { urgentMs: 20 });
+    const joined = await meet(s.dial());
+    assert.equal(s.closeRoom(joined.room), true);
+    if (how === 'a crash') await sleep(300); else s.saveState(file);
+    await s.stop();
+    const next = await start();
+    next.loadState(file);
+    assert.equal((await meet(next.dial())).code, 'no_such_room');
+    assert.equal((await meet(next.dial(), 'cd'.repeat(32))).t, 'joined', 'other pairs meet as before');
+    next.saveState(file); // and the mark outlives a second restart
+    await next.stop();
+    const third = await start();
+    third.loadState(file);
+    assert.equal((await meet(third.dial())).code, 'no_such_room');
+    await third.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+const scratch = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-closed-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return { dir, file: join(dir, 'rooms.json') };
+};
+
+// The operator closes while the file is being written: the room is already in it, and the mark goes at its end
+test('a room saved beside its own closed mark does not come back, by code either', async (t) => {
+  const { file } = scratch(t);
+  const s = await start();
+  const joined = await meet(s.dial());
+  s.saveState(file);
+  await s.stop();
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  state.closed = [[state.rooms[0].pair, Date.now() + 60_000]];
+  writeFileSync(file, JSON.stringify(state));
+  const next = await start();
+  next.loadState(file);
+  assert.equal((await next.dial().ask({ t: 'join', room: joined.room })).code, 'no_such_room');
+  assert.equal((await meet(next.dial())).code, 'no_such_room');
+  next.persist(file).stop();
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).rooms, [], 'and it leaves the disk');
+  await next.stop();
+});
+
+test('an expired closed mark leaves the disk by itself, also one that ran out while the relay was off', async (t) => {
+  const { file } = scratch(t);
+  const marked = () => readFileSync(file, 'utf8').includes('"closed"');
+  const s = await start({ closedPairMs: 600, badJoinsWindowMs: 200 });
+  const writer = s.persist(file, { urgentMs: 20, slowMs: 50 });
+  t.after(() => writer.stop());
+  s.closeRoom((await meet(s.dial())).room);
+  await sleep(200);
+  assert.ok(marked());
+  for (let i = 0; i < 300 && marked(); i++) await sleep(10);
+  assert.ok(!marked(), 'gone from the disk with nothing else happening');
+  s.closeRoom((await meet(s.dial())).room);
+  s.saveState(file);
+  assert.ok(marked());
+  await s.stop();
+  await sleep(700);
+  const next = await start();
+  next.loadState(file);
+  next.persist(file).stop();
+  assert.ok(!marked());
+  await next.stop();
+});
+
+test('the operator hears "closed" once the mark is on disk, and is told when it is not', async (t) => {
+  const { serveAdmin } = await import('./admin.mjs');
+  const { dir, file } = scratch(t);
+  const cli = fileURLToPath(new URL('./admin.mjs', import.meta.url));
+  const close = async (stateFile, sock, opts) => {
+    const s = await start();
+    const writer = s.persist(stateFile, { urgentMs: 60_000, slowMs: 60_000 });
+    t.after(() => writer.stop());
+    const admin = await serveAdmin(s.relay, join(dir, sock), () => {}, opts);
+    t.after(() => admin.close());
+    const { room } = await meet(s.dial());
+    return { room, said: (await run(process.execPath, [cli, 'close', room], { env: { ...process.env, ADMIN_SOCKET: join(dir, sock) } })).stdout };
+  };
+  const good = await close(file, 'a.sock');
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(state.closed.length, 1);
+  assert.deepEqual(state.rooms, []);
+  assert.doesNotMatch(good.said, /not saved/i);
+  const bad = await close(join(dir, 'no', 'such', 'rooms.json'), 'b.sock', { saveWaitMs: 300 });
+  assert.match(bad.said, /closed.*NOT saved/);
+});
+
+/** Two in a new room by code who show each other the key they already hold, so that the room carries it. */
+async function byCode(s) {
+  const a = s.dial();
+  const h = await a.ask({ t: 'create', v: 4 });
+  const b = s.dial();
+  const g = await b.ask({ t: 'join', room: h.room, v: 4 });
+  await a.next(); // peer_joined
+  const have = createHash('sha256').update(KEY).digest('hex');
+  a.say({ t: 'pairkey', have });
+  assert.deepEqual(await b.ask({ t: 'pairkey', have }), { t: 'pairkey', ok: true });
+  await a.next();
+  return { a, b, h, g, room: h.room };
+}
+
+test('closing a room takes nothing from a later room of the same two, also after a restart', async (t) => {
+  const { file } = scratch(t);
+  const s = await start();
+  assert.equal(s.closeRoom((await meet(s.dial())).room), true);
+  const p = await byCode(s);
+  p.b.sock.destroy();
+  await p.a.next(); // peer_left
+  p.a.say({ t: 'gf', k: 1, i: 13, n: 1 });
+  await sleep(50);
+  s.saveState(file);
+  await s.stop();
+  const next = await start();
+  next.loadState(file);
+  const back = next.dial();
+  assert.equal((await back.ask({ t: 'join', room: p.room, k: p.g.vk, v: 4 })).t, 'joined');
+  back.say({ t: 'hi', q: 0 });
+  assert.equal((await back.next()).id, 1, 'what waited is still there');
+  assert.equal((await meet(next.dial())).code, 'no_such_room', 'the pair is still not given a room by its key');
+  await next.stop();
+});
+
+// The same as a write under way makes it: the rooms from before the close, the marks from after it
+for (const [name, rooms] of [
+  ['two rooms under one key', async (s) => [(await meet(s.dial())).room, (await byCode(s)).room]],
+  ['a room with no pair key', async (s) => [(await s.dial().ask({ t: 'create' })).room]],
+]) {
+  test(`${name}, closed during one write: none comes back`, async (t) => {
+    const { file } = scratch(t);
+    const s = await start();
+    const codes = await rooms(s);
+    s.saveState(file);
+    const before = JSON.parse(readFileSync(file, 'utf8'));
+    for (const code of codes) assert.equal(s.closeRoom(code), true);
+    s.saveState(file);
+    await s.stop();
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), rooms: before.rooms }));
+    const next = await start();
+    next.loadState(file);
+    for (const code of codes) assert.equal((await next.dial().ask({ t: 'join', room: code })).code, 'no_such_room');
+    await next.stop();
+  });
+}
+
+test('the code of a closed room is given to no other room while its mark lasts', async () => {
+  const s = await start({ codeLength: 1, maxConnsPerIp: 0, maxRoomsPerIp: 0 });
+  const { room } = await s.dial().ask({ t: 'create' });
+  s.closeRoom(room);
+  const given = [];
+  for (let i = 0; i < 31; i++) given.push((await s.dial().ask({ t: 'create' })).room); // every other code there is
+  assert.ok(!given.includes(room));
+  await s.stop();
+});
+
+// today's marks name no room: they mean the rooms of the pair that the file holds, and no room made afterwards
+test('a mark from an older state file does not reach a room made after it was read', async (t) => {
+  const { file } = scratch(t);
+  const s = await start();
+  await meet(s.dial());
+  s.saveState(file);
+  await s.stop();
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...state, rooms: [], closed: [[state.rooms[0].pair, Date.now() + 60_000]] }));
+  const next = await start();
+  next.loadState(file);
+  const p = await byCode(next);
+  next.saveState(file);
+  await next.stop();
+  const third = await start();
+  third.loadState(file);
+  assert.equal((await third.dial().ask({ t: 'join', room: p.room, k: p.g.vk, v: 4 })).t, 'joined');
+  await third.stop();
 });

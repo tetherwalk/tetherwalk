@@ -21,25 +21,31 @@ local tune = require("lib.tune")
 local json = require("lib.json")
 local A, K = syms.addr, syms.const
 local C = require("lib.coop.common")
-local say, SIGNAL_NOTE, M, Coop, int = C.say, C.SIGNAL_NOTE, C.M, C.Coop, C.int
+local say, SIGNAL_NOTE, M, Coop, int, QUIET_CMD = C.say, C.SIGNAL_NOTE, C.M, C.Coop, C.int, C.QUIET_CMD
 
 -- ---- extras: progress, the partner's party HP, pair statistics, quick signals, fast-forward ------------------------------------
 -- Everything here is off until the portal asks (set_extras): nothing is sent, counted for the
 -- portal or shown by default. The messages: "xw" (what a player wants of the other: h = party HP, g = progress, s = counters),
 -- "px" (the data, only what the partner wants, only when it changed, at most M.X_EVERY frames apart) and "qs" (a quick signal).
 -- The one message that goes without being asked for is "ff": each game's chosen fast-forward factor, 1 included.
+-- A shared story scene is never cut: each game runs its script whole. With the choice "fs" (off by default) it runs it faster, while
+-- every player in it asks for that too (_ff_scene).
+-- Coop:set_two_languages (the partner's game is the same one in another language; off until identity says so): no game text crosses.
+-- "px" sends the milestone's number (mn) instead of its words and the OBS view without its name tables, its honor list and the names
+-- nobody chose, and "bs" (coop_watch.lua) has no text lines and no such name; this game reads its own ROM's names for what comes,
+-- and drops what it had kept in the partner's words.
 M.X_EVERY = 15      -- frames between two looks at the counters and at what the partner wants (4 a second)
 M.SIGNAL_GAP = 120  -- a player sends a quick signal this often at most (and a received one is shown 60 frames apart)
 M.STAT_STEPS = 5    -- GAME_STAT_STEPS (pret constants/game_stat.h)
 M.FF_CALM = 20      -- frames of calm before the fast-forward is allowed
 M.FF_ASKED = 180    -- frames at normal speed after telling a partner "busy": they ask again (PB_RETRY_EVERY, CP_BUSY_RETRY), so they wait
 M.FF_SIGHT_CALM = 60 -- frames a player out of view still holds the other's fast-forward down, so the edge does not flicker
-M.FF_PAIR_QUIET = 150 -- frames with nothing from a partner after which a fast pair battle drops to x1 (their "pk" comes every 30)
+M.FF_PAIR_QUIET = 150 -- frames with nothing from a partner before a fast pair battle or scene (there: x1 frames) drops to x1 ("pk": 30)
 M.X_FLUSH = 1800    -- frames between two writes of the pair's counters to the checkpoint index
 
 -- The extras state (self.x). Short keys, kept short because they also name fields of the "xw" and "px" messages:
 --   o        what this player's portal switched on: hp (partner's party HP), pr (progress), st (statistics page), ob (OBS view),
---            rg (route guide), ac (achievements), ff (fast-forward factor 1-4 or 8)
+--            rg (route guide), ac (achievements), ff (fast-forward factor 1-4 or 8), fs (shared scenes run faster too)
 --   pw, peer what the partner wants of this game (pw) and the data it last sent (peer; peer.hp and peer.f: its party HP and flags)
 --   me_g, me_m, me_ob   this game's last sent progress, map and OBS view; ob_key, ob_n, obs: the OBS view's change tracking
 --   sig, sig_at, sig_in_at   a quick signal in or out and the frame it happened (in: by the sender's seat, 0 in a room of two)
@@ -48,11 +54,12 @@ M.X_FLUSH = 1800    -- frames between two writes of the pair's counters to the c
 --   ach, ach_err, ac_sent, ac_told, ac_q_at   the achievements tracker, its failure, and the clean/assisted bit exchange
 --   ac_p, ac_sig, ac_at                       the counts on the status line, their signature and the frame they changed
 --   pc, pc_at            the pair's counters and the frame they were last stored in the checkpoint index
---   ff_sent, peer_ff, sight, fm   the factor this game last told, a duo partner's (a trio keeps it on its peer record), the frame
+--   ff_sent, peer_ff, sight, fm   the factor this game last told, a duo partner's (a trio keeps it on its peer record, with pb and fs:
+--        what its build and player say it can speed up; a duo's are peer_pb and peer_fs), the frame
 --        each partner was last in view, and the factor in force while it is below the player's own choice (else nil)
 --   calm_at, ff, faint_prev, base, mem, dirty, flush_at, was_ok, sec_acc, trade_seen   fast-forward, faint and counter bookkeeping
 function M.x_new()
-  return { o = { hp = false, pr = false, st = false, ob = false, rg = false, ac = false, ff = 1 }, pw = {}, me_ob = nil, ob_key = nil, ob_n = 0, obs = nil, peer = {}, pws = {}, seats = {}, rev = 0, sig = nil, sig_at = -1000,
+  return { o = { hp = false, pr = false, st = false, ob = false, rg = false, ac = false, ff = 1, fs = false }, pw = {}, me_ob = nil, ob_key = nil, ob_n = 0, obs = nil, peer = {}, pws = {}, seats = {}, rev = 0, sig = nil, sig_at = -1000,
     sig_in_at = {}, want_sent = "", px_sent = nil, faint_prev = {}, base = {}, calm_at = 0, ff = false, ff_sent = nil, peer_ff = nil, sight = {}, fm = nil, me_g = nil,
     me_m = nil, dirty = false, flush_at = 0, was_ok = false, sec_acc = 0, mem = nil, rg = nil, rg_view = nil, rg_key = nil,
     rg_at = nil, ach = nil, ach_err = nil, pc = nil, pc_at = nil, ac_sent = nil, ac_told = false, ac_q_at = -1000, trade_seen = nil }
@@ -65,12 +72,14 @@ end
 
 -- The portal's choices: hp (draw or alert on the partner's party HP), pr (show the progress), st (the statistics page is
 -- on), ob (the OBS view is on: lib/obs.lua), rg (the route guide is open or the OBS view may show it: lib/guide.lua), ff
--- (fast-forward factor 1-4 or 8), ac (the portal shows achievements: lib/achieve.lua; off = no look, nothing on the status line)
+-- (fast-forward factor 1-4 or 8), ac (the portal shows achievements: lib/achieve.lua; off = no look, nothing on the status line), fs
+-- (this player wants shared scenes to run at their fast-forward too)
 function Coop:set_extras(o)
   o = type(o) == "table" and o or {}
   local x, ff = self.x, int(o.ff)
+  if (o.fs == true) ~= x.o.fs then x.ff_sent = nil end -- the partner hears it at once
   x.o = { hp = o.hp == true, pr = o.pr == true, st = o.st == true, ob = o.ob == true, rg = o.rg == true, ac = o.ac == true,
-    ff = speed(ff) or 1 }
+    ff = speed(ff) or 1, fs = o.fs == true }
   if not x.o.rg then x.rg_view, x.rg_key = nil, nil end
   if not x.o.pr then x.me_g, x.me_m = nil, nil end
   if x.o.ff == 1 then x.ff, x.fm = false, nil end
@@ -144,40 +153,81 @@ function Coop:_ff_asked() self.x.asked_at = self.frame end
 -- Whether anything that fast-forward must not speed up is under way.
 function Coop:_ff_busy()
   local own = self:_own_battle()
+  -- a shared scene every player in it wants faster too: the scene itself, the state kept from before it (snap: it goes back there if
+  -- the partner drops, which is x1 again) and the partner's sprite being moved (QUIET_CMD) do not hold it then
+  local scene, p = self:_ff_scene(), self.pending
   return not (own or self.save:overworld()) or self.sv_held
-    or (self.x.asked_at and self.frame - self.x.asked_at < M.FF_ASKED) or self.scene or self.snap or self.rbf or self.ls_out or self.ls_in or self.cancel_ls
+    or (self.x.asked_at and self.frame - self.x.asked_at < M.FF_ASKED) or (self.scene and not scene) or (self.snap and not scene)
+    or self.rbf or self.ls_out or self.ls_in or self.cancel_ls
     or self.holding or (self.pair:busy() and not self:_ff_pair()) or self.pb_request or self.trade:trading() or self.native_save or self.cp_out
     or self.cp_in or self.cp_load_out or self.cp_load_now or self.cp_expect or self.follow or self.lead or self.follow_in
     or self.wait or self.invite_in or self.invite_out or self.moment or self.back or self.screen.waiting or self.must_reload
     or (self.in_room and self.partner_present and self.peer_silent)
-    or (self.pending ~= nil and not own) -- a battle keeps the field's last command open to its end: the one that opened it (a trainer's)
+    -- a battle keeps the field's last command open to its end: the one that opened it (a trainer's)
+    or (p ~= nil and not own and not (scene and QUIET_CMD[p.cmd] and not p.extra))
 end
 
--- The speed the partners let a pair battle run at, nil when it stays at x1. It runs faster only while its battle is on and every
--- partner in the room asked for more than x1 too (chosen or held), with a build that says it can ("pb"), and was heard from lately:
--- a partner that stops, or a stalled connection, brings x1 back long before the 10 s that call the battle off. The slowest wish wins.
-function Coop:_ff_pair()
-  if self.x.o.ff <= 1 or self.pair.state ~= "battle" or not (self:_own_battle() and self:_partner_ok()) then return nil end
-  local low
-  local function weigh(wish, can, last)
-    if not (wish and can and wish > 1) or self.frame - last > M.FF_PAIR_QUIET then return false end
+-- The slowest wish of the partners (a trio: of every other seat present), nil unless each one asked for more than x1 (chosen or
+-- held), with a build that says it can do it here (can = "pb": in a pair battle; "fs": in a shared scene, which is also their
+-- player's choice) and was heard from lately: a partner that stops, or a stalled connection, brings x1 back long before the 10 s
+-- that call a battle off.
+function Coop:_ff_wishes(can)
+  -- in a shared scene the silence is counted in x1 time, as a partner's "pk" comes: 30 of its frames are up to 240 of a game at x8,
+  -- so while this game runs n times faster n of its frames count as one. A pair battle keeps the plain count: the 10 s that call it
+  -- off are reckoned from it (pb_grace)
+  local x, low = self.x, nil
+  local quiet = M.FF_PAIR_QUIET * (can == "fs" and x.ff and (x.fm or x.o.ff) or 1)
+  local function weigh(wish, says, last)
+    if not (wish and says and wish > 1) or self.frame - last > quiet then return false end
     low = math.min(low or wish, wish)
     return true
   end
   if not self.trio then
-    if self.partner_away or not weigh(self.x.peer_ff, self.x.peer_pb, self.last_peer) then return nil end
+    if self.partner_away or not weigh(self.x.peer_ff, self.x["peer_" .. can], self.last_peer) then return nil end
   else
     for _, s in ipairs(self.peers and self.seat and peers.present(self.peers, self.seat, true) or {}) do
       local p = self.peers[s]
-      if (self.aways and self.aways[s]) or not weigh(p.ff, p.pb, p.last or 0) then return nil end
+      if (self.aways and self.aways[s]) or not weigh(p.ff, p[can], p.last or 0) then return nil end
     end
   end
   return low
 end
 
--- Fast-forward is allowed (the portal reads x.ff) in the overworld, in a battle fought alone and in a pair battle every partner
--- wants faster too (_ff_pair): never in a shared scene, a lock-step, a trade, a checkpoint or a save under way, a story crossing, an invitation, while the partner waits for
--- this player or is silent; and only after FF_CALM calm frames.
+-- The speed the partners let a pair battle run at, nil when it stays at x1. It runs faster only while its battle is on and every
+-- partner in the room asked for it (_ff_wishes). The slowest wish wins.
+function Coop:_ff_pair()
+  if self.x.o.ff <= 1 or self.pair.state ~= "battle" or not (self:_own_battle() and self:_partner_ok()) then return nil end
+  return self:_ff_wishes("pb")
+end
+
+-- The speed a shared story scene runs at, nil when it stays at x1 or none runs. The script is never jumped over: each game runs it
+-- whole, and the two keep step as at x1, by the presses at its boxes and menus (lib/screen.lua), never by the clock. So x1 too
+-- whenever this game is in one of the scene's waits: a player's own screen (step), a press the partner or this player owes
+-- (screen.lua's waits count frames: at x1 they keep their length), a partner whose copy is gone, sharing ended by a drop (split).
+function Coop:_ff_scene()
+  local x, s, sc = self.x, self.scene, self.screen
+  if not (x.o.fs and x.o.ff > 1 and s and s.state == "shared" and self:_partner_ok()) then return nil end
+  if s.step or s.gone or self.split or sc.waiting or (sc.held and sc.last and sc.held.key == sc.last.key)
+    or self.pair:busy() or not self.save:overworld() then return nil end
+  if self.trio then -- a seat that was in this scene and left (_ff_seats): x1 while it is away
+    local here = {}
+    for _, seat in ipairs(self.peers and self.seat and peers.present(self.peers, self.seat, true) or {}) do here[seat] = true end
+    for seat in pairs(s.ff_seats or {}) do if not here[seat] then return nil end end
+  end
+  return self:_ff_wishes("fs")
+end
+
+-- A trio's shared scene notes who was in it on every frame, whatever anybody's fast-forward is then
+function Coop:_ff_seats()
+  local s = self.scene
+  if not (s and s.state == "shared" and self.trio and self.peers and self.seat) then return end
+  s.ff_seats = s.ff_seats or {}
+  for _, seat in ipairs(peers.present(self.peers, self.seat, true)) do s.ff_seats[seat] = true end
+end
+
+-- Fast-forward is allowed (the portal reads x.ff) in the overworld, in a battle fought alone, and in a pair battle or a shared scene
+-- every partner wants faster too (_ff_pair, _ff_scene): never in a lock-step, a trade, a checkpoint or a save under way, a story
+-- crossing, an invitation, while the partner waits for this player or is silent; and only after FF_CALM calm frames.
 function Coop:ff_ok()
   if self:_ff_busy() then self.x.calm_at = self.frame; return false end
   return self.frame - self.x.calm_at >= M.FF_CALM
@@ -194,9 +244,12 @@ function Coop:_x_on_ff(msg, from)
     if not k or k < 1 or k > 4 then return end
     n = k
   end
-  local pb = int(msg.pb) == 1
-  if not self.trio then self.x.peer_ff, self.x.peer_pb = n, pb
-  elseif from and self.peers and self.peers[from] then self.peers[from].ff, self.peers[from].pb = n, pb end
+  local pb, fs = int(msg.pb) == 1, int(msg.fs) == 1
+  if not self.trio then self.x.peer_ff, self.x.peer_pb, self.x.peer_fs = n, pb, fs
+  elseif from and self.peers and self.peers[from] then
+    local p = self.peers[from]
+    p.ff, p.pb, p.fs = n, pb, fs
+  end
 end
 
 -- Tells this game's choice when it changed (and again after every hello), and works out the factor the players in view impose.
@@ -204,7 +257,8 @@ function Coop:_x_speed()
   local x = self.x
   local ok = self:_partner_ok()
   if not ok then x.sight = {} -- away: no limit, at once
-  elseif x.ff_sent ~= x.o.ff and self:send({ t = "ff", k = math.min(x.o.ff, 4), kx = x.o.ff > 4 and x.o.ff or nil, pb = 1 }) then x.ff_sent = x.o.ff end
+  elseif x.ff_sent ~= x.o.ff and self:send({ t = "ff", k = math.min(x.o.ff, 4), kx = x.o.ff > 4 and x.o.ff or nil, pb = 1, fs = x.o.fs and 1 or nil })
+  then x.ff_sent = x.o.ff end
   local low
   if ok and x.o.ff > 1 then
     local me = self.save:position() -- nil out of the overworld: a battle or a menu shows nobody
@@ -220,7 +274,8 @@ function Coop:_x_speed()
     elseif not peers.refused({ bad = self.peer_bad }) then
       weigh(0, x.peer_ff, self.remote)
     end
-    low = self:_ff_pair() or low -- in a pair battle nobody is "in view": the partners' wishes themselves
+    -- in a pair battle nobody is "in view", and a shared scene may put a player out of it: the partners' wishes themselves
+    low = self:_ff_pair() or self:_ff_scene() or low
     if low and low >= x.o.ff then low = nil end
   end
   if low ~= x.fm then x.fm, x.rev = low, x.rev + 1 end
@@ -445,19 +500,28 @@ function Coop:_x_won()
   if x.o.st then x.rev = x.rev + 1 end
 end
 
--- The story percent and the next milestone; the names in it are read from the ROM once each badge
-function Coop:_x_progress()
+-- The reader of this ROM's names (it keeps what it has read)
+function Coop:_x_names()
   local x = self.x
   x.names = x.names or obs.new(self.env.mem, self.save, self.geo)
-  return hud.progress(self.save, x.names)
+  return x.names
+end
+
+-- The story percent, the next milestone and its number; the names in it are read from the ROM once each badge
+function Coop:_x_progress()
+  return hud.progress(self.save, self:_x_names())
 end
 
 function Coop:_x_send(pw)
   local rec, m = self:_x_rec(), { t = "px" }
   if pw.h then m.h = hud.party(self.env.mem); m.f = rec.faints end
-  if pw.g then m.g, m.m = self:_x_progress() end
+  if pw.g then
+    local step
+    m.g, m.m, step = self:_x_progress()
+    if self.two_languages then m.m, m.mn = nil, step end
+  end
   if pw.s then m.c, m.f = rec.caught, rec.faints end
-  if pw.o and self.x.me_ob then m.o = self.x.me_ob end
+  if pw.o and self.x.me_ob then m.o = self.two_languages and obs.numbers_only(self.x.me_ob) or self.x.me_ob end
   local key = json.encode(m)
   if key ~= self.x.px_sent then
     self.x.px_sent = key
@@ -467,6 +531,7 @@ end
 
 function Coop:_x_tick()
   local x = self.x
+  self:_ff_seats()
   if x.o.ff > 1 then
     local f = self:ff_ok()
     if f ~= x.ff then x.ff, x.rev = f, x.rev + 1 end
@@ -598,6 +663,37 @@ function Coop:_x_on_xw(msg, from)
   end
 end
 
+--- Takes the partner's own words out of what is kept of it and writes this game's (two languages).
+---@param p table x.peer or a seat's row
+function Coop:_x_foreign(p)
+  local names = self:_x_names()
+  p.m = hud.milestone(p.mn, names)
+  if p.o then names:name_all(p.o, p.words) end
+  p.words = nil
+end
+
+--- Whether the partner's game is the same one in another language. Turned on, what was already told either way in words is dropped
+--- here, and what this game tells goes again without them.
+---@param on boolean
+function Coop:set_two_languages(on)
+  on = on == true
+  if on == (self.two_languages == true) then return end
+  self.two_languages = on
+  self.pair.two_languages = on
+  self.screen:set_languages(on)
+  local x = self.x
+  x.px_sent = nil
+  if self.bs_sent and self.bs_sent.k == "on" then self.bs_sent = nil end
+  if not on then return end
+  for _, snap in pairs(self.bs_peer or {}) do self:_bs_foreign(snap, true) end
+  self:_x_foreign(x.peer)
+  for _, p in pairs(x.seats) do
+    if p ~= x.peer then self:_x_foreign(p) end
+  end
+  self:_watch_bump()
+  x.rev = x.rev + 1
+end
+
 function Coop:_x_on_px(msg, from)
   local x = self.x
   local p = x.peer
@@ -609,9 +705,17 @@ function Coop:_x_on_px(msg, from)
   local hp, g, f, c = hud.valid_party(msg.h), int(msg.g), int(msg.f), int(msg.c)
   if hp then p.hp = hp end
   if g and g >= 0 and g <= 100 then p.g = g end
-  if type(msg.m) == "string" and #msg.m <= 60 then p.m = (msg.m:gsub("%c", "")) end
   local ob = obs.valid(msg.o)
-  if ob then p.o = ob end
+  if self.two_languages then -- words that come are the other language's: only numbers are read
+    if p.words then self:_x_foreign(p) end -- and words kept from before the flag go
+    local mn = int(msg.mn)
+    local ms = hud.milestone(mn, self:_x_names())
+    if ms then p.mn, p.m = mn, ms end
+    if ob then p.o = self:_x_names():name_all(ob) end
+  else
+    if type(msg.m) == "string" and #msg.m <= 60 then p.m, p.mn, p.words = (msg.m:gsub("%c", "")), nil, true end
+    if ob then p.o, p.words = ob, true end
+  end
   if f and f >= 0 and f <= 1000000 then p.f, rec.pfaints = f, math.max(rec.pfaints, f) end
   if c and c >= 0 and c <= 1000000 then p.c, rec.pcaught = c, math.max(rec.pcaught, c) end
   if json.encode(p) ~= was then x.rev, x.dirty = x.rev + 1, true end

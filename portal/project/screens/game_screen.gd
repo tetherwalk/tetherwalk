@@ -14,6 +14,7 @@ const ExtrasOverlay := preload("res://extras_overlay.gd")
 const GameLayout := preload("res://game_layout.gd")
 const Gamepad := preload("res://gamepad.gd")
 const Lang := preload("res://lang.gd")
+const ShareSign := preload("res://share_sign.gd")
 const OverlayNotice := preload("res://overlay_notice.gd")
 const PartnerHint := preload("res://partner_hint.gd")
 const PictureFilter := preload("res://picture_filter.gd")
@@ -57,6 +58,13 @@ func _game_screen() -> void:
 	shell.battle_link.view.on_refused = func(code: String):
 		if code == "view_denied":
 			shell.panels_ctl._notice(Lang.t("Your partner's screen cannot be shown. Leave the room and join it again."))
+		elif code == "old_relay" and not shell.battle_link.told_old:
+			shell.battle_link.told_old = true # once a game, not in every battle
+			shell.panels_ctl._notice(Lang.t("This server is too old to share screens. It needs a newer Tetherwalk."))
+	shell.battle_link.on_picture = func(tex: Texture2D): # the partner's screen, inside the watch panel
+		shell._as_seat()
+		if shell.watch_state.set_picture(tex):
+			shell.menu_ctl._watch_changed()
 	shell.game.add_child(shell.battle_link)
 	shell.game.add_child(shell.battle_link.pic)
 	shell.game.resized.connect(_place_screen)
@@ -141,6 +149,11 @@ func _game_screen() -> void:
 	shell.watch_overlay.resized.connect(shell.menu_ctl._watch_relayout, CONNECT_DEFERRED)
 	shell.watch_overlay.hide()
 	shell.game.add_child(shell.watch_overlay)
+	shell.share_sign = ShareSign.new(shell.menu_ctl._screen_stop) # over everything while a picture of this screen may leave
+	shell.share_sign.room = shell.menu_ctl._sign_room
+	shell.share_sign.on_moved = shell.menu_ctl._sign_moved
+	shell.battle_link.may_send = shell.share_sign.may_send
+	shell.game.add_child(shell.share_sign)
 	shell.cmd_notice = Label.new() # a line along the top while the battle waits for a reserve
 	shell.cmd_notice.name = "cmd_notice"
 	shell.cmd_notice.accessibility_live = AccessibilityServer.LIVE_POLITE

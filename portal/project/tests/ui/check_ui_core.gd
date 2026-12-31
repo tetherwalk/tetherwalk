@@ -75,7 +75,7 @@ func logic() -> void:
 	# settings: defaults, what the client gets, the typed phrase, storage
 	var s := Settings.new()
 	var c := s.for_client()
-	ok("defaults_rules", c.rules == {"starter_1": 0, "starter_2": 0, "starter_3": 0, "capture": "free", "exp": "original", "legendaries": "each", "siblings": "same", "dialogue": "both", "answer_conflict": "agree", "story_follow": "auto",
+	ok("defaults_rules", c.rules == {"starter_1": 0, "starter_2": 0, "starter_3": 0, "capture": "free", "second_catch": false, "leader_tm_late": false, "exp": "original", "legendaries": "each", "siblings": "mixed", "dialogue": "both", "answer_conflict": "agree", "story_follow": "auto",
 		"friendly_fire": true, "per_player": 3, "last_mon_turns": false, "items": "yes", "pair_flee": "anyone", "together_tiles": 6, "leash_tiles": 0, "leash_shape": "radius", "prize_split": 50,
 		"wild_pairs": 100, "shiny": "gen3", "encounter_rate": 100, "wild_even": false, "catch_mult": 100, "catch_min": "off", "wild_level": 0, "exp_share": "held",
 		"exp_mult": 100, "level_cap": "off", "level_cap_margin": 0, "level_cap_effect": "half", "exp_pair": 175, "exp_p1": 100, "exp_p2": 100,
@@ -85,11 +85,11 @@ func logic() -> void:
 		"ai_level": "original", "ai_cat_route": "original", "ai_cat_gym": "original", "ai_cat_leader": "original", "ai_cat_rival": "original",
 		"ai_cat_evil": "original", "ai_cat_elite": "original", "ai_cat_post": "original", "ai_plus": true,
 		"battle_style": "option", "clause_ohko": false, "clause_evasion": false,
-		"own_indoors": "original", "own_text_speed": "option", "own_text_auto": 0, "own_battle_anim": "option", "own_skin": "game", "own_clothes": "game", "own_autorun": false, "final_duel": true, "final_duel_first_double": true, "final_duel_crown": true, "conv_heal_cooldown": 300,
-		"own_repel_renew": false, "own_watchable": true, "egg_hatch": 100, "egg_rate": 100, "safari_steps": 500, "safari_balls": 30, "permadeath": false,
+		"own_indoors": "original", "own_text_speed": "option", "own_text_auto": 0, "own_battle_anim": "option", "own_skin": "game", "own_clothes": "game", "own_hair": "game", "own_autorun": false, "final_duel": true, "final_duel_first_double": true, "final_duel_crown": true, "conv_heal_cooldown": 300,
+		"own_repel_renew": false, "own_watchable": true, "own_screen": false, "egg_hatch": 100, "egg_rate": 100, "safari_steps": 500, "safari_balls": 30, "permadeath": false,
 		"first_encounter": false, "dupes_clause": false, "shiny_clause": false, "nickname": false, "wipe": "whiteout", "soul_link": false,
 		"mono_p1": "any", "mono_p2": "any", "species_clause": false, "centers": "unlimited",
-		"centers_max": 10, "gifts_count": false, "unique_type": false, "lives": 0, "lives_badge": 0,
+		"centers_max": 10, "gifts_count": false, "unique_type": false, "lives": 0, "lives_badge": 0, "no_held_items": false, "cage_match": false,
 		"rnd_wild": "off", "rnd_starters": "off", "rnd_trainers": "off", "rnd_abilities": "off", "rnd_types": "off", "rnd_moves": "off",
 		"rnd_tms": "off", "rnd_evos": "off", "rnd_stats": "off", "rnd_items": "off", "rnd_seed": 0,
 		"rnd_wild_style": "off", "rnd_legend": "off", "rnd_leaders": "off", "rnd_held": "off", "rnd_evo_type": "off", "rnd_evo_stages": "off",
@@ -410,8 +410,10 @@ func save_slots() -> void:
 	s.use_slot(cfg, 2)
 	ok("slot_2_untouched_by_slot_1", s.values.prize_split == 70 and s.values.friendly_fire == false)
 	ok("soul_link_is_pair_only", s.with_slot_limits({}).has("soul_link") and s.unavailable.has("soul_link") and s.for_client().rules.get("soul_link", false) == false)
+	ok("cage_match_is_pair_only", s.with_slot_limits({}).has("cage_match") and s.unavailable.has("cage_match") and s.for_client().rules.get("cage_match", false) == false)
+	ok("no_held_items_is_also_for_one", not s.with_slot_limits({}).has("no_held_items") and not s.unavailable.has("no_held_items"))
 	s.use_slot(cfg, 1)
-	ok("soul_link_back_in_slot_1", not s.with_slot_limits({}).has("soul_link") and not s.unavailable.has("soul_link"))
+	ok("soul_link_back_in_slot_1", not s.with_slot_limits({}).has("soul_link") and not s.unavailable.has("soul_link") and not s.unavailable.has("cage_match"))
 	ok("use_slot_same_slot_is_a_noop", not s.use_slot(cfg, 1) and not s.use_slot(cfg, 3))
 	# "copy the pair's game" brings the rules along
 	var cfg2 := ConfigFile.new()
@@ -553,6 +555,13 @@ func speed_button() -> void:
 	main.status["x"] = {"ff": false}
 	main._process(0.016)
 	ok("speed_drop_said_once", not main.notice.text.contains(said), main.notice.text)
+	# with shared scenes sped up, they are no longer named as running at normal speed whatever the partner does
+	main.extras_prefs.values.fast_scenes = true
+	main.flow_ctl._speed_scene_told = false
+	main.notice.text = ""
+	main._process(0.016)
+	ok("speed_drop_with_fast_scenes_says_the_partner_decides", main.notice.text.contains("shared scenes unless your partner"), main.notice.text)
+	main.extras_prefs.values.fast_scenes = false
 	await speed_hold(main)
 	speed_brake(main)
 	await quick_signals(main)
@@ -903,9 +912,6 @@ func hacks_in_the_lobby() -> void:
 		hack_ways[tag] = hack_way(main, out_sha)
 		# 3. the settings use the record's lacks
 		var want: Array = h.get("lacks", []).duplicate()
-		for fid in Settings.FRLG_ONLY:
-			if not want.has(fid) and not (fid == "siblings" and Settings.SIBLINGS_OK.has(str(h.get("id", "")))):
-				want.append(fid)
 		ok("hack_%s_lacks" % tag, main._lacks_of(out_sha) == want, str(main._lacks_of(out_sha)))
 		main._open_slot_settings()
 		await process_frame

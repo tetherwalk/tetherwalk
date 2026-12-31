@@ -23,9 +23,12 @@
 --      caught (Soul Link's optional "no two pairs share a primary type").
 --   lives: every fallen Pokémon (the box of the fallen, which lives turn on) costs a life; each badge gives lives_badge.
 --      The lives are counted from the marks, never stored: a reload or a reconnection cannot give one back.
+--   no_held_items: with the player free, what a party Pokemon holds goes back to the bag (the game's own AddBagItem, through
+--      the stub's gift command). It leaves the Pokemon only once the bag took it; Mail stays where it is.
 local N = require("lib.names")
 local pair = require("lib.pair")
 local mon = require("lib.mon")
+local mailbox = require("lib.mailbox")
 local rules = require("lib.rules")
 local strings = require("lib.strings")
 local syms = require("data.symbols")
@@ -73,6 +76,8 @@ M.TRAINER = 8              -- BATTLE_TYPE_TRAINER
 -- unidentified ghost (bit 15) and Teachy TV (bit 16). On Emerald bits 15 and 16 only come with BATTLE_TYPE_TRAINER
 M.NO_ENCOUNTER = 0x200 | 0x8000 | 0x10000
 M.BALLS = 12               -- items 1-12 are the Poké Balls
+M.MAIL_FIRST, M.MAIL_LAST = K.ITEM_ORANGE_MAIL or 121, K.ITEM_RETRO_MAIL or 132 -- the same ids on every Gen 3 game
+M.HELD_RETRY = 1800        -- frames before a full bag is offered the held item again
 M.SCAN_EVERY = 120         -- frames between two looks at the boxes (Soul Link's own fallen areas)
 --- area -> flag: MAPSEC 0x00-0x57 (Hoenn) at 0x264-0x2BB, 0xC4-0xD4 (Emerald's own) at 0x493-0x4A3 (lua/data/flags.lua: unused)
 ---@param sec integer map section id
@@ -394,7 +399,8 @@ function C:_bury(soul)
   local go, alive, linked = {}, 0, false
   for i, p in ipairs(list) do
     local is_mon = p.has and not p.egg
-    local dead = is_mon and (p.hp == 0 or self.fell[p.id] or p.marked or M.PACKED_PC and self.laid and self.laid[p.id])
+    local dead = is_mon and (p.hp == 0 or self.fell[p.id] or p.marked
+      or M.PACKED_PC and (self.laid and self.laid[p.id] or self.cage_lost and self.cage_lost(p.pid)))
     if is_mon and not dead and soul and self.peer_f then
       local raw = m.readRange(p.a, MON)
       if self:_is_starter(raw) then dead = self.peer_s else dead = bit(self.peer_f, met(raw)) end
@@ -562,6 +568,8 @@ function C:reset()
   self.areas, self.sent, self.known, self.center, self.center_stat, self.scan_at = nil, nil, nil, nil, nil, 0
   self.laid = nil -- the fallen known by identity (_lay)
   self.lives, self.lives_max, self.lives_at, self.zero_said, self.wait = nil, nil, nil, false, nil
+  self.held_wait = {}
+  self.cage_last, self.cage_from, self.cage_sent, self.cage_quiet = nil, nil, nil, nil -- the cage match (lib/coop/cage.lua)
   self:forget()
 end
 
@@ -572,7 +580,7 @@ end
 function C:peer_life(seat, l)
   if self.seen_lives[seat or 0] == l then return end
   self.seen_lives[seat or 0] = l
-  self.sent = nil
+  self.sent, self.cage_sent, self.cage_peer = nil, nil, nil
   for s, p in pairs(self.peers) do
     if (seat == nil or s == seat) and p.l and p.l ~= l then self.peers[s] = nil end
   end
@@ -678,11 +686,67 @@ function C:_centers(none, city)
   return nil
 end
 
+-- The party slot's address of the Pokemon `id` while it still holds `item`
+function C:_holder(id, item)
+  for _, p in ipairs(self:_party() or {}) do
+    if p.id == id and p.has and not p.egg and mon.item(self.mem.readRange(p.a, MON)) == item then return p.a end
+  end
+  return nil
+end
+
+-- no_held_items: one held item at a time is put in the bag (self.orders: lib/extras.lua's queue, set by the client). The order
+-- leaves that queue while the game runs it (q.unholding): asked twice, the bag would take the item twice.
+function C:_unhold(frame)
+  local q = self.orders
+  if not q or q.unholding or q:_queued("unheld") then return end
+  self.held_wait = self.held_wait or {} -- item -> the frame a full pocket is offered it again
+  for _, p in ipairs(self:_party() or {}) do
+    local item = p.has and not p.egg and mon.item(self.mem.readRange(p.a, MON)) or 0
+    if item ~= 0 and (item < M.MAIL_FIRST or item > M.MAIL_LAST) and frame >= (self.held_wait[item] or 0) then
+      if not self.save:bag_room(item) then -- never asked: the item would be lost
+        self.held_wait[item] = frame + M.HELD_RETRY
+        return strings.get("note.bag_full")
+      end
+      q.unholding = true
+      q:_queue({ cmd = mailbox.CMD.GIFT, arg = mailbox.GIFT.ADD, x = item, y = 0, obj = 1, gfx = 0, what = "unheld", item = item,
+        done = function(result) return self:_unheld(p.id, item, result, frame) end })
+      return
+    end
+  end
+end
+
+-- The bag answered: took the item (it leaves the Pokemon) or is full (it stays, asked again later)
+function C:_unheld(id, item, result, frame)
+  self.orders.unholding = nil
+  if result ~= 0 then
+    self.held_wait[item] = frame + M.HELD_RETRY
+    return strings.get("note.bag_full")
+  end
+  local a = self:_holder(id, item)
+  if not a then -- it moved meanwhile: the bag's copy is one too many
+    self.orders:_queue({ cmd = mailbox.CMD.GIFT, arg = mailbox.GIFT.REMOVE, x = item, y = 0, obj = 1, gfx = 0, what = "unheld_back", item = item })
+    return nil
+  end
+  local m = self.mem
+  local raw = m.readRange(a, MON)
+  local pid, otid = string.unpack("<I4I4", raw)
+  local s = mon.pack(raw, pid, otid, mon.with_item(mon.subs(raw), 0))
+  for k = 0, MON - 4, 4 do m.write32(a + k, (string.unpack("<I4", s, k + 1))) end
+  return strings.get("note.held_off")
+end
+
+--- A Pokémon that faints is dead. The cage match brings it too, once both games play it (self.cage_agreed, set by lib/coop.lua).
+---@param r table the rules in force
+---@return boolean
+function C:_dies(r)
+  return r.permadeath or r.soul_link or r.lives > 0 or r.cage_match and self.cage_agreed ~= nil and self.cage_agreed()
+end
+
 --- Notes which of the player's own Pokémon lie fainted in the party now. Every tick does it; whoever is about to heal the party between
 --- two ticks (the end of a lost pair battle) calls it first, or the last faint would never have been seen.
 ---@param r table the rules in force
 function C:faints(r)
-  if M.OFF or self.friendly or not (r.permadeath or r.soul_link or r.lives > 0) then return end -- friendly: a duel between the players, whose faints are not deaths
+  if M.OFF or self.friendly or not self:_dies(r) then return end -- friendly: a duel between the players, whose faints are not deaths
   for _, p in ipairs(self:_party() or {}) do
     if self.own[p.id] and p.hp == 0 and p.has and not p.egg then self.fell[p.id] = true end
   end
@@ -700,7 +764,7 @@ function C:tick(r, free, p1, frame)
   local m, note = self.mem, nil
   local inb = m.read32(A.gMain + 4) == (A.BattleMainCB2 | 1)
   local soul = r.soul_link
-  local pd = r.permadeath or soul or r.lives > 0
+  local pd = self:_dies(r)
   if inb and not self.battle and self:_enemy_pending() then -- the enemy is still being made: next tick
   elseif inb and not self.battle then
     self.wait = 0
@@ -734,6 +798,9 @@ function C:tick(r, free, p1, frame)
       if self.fell[p.id] and p.has and not p.egg and not p.marked then mon.mark_at(m, p.a) end
     end
   end
+  if r.no_held_items and free and not inb and not self.recap and m.read8(A.sGlobalScriptContextStatus) == 2 then
+    note = self:_unhold(frame) or note
+  end
   if r.gifts_count and r.first_encounter and free and not inb then self:_gifts() elseif not r.gifts_count then self.known = nil end
   if r.lives > 0 and frame >= (self.lives_at or 0) then -- every SCAN_EVERY frames (the boxes are read), also in a battle
     self.lives_at = frame + M.SCAN_EVERY
@@ -744,6 +811,22 @@ function C:tick(r, free, p1, frame)
     note = self:_centers(undo, r.centers == "city") or note
   else self.center_stat = nil end
   return note
+end
+
+--- The Pokémon that lost a cage match is dead: the next look buries it as any other that fell (_bury); one put away since is marked
+--- where it is. PACKED_PC: its record is not written; the save's own record (self.cage_lost) lays it down when it comes out.
+---@param id string its identity (mon.ident)
+function C:kill(id)
+  self.fell[id] = true
+  for _, p in ipairs(self:_party() or {}) do if p.id == id then return end end
+  self.fell[id] = nil
+  if M.PACKED_PC then return end
+  local m, base = self.mem, storage(self.mem)
+  if not ewram(base) then return end
+  for i = 0, M.BOXES * M.SLOTS - 1 do
+    local a = base + 4 + i * M.BOX_MON
+    if mon.has_at(m, a) and mon.ident_at(m, a) == id then return mon.mark_at(m, a) end
+  end
 end
 
 --- the message for the partner when what it needs changed (nil otherwise)
@@ -764,7 +847,7 @@ function C:message(r, life)
 end
 
 --- Forgets the last message sent, so the next one is sent again.
-function C:hello() self.sent = nil end
+function C:hello() self.sent, self.cage_sent = nil, nil end
 
 local function hexok(h, n) return type(h) == "string" and #h == n * 2 and not h:find("[^%x]") end
 -- Bytewise OR of two bit maps of the same length (either may be nil)
@@ -790,6 +873,7 @@ end
 ---@param seat? integer
 function C:forget(seat)
   if seat then self.peers[seat] = nil else self.peers = {} end
+  self.cage_peer = nil
   self:_combine()
 end
 

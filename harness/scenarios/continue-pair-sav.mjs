@@ -18,6 +18,7 @@ import { pos, partnerObj, po, inOverworld } from '../lib/game.mjs';
 import { lua, synced, saveFromMenu, joint } from './joint-save.mjs';
 import { pointsOf, nightlyStates, badgeFlagAt, fingerprint, fingerStr, fingerDiff, sameFinger, diffList, sharedStory, continueAndSettle } from '../lib/continue-bench.mjs';
 import { REC } from '../lib/addr.mjs';
+import { msgAny } from '../lib/msg.mjs';
 
 export const title = 'CONTINUE from the real .sav of a pair game at several story points: both games as saved, partner link, joint save and story intact';
 export const unlocked = true;
@@ -63,7 +64,7 @@ export default async function (t) {
       const ok = await d.until(() => synced(d), { max: 1800 });
       await d.step(300);
       const j = [await joint(d.A), await joint(d.B)];
-      const note = [...d.A.logs.slice(la), ...d.B.logs.slice(lb)].filter((l) => /differ|must_reload|back to the last/i.test(l));
+      const note = [...d.A.logs.slice(la), ...d.B.logs.slice(lb)].filter((l) => msgAny(['save.back'], ['differ', 'must_reload'], 'i').test(l));
       const sa = await sharedStory(d.A), sb = await sharedStory(d.B);
       t.check(`${pt} (3) the partner link works after CONTINUE: hello exchanged, the same joint save in both, no "saves differ" note, the same shared story`,
         ok >= 0 && j[0] === before.A.joint && j[1] === before.A.joint && note.length === 0 && (await lua(d.A, 'coop.client.must_reload')) === 'false' && diffList(sa, sb) === 'none',

@@ -59,6 +59,7 @@ func _main() -> void:
 	o.queue_free()
 	_rebind_rows()
 	_relay_rows()
+	_ipv6_rows()
 	print("VL DONE fails=%d" % fails)
 	quit(1 if fails > 0 else 0)
 
@@ -168,11 +169,11 @@ func _grab_token(c: Conn, all: Array) -> bool:
 	return true
 
 
-func _room_pair(remote: bool) -> Array: # a relay of a Local game and two seats in one room; remote = the seats stand for other devices
+func _room_pair(remote: bool, bind := "127.0.0.1") -> Array: # a relay of a Local game and two seats in one room; remote = the seats stand for other devices
 	relay = Relay.new()
 	relay.single_room_join = true
 	relay.loopback_is_local = not remote
-	relay.listen(0, "127.0.0.1")
+	relay.listen(0, bind)
 	var all: Array = []
 	var a := _dial(all)
 	a.say({"t": "create"})
@@ -185,6 +186,25 @@ func _room_pair(remote: bool) -> Array: # a relay of a Local game and two seats 
 	b.take("joined")
 	a.take("peer_joined")
 	return [a, b, all, code]
+
+
+# The relay listens on "*": a seat that comes by IPv6 (a virtual network with nothing else) has voice with one that comes by IPv4
+func _ipv6_rows() -> void:
+	var pair := _room_pair(true, "*")
+	var a: Conn = pair[0]
+	var b: Conn = pair[1]
+	var all: Array = pair[2]
+	var granted := _grab_token(a, all) and _grab_token(b, all)
+	b.udp.close()
+	b.udp = PacketPeerUDP.new()
+	b.udp.connect_to_host("::1", b.port)
+	b.udp.put_packet(b.packet(2, 1, PackedByteArray()))
+	_pump(all)
+	_row("ipv6_voice_hello_answered", granted and b.udp.get_available_packet_count() == 1 and b.udp.get_packet()[1] == 0x82)
+	a.udp.put_packet(a.packet(1, 2, PackedByteArray([6])))
+	_pump(all)
+	_row("ipv6_voice_reaches_the_partner", b.udp.get_available_packet_count() == 1 and b.udp.get_packet()[1] == 0x81)
+	relay.stop()
 
 
 func _relay_rows() -> void:

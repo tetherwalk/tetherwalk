@@ -95,6 +95,12 @@ func load_store(sha1: String, cfg: ConfigFile = null) -> Dictionary:
 			store = read
 			fresh = false
 	var changed := false
+	if not store.has(Settings.SIBLINGS_MARK): # once: a "same" stored by the old default goes (settings.gd migrate_siblings)
+		for rec in store.slots.values():
+			if str(rec.settings.get("siblings", "")) == "same":
+				rec.settings.erase("siblings")
+		store[Settings.SIBLINGS_MARK] = true
+		changed = true
 	for n in range(1, RomLibrary.MAX_SLOTS + 1):
 		if store.slots.has(str(n)) or not _has_files(sha1, n):
 			continue
@@ -469,7 +475,7 @@ static func _now() -> int:
 
 
 static func _empty(sha1: String) -> Dictionary:
-	return {"format": FORMAT, "sha1": sha1, "slots": {}}
+	return {"format": FORMAT, "sha1": sha1, "slots": {}, Settings.SIBLINGS_MARK: true}
 
 
 # Is there anything of a game in this slot's files, saved or not (a blank battery file, which mGBA makes as soon as the game starts, counts)?

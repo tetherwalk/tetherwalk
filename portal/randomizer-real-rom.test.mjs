@@ -3,7 +3,7 @@
 // The mod's own randomizer, shown in the release on the original games and automated end to end (check_randomizer_real_rom.gd): on English Emerald and
 // English FireRed the host turns on a few options with a seed in its settings, the Local game starts both seats paired (two real mGBA cores, the real
 // Lua clients) and both hold the same randomized tables (the starter species, a wild table, a trainer party), the same spoiler log and the same save
-// configuration; with every option off nothing is written; on Radical Red every rnd_* key stays hidden and a stored value never reaches the game (the game is walked to the overworld and every table equals the title screen's).
+// configuration; with every option off nothing is written; on Radical Red, which has a randomizer of its own, stored options change nothing while "rnd_ours" is off (the game is walked to the overworld and every table equals the title screen's) and change the tables with it on.
 // RND_FAMILIES=bpee,rr41 runs some. Skips cleanly without the dumps or Godot with the built extension.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ const FIRERED = { gameCode: 'BPRE', revision: 0, sha1: '41cb23d8dccc8ebd7c649cd8
 const FAMILIES = {
   bpee: { base: EMERALD, phases: ['on', 'off'] },
   bpre: { base: FIRERED, phases: ['on', 'off'] },
-  rr41: { base: FIRERED, phases: ['hidden'], hack: { dir: 'radical-red-4.1', ext: 'ups' } },
+  rr41: { base: FIRERED, phases: ['gated', 'own'], hack: { dir: 'radical-red-4.1', ext: 'ups' } },
 };
 const only = (process.env.RND_FAMILIES || '').split(',').filter(Boolean);
 const ROWS = {
@@ -32,8 +32,10 @@ const ROWS = {
     'same_rnd_trainers_in_both_cores', 'starters_are_not_the_roms', 'same_spoiler_log_in_both_cores', 'same_save_configuration_in_both_cores'],
   off: ['rom_ready', 'catalog_has_the_randomizer_keys', 'beta_lists_the_randomizer', 'portal_sends_the_defaults_with_everything_off', 'shell_enters', 'both_seats_hold_the_seed_save', 'play_together_starts', 'both_games_start_paired', 'both_games_continue_to_the_overworld',
     'both_cores_report_every_table', 'nothing_kept_with_every_option_off', 'save_area_holds_no_option_with_every_option_off', 'no_spoiler_log_with_every_option_off', 'starters_are_the_roms_with_every_option_off', 'rules_are_off_in_both_cores'],
-  hidden: ['rom_ready', 'catalog_has_the_randomizer_keys', 'selected_game_is_a_hack', 'every_rnd_key_is_hidden_on_the_hack', 'no_rnd_key_is_listed_on_the_hack', 'portal_sends_every_rnd_key_as_its_default',
-    'hack_seed_save_read', 'hack_game_starts', 'hack_title_screen_holds_the_rules_off', 'hack_game_continues_to_the_overworld', 'hack_game_holds_the_rules_off', 'hack_game_changed_no_mod_table', 'overworld_tables_equal_the_title_ones', 'still_nothing_changed_later'],
+  gated: ['rom_ready', 'catalog_has_the_randomizer_keys', 'selected_game_is_a_hack', 'the_options_the_hack_runs_are_offered', 'portal_sends_the_choice',
+    'hack_seed_save_read', 'hack_game_starts', 'hack_game_continues_to_the_overworld', 'hack_game_has_not_started', 'hack_game_received_the_choice', 'hack_game_holds_the_rules_off', 'hack_game_changed_no_mod_table', 'overworld_tables_equal_the_title_ones', 'still_nothing_changed_later'],
+  own: ['rom_ready', 'catalog_has_the_randomizer_keys', 'selected_game_is_a_hack', 'the_options_the_hack_runs_are_offered', 'portal_sends_the_choice',
+    'hack_seed_save_read', 'hack_game_starts', 'hack_game_continues_to_the_overworld', 'hack_game_has_not_started', 'hack_game_received_the_choice', 'hack_game_holds_the_mods_rules', 'hack_game_changed_the_wild_table', 'hack_save_holds_the_seed'],
 };
 
 function patchOf(h) {
@@ -83,6 +85,13 @@ for (const [fam, def] of Object.entries(FAMILIES)) {
         assert.ok(lines.some((l) => l.startsWith('RND done failed=0')), `${phase}: ${text.slice(-2500)}`);
         assert.equal(r.status, 0, text.slice(-1500));
         got[phase] = facts(lines);
+      }
+      if (def.phases.includes('own')) {
+        // the same stored options with the mod's randomizer on and off: other tables
+        for (const key of ['rnd_wild', 'rnd_trainers', 'rnd_abilities']) {
+          const d1 = digestOf(got.own['hack.tables'], key), d0 = digestOf(got.gated['hack.tables'], key);
+          assert.ok(d1 && d0 && d1 !== d0, `${key}: ${d1} vs ${d0}`);
+        }
       }
       if (def.phases.includes('on')) {
         const on = got.on, off = got.off;

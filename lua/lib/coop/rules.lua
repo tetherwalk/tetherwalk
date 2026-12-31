@@ -37,17 +37,25 @@ function Coop:_share_b()
   return p:busy() and p.o and p.o.id == 0 and p.partner_sel and p.partner_sel.xs == 1 and 8 or 0
 end
 
+-- XFLAGS bit 64 (XF_LENT): in the master of a pair battle, the partner's build can send out one of the master's Pokémon while the
+-- master is using its last one ("ps" lm). An older one would open a party screen with nobody to choose and hang the battle
+function Coop:_lent_x()
+  local p = self.pair
+  return p:busy() and p.o and p.o.id == 0 and p.partner_sel and p.partner_sel.lm == 1 and 64 or 0
+end
+
 -- Settings (lib/challenge.lua), every 8 frames while in the game: also in a battle, where the stub's overworld
--- hook is not gMain's callback1 and _tune does not run. XFLAGS bits 2 (XF_NO_CATCH) and 8 (XF_SHARE_B) are written here for the
+-- hook is not gMain's callback1 and _tune does not run. XFLAGS bits 4 (XF_NO_CATCH), 8 (XF_SHARE_B) and 64 are written here for the
 -- same reason.
 function Coop:_challenge_tick()
   self.challenge.hold = self.pair:busy()
   self.challenge.friendly = self.pair:busy() and self.pair.o ~= nil and self.pair.o.duel ~= nil
+  self.challenge.recap = self:_ql_replaying() -- the recap's bag and party are not the player's
   local note = self.challenge:tick(self:_rules(), self.save:overworld() and not self.pair:busy(), self.is_host or not self.in_room,
     self.frame)
   if note then self:notify(note) end
   local x = self.box:u8("XFLAGS")
-  local want = (self.challenge.no_catch and x | 4 or x & ~4) & ~(8 | 16 | 32) | self:_share_b() | self:_rc_x() -- 16, 32
+  local want = (self.challenge.no_catch and x | 4 or x & ~4) & ~(8 | 16 | 32 | 64) | self:_share_b() | self:_rc_x() | self:_lent_x()
   if want ~= x then self.box:set_u8("XFLAGS", want) end
 end
 
@@ -77,6 +85,7 @@ function Coop:_tune()
   end
   self.extras.cap_on = cap > 0 -- the Rare Candies of Convenience, and their cap (lib/tweaks.lua candy_cap)
   r.candy_cap = r.conv_candies and cap or 0
+  r.first_run = self.gamerules:first_run() -- (lib/tweaks.lua _story)
   self.tweaks:apply(r, self.gamerules.ref)
   local want = { XP_A = xa == 100 and 0 or xa, XP_B = xb == 100 and 0 or xb, CAP = cap, CAP_FX = CAP_FX[rr.level_cap_effect] or 0,
     SHINY = SHINY_ROLLS[rr.shiny] or 0,
@@ -84,6 +93,7 @@ function Coop:_tune()
     XFLAGS = ((rr.traded_bonus == false or p:busy() and p.o and p.o.lend) and 1 or 0) | (r.hm_bag and 2 or 0) -- 2: XF_HM_BAG (set in the field: r)
       | (self.challenge.no_catch and 4 or 0) -- 4: XF_NO_CATCH
       | self:_share_b() -- 8: XF_SHARE_B (Radical Red's Exp. Share, set by _challenge_tick)
+      | self:_lent_x() -- 64: XF_LENT (also in _challenge_tick)
       | self:_rc_x() } -- 16, 32: XF_TRIO and XF_RC (lib/coop_reserve.lua; also in _challenge_tick, which runs in a battle)
   for k, v in pairs(want) do
     if k:find("^XP") then
@@ -191,20 +201,25 @@ local function differs(a, b)
   return false
 end
 
+--- The story goes each player's own way, or is shared again.
+---@param ind boolean
+function Coop:_story_mode(ind)
+  if ind == policy.individual then return end
+  policy.individual = ind
+  self.rd_sent = nil
+  self.sync:forget() -- each story goes its own way from here, or is weighed anew
+  self.sync:league(false)
+  -- back to "together": the join merge again (only allowed with equal stories, so it settles the map toggles)
+  if not ind and self:_partner_ok() then self.state_due = true end
+end
+
 function Coop:_rules_tick()
   self:_story_held_tick()
   local r = self:_rules()
   self:_story_mark(r.free_mode)
   policy.legend_shared = r.legendaries == "thrower"
   reunite.leader_tms = r.leader_tm_late == true
-  local ind = r.free_mode == true
-  if ind ~= policy.individual then
-    policy.individual = ind
-    self.rd_sent = nil
-    self.sync:forget() -- each story goes its own way from here, or is weighed anew
-    -- back to "together": the join merge again (only allowed with equal stories, so it settles the map toggles)
-    if not ind and self:_partner_ok() then self.state_due = true end
-  end
+  self:_story_mode(r.free_mode == true)
   self.pair.host_rules = not self.is_host and self.host_rules or nil -- a pair battle's rules start from the host's too
   if differs(r, self.shown) then
     self.rules_rev = self.rules_rev + 1
@@ -388,6 +403,7 @@ function Coop:settings_view()
   local dg = self.my_dg
   return { guest = guest, shared = shared, reqs = self.reqs, mine = self.mine, answer = self.answer,
     refused = self.refused, rnd_fixed = self.rnd_lock ~= nil or nil, modified = challenge.modified(self.save), -- rnd_fixed: the randomizer's keys are closed (the game started)
+    screen_for = r.own_screen and self.sv_for or nil, -- whom the screen is shared with (lib/coop_watch.lua), for the portal to keep
     rnd_log = self:_rnd_log(r),
     rnd_cfg = self.rnd_lock, run_hack = self:_run_hack(),
     host_cfg = guest and { n = self.ru_n, fresh = not self:_rnd_started() } or nil,

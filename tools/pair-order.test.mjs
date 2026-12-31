@@ -46,9 +46,17 @@ static void fail(const char *why, int have, int b, const u8 *ids)
 }
 static void one(int have, int b)
 {
+    static const u8 none[6];
     u8 ids[6], i, seen = 0, hole = 0, may = 0, shown = 0, fell = !pool_alive(field[b]);
     for (i = 0; i < 6; i++)
         may += pool_alive(i) && i != field[0] && i != field[2] && pool_mine(b, i);
+    if (fell && !trio) { /* who is asked for a replacement: whoever still has one standing, even on the partner's battler */
+        int half = b ? 0x38 : 0x07, off = standing & ~(1 << field[0]) & ~(1 << field[2]);
+        if ((standing & half) && off && !may) fail("locked out with a Pokemon standing", have, b, none);
+        if (!(standing & half) && may) fail("nothing standing, yet asked", have, b, none);
+        for (i = 0; i < 6; i++)
+            if (((off & half) || !pool_alive(field[b ^ 2])) && pool_mine(b, i) != ((half >> i) & 1)) fail("the partner's for no reason", have, b, none);
+    }
     if (fell && !may)
         return; /* nobody to send out: no screen */
     screens++;

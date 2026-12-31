@@ -395,6 +395,12 @@ function T.a_story_warp_toward_another_seats_map_is_never_held()
   at(a, 2, 5, 5, 1)
   assert(a:_trio_toward(POS, { g = 0, m = 1 }) == true, "toward C's map")
   assert(a:_trio_toward(POS, { g = 0, m = 2 }) == false)
+  local follow = require("lib.follow")
+  local leads = follow.leads
+  follow.leads = function(_, g, m, tg, tm) return g == 0 and m == 2 and tg == 0 and tm == 1 end
+  local ok = a:_trio_toward(POS, { g = 0, m = 2 })
+  follow.leads = leads
+  assert(ok == true, "toward a map with a door to C's")
 end
 
 -- ---- the invitation -------------------------------------------------------------------------------------------------------

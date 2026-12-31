@@ -7,6 +7,7 @@
 
 extends RefCounted
 
+const GameLanguage := preload("res://game_language.gd")
 const BetaScope := preload("res://beta_scope.gd")
 const UiPrefs := preload("res://ui_prefs.gd")
 const CodeCover := preload("res://code_cover.gd")
@@ -274,6 +275,8 @@ func close_pages(pages: Array) -> void:
 func _invite_game(inv: Dictionary) -> bool:
 	var game := str(inv.game)
 	var sha1: String = shell.games_ctl._sha1_of_game(game)
+	var pick: Dictionary = shell.games_ctl._language_pick(inv, shell.games_ctl._playable())
+	sha1 = str(pick.get("sha1", sha1))
 	var mods = shell.roms_ctl.modified
 	if sha1 == "" and mods.lib.on_trial(game): # here, but not yet accepted to play together
 		mods._ask_trial(game, func(_s): _invite_game(inv))
@@ -288,7 +291,7 @@ func _invite_game(inv: Dictionary) -> bool:
 	var add: Callable = shell.roms_ctl._browse_game if bool(JoinGame.catalog(game).get("hack", false)) else shell.roms_ctl._browse
 	var steps := FailSteps.new()
 	steps.show_steps(JoinGame.missing_steps(game))
-	UI.choice(Lang.t("You do not have this game"), "", [
+	UI.choice(Lang.t("You do not have this game"), GameLanguage.why_text(str(pick.get("why", ""))), [
 		{"text": Lang.t("Add it"), "kind": "primary", "name": "join_add", "on": add},
 		{"text": Lang.t("Cancel"), "cancel": true}], {"content": steps, "name": "JoinMissing", "owner": shell})
 	return false
@@ -612,6 +615,7 @@ func _open_local(host := false, cont := {}) -> void:
 			pair_id = JoinGame.host_pair(shell.roms_ctl._slot_store(), shell.cfg, shell.selected_rom, slot, _has_checkpoints(shell.selected_rom, slot))
 		var gname := JoinGame.host_label(shell.roms_ctl._slot_store(), shell.cfg, shell.selected_rom, slot) # the game's name as the host gave it, for the guest's copy
 		s.host_info = {"game": _game_identity(shell.selected_rom), "name": _host_name(), "pair": pair_id, "gname": gname, "find": JoinGame.find_word(shell.cfg, pair_id)}
+		s.own_of = shell.games_ctl._own_language # the join QR says it, so the other device can use its own language's copy
 		s.room_key_of = func(code: String) -> String: return shell.relay.room_key(code) if shell.relay != null else "" # the join QR's secret
 		s.looker_of = func(code: String) -> Dictionary: return shell.relay.looker(code) if shell.relay != null else {} # who is ready
 		s.reserve_room = func() -> String:
@@ -747,7 +751,10 @@ func _play_missing() -> String:
 # that already named the room's code or its saved pair, see lan_beacon.gd)
 func _hosted_answer(code: String) -> Dictionary:
 	var h: Dictionary = shell.hosted.get(code, {})
-	return {"find": JoinGame.find_word(shell.cfg, str(h.get("pair", ""))), "game": str(h.get("game", "")), "name": str(h.get("name", "")), "pair": str(h.get("pair", "")), "gname": str(h.get("gname", "")), "key": shell.relay.room_key(code) if shell.relay != null else ""}
+	var a := {"find": JoinGame.find_word(shell.cfg, str(h.get("pair", ""))), "game": str(h.get("game", "")), "name": str(h.get("name", "")), "pair": str(h.get("pair", "")), "gname": str(h.get("gname", "")), "key": shell.relay.room_key(code) if shell.relay != null else ""}
+	if shell.games_ctl._own_language(): # read now: a room made before the option changed says what holds today
+		a["own"] = true
+	return a
 
 func start_relay() -> String:
 	if shell.relay:
@@ -970,8 +977,10 @@ func _play(room: String, server := "", local := false, solo := false, prefer := 
 	shell.settings.unavailable = shell.roms_ctl._unavailable_of(shell.selected_rom)
 	var sent: Dictionary = shell.settings.for_client() # before the game starts: the rules and the options table
 	shell.core.run_lua(Portal.rules_call(sent.rules))
+	shell.core.run_lua(Portal.screen_for_call(shell.settings.screen_for))
 	shell.core.run_lua(Portal.options_call(sent.options))
 	shell.core.run_lua(Portal.build_call(Portal.build_number(), shell.selected_rom)) # who this is, for the partner
+	shell.core.run_lua(Portal.own_language_call(shell.games_ctl._own_language())) # every seat, before it hosts or joins
 	shell.panels_ctl._push_honor()
 	shell.core.run_lua(shell.partner_prefs.lua_call())
 	shell.core.run_lua(shell.flow_ctl._extras_call())

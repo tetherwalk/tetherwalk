@@ -207,6 +207,8 @@ static func format_date(unix: int) -> String:
 	match Lang.code:
 		"en":
 			return "%02d/%02d/%04d %s" % [d.month, d.day, d.year, hm]
+		"ko": # year first
+			return "%04d.%02d.%02d %s" % [d.year, d.month, d.day, hm]
 	return "%02d/%02d/%04d %s" % [d.day, d.month, d.year, hm]
 
 

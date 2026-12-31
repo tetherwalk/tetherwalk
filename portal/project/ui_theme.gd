@@ -23,6 +23,9 @@ const FONT_BOLD := "res://fonts/AtkinsonHyperlegibleNext-Bold.ttf"
 # Atkinson has no Cyrillic: these draw it (Noto Sans cut down by tools/subset-font.py)
 const FALLBACK_REGULAR := "res://fonts/NotoSansCyrillic-Regular.ttf"
 const FALLBACK_BOLD := "res://fonts/NotoSansCyrillic-Bold.ttf"
+# Korean (Noto Sans CJK KR cut down by tools/subset-hangul.py). Its line fits inside both faces, so it can sit behind either
+const HANGUL_REGULAR := "res://fonts/NotoSansHangul-Regular.otf"
+const HANGUL_BOLD := "res://fonts/NotoSansHangul-Bold.otf"
 const MIN_BUTTON := 56 # touch-friendly height of a button or a text box
 
 # No text of the portal is drawn under this many units; at UI size Normal a unit is about one dp
@@ -53,7 +56,7 @@ static func color(name: String) -> Color:
 ## The pixel font: the wordmark and screen titles, every token when the player picks [ui] font = pixel, the pixel look of the overlays
 static func pixel_font() -> FontFile:
 	if _font == null:
-		_font = PixelFont.build()
+		_font = PixelFont.build(load(HANGUL_REGULAR)) # the pixel face has no Hangul
 	return _font
 
 
@@ -165,8 +168,8 @@ static func _fill(t: Theme) -> void:
 	if clean and _regular == null:
 		_regular = load(FONT_REGULAR)
 		_bold = load(FONT_BOLD)
-		_regular.fallbacks = [load(FALLBACK_REGULAR)]
-		_bold.fallbacks = [load(FALLBACK_BOLD)]
+		_regular.fallbacks = [load(FALLBACK_REGULAR), load(HANGUL_REGULAR)]
+		_bold.fallbacks = [load(FALLBACK_BOLD), load(HANGUL_BOLD)]
 		var tab := FontVariation.new()
 		tab.base_font = _bold
 		tab.opentype_features = {"tnum": 1}

@@ -13,10 +13,28 @@ const SlotStore := preload("res://slot_store.gd")
 const SavePeek := preload("res://save_peek.gd")
 const ReportBundle := preload("res://report_bundle.gd")
 
-const PROVEN := [["BPEE0", "BPES0"], ["BPRE0", "BPRS0"]]
+const PROVEN := [
+	["BPEE0", "BPES0"], ["BPEE0", "BPEF0"], ["BPEE0", "BPED0"], ["BPEE0", "BPEI0"],
+	["BPRE0", "BPRS0"], ["BPRE0", "BPRF0"], ["BPRE0", "BPRD0"], ["BPRE0", "BPRI0"],
+	["BPGE0", "BPGF0"], ["BPGE0", "BPGD0"], ["BPGE0", "BPGI0"],
+]
 ## The fourth letter of the game code. Japanese ("J") has another text encoding and save layout: it is never offered.
 const LANGUAGES := {"E": "en", "S": "es", "F": "fr", "D": "de", "I": "it"}
 const FAMILIES := ["BPE", "BPR", "BPG"] # Emerald, FireRed, LeafGreen: three different games
+
+## Settings > My game > Each player in their own language: the two play TOGETHER, each on their own copy. A scene of two languages needs
+## the script tables (lua/data/<id>/), which only FireRed and LeafGreen have.
+const MIX_FAMILIES := ["BPR", "BPG"]
+## Pairs of languages that two games played together on the test bench, both ways round (who hosts), as code and revision. Written from
+## the bench's table of runs, never by hand: a test holds the two together. The bench plays stretches of the story, not a whole game, so the
+## option still says it is on trial. A pair that can mix and is not listed is let through too. (PROVEN above is for a saved game carried
+## over and says nothing about playing together.)
+const PROVEN_TOGETHER: Array = [
+	["BPRE0", "BPRS0"], ["BPRE0", "BPRF0"], ["BPRE0", "BPRD0"], ["BPRE0", "BPRI0"], ["BPRS0", "BPRF0"],
+	["BPRS0", "BPRD0"], ["BPRS0", "BPRI0"], ["BPRF0", "BPRD0"], ["BPRF0", "BPRI0"], ["BPRD0", "BPRI0"],
+	["BPGE0", "BPGS0"], ["BPGE0", "BPGF0"], ["BPGE0", "BPGD0"], ["BPGE0", "BPGI0"], ["BPGS0", "BPGF0"],
+	["BPGS0", "BPGD0"], ["BPGS0", "BPGI0"], ["BPGF0", "BPGD0"], ["BPGF0", "BPGI0"], ["BPGD0", "BPGI0"],
+]
 
 ## The original dumps (a check swaps in invented ones)
 static var records: Array = RomLibrary.SUPPORTED
@@ -38,6 +56,55 @@ static func proven(a: Dictionary, b: Dictionary) -> bool:
 	var x := str(a.code) + str(a.revision)
 	var y := str(b.code) + str(b.revision)
 	return PROVEN.any(func(p: Array) -> bool: return p.has(x) and p.has(y) and x != y)
+
+
+## Two originals that are the same game in two languages
+static func two_languages(a: Dictionary, b: Dictionary) -> bool:
+	return not a.is_empty() and not b.is_empty() and str(a.code).substr(0, 3) == str(b.code).substr(0, 3) and str(a.code).substr(3) != str(b.code).substr(3)
+
+
+## Which copy a join of the host's game `game` (a sha1) plays when the answer is not simply "the same file":
+## {"sha1": this device's copy} when both have the option and the two languages can play together,
+## {"why": "off_here" | "off_there" | "pair"} when one side has it on and something keeps them apart (why_text says it; it matters only
+## when this device lacks the host's exact file), {} for everything the app already does (both off, another game or revision, a hack).
+## `have`: the games this device can play; `mine` / `theirs`: the option here and on the host; `prefer`: the copies tried first.
+static func join_copy(game: String, have: Array, mine: bool, theirs: bool, prefer: Array) -> Dictionary:
+	var host := original(game)
+	var others := have.filter(func(s: String) -> bool: return two_languages(host, original(s)))
+	if others.is_empty() or not (mine or theirs):
+		return {}
+	if not MIX_FAMILIES.has(str(host.code).substr(0, 3)):
+		return {"why": "pair"}
+	if not (mine and theirs):
+		return {"why": "off_here" if theirs else "off_there"}
+	for s: String in prefer + [game]:
+		if others.has(s):
+			return {"sha1": s}
+		if s == game and have.has(game):
+			return {} # the host's own file, held here: the join as it always was
+	var key := func(s: String) -> String:
+		var r := original(s)
+		return "%d%d%02d" % [0 if proven_together(host, r) else 1, LANGUAGES.keys().find(str(r.code).substr(3)), int(r.revision)]
+	others.sort_custom(func(a: String, b: String) -> bool: return key.call(a) < key.call(b))
+	return {"sha1": others[0]}
+
+
+static func proven_together(a: Dictionary, b: Dictionary) -> bool:
+	var x := str(a.code) + str(a.revision)
+	var y := str(b.code) + str(b.revision)
+	return PROVEN_TOGETHER.any(func(p: Array) -> bool: return p.has(x) and p.has(y) and x != y)
+
+
+## What the player does about join_copy's {"why"}; "" for none
+static func why_text(why: String) -> String:
+	match why:
+		"off_here":
+			return Lang.t("Your partner's game is in another language. Turn on \"Each player in their own language\" on this device (Settings > My game), then join again.")
+		"off_there":
+			return Lang.t("Your partner's game is in another language. Your partner has to turn on \"Each player in their own language\" on their device (Settings > My game). If it is not there, they need to update Tetherwalk.")
+		"pair":
+			return Lang.t("These two languages can't play together yet. Use the same game language on both devices.")
+	return ""
 
 
 ## {} when the game gets no row; else {"name": its language, "targets": [{"sha1", "name", "proven"}]} with one copy per other language
